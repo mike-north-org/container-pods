@@ -17,7 +17,37 @@ describe('LXD resource samples', () => {
         memory: { usage: 0, swap_usage: -1 },
         disk: { root: { usage: 512 }, other: { usage: 0 } },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 120, memoryBytes: 0, diskBytes: { root: 512 } });
+    ).toEqual({ cpuNanoseconds: 120, diskBytes: { root: 512 } });
+  });
+
+  it('omits indistinguishable zero swap and memory while retaining zero CPU', async () => {
+    expect(
+      await driver({
+        status: 'Running',
+        status_code: 103,
+        cpu: { usage: 0 },
+        memory: { usage: 0, swap_usage: 0 },
+      }).samples('ctr-1'),
+    ).toEqual({ cpuNanoseconds: 0 });
+  });
+
+  it('reports positive memory and swap counters', async () => {
+    expect(
+      await driver({
+        status: 'Running',
+        status_code: 103,
+        memory: { usage: 4, swap_usage: 2 },
+      }).samples('ctr-1'),
+    ).toEqual({ memoryBytes: 4, swapBytes: 2 });
+  });
+
+  it.each([
+    { status: 42 },
+    { status_code: '103' },
+    { status: 'Running', status_code: 102 },
+    { status: 'Stopped', status_code: 103 },
+  ])('rejects invalid or conflicting state fields', async (state) => {
+    await expect(driver(state).samples('ctr-1')).rejects.toThrow();
   });
 
   it('omits live counters for a stopped instance', async () => {

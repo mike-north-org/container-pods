@@ -34,7 +34,7 @@ export interface PodSample {
   readonly cpuNanoseconds?: number;
   /** Memory in use, in bytes. */
   readonly memoryBytes?: number;
-  /** Swap in use, in bytes. */
+  /** Swap in use, in bytes; absence means not measured or zero. */
   readonly swapBytes?: number;
   /** Used bytes by disk device where measurable. */
   readonly diskBytes?: Readonly<Record<string, number>>;

@@ -20,6 +20,25 @@ function counter(value: unknown): number | undefined {
 /** Decode a state response, preserving the distinction between zero and unavailable. */
 export function parseSample(output: string): PodSample {
   const state = object(JSON.parse(output) as unknown);
+  const status = state['status'];
+  const statusCode = state['status_code'];
+  if (
+    (status !== undefined && typeof status !== 'string') ||
+    (statusCode !== undefined && (typeof statusCode !== 'number' || !Number.isInteger(statusCode)))
+  ) {
+    throw new Error('Invalid LXD resource state');
+  }
+  const knownStates: Readonly<Record<string, number>> = { Stopped: 102, Running: 103, Frozen: 110 };
+  if (typeof status === 'string' && typeof statusCode === 'number') {
+    const expected = knownStates[status];
+    const knownCode = Object.values(knownStates).includes(statusCode);
+    if (
+      (expected !== undefined && expected !== statusCode) ||
+      (expected === undefined && knownCode)
+    ) {
+      throw new Error('Conflicting LXD resource state');
+    }
+  }
   const cpu = state['cpu'] == null ? {} : object(state['cpu']);
   const memory = state['memory'] == null ? {} : object(state['memory']);
   const disk = state['disk'] == null ? {} : object(state['disk']);
@@ -34,8 +53,10 @@ export function parseSample(output: string): PodSample {
   }
   return {
     ...(!stopped && cpuValue !== undefined ? { cpuNanoseconds: cpuValue } : {}),
-    ...(!stopped && memoryValue !== undefined ? { memoryBytes: memoryValue } : {}),
-    ...(!stopped && swapValue !== undefined ? { swapBytes: swapValue } : {}),
+    ...(!stopped && memoryValue !== undefined && memoryValue > 0
+      ? { memoryBytes: memoryValue }
+      : {}),
+    ...(!stopped && swapValue !== undefined && swapValue > 0 ? { swapBytes: swapValue } : {}),
     ...(Object.keys(diskBytes).length ? { diskBytes } : {}),
   };
 }
