@@ -63,6 +63,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
     validateInstanceName(name);
     if (!(await options.canStart(name))) throw new StartRefusedError(name);
   }
+  function instancePath(name: string, state = false): string {
+    return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(options.project)}`;
+  }
   return {
     /** Provider implemented by this driver. */
     kind: 'lxd',
@@ -70,7 +73,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
     capabilities(): readonly string[] {
       return ['cpu-share', 'disk-io', 'memory-throttle', 'pause', 'cpu-cap', 'memory-cap'];
     },
-    /** Export an instance without snapshots, replacing the destination only on success. */
+    /**
+     * Export without snapshots, replacing the destination only on success.
+     * The destination parent must resolve to the same directory throughout
+     * staging and publication.
+     */
     async export(name: string, archive: string): Promise<void> {
       validateInstanceName(name);
       if (!archive) throw new TypeError('Invalid archive path');
@@ -321,17 +328,45 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Remove an instance without forcing it to stop. */
     async remove(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['delete', '--', name]);
+      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /** Remove an instance even if it is running. */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['delete', '--force', '--', name]);
+      const result = await run({ command: 'lxc', args: ['query', instancePath(name, true)] });
+      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
+      const state: unknown = JSON.parse(result.stdout);
+      if (
+        typeof state !== 'object' ||
+        state === null ||
+        !('status' in state) ||
+        typeof state.status !== 'string'
+      )
+        throw new Error('Invalid LXD instance state');
+      if (state.status !== 'Stopped')
+        await command([
+          'query',
+          instancePath(name, true),
+          '--request',
+          'PUT',
+          '--data',
+          '{"action":"stop","force":true}',
+          '--wait',
+        ]);
+      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /** Force an instance to stop. */
     async forceStop(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['stop', '--force', '--', name]);
+      await command([
+        'query',
+        instancePath(name, true),
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"stop","force":true}',
+        '--wait',
+      ]);
     },
     /** Request a graceful stop with a caller-chosen timeout, without forcing. */
     async stop(name: string, settings: { timeoutSeconds: number }): Promise<void> {
@@ -339,7 +374,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!Number.isSafeInteger(settings.timeoutSeconds) || settings.timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
-      await command(['stop', '--timeout', String(settings.timeoutSeconds), '--', name]);
+      await command([
+        'query',
+        instancePath(name, true),
+        '--request',
+        'PUT',
+        '--data',
+        JSON.stringify({ action: 'stop', timeout: settings.timeoutSeconds, force: false }),
+        '--wait',
+      ]);
     },
   };
 }

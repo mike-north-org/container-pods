@@ -25,13 +25,13 @@ describe('LXD lifecycle boundaries', () => {
     expect(calls[0]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
-      '--project',
-      'default',
-      'stop',
-      '--timeout',
-      '12',
-      '--',
-      'ctr-1',
+      'query',
+      '/1.0/instances/ctr-1/state?project=default',
+      '--request',
+      'PUT',
+      '--data',
+      '{"action":"stop","timeout":12,"force":false}',
+      '--wait',
     ]);
     await expect(driver.stop('ctr-1', { timeoutSeconds: 0 })).rejects.toThrow();
     expect(calls).toHaveLength(1);
@@ -67,17 +67,21 @@ describe('LXD lifecycle boundaries', () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '{"status":"Running"}',
+        stderr: '',
+      });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.remove('ctr-1');
     await driver.forceRemove('ctr-1');
     await driver.forceStop('ctr-1');
-    expect(calls.map((call) => call.args?.slice(4))).toEqual([
-      ['delete', '--', 'ctr-1'],
-      ['delete', '--force', '--', 'ctr-1'],
-      ['stop', '--force', '--', 'ctr-1'],
-    ]);
+    expect(calls[0]?.args).toContain('DELETE');
+    expect(calls[2]?.args).toContain('{"action":"stop","force":true}');
+    expect(calls[3]?.args).toContain('DELETE');
+    expect(calls[4]?.args).toContain('{"action":"stop","force":true}');
   });
 
   it('does not query or unfreeze when resume is fenced', async () => {

@@ -77,6 +77,9 @@ and use `conformanceSkipReason` to explain unsupported cases.
 
 ## Development
 
+On macOS, the archive publisher unit test requires GNU `mv` available as
+`gmv`; on Linux it uses `mv`.
+
 ```sh
 npm ci
 npm run check      # typecheck, lint, format check, unit tests

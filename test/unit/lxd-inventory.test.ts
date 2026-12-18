@@ -108,6 +108,23 @@ describe('LXD inventory', () => {
     ).toEqual({ eth0: ['203.0.113.7'] });
   });
 
+  it('maps auto-assigned guest interfaces through volatile device metadata', async () => {
+    const state = {
+      network: {
+        eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
+      },
+    };
+    const instance = {
+      ...entry,
+      config: { 'volatile.uplink.name': 'eth0' },
+      expanded_devices: { uplink: { type: 'nic' } },
+      state,
+    };
+    expect((await driver(JSON.stringify([instance])).get('ctr-1'))?.ipv4ByDevice).toEqual({
+      uplink: ['203.0.113.7'],
+    });
+  });
+
   it.each([
     'not json',
     '{}',

@@ -138,6 +138,17 @@ export class FakeLxd {
           ),
         );
       }
+      if (instancePath && args.slice(2).join(' ') === '--request DELETE --wait') {
+        const name = decodeURIComponent(instancePath[1] as string);
+        const instance = this.instances.get(name);
+        if (!instance) return Promise.resolve(fail('not found'));
+        if (instance.status !== 'Stopped') return Promise.resolve(fail('running'));
+        this.instances.delete(name);
+        this.pinnedAddresses.delete(name);
+        this.tunDevices.delete(name);
+        this.runtimeMarkers.delete(name);
+        return Promise.resolve(ok());
+      }
       const match = /^\/1\.0\/instances\/([^/]+)\/state\?project=default$/.exec(args[1]);
       if (!match) throw new Error('Unexpected query');
       const instance = this.instances.get(decodeURIComponent(match[1] as string));
@@ -146,9 +157,40 @@ export class FakeLxd {
         return Promise.resolve(
           ok(JSON.stringify({ status: instance.status, cpu: { usage: 5 }, memory: { usage: 8 } })),
         );
-      if (args.slice(2).join(' ') !== '--request PUT --data {"action":"unfreeze"} --wait')
+      if (args.slice(2).join(' ') === '--request PUT --data {"action":"unfreeze"} --wait') {
+        instance.status = 'Running';
+        return Promise.resolve(ok());
+      }
+      if (
+        args[2] !== '--request' ||
+        args[3] !== 'PUT' ||
+        args[4] !== '--data' ||
+        args[6] !== '--wait' ||
+        args.length !== 7
+      )
         throw new Error('Unexpected query arguments');
-      instance.status = 'Running';
+      const data: unknown = JSON.parse(args[5] ?? '');
+      if (
+        typeof data !== 'object' ||
+        data === null ||
+        !('action' in data) ||
+        data.action !== 'stop' ||
+        !('force' in data) ||
+        typeof data.force !== 'boolean'
+      )
+        throw new Error('Invalid stop request');
+      if (data.force) this.forceStopAttempts += 1;
+      if (this.observation?.kind === 'graceful-stop-fails') {
+        this.observation = undefined;
+        if (data.force) throw new Error('Graceful stop must not force');
+        return Promise.resolve(fail('stop timed out'));
+      }
+      if (
+        !data.force &&
+        (!('timeout' in data) || typeof data.timeout !== 'number' || data.timeout <= 0)
+      )
+        throw new Error('Missing stop timeout');
+      instance.status = 'Stopped';
       return Promise.resolve(ok());
     }
     if (verb === 'config' && args[1] === 'set' && args.length >= 4) {

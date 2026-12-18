@@ -50,15 +50,20 @@ export function hasPendingOperation(output: string, name: string, project: strin
     if (typeof code !== 'number' || !Number.isInteger(code) || code < 100) {
       throw new Error('Invalid LXD operation status');
     }
-    if (code >= 200) continue;
     const metadata = operation['metadata'] == null ? {} : object(operation['metadata']);
     for (const key of ['entity_url', 'original_entity_url']) {
-      if (metadata[key] !== undefined && matches(metadata[key])) pending = true;
+      if (metadata[key] !== undefined) {
+        const matched = matches(metadata[key]);
+        if (matched && code < 200) pending = true;
+      }
     }
     if (operation['resources'] != null) {
       for (const urls of Object.values(object(operation['resources']))) {
         if (!Array.isArray(urls)) throw new Error('Invalid LXD resource URLs');
-        for (const url of urls as unknown[]) if (matches(url)) pending = true;
+        for (const url of urls as unknown[]) {
+          const matched = matches(url);
+          if (matched && code < 200) pending = true;
+        }
       }
     }
   }

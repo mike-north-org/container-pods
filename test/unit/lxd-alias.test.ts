@@ -15,13 +15,13 @@ it('suppresses client aliases without replacing the inherited environment', asyn
     args: [
       'LXC_ALIASES=1',
       'lxc',
-      '--project',
-      'project-a',
-      'stop',
-      '--timeout',
-      '12',
-      '--',
-      'ctr-1',
+      'query',
+      '/1.0/instances/ctr-1/state?project=project-a',
+      '--request',
+      'PUT',
+      '--data',
+      '{"action":"stop","timeout":12,"force":false}',
+      '--wait',
     ],
   });
 });

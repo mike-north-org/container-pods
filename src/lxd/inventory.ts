@@ -83,7 +83,7 @@ export function parseInventory(output: string): PodInfo[] {
       const device = optionalObject(raw);
       if (!device || typeof device['type'] !== 'string') throw new Error('Invalid LXD device');
       if (device['type'] !== 'nic') continue;
-      const iface = device['name'] ?? key;
+      const iface = device['name'] || metadata[`volatile.${key}.name`] || key;
       if (typeof iface !== 'string' || !iface) throw new Error('Invalid NIC interface');
       const addresses = byInterface.get(iface);
       if (addresses) ipv4Entries.push([key, addresses]);

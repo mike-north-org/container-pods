@@ -31,6 +31,20 @@ describe('pending LXD operations', () => {
 describe('operation URL target scope', () => {
   const output = (url: string): string =>
     JSON.stringify([{ status_code: 103, metadata: { entity_url: url } }]);
+  it('rejects malformed resource URLs even on completed operations', () => {
+    const completed = JSON.stringify([
+      { status_code: 200, metadata: { entity_url: 'https://example.com/1.0/instances/ctr-1' } },
+    ]);
+    expect(() => hasPendingOperation(completed, 'ctr-1', 'default')).toThrow();
+    const original = JSON.stringify([
+      { status_code: 200, metadata: { original_entity_url: 'relative/path' } },
+    ]);
+    expect(() => hasPendingOperation(original, 'ctr-1', 'default')).toThrow();
+    const resources = JSON.stringify([
+      { status_code: 200, resources: { instances: ['https://example.com/1.0/instances/ctr-1'] } },
+    ]);
+    expect(() => hasPendingOperation(resources, 'ctr-1', 'default')).toThrow();
+  });
   it('distinguishes projects and treats a missing project as default', () => {
     expect(
       hasPendingOperation(output('/1.0/instances/ctr-1?project=project-a'), 'ctr-1', 'project-a'),
