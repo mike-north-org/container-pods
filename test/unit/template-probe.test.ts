@@ -8,10 +8,6 @@
  * @see https://man7.org/linux/man-pages/man3/exec.3.html
  */
 import { expect, it, vi } from 'vitest';
-import { mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { createLocalExec } from '../../src/exec.js';
 import {
   guestCommand,
   mergeGuestEnvironment,
@@ -26,27 +22,14 @@ import {
   resolveGuestGroups,
 } from '../../src/template-probe.js';
 
-it('executes a path containing equals and does not shell-fallback on ENOEXEC', async () => {
-  const directory = await mkdtemp(join(tmpdir(), 'ctp-exec-'));
-  try {
-    const executable = join(directory, 'report=ready');
-    const noShebang = join(directory, 'no-shebang');
-    await writeFile(executable, '#!/bin/sh\nprintf executed\n', { mode: 0o755 });
-    await writeFile(noShebang, 'printf should-not-run\n', { mode: 0o755 });
-    const account = { name: 'root', uid: 0, gid: 0, home: directory, shell: '/bin/sh' };
-    const run = async (path: string) => {
-      const args = guestCommand(account, [path], { PATH: '/usr/bin:/bin' }, false);
-      return createLocalExec()({ command: args[0] ?? '', args: args.slice(1) });
-    };
-    const success = await run(executable);
-    expect(success.exitCode).toBe(0);
-    expect(success.stdout).toBe('executed');
-    const failure = await run(noShebang);
-    expect(failure.exitCode).not.toBe(0);
-    expect(failure.stdout).not.toContain('should-not-run');
-  } finally {
-    await rm(directory, { recursive: true, force: true });
-  }
+it('names the environment reader when it is unavailable', async () => {
+  const exec = async () => ({ exitCode: 127, signal: null, stdout: '', stderr: '' });
+  await expect(readGuestEnvironment(exec, 'pod')).rejects.toThrow('/usr/bin/env');
+});
+
+it('names the account lookup helper when it fails', async () => {
+  const exec = async () => ({ exitCode: 127, signal: null, stdout: '', stderr: '' });
+  await expect(resolveGuestAccount(exec, 'pod', 'dev')).rejects.toThrow('/usr/bin/getent');
 });
 
 it('uses an unmatched numeric selector as UID with GID zero', async () => {
@@ -93,6 +76,24 @@ it('passes the selected account group list explicitly to credential switching', 
   expect(argv).toContain('--groups');
   expect(argv).toContain('1235,2002');
   expect(argv).not.toContain('--init-groups');
+});
+
+it('passes the exact environment to setpriv before the hook arguments', () => {
+  const account = { name: 'root', uid: 0, gid: 0, home: '/root', shell: '/bin/sh', groups: [0] };
+  expect(guestCommand(account, ['/opt/report=ready'], { VALUE: 'a=b' })).toEqual([
+    '/usr/bin/env',
+    '-i',
+    'VALUE=a=b',
+    '/usr/bin/setpriv',
+    '--reuid',
+    '0',
+    '--regid',
+    '0',
+    '--groups',
+    '0',
+    '--',
+    '/opt/report=ready',
+  ]);
 });
 
 it('resolves supplementary groups by selected account name, not its shared UID', async () => {
@@ -331,8 +332,8 @@ it('does not use the root execution home when probing a non-root guest user', as
     return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
   };
   await prepareGuest(exec, 'pod', 'dev', 'loginShell', { HOME: '/root' }, {}, 'MARK');
-  expect(probe).toContainEqual(expect.stringContaining('"HOME":"/home/dev"'));
-  expect(probe).not.toContainEqual(expect.stringContaining('"HOME":"/root"'));
+  expect(probe).toContain('HOME=/home/dev');
+  expect(probe).not.toContain('HOME=/root');
 });
 
 it('does not pass LXD-generated root identity variables into the remote shell', async () => {
@@ -567,7 +568,7 @@ it('supplies an exact environment without inheriting root-only variables', () =>
   const argv = guestCommand(account, ['printenv'], { VALUE: 'a=b' });
   expect(argv).toContain('/usr/bin/env');
   expect(argv).toContain('-i');
-  expect(argv).toContain('{"VALUE":"a=b"}');
+  expect(argv).toContain('VALUE=a=b');
   expect(argv.at(-1)).toBe('printenv');
 });
 
@@ -706,7 +707,6 @@ it('selects uid, primary gid and supplementary groups before running a command i
   ).toEqual([
     '/usr/bin/env',
     '-i',
-    '--',
     '/usr/bin/setpriv',
     '--reuid',
     '1001',
@@ -715,12 +715,6 @@ it('selects uid, primary gid and supplementary groups before running a command i
     '--groups',
     '1002',
     '--',
-    '/usr/bin/python3',
-    '-I',
-    '-c',
-    'import json,os,sys; env=json.loads(sys.argv[1]); os.chdir(sys.argv[2]); os.execvpe(sys.argv[3],sys.argv[3:],env)',
-    '{}',
-    '/home/dev',
     'id',
     '-G',
   ]);

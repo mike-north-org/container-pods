@@ -10,7 +10,7 @@ import { launchTemplate, parseTemplate } from '../../src/template.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { parseApplyResult } from '../../src/settings.js';
 
-it('runs a default root hook without requiring setpriv when probing is disabled', async () => {
+it('fails a default root hook when setpriv is unavailable', async () => {
   const calls: string[][] = [];
   const driver = {
     create: async () => {},
@@ -27,6 +27,8 @@ it('runs a default root hook without requiring setpriv when probing is disabled'
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
       if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
+      if (argv.includes('/usr/bin/id'))
+        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
       return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
     },
     execTerminal: async (_name: string, argv: readonly string[]) => {
@@ -39,8 +41,8 @@ it('runs a default root hook without requiring setpriv when probing is disabled'
   );
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
-  expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(calls.some((argv) => argv.includes('/usr/bin/setpriv'))).toBe(false);
+  expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
+  expect(calls.some((argv) => argv.includes('/usr/bin/setpriv'))).toBe(true);
 });
 
 it('re-resolves user credentials for each lifecycle command', async () => {
@@ -229,8 +231,8 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
   expect(hook).toContain('--groups');
   expect(hook).toContain('1234');
   expect(hook).toContain('1235');
-  expect(hook).toContainEqual(expect.stringContaining('"PROBED":"from-shell"'));
-  expect(hook).toContainEqual(expect.stringContaining('"HOME":"/home/dev"'));
+  expect(hook).toContain('PROBED=from-shell');
+  expect(hook).toContain('HOME=/home/dev');
 });
 
 it('fails an unknown explicit remote user even without lifecycle hooks', async () => {
@@ -395,6 +397,8 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
       if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
+      if (argv.includes('/usr/bin/id'))
+        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
     execTerminal: async () => {
@@ -406,7 +410,15 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(events).toEqual(['/usr/bin/env', '/usr/bin/env', '/usr/bin/env', 'terminal']);
+  expect(events).toEqual([
+    '/usr/bin/env',
+    '/usr/bin/env',
+    '/usr/bin/env',
+    '/usr/bin/env',
+    '/usr/bin/env',
+    '/usr/bin/env',
+    'terminal',
+  ]);
 });
 
 it('requests an interactive LXD terminal for lifecycle execution', async () => {
@@ -419,7 +431,7 @@ it('requests an interactive LXD terminal for lifecycle execution', async () => {
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
   });
-  await driver.execTerminal('pod', ['id']);
+  await driver.execTerminal('pod', ['id'], { cwd: '/home/dev' });
   expect(calls[0]).toEqual([
     'LXC_ALIASES=1',
     'lxc',
@@ -427,6 +439,8 @@ it('requests an interactive LXD terminal for lifecycle execution', async () => {
     'default',
     'exec',
     '--force-interactive',
+    '--cwd',
+    '/home/dev',
     '--',
     'pod',
     'id',
@@ -482,7 +496,9 @@ it('passes remote environment overrides to the lifecycle command', async () => {
         };
       if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.at(-1) === 'true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      if (argv.includes('/usr/bin/id'))
+        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       hook = argv;
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
@@ -498,8 +514,8 @@ it('passes remote environment overrides to the lifecycle command', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(hook).toContainEqual(expect.stringContaining('"VALUE":"remote"'));
-  expect(hook).not.toContainEqual(expect.stringContaining('"VALUE":"container"'));
+  expect(hook).toContain('VALUE=remote');
+  expect(hook).not.toContain('VALUE=container');
 });
 
 it('records probe failure and never runs a lifecycle command', async () => {
@@ -848,7 +864,9 @@ it('runs update content between creation and post-creation hooks', async () => {
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
       if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.at(-1) !== 'true') calls.push(argv.at(-1) ?? '');
+      if (argv.includes('/usr/bin/id'))
+        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) !== '/bin/true') calls.push(argv.at(-1) ?? '');
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
   };

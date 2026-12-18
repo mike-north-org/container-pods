@@ -279,8 +279,12 @@ inherited variable is not supported.
 
 Lifecycle commands run as `remoteUser`, defaulting to root. The guest must be
 able to resolve that account and initialize its supplementary groups. Hook
-execution uses the guest's `/usr/bin/python3` for direct argument and environment
-handling; credential changes also require `/usr/bin/setpriv` and `/usr/bin/id`.
+execution requires `/usr/bin/env`, `/usr/bin/setpriv`, `/usr/bin/id`,
+`/usr/bin/getent`, and `/bin/true` in the guest. The environment probe uses
+the selected user's shell, `/bin/cat` and, as a fallback, `/usr/bin/printenv`;
+`/usr/bin/hostname` is used if the guest environment has no hostname.
+`setpriv` uses `execvp`, which may run an executable text file without a shebang
+through `/bin/sh`; a container runtime using direct exec would reject it.
 Hook environment values layer the container environment, the user's shell probe,
 and `remoteEnv`, in that order. `userEnvProbe` accepts `none`,
 `interactiveShell`, `loginShell`, and `loginInteractiveShell`; the default is

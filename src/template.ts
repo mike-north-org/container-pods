@@ -431,9 +431,13 @@ export interface TemplateDriver {
   exec(
     name: string,
     argv: readonly string[],
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; cwd?: string },
   ): Promise<ExecResult>;
-  execTerminal?(name: string, argv: readonly string[]): Promise<ExecResult>;
+  execTerminal?(
+    name: string,
+    argv: readonly string[],
+    options?: { cwd?: string },
+  ): Promise<ExecResult>;
 }
 /** Each entry records an attempted step, including a command's exit status. */
 export type TemplateStep =
@@ -573,7 +577,6 @@ export async function launchTemplate(
   }
   if (!(await run('start', () => driver.start(name)))) return result();
   let prepared: PreparedGuest | undefined;
-  const switchUser = template.remoteUser !== undefined || template.userEnvProbe !== 'none';
   const hasHooks = [
     'onCreateCommand',
     'updateContentCommand',
@@ -605,7 +608,6 @@ export async function launchTemplate(
           template.remoteEnv ?? {},
           randomUUID(),
           configured,
-          switchUser,
         );
       }))
     )
@@ -635,12 +637,11 @@ export async function launchTemplate(
             name,
             template.remoteUser ?? 'root',
           );
-          const groups = switchUser
-            ? await resolveGuestGroups(driver.exec.bind(driver), name, resolved)
-            : [];
+          const groups = await resolveGuestGroups(driver.exec.bind(driver), name, resolved);
           const execution = await driver.execTerminal(
             name,
-            guestCommand({ ...resolved, groups }, argv, prepared.environment, switchUser),
+            guestCommand({ ...resolved, groups }, argv, prepared.environment),
+            { cwd: resolved.home },
           );
           return {
             kind: 'hook',

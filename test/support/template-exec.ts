@@ -9,9 +9,9 @@ export function templateExec(hook: (argv: readonly string[]) => Promise<ExecResu
       return ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0');
     if (argv.includes('/usr/bin/getent')) return ok('root:x:0:0:root:/root:/bin/sh\n');
     if (argv.includes('/usr/bin/id')) return ok('0\n');
-    const offset = argv.indexOf('/usr/bin/python3');
+    const offset = argv.indexOf('/usr/bin/setpriv');
     if (offset < 0) throw new Error('Unexpected guest command');
-    const command = argv.slice(offset + 6);
+    const command = argv.slice(argv.indexOf('--', offset) + 1);
     if (command.length === 1 && command[0] === '/bin/true') return ok();
     const marker = command
       .at(-1)

@@ -555,6 +555,7 @@ export class FakeLxd {
       const env: Record<string, string> = {};
       for (let i = 2; i < delimiter; i += 2) {
         const pair = args[i + 1];
+        if (args[i] === '--cwd' && pair !== undefined) continue;
         if (args[i] !== '--env' || pair === undefined || !pair.includes('='))
           throw new Error('Invalid guest environment');
         const index = pair.indexOf('=');
@@ -567,9 +568,9 @@ export class FakeLxd {
         return Promise.resolve(ok('root:x:0:0:root:/root:/bin/sh\n'));
       if (guest.includes('/usr/bin/id') && guest.at(-1) === 'root')
         return Promise.resolve(ok('0\n'));
-      if (guest.includes('/usr/bin/python3')) {
-        const python = guest.indexOf('/usr/bin/python3');
-        guest = guest.slice(python + 6);
+      if (guest.includes('/usr/bin/setpriv')) {
+        const setpriv = guest.indexOf('/usr/bin/setpriv');
+        guest = guest.slice(guest.indexOf('--', setpriv) + 1);
         if (guest.join(' ') === '/bin/true') return Promise.resolve(ok());
         const probe = guest
           .at(-1)

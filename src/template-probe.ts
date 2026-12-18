@@ -30,7 +30,7 @@ export async function resolveGuestGroups(
   ]);
   if (result.exitCode !== 0 || result.signal !== null)
     throw new Error(
-      `Cannot resolve groups for ${account.name}: ${result.stderr || 'group lookup failed'}`,
+      `Cannot resolve groups for ${account.name} with /usr/bin/id: ${result.stderr || 'group lookup failed'}`,
     );
   const fields = result.stdout.trim().split(/\s+/);
   if (
@@ -115,7 +115,9 @@ export async function readGuestEnvironment(
 ): Promise<Record<string, string>> {
   const result = await exec(name, ['/usr/bin/env', '-0']);
   if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(`Guest environment read failed: ${result.stderr || 'command failed'}`);
+    throw new Error(
+      `Guest environment read with /usr/bin/env failed: ${result.stderr || 'command failed'}`,
+    );
   const environment: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const entry of result.stdout.split('\0')) {
     const separator = entry.indexOf('=');
@@ -124,7 +126,9 @@ export async function readGuestEnvironment(
   if (!Object.hasOwn(environment, 'HOSTNAME')) {
     const hostname = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/hostname']);
     if (hostname.exitCode !== 0 || hostname.signal !== null || !hostname.stdout.trim())
-      throw new Error(`Guest hostname read failed: ${hostname.stderr || 'empty hostname'}`);
+      throw new Error(
+        `Guest hostname read with /usr/bin/hostname failed: ${hostname.stderr || 'empty hostname'}`,
+      );
     environment.HOSTNAME = hostname.stdout.trim();
   }
   return environment;
@@ -135,7 +139,7 @@ export async function prepareGuest(
   exec: (
     name: string,
     argv: readonly string[],
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; cwd?: string },
   ) => Promise<ExecResult>,
   name: string,
   user: string,
@@ -144,12 +148,11 @@ export async function prepareGuest(
   remote: Readonly<Record<string, string>>,
   marker: string,
   configured: Readonly<Record<string, string>> = {},
-  switchUser = true,
 ): Promise<PreparedGuest> {
   const resolved = await resolveGuestAccount(exec, name, user);
-  const groups = switchUser ? await resolveGuestGroups(exec, name, resolved) : [];
+  const groups = await resolveGuestGroups(exec, name, resolved);
   const account = { ...resolved, groups, shell: configured.SHELL || resolved.shell };
-  if (switchUser) await verifyGuestCredentials(exec, name, account);
+  await verifyGuestCredentials(exec, name, account);
   const baseline: Record<string, string> = {
     ...container,
     HOME: configured.HOME ?? account.home,
@@ -184,7 +187,7 @@ export async function probeGuestEnvironment(
   exec: (
     name: string,
     argv: readonly string[],
-    options?: { signal?: AbortSignal },
+    options?: { signal?: AbortSignal; cwd?: string },
   ) => Promise<ExecResult>,
   name: string,
   account: GuestAccount,
@@ -218,6 +221,7 @@ export async function probeGuestEnvironment(
       result = await Promise.race([
         exec(name, guestCommand(account, [account.shell, ...args, marked], environment), {
           signal: controller.signal,
+          cwd: account.home,
         }),
         timeout,
       ]);
@@ -225,46 +229,39 @@ export async function probeGuestEnvironment(
       if (timer !== undefined) clearTimeout(timer);
     }
     if (result.exitCode !== 0 || result.signal !== null)
-      throw new Error(`Shell probe failed: ${result.stderr || 'command failed'}`);
+      throw new Error(
+        `Shell probe using ${account.shell}, /usr/bin/env and /usr/bin/setpriv failed: ${result.stderr || 'command failed'}`,
+      );
     try {
       return parseProbeOutput(result.stdout, marker, separator);
     } catch {
       // A missing marked payload can mean procfs is unavailable to the shell.
     }
   }
-  throw new Error('Invalid shell probe output');
+  throw new Error('Invalid shell probe output from /bin/cat and /usr/bin/printenv');
 }
 
-/** Execute in the account's home with explicit credentials and direct argv semantics. */
+/** Execute with resolved credentials; setpriv's execvp may run a non-shebang file with a shell.
+ * @see https://github.com/util-linux/util-linux/blob/v2.39/sys-utils/setpriv.c#L1006
+ */
 export function guestCommand(
   account: GuestAccount,
   argv: readonly string[],
   environment?: Readonly<Record<string, string>>,
-  switchUser = true,
 ): readonly string[] {
-  if (switchUser && account.groups === undefined) throw new Error('Guest groups are unavailable');
+  if (account.groups === undefined) throw new Error('Guest groups are unavailable');
   const groups = account.groups ?? [];
   return [
     '/usr/bin/env',
     '-i',
+    ...Object.entries(environment ?? {}).map(([key, value]) => `${key}=${value}`),
+    '/usr/bin/setpriv',
+    '--reuid',
+    String(account.uid),
+    '--regid',
+    String(account.gid),
+    ...(groups.length ? ['--groups', groups.join(',')] : ['--clear-groups']),
     '--',
-    ...(switchUser
-      ? [
-          '/usr/bin/setpriv',
-          '--reuid',
-          String(account.uid),
-          '--regid',
-          String(account.gid),
-          ...(groups.length ? ['--groups', groups.join(',')] : ['--clear-groups']),
-          '--',
-        ]
-      : []),
-    '/usr/bin/python3',
-    '-I',
-    '-c',
-    'import json,os,sys; env=json.loads(sys.argv[1]); os.chdir(sys.argv[2]); os.execvpe(sys.argv[3],sys.argv[3:],env)',
-    JSON.stringify(environment ?? {}),
-    account.home,
     ...argv,
   ];
 }
@@ -277,7 +274,9 @@ export async function verifyGuestCredentials(
 ): Promise<void> {
   const result = await exec(name, guestCommand(account, ['/bin/true']));
   if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(`Guest credential setup failed: ${result.stderr || 'setpriv failed'}`);
+    throw new Error(
+      `Guest credential setup using /usr/bin/env, /usr/bin/setpriv and /bin/true failed: ${result.stderr || 'command failed'}`,
+    );
 }
 
 /** Interpret one passwd database entry, refusing identities that cannot be used safely. */
@@ -315,7 +314,7 @@ export async function resolveGuestAccount(
     return { name: user, uid: numeric, gid: 0, home: '/root', shell: '/bin/sh', unlisted: true };
   if (result.exitCode !== 0 || result.signal !== null)
     throw new Error(
-      `Cannot resolve guest user ${user}: ${result.stderr || 'passwd lookup failed'}`,
+      `Cannot resolve guest user ${user} with /usr/bin/getent: ${result.stderr || 'passwd lookup failed'}`,
     );
   const account = parseGuestPasswd(result.stdout);
   if (numeric === undefined ? account.name !== user : account.uid !== numeric)

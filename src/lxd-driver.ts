@@ -863,6 +863,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         env?: Readonly<Record<string, string>>;
         stdin?: string | Uint8Array;
         signal?: AbortSignal;
+        cwd?: string;
       } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
@@ -871,6 +872,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         command: 'lxc',
         args: [
           'exec',
+          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
           ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
             '--env',
             `${key}=${value}`,
@@ -884,10 +886,24 @@ export function createLxdDriver(options: LxdDriverOptions) {
       });
     },
     /** Run a guest command with a pseudo-terminal for lifecycle execution. */
-    async execTerminal(name: string, argv: readonly string[]): Promise<ExecResult> {
+    async execTerminal(
+      name: string,
+      argv: readonly string[],
+      settings: { cwd?: string } = {},
+    ): Promise<ExecResult> {
       validateInstanceName(name);
       if (argv.length === 0) throw new TypeError('Guest command is empty');
-      return run({ command: 'lxc', args: ['exec', '--force-interactive', '--', name, ...argv] });
+      return run({
+        command: 'lxc',
+        args: [
+          'exec',
+          '--force-interactive',
+          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
+          '--',
+          name,
+          ...argv,
+        ],
+      });
     },
     /** Launch an instance only if the caller permits it to run. */
     async launch(image: string, name: string): Promise<void> {

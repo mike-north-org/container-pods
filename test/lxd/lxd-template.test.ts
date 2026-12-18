@@ -69,7 +69,7 @@ it('launches a template with a read-only bind and a hook', async () => {
   }
 }, 180000);
 
-it('executes an argv path containing equals and refuses a script without a shebang', async () => {
+it('executes an argv path containing equals and a script without a shebang', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'ctp-argv-'));
   const name = `ctp-template-${randomBytes(8).toString('hex')}`;
   const driver = createLxdDriver({
@@ -82,14 +82,13 @@ it('executes an argv path containing equals and refuses a script without a sheba
     await writeFile(join(directory, 'report=ready'), '#!/bin/sh\nprintf executed\n', {
       mode: 0o755,
     });
-    await writeFile(join(directory, 'no-shebang'), 'printf should-not-run\n', { mode: 0o755 });
+    await writeFile(join(directory, 'no-shebang'), 'printf shell-fallback\n', { mode: 0o755 });
     const template = parseTemplate(
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         mounts: [{ type: 'bind', source: directory, target: '/mnt/argv', readonly: true }],
         onCreateCommand: ['/mnt/argv/report=ready'],
         updateContentCommand: ['/mnt/argv/no-shebang'],
-        postCreateCommand: ['echo', 'must-not-run'],
       }),
     );
     if (!template.ok) throw new Error(template.error);
@@ -97,9 +96,11 @@ it('executes an argv path containing equals and refuses a script without a sheba
     const hooks = result.steps.filter((step) => step.kind === 'hook');
     expect(hooks).toHaveLength(2);
     expect(hooks[0]).toMatchObject({ hook: 'onCreateCommand', exitCode: 0, stdout: 'executed' });
-    expect(hooks[1]).toMatchObject({ hook: 'updateContentCommand' });
-    if (!hooks[1] || !('exitCode' in hooks[1])) throw new Error('Missing hook exit status');
-    expect(hooks[1].exitCode).not.toBe(0);
+    expect(hooks[1]).toMatchObject({
+      hook: 'updateContentCommand',
+      exitCode: 0,
+      stdout: 'shell-fallback',
+    });
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);
