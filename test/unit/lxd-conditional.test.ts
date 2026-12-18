@@ -193,3 +193,29 @@ it('reports a potentially committed write when its response is lost', async () =
     expect(result.memoryMax.error).toContain('may have been committed');
   expect(fake.memoryWrites).toBe(1);
 });
+
+it('fails a clear when the post-write expanded configuration has a memory limit', async () => {
+  const fake = new FakeLxd('p');
+  let written = false;
+  const exec: Exec = async (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) written = true;
+    const response = await fake.exec(request);
+    if (written && request.command === 'curl' && !request.args?.includes('PATCH')) {
+      return {
+        ...response,
+        stdout:
+          'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
+          JSON.stringify({
+            metadata: { expanded_config: { 'limits.memory': '536870912' } },
+          }),
+      };
+    }
+    return response;
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const request = parseApplyRequest({ memoryMax: { action: 'clear' } });
+  if (!request.ok) throw new Error(request.error);
+  const result = await driver.apply('pod', request.value);
+  expect(result.memoryMax?.status).toBe('failed');
+});

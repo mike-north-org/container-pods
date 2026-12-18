@@ -202,8 +202,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * Apply exact settings conditionally on the instance version read and report
      * observed enforcement. Conflicts are reported and never retried. Consumers
      * may serialize per container as defence in depth, but correctness does not
-     * rely on serialization. The instance ETag does not cover profile edits
-     * between a profile read and the instance write.
+     * rely on serialization of the instance's own configuration. Profile data
+     * is included in the ETag at check time, but profiles may change after that
+     * check and before the update reloads them.
      */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
@@ -412,6 +413,36 @@ export function createLxdDriver(options: LxdDriverOptions) {
                 status: 'conflict',
                 reason: 'Instance changed since it was read',
               };
+            else
+              try {
+                const observed = await requestLxd(options.exec, remote, instancePath(name));
+                if (observed.status !== 200) throw new Error('Post-write instance read failed');
+                const envelope: unknown = JSON.parse(observed.body);
+                if (
+                  typeof envelope !== 'object' ||
+                  envelope === null ||
+                  !('metadata' in envelope) ||
+                  typeof envelope.metadata !== 'object' ||
+                  envelope.metadata === null ||
+                  !('expanded_config' in envelope.metadata) ||
+                  typeof envelope.metadata.expanded_config !== 'object' ||
+                  envelope.metadata.expanded_config === null
+                )
+                  throw new Error('Invalid post-write expanded configuration');
+                const effective = (envelope.metadata.expanded_config as Record<string, unknown>)[
+                  'limits.memory'
+                ];
+                if (
+                  memory.action === 'clear'
+                    ? effective !== undefined && effective !== ''
+                    : effective !== expected
+                )
+                  throw new Error(`Post-write memory configuration differs: ${String(effective)}`);
+              } catch (error) {
+                throw new Error(`Instance write may have been committed: ${String(error)}`, {
+                  cause: error,
+                });
+              }
           }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };

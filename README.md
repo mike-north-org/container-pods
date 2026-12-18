@@ -195,12 +195,14 @@ transfer timeout; asynchronous operation waits ask the server for at most 45 sec
 An uncertain write is not retried and may already have committed.
 The instance description is preserved from the read, but LXD's ETag excludes it;
 a concurrent description-only edit can therefore be lost.
+The conditional guarantee covers the instance's own configuration. Profile data
+is included in the ETag at check time, but profiles can change before the server
+reloads them for the update. Memory configuration is read back after a write.
 
 The LXD instance write is conditional on the version read. Conflicts are reported
 without retrying. Consumers may serialize per container as defence in depth;
-the conditional write does not depend on serialization. The instance ETag does
-not cover profile edits between a profile read and the instance write. Continue
-to serialize lifecycle operations. A `failed` result can also mean a preflight
+the conditional write does not depend on serialization. Continue to serialize
+lifecycle operations. A `failed` result can also mean a preflight
 read failed before any write.
 
 LXD's state API can substitute system MemTotal for an unreadable limit, while
