@@ -57,17 +57,18 @@ npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
 ```
 
-CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24 and 26, and the LXD tests on
-GitHub-hosted Ubuntu runners against the LXD LTS and latest stable
-channels.
+CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24
+and 26, and the LXD tests on GitHub-hosted Ubuntu runners against the
+LXD LTS and latest stable channels.
 
 ## Releasing
 
 Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
 from `.github/workflows/release.yml` using npm trusted publishing (no
 stored token). The job runs in the `npm` environment, so required
-reviewers on that environment approve each publish. A tag with a prerelease part, such as `v0.1.0-alpha.1`, is
-published under the `next` dist-tag; others go to `latest`.
+reviewers on that environment approve each publish. A tag with a
+prerelease part, such as `v0.1.0-alpha.1`, is published under the
+`next` dist-tag; others go to `latest`.
 
 ## License
 

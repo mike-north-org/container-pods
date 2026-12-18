@@ -44,9 +44,14 @@ export interface ExecRequest {
    */
   readonly killSignal?: NodeJS.Signals | undefined;
   /**
-   * When true, the child starts in a new process group and an abort
-   * signals the whole group, so processes it started are signalled too.
-   * When false or left out, only the child itself is signalled. POSIX only.
+   * When true, the child starts in a new session and process group, and an
+   * abort signals the whole group, so processes it started are signalled
+   * too. Because it is a new session, the child has no controlling
+   * terminal: terminal signals such as Ctrl-C and hang-up do not reach it,
+   * and it cannot read `/dev/tty`. Nothing ends the group if the host
+   * process dies; abort to end it. When false or left out, only the child
+   * itself is signalled. Not supported on Windows, where the request
+   * rejects before anything runs.
    */
   readonly killProcessGroup?: boolean | undefined;
 }
@@ -97,6 +102,10 @@ export function createLocalExec(): Exec {
       const killSignal = request.killSignal ?? 'SIGTERM';
       if (!Object.hasOwn(constants.signals, killSignal)) {
         reject(new TypeError(`Unknown killSignal: ${killSignal}`));
+        return;
+      }
+      if (request.killProcessGroup === true && process.platform === 'win32') {
+        reject(new TypeError('killProcessGroup is not supported on Windows'));
         return;
       }
       if (signal?.aborted) {

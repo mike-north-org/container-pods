@@ -26,7 +26,7 @@ function ready(dir: string): string {
 }
 
 async function waitForFile(path: string): Promise<void> {
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < 200; i++) {
     if (existsSync(path)) return;
     await sleep(20);
   }

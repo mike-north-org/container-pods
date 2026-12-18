@@ -62,11 +62,12 @@ jobs:
         env:
           LXD_CHANNEL: ${{ matrix.lxd }}
         run: |
+          # Start clean: refreshing a preinstalled LXD to an older track
+          # would leave a database the daemon refuses to open.
           if snap list lxd >/dev/null 2>&1; then
-            sudo snap refresh lxd --channel="$LXD_CHANNEL"
-          else
-            sudo snap install lxd --channel="$LXD_CHANNEL"
+            sudo snap remove --purge lxd
           fi
+          sudo snap install lxd --channel="$LXD_CHANNEL"
           sudo lxd waitready --timeout=300
           # The runner user is in the adm group, so it can use the socket
           # without a new login session.
