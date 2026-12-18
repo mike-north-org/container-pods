@@ -1,6 +1,7 @@
 /** Portable contract cases for pod driver implementations and their test backends. */
 import assert from 'node:assert/strict';
 import { StartRefusedError, type PodDriver } from './pod-driver.js';
+import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
 export type ConformanceFeature =
@@ -15,6 +16,8 @@ export type ConformanceScenario =
 
 /** Dependencies supplied by a backend for an independent test case. */
 export interface ConformanceContext {
+  /** Count backend writes for an extension known to be unsupported. */
+  readonly unsupportedApply?: { readonly key: string; readonly writes: () => number };
   /** Driver under test. */
   readonly driver: PodDriver;
   /** Fresh name reserved for the case. */
@@ -82,6 +85,38 @@ async function prepare(context: ConformanceContext, scenario: ConformanceScenari
 
 /** Contract cases usable from any JavaScript test runner. */
 export const podDriverConformance: readonly ConformanceCase[] = [
+  {
+    id: 'C27',
+    title: 'apply covers set and clear but not leave',
+    async run(c) {
+      await c.driver.launch(c.image, c.name);
+      const request = parseApplyRequest({
+        memoryMax: { action: 'clear' },
+        cpuWeight: { action: 'set', value: 100 },
+        nice: { action: 'leave' },
+      });
+      if (!request.ok) throw new Error(request.error);
+      const result = await c.driver.apply(c.name, request.value);
+      assert.equal(isApplyResultForRequest(result, request.value), true);
+    },
+  },
+  {
+    id: 'C28',
+    title: 'unsupported extension does not write',
+    fabricated: true,
+    async run(c) {
+      if (!c.unsupportedApply) throw new Error('Backend cannot observe unsupported writes');
+      await c.driver.launch(c.image, c.name);
+      const request = parseApplyRequest({
+        extensions: { [c.unsupportedApply.key]: { action: 'set', value: true } },
+      });
+      if (!request.ok) throw new Error(request.error);
+      const before = c.unsupportedApply.writes();
+      const result = await c.driver.apply(c.name, request.value);
+      assert.equal(result.extensions?.[c.unsupportedApply.key]?.status, 'unsupported');
+      assert.equal(c.unsupportedApply.writes(), before);
+    },
+  },
   {
     id: 'C1',
     title: 'launch preserves identity',

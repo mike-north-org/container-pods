@@ -1,7 +1,18 @@
-import type { ApplyRequest, ApplyResult } from 'container-pods';
+import type {
+  ApplyRequest,
+  ApplyResult,
+  PodDriver,
+  ParsedApplyRequest,
+  ParsedApplyResult,
+} from 'container-pods';
 import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
 import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
 
+/** The public method consumes and returns the branded parser-owned records. */
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Assert<T extends true> = T;
+export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
+export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
 // @ts-expect-error An arbitrary page count may be absent.
 export const page: bigint = subVm('').missing;

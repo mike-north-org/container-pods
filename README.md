@@ -89,6 +89,35 @@ and use `conformanceSkipReason` to explain unsupported cases.
 
 ## Settings data
 
+`driver.apply(name, request)` accepts a parsed request and applies each setting
+independently, without rounding or rescaling. Each set or clear has an outcome:
+`enforced` means observed in effect, `configured-only` means stored but not
+observed in effect, `failed` reports a write error, and `unsupported` means
+the driver cannot express the setting exactly and did not write it. Leave and
+omitted settings have no outcome. LXD supports memory limits; CPU weight,
+instance nice, and extensions are unsupported. Memory limits apply to containers
+with hard enforcement. Values must be multiples of 4096 bytes on x86_64 and
+s390x, and 65536 bytes on other or unknown architectures. Clear removes the
+local limit and is unsupported when an attached profile supplies a limit.
+After clear, LXD reports configured-only because its state API cannot distinguish
+an unlimited cgroup from an unreadable one. An enforced result describes the
+instance's own observed limit; ancestor cgroups can impose a lower ceiling.
+LXD may also adjust the runtime swap limit when memory changes.
+Preflight reads and the write are not conditional on one another. Callers must
+serialize instance configuration and profile changes with `apply`, alongside
+lifecycle operations for that instance. A `failed` result can also mean a
+preflight read failed before any write.
+
+LXD's state API can substitute system MemTotal for an unreadable limit, while
+its resources total can include kernel-reserved memory. An enforced set must
+therefore match the post-write state, differ from the pre-write state, and be
+below the hosting member's resources total. An unchanged value is ambiguous,
+including when the requested limit was already in force. If host memory changes
+between observations, the fallback can itself change; callers should avoid
+concurrent host memory reconfiguration while applying limits. The state API can
+also change from a readable limit to its fallback if a later cgroup read fails;
+the before-and-after comparison cannot distinguish that case from a real change.
+
 Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
 data boundary. Each returns either an error or a detached, frozen value;
 drivers and apply operations must act on that returned value. Extension

@@ -1,5 +1,6 @@
 /** Provider-neutral operations for observing and managing a pod's place on a node. */
 import type { ExecResult } from './exec.js';
+import type { ParsedApplyRequest, ParsedApplyResult } from './settings.js';
 
 /** The caller's start fence refused an operation that could start a pod. */
 export class StartRefusedError extends Error {
@@ -50,6 +51,23 @@ export interface GuestExecOptions {
 
 /** Common lifecycle and observation mechanisms; callers serialize lifecycle changes. */
 export interface PodDriver {
+  /**
+   * Apply independent requested settings exactly, without rescaling or rounding.
+   * Enforced means observed in effect; configured-only means stored but not
+   * observed in effect. Unsupported means no exact expression was written;
+   * failed reports a preflight read failure or a rejected or failed write.
+   * Leave actions have no outcome.
+   * Only parser-owned requests are accepted and results are parser-owned.
+   * LXD memory limits require container instances and page alignment: 4096
+   * bytes on x86_64 and s390x, 65536 bytes on other or unknown architectures.
+   * Its observed limit is for the instance; ancestors may impose lower limits.
+   * LXD reports clear as configured-only because its state API cannot distinguish
+   * an unlimited cgroup from an unreadable one.
+   * LXD reads preconditions and then writes without a server-side condition;
+   * callers must serialize configuration and profile changes with apply, as
+   * well as lifecycle operations for the instance.
+   */
+  apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */
   readonly kind: string;
   /** Create and start a pod's place from an image. */
