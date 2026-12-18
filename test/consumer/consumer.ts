@@ -14,6 +14,9 @@ import type {
   TemplateLaunchResult,
 } from 'container-pods';
 import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
+import { launchSystemdProcess, observeSystemdProcess } from 'container-pods/process';
+
+export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;

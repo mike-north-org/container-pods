@@ -1,0 +1,196 @@
+import { strict as assert } from 'node:assert';
+import { describe, it } from 'vitest';
+import type { Exec, ExecRequest } from '../../src/exec.js';
+import { parseSettings } from '../../src/settings.js';
+import { launchSystemdProcess, observeSystemdProcess } from '../../src/process.js';
+
+describe('systemd process launch', () => {
+  it('reports unknown for missing, malformed, transitional and failed observations', async () => {
+    const id = 'a'.repeat(32);
+    const handle = { unit: 'example.service', invocationId: id, settings: {} };
+    const valid = `InvocationID=${id}\nActiveState=active\nSubState=running\nResult=success\nExecMainCode=0\nExecMainStatus=0\n`;
+    for (const output of [
+      '',
+      valid.replace(id, ''),
+      valid.replace('Result=success\n', ''),
+      valid.replace('SubState=running', 'SubState=start'),
+      valid
+        .replace('ActiveState=active', 'ActiveState=inactive')
+        .replace('ExecMainCode=0', 'ExecMainCode=no'),
+      `${valid}InvocationID=${id}\n`,
+    ]) {
+      const exec: Exec = () =>
+        Promise.resolve({ exitCode: 0, signal: null, stdout: output, stderr: '' });
+      assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
+    }
+    const missing: Exec = () =>
+      Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'not found' });
+    assert.equal((await observeSystemdProcess(missing, handle)).status, 'unknown');
+    const rejected: Exec = () => Promise.reject(new Error('offline'));
+    assert.equal((await observeSystemdProcess(rejected, handle)).status, 'unknown');
+  });
+  it('returns unknown identity if systemd-run does not print a valid invocation ID', async () => {
+    const exec: Exec = () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: 'Running as unit: example.service\n',
+      });
+    const handle = await launchSystemdProcess({
+      exec,
+      unit: 'example.service',
+      user: 'root',
+      argv: ['/bin/true'],
+    });
+    assert.equal(handle.invocationId, null);
+  });
+  it('propagates a failed launch and includes explicit launch options', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'refused' });
+    };
+    await assert.rejects(
+      launchSystemdProcess({
+        exec,
+        unit: 'example',
+        user: 'root',
+        argv: ['/bin/true'],
+        workingDirectory: '/tmp',
+        env: { FOO: 'bar' },
+      }),
+    );
+    const args = calls[0]?.args ?? [];
+    for (const argument of [
+      '--system',
+      '--no-ask-password',
+      '--uid=root',
+      '--unit=example.service',
+      'Type=exec',
+      '--working-directory=/tmp',
+      '--setenv=FOO=bar',
+    ])
+      assert.ok(args.includes(argument));
+    for (const argument of ['--wait', '--pty', '--scope']) assert.ok(!args.includes(argument));
+  });
+  it('accepts inclusive numeric boundaries and passes exact properties', async () => {
+    for (const values of [
+      { cpuWeight: 1, nice: -20, memoryMax: 1 },
+      { cpuWeight: 10000, nice: 19 },
+    ]) {
+      const parsed = parseSettings(values);
+      if (!parsed.ok) throw new Error(parsed.error);
+      const calls: ExecRequest[] = [];
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const handle = await launchSystemdProcess({
+        exec,
+        unit: 'boundary',
+        user: 'root',
+        argv: ['sleep', '1'],
+        settings: parsed.value,
+      });
+      assert.equal(handle.settings.cpuWeight?.status, 'configured-only');
+      assert.ok(calls[0]?.args?.includes(`CPUWeight=${String(values.cpuWeight)}`));
+      assert.ok(calls[0]?.args?.includes(`Nice=${String(values.nice)}`));
+    }
+  });
+  it('rejects invalid names, users, arguments and unparsed settings before execution', async () => {
+    let calls = 0;
+    const exec: Exec = () => {
+      calls++;
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const base = { exec, unit: 'valid', user: 'root', argv: ['/bin/true'] };
+    for (const unit of ['-bad', 'a/b', 'a*b', 'a@b', '', 'a?b']) {
+      await assert.rejects(launchSystemdProcess({ ...base, unit }));
+    }
+    await assert.rejects(launchSystemdProcess({ ...base, user: '' }));
+    await assert.rejects(launchSystemdProcess({ ...base, argv: [] }));
+    await assert.rejects(launchSystemdProcess({ ...base, argv: ['relative/program'] }));
+    await assert.rejects(launchSystemdProcess({ ...base, settings: { nice: 1 } }));
+    assert.equal(calls, 0);
+  });
+  it('captures the invocation printed by systemd-run without passing signals', async () => {
+    const id = 'c'.repeat(32);
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: `Running as unit: example.service; invocation ID: ${id}\n`,
+      });
+    };
+    const result = await launchSystemdProcess({
+      exec,
+      unit: 'example',
+      user: 'root',
+      argv: ['/bin/sleep', '1'],
+    });
+    assert.equal(result.invocationId, id);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.command, 'systemd-run');
+    assert.equal('signal' in calls[0], false);
+    assert.equal('killSignal' in calls[0], false);
+  });
+  it('only reports state for the same invocation', async () => {
+    const id = 'a'.repeat(32);
+    const handle = { unit: 'example.service', invocationId: id, settings: {} };
+    const calls: ExecRequest[] = [];
+    let output = `InvocationID=${id}\nActiveState=active\nSubState=running\nResult=success\nExecMainCode=0\nExecMainStatus=0\n`;
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: output, stderr: '' });
+    };
+    assert.deepEqual(await observeSystemdProcess(exec, handle), { status: 'running' });
+    output = output
+      .replace('SubState=running', 'SubState=exited')
+      .replace('ExecMainCode=0', 'ExecMainCode=exited');
+    assert.deepEqual(await observeSystemdProcess(exec, handle), {
+      status: 'exited',
+      code: 1,
+      exitStatus: 0,
+    });
+    output = output.replace(id, 'b'.repeat(32));
+    assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
+    for (const call of calls) {
+      assert.equal(call.command, 'systemctl');
+      assert.equal(call.args?.[0], 'show');
+      assert.equal('signal' in call, false);
+      assert.equal('killSignal' in call, false);
+    }
+  });
+  it('refuses unsupported and out-of-range settings before executing anything', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    for (const input of [
+      { cpuWeight: 0 },
+      { cpuWeight: 10001 },
+      { memoryMax: 0 },
+      { nice: -21 },
+      { nice: 20 },
+      { custom: 1 },
+    ]) {
+      const settings = parseSettings(input);
+      if (!settings.ok) throw new Error(settings.error);
+      await assert.rejects(
+        launchSystemdProcess({
+          exec,
+          unit: 'example',
+          user: 'root',
+          argv: ['/bin/true'],
+          settings: settings.value,
+        }),
+      );
+    }
+    assert.equal(calls.length, 0);
+  });
+});

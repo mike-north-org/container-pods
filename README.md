@@ -48,6 +48,23 @@ you pass `killSignal`, and a request without `env` inherits the host
 process's whole environment. Pass `env` to control exactly what a command
 sees.
 
+## Launch-only processes
+
+`container-pods/process` launches a systemd transient service through the
+caller's `Exec`. The caller supplies the unit name, execution user, program,
+and any settings. Invalid or unsupported settings are refused before launch.
+CPU weight must be 1–10000, memory must be positive, and nice must be -20–19.
+Pass settings returned by `parseSettings`.
+
+Settings are configured before the executable starts. Their outcomes are
+`configured-only`: the library does not observe them in effect. Observation
+reports a running or exited state only for a matching invocation ID; missing
+or ambiguous information is unknown. The service is detached from the launch
+client. Serialize other lifecycle changes to the same unit during launch:
+systemd-run reads the invocation ID after starting the unit, so replacement
+can race that read. The library has no operation to stop, signal, restart or reconfigure
+it; graceful stop and process-level control are tracked in issue #8.
+
 ## Node readers
 
 `container-pods/readers` provides Linux node readings through a supplied `Exec`
