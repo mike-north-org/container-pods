@@ -102,7 +102,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
   // LXD validates project names as ASCII entity names and excludes separators.
   // https://github.com/canonical/lxd/blob/main/lxd/project/project.go#L19-L58
-  if (!/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(project) || project === '.' || project === '..')
+  if (
+    typeof project !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(project) ||
+    project === '.' ||
+    project === '..'
+  )
     throw new TypeError('Invalid LXD project');
   // LXD uses this re-exec guard to suppress alias expansion. `env` preserves
   // the node's existing remote, certificate, and environment configuration.
@@ -591,7 +596,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
       validateInstanceName(name);
       if (
         Object.entries(entries).some(
-          ([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || value.includes('\0'),
+          ([key, value]) =>
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+            typeof value !== 'string' ||
+            value.length === 0 ||
+            value.includes('\0'),
         )
       )
         throw new TypeError('Invalid environment');

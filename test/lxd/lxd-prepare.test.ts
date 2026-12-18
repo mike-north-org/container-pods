@@ -7,14 +7,22 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
   const suffix = randomBytes(8).toString('hex');
   const project = `ctp-p-${suffix}`;
   const pool = `ctp-s-${suffix}`;
-  const network = `ctp-n-${suffix}`;
+  const network = `ctn${suffix.slice(0, 12)}`;
   const profile = `ctp-r-${suffix}`;
   const exec = createLocalExec();
   const global = createLxdDriver({ exec, project: 'default', canStart: () => true });
-  const scoped = createLxdDriver({ exec, project, canStart: () => true });
+  let scopedWrites = 0;
+  const scoped = createLxdDriver({
+    exec: (request) => {
+      if (request.args?.includes('--request')) scopedWrites++;
+      return exec(request);
+    },
+    project,
+    canStart: () => true,
+  });
   const resources = [
     { path: '/1.0/profiles', name: profile, scope: project },
-    { path: '/1.0/networks', name: network, scope: project },
+    { path: '/1.0/networks', name: network, scope: 'default' },
     { path: '/1.0/storage-pools', name: pool },
     { path: '/1.0/projects', name: project },
   ];
@@ -51,7 +59,7 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
   try {
     const first = parseNodeProfile({
       projects: [
-        { name: project, config: { 'features.networks': 'true', 'features.profiles': 'true' } },
+        { name: project, config: { 'features.networks': 'false', 'features.profiles': 'true' } },
       ],
       storagePools: [{ name: pool, driver: 'dir', config: {} }],
     });
@@ -59,23 +67,39 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     const initial = await global.prepare(first.value);
     expect(initial.map((item) => item.status)).toEqual(['created', 'created']);
     expect(initial[0]).toMatchObject({ alsoCreated: [{ kind: 'profile', name: 'default' }] });
+    const bridge = parseNodeProfile({
+      networks: [
+        {
+          name: network,
+          type: 'bridge',
+          config: { 'ipv4.address': 'none', 'ipv6.address': 'none', 'user.test': 'first' },
+        },
+      ],
+    });
+    if (!bridge.ok) throw new Error(bridge.error);
+    const before = scopedWrites;
+    expect((await scoped.prepare(bridge.value))[0]?.status).toBe('failed');
+    expect(scopedWrites).toBe(before);
+    expect((await global.prepare(bridge.value))[0]?.status).toBe('created');
+    expect((await global.prepare(bridge.value))[0]?.status).toBe('present');
+    const changedBridge = parseNodeProfile({
+      networks: [{ name: network, type: 'bridge', config: { 'user.test': 'second' } }],
+    });
+    if (!changedBridge.ok) throw new Error(changedBridge.error);
+    expect((await global.prepare(changedBridge.value))[0]).toMatchObject({
+      status: 'conflict',
+      differingKeys: ['config.user.test'],
+    });
     const second = parseNodeProfile({
-      networks: [{ name: network, type: 'bridge', config: {} }],
       profiles: [{ name: profile, config: { 'user.test': 'first' }, devices: {} }],
     });
     if (!second.ok) throw new Error(second.error);
-    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual([
-      'created',
-      'created',
-    ]);
+    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual(['created']);
     expect((await global.prepare(first.value)).map((item) => item.status)).toEqual([
       'present',
       'present',
     ]);
-    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual([
-      'present',
-      'present',
-    ]);
+    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual(['present']);
     const changed = parseNodeProfile({
       profiles: [{ name: profile, config: { 'user.test': 'second' }, devices: {} }],
     });
@@ -88,7 +112,8 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     const errors: string[] = [];
     for (const resource of resources) {
       try {
-        if (resource.scope && !(await list('/1.0/projects')).includes(project)) continue;
+        if (resource.scope === project && !(await list('/1.0/projects')).includes(project))
+          continue;
         if ((await list(resource.path, resource.scope)).includes(resource.name)) {
           await query(
             `${resource.path}/${resource.name}${resource.scope ? `?project=${resource.scope}` : ''}`,

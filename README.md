@@ -95,13 +95,16 @@ profiles supplied by the caller. Pass its successful result to
 profile LXD implicitly creates with a project. Existing objects are never
 modified. An item is `created` or `present` only after a read-back shows a ready
 object of the requested kind, in the requested project, matching every listed
-key; otherwise it reports a conflict or failure. Errors do not prevent later
+key; otherwise it reports a conflict or failure. Acknowledged creates whose
+read-back differs or fails are reported as `created-mismatch` or
+`created-unverified`, respectively; `conflict` applies only to existing objects.
+Errors do not prevent later
 items from being attempted. Callers must serialize preparation with other
 changes to the same resources; reads and creates are separate requests.
 Networks and profiles use the driver's project; projects and pools are global.
 When a project feature would redirect a scoped resource to the default project,
-preparation fails that item without writing. Auto-generated network addresses
-and normalized `none` values are rejected because they cannot match literally.
+preparation fails that item without writing. Explicit empty or `auto` bridge
+addresses are rejected because LXD generates their values.
 
 ## Container templates
 
@@ -113,6 +116,7 @@ unrecognized top-level keys are returned in `ignoredKeys`. Other consumers'
 customizations are left to those consumers. Bind mounts accept standard strings
 or objects with absolute node `source` and guest `target` paths and an optional
 boolean `readonly`.
+Environment values must be nonempty because LXD removes empty config values.
 
 `launchTemplate(driver, template, name)` creates a stopped instance, adds
 mounts and environment, applies settings, then starts through the driver's

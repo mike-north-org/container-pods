@@ -70,16 +70,48 @@ function rejectSubstitutions(value: unknown): void {
 function mountObject(value: unknown): Record<string, unknown> {
   if (typeof value !== 'string') return object(value);
   const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const field of value.split(',')) {
+  const fields: string[] = [];
+  let field = '';
+  let quoted = false;
+  let closed = false;
+  for (let index = 0; index < value.length; index++) {
+    const char = value.charAt(index);
+    if (quoted) {
+      if (char === '"' && value[index + 1] === '"') {
+        field += '"';
+        index++;
+      } else if (char === '"') {
+        quoted = false;
+        closed = true;
+      } else field += char;
+    } else if (char === ',') {
+      fields.push(field);
+      field = '';
+      closed = false;
+    } else if (char === '"' && !field && !closed) quoted = true;
+    else if (char === '"' || closed) throw new TypeError('Invalid mount CSV');
+    else field += char;
+  }
+  if (quoted) throw new TypeError('Invalid mount CSV');
+  fields.push(field);
+  for (const field of fields) {
     const separator = field.indexOf('=');
-    const key = separator < 0 ? field : field.slice(0, separator);
+    const original = separator < 0 ? field : field.slice(0, separator);
+    const key =
+      (
+        { src: 'source', dst: 'target', destination: 'target', ro: 'readonly' } as Record<
+          string,
+          string
+        >
+      )[original] ?? original;
     if (!key || Object.hasOwn(result, key)) throw new TypeError('Invalid bind mount');
-    result[key] =
-      separator < 0 && key === 'readonly'
-        ? true
-        : separator < 0
-          ? undefined
-          : field.slice(separator + 1);
+    const entry = separator < 0 ? undefined : field.slice(separator + 1);
+    if (key === 'readonly') {
+      if (entry === undefined || ['1', 't', 'T', 'true', 'TRUE', 'True'].includes(entry))
+        result[key] = true;
+      else if (['0', 'f', 'F', 'false', 'FALSE', 'False'].includes(entry)) result[key] = false;
+      else throw new TypeError('Invalid readonly value');
+    } else result[key] = entry;
   }
   if (result.type !== 'bind') throw new TypeError('Expected bind mount');
   return result;
@@ -169,6 +201,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         if (
           !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
           typeof value !== 'string' ||
+          value.length === 0 ||
           value.includes('\0')
         )
           throw new TypeError('Invalid containerEnv');

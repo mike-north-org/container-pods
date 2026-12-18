@@ -97,6 +97,8 @@ export class FakeLxd {
     if (args[0] === 'query' && args[1]) {
       const url = new URL(args[1], 'http://lxd.invalid');
       const collection = url.pathname;
+      if (collection === '/1.0/profiles/default' && url.searchParams.get('project'))
+        return Promise.resolve(ok(JSON.stringify({ name: 'default', config: {}, devices: {} })));
       if (collection === `/1.0/projects/${this.project}`)
         return Promise.resolve(
           ok(

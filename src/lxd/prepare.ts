@@ -2,13 +2,14 @@
 import type { Exec } from '../exec.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
-/** Outcome of preparing one resource. */
+/** Resource categories used in preparation outcomes. */
 export type PrepareKind = 'projects' | 'storagePools' | 'networks' | 'profiles';
 /** A resource created by LXD as a consequence of a requested creation. */
 export interface ImplicitResource {
   readonly kind: 'profile';
   readonly name: 'default';
 }
+/** Conflict is read-only; created-mismatch and created-unverified acknowledge a create before verification failed. */
 export type PrepareOutcome =
   | {
       readonly kind: PrepareKind;
@@ -19,14 +20,14 @@ export type PrepareOutcome =
   | {
       readonly kind: PrepareKind;
       readonly name: string;
-      readonly status: 'conflict';
+      readonly status: 'conflict' | 'created-mismatch';
       readonly differingKeys: readonly string[];
       readonly alsoCreated?: readonly ImplicitResource[];
     }
   | {
       readonly kind: PrepareKind;
       readonly name: string;
-      readonly status: 'failed';
+      readonly status: 'failed' | 'created-unverified';
       readonly error: string;
       readonly alsoCreated?: readonly ImplicitResource[];
     };
@@ -39,6 +40,13 @@ function differences(wanted: unknown, actual: unknown, prefix = ''): string[] {
   return Object.entries(wanted).flatMap(([key, value]) =>
     differences(value, (actual as Record<string, unknown>)[key], prefix ? `${prefix}.${key}` : key),
   );
+}
+
+/** LXD's IsTrue accepts these case-insensitive values.
+ * @see https://github.com/canonical/lxd/blob/lxd-5.21.11/shared/util.go#L676-L687
+ */
+function isEnabled(value: unknown): boolean {
+  return typeof value === 'string' && ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
 }
 
 /** Report every created object; existing resources are never modified. Created and present require a ready read-back matching every listed key. Callers serialize concurrent resource changes. */
@@ -67,16 +75,23 @@ export async function prepareLxd(
     for (const item of collection.items) {
       const identity = { kind: collection.kind, name: item.name };
       let alsoCreated: readonly ImplicitResource[] | undefined;
+      let acknowledged = false;
       try {
+        // Bridge defaults replace empty addresses with auto and then generate subnets.
+        // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/network/driver_bridge.go#L94-L165
         if (
           collection.kind === 'networks' &&
-          Object.entries(item.config).some(
-            ([key, value]) =>
-              value === 'auto' ||
-              (value === 'none' && (key === 'ipv4.address' || key === 'ipv6.address')),
-          )
+          'type' in item &&
+          item.type === 'bridge' &&
+          (['ipv4.address', 'ipv6.address'].some(
+            (key) =>
+              Object.hasOwn(item.config, key) && ['', 'auto'].includes(item.config[key] ?? ''),
+          ) ||
+            item.config['fan.underlay_subnet'] === 'auto' ||
+            (item.config['bridge.mode'] === 'fan' &&
+              (item.config['fan.underlay_subnet'] === '' || item.config['ipv4.nat'] === '')))
         )
-          throw new Error('Network configuration contains auto or normalized none');
+          throw new Error('Bridge configuration includes empty or auto values LXD would generate');
         if (collection.kind === 'networks' || collection.kind === 'profiles') {
           const feature =
             collection.kind === 'networks' ? 'features.networks' : 'features.profiles';
@@ -96,7 +111,7 @@ export async function prepareLxd(
           )
             throw new Error('Invalid project configuration');
           const enabled: unknown = (data.config as Record<string, unknown>)[feature];
-          if (project !== 'default' && enabled !== 'true' && enabled !== '1')
+          if (project !== 'default' && !isEnabled(enabled))
             throw new Error(`${feature} is disabled or unavailable; LXD would use default`);
         }
         const separator = collection.path.includes('?') ? '&' : '?';
@@ -139,13 +154,29 @@ export async function prepareLxd(
             ],
           });
           if (created.exitCode !== 0) throw new Error(created.stderr || 'Resource creation failed');
+          acknowledged = true;
           if (
             collection.kind === 'projects' &&
-            !['false', '0', 'no', 'off'].includes(
-              item.config['features.profiles']?.toLowerCase() ?? 'true',
+            (Object.hasOwn(item.config, 'features.profiles')
+              ? isEnabled(item.config['features.profiles'])
+              : true)
+          ) {
+            const implicit = await exec({
+              command: 'lxc',
+              args: ['query', `/1.0/profiles/default?project=${encodeURIComponent(item.name)}`],
+            });
+            if (implicit.exitCode !== 0)
+              throw new Error(implicit.stderr || 'Implicit profile read failed');
+            const observed: unknown = JSON.parse(implicit.stdout);
+            if (
+              typeof observed !== 'object' ||
+              observed === null ||
+              !('name' in observed) ||
+              observed.name !== 'default'
             )
-          )
+              throw new Error('Implicit profile not found on read-back');
             alsoCreated = [{ kind: 'profile', name: 'default' }];
+          }
         }
         const parts = collection.path.split('?');
         const readPath = `${parts[0] ?? ''}/${encodeURIComponent(item.name)}${parts[1] ? `?${parts[1]}` : ''}`;
@@ -157,7 +188,12 @@ export async function prepareLxd(
         const state = observed as Record<string, unknown>;
         const extra = alsoCreated ? { alsoCreated } : {};
         if (collection.kind === 'networks' && state.managed !== true) {
-          results.push({ ...identity, ...extra, status: 'conflict', differingKeys: ['managed'] });
+          results.push({
+            ...identity,
+            ...extra,
+            status: acknowledged ? 'created-mismatch' : 'conflict',
+            differingKeys: ['managed'],
+          });
           continue;
         }
         if (
@@ -168,14 +204,19 @@ export async function prepareLxd(
         const differingKeys = differences(item, observed);
         results.push(
           differingKeys.length
-            ? { ...identity, ...extra, status: 'conflict', differingKeys }
+            ? {
+                ...identity,
+                ...extra,
+                status: acknowledged ? 'created-mismatch' : 'conflict',
+                differingKeys,
+              }
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),
-          status: 'failed',
+          status: acknowledged ? 'created-unverified' : 'failed',
           error: error instanceof Error ? error.message : String(error),
         });
       }

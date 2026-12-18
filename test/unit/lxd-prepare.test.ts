@@ -31,6 +31,13 @@ it('creates absent resources, compares listed keys, and continues after failures
     calls.push(request);
     const path = request.args?.[3] ?? '';
     const post = request.args?.includes('POST');
+    if (path.startsWith('/1.0/profiles/default?project='))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '{"name":"default"}',
+        stderr: '',
+      });
     if (post) {
       const args = request.args ?? [];
       created.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
@@ -98,6 +105,13 @@ it('is repeatable and reports a changed listed key without writing', async () =>
   const resources: Record<string, unknown>[] = [];
   let writes = 0;
   const exec: Exec = (request) => {
+    if (request.args?.[3]?.startsWith('/1.0/profiles/default?project='))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '{"name":"default"}',
+        stderr: '',
+      });
     if (request.args?.includes('POST')) {
       writes++;
       const args = request.args ?? [];

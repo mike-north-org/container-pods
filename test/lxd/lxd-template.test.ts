@@ -42,6 +42,13 @@ it('launches a template with a read-only bind and a hook', async () => {
     expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0, stdout: 'example' });
     const write = await driver.exec(name, ['/bin/sh', '-c', 'echo denied > /mnt/example/marker']);
     expect(write.exitCode).not.toBe(0);
+    const mount = await driver.exec(name, [
+      '/bin/sh',
+      '-c',
+      'awk \'$5 == "/mnt/example" {print $6}\' /proc/self/mountinfo',
+    ]);
+    expect(mount.exitCode).toBe(0);
+    expect(mount.stdout.trim().split(',')).toContain('ro');
     const env = await driver.exec(name, ['/bin/sh', '-c', 'printf %s "$TEMPLATE_VALUE"']);
     expect(env.exitCode).toBe(0);
     expect(env.stdout).toBe('-');

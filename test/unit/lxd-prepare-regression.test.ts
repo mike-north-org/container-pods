@@ -3,6 +3,259 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it('rejects an explicit empty fan NAT value that LXD fills', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '{}', stderr: '' });
+  };
+  const parsed = parseNodeProfile({
+    networks: [{ name: 'net', type: 'bridge', config: { 'bridge.mode': 'fan', 'ipv4.nat': '' } }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+        parsed.value,
+      )
+    )[0]?.status,
+  ).toBe('failed');
+  expect(calls).toHaveLength(0);
+});
+
+it('reports an unverified creation when the implicit profile cannot be read', async () => {
+  const exec: Exec = (request) => {
+    const path = request.args?.[3] ?? '';
+    if (path.startsWith('/1.0/profiles/default'))
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+  };
+  const parsed = parseNodeProfile({ projects: [{ name: 'entry', config: {} }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+        parsed.value,
+      )
+    )[0],
+  ).toMatchObject({ status: 'created-unverified', error: 'unavailable' });
+});
+
+it.each(['', 'auto'])('rejects generated fan underlay %s', async (value) => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '{}', stderr: '' });
+  };
+  const parsed = parseNodeProfile({
+    networks: [
+      {
+        name: 'net',
+        type: 'bridge',
+        config: { 'bridge.mode': 'fan', 'fan.underlay_subnet': value },
+      },
+    ],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+    parsed.value,
+  );
+  expect(result[0]?.status).toBe('failed');
+  expect(calls).toHaveLength(0);
+});
+
+it.each(['yes', 'on', 'TRUE', '1'])('honors enabled project feature %s', async (feature) => {
+  const exec: Exec = (request) => {
+    const path = request.args?.[3] ?? '';
+    const value =
+      path === '/1.0/projects/scope'
+        ? { config: { 'features.profiles': feature } }
+        : path.includes('recursion=1')
+          ? [{ name: 'dev', config: {}, devices: {} }]
+          : { name: 'dev', config: {}, devices: {} };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(value),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({ profiles: [{ name: 'dev', config: {}, devices: {} }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'scope', canStart: () => true }).prepare(parsed.value)
+    )[0]?.status,
+  ).toBe('present');
+});
+
+it('does not report an implicit profile when its feature is explicitly empty', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const path = request.args?.[3] ?? '';
+    const value = path.includes('recursion=1') ? [] : { name: 'entry', config: {} };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(value),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({
+    projects: [{ name: 'entry', config: { 'features.profiles': '' } }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+    parsed.value,
+  );
+  expect(result[0]).toMatchObject({
+    status: 'created-mismatch',
+    differingKeys: ['config.features.profiles'],
+  });
+  expect(calls.some((call) => call.args?.[3]?.startsWith('/1.0/profiles/default'))).toBe(false);
+});
+
+it('uses the direct read even when the list matched', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const matches = request.args?.[3]?.includes('recursion=1');
+    const value = { name: 'entry', config: { 'user.key': matches ? 'wanted' : 'changed' } };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(matches ? [value] : value),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({
+    projects: [{ name: 'entry', config: { 'user.key': 'wanted' } }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+        parsed.value,
+      )
+    )[0],
+  ).toMatchObject({ status: 'conflict', differingKeys: ['config.user.key'] });
+  expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
+});
+
+it('does not write a network when its project feature is disabled', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: '{"config":{"features.networks":"false"}}',
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({ networks: [{ name: 'net', type: 'bridge', config: {} }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'scope', canStart: () => true }).prepare(parsed.value)
+    )[0]?.status,
+  ).toBe('failed');
+  expect(calls).toHaveLength(1);
+  expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
+});
+
+it.each([
+  ['bridge', 'user.label', 'auto'],
+  ['bridge', 'ipv4.address', 'none'],
+  ['ovn', 'user.label', 'auto'],
+])('compares preserved literal %s %s %s', async (type, key, value) => {
+  const item = { name: 'net', type, config: { [key]: value }, managed: true, status: 'Created' };
+  const exec: Exec = (request) => {
+    const path = request.args?.[3] ?? '';
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(
+        path === '/1.0/projects/default'
+          ? { config: {} }
+          : path.includes('recursion=1')
+            ? [item]
+            : item,
+      ),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({ networks: [{ name: 'net', type, config: { [key]: value } }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+        parsed.value,
+      )
+    )[0]?.status,
+  ).toBe('present');
+});
+
+it('reports an acknowledged create mismatch after list, post, and direct read', async () => {
+  const operations: string[] = [];
+  let created = false;
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    if (args.includes('POST')) {
+      operations.push('post');
+      created = true;
+    } else operations.push(args[3]?.includes('recursion=1') ? 'list' : 'read');
+    const value = args[3]?.includes('recursion=1')
+      ? []
+      : created
+        ? { name: 'entry', config: { 'user.key': 'changed' } }
+        : null;
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(value),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({
+    projects: [{ name: 'entry', config: { 'features.profiles': 'false', 'user.key': 'wanted' } }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+    parsed.value,
+  );
+  expect(operations).toEqual(['list', 'post', 'read']);
+  expect(result[0]).toMatchObject({
+    status: 'created-mismatch',
+    differingKeys: ['config.features.profiles', 'config.user.key'],
+  });
+});
+
+it.each(['ipv4.address', 'ipv6.address'])(
+  'rejects generated bridge %s independently',
+  async (key) => {
+    for (const value of ['', 'auto']) {
+      const calls: ExecRequest[] = [];
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '{}', stderr: '' });
+      };
+      const parsed = parseNodeProfile({
+        networks: [{ name: 'net', type: 'bridge', config: { [key]: value } }],
+      });
+      if (!parsed.ok) throw new Error(parsed.error);
+      const result = await createLxdDriver({
+        exec,
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value);
+      expect(result[0]?.status).toBe('failed');
+      expect(calls).toHaveLength(0);
+    }
+  },
+);
+
 it.each([
   [
     'projects',
@@ -77,8 +330,9 @@ it('reports a post-create mismatch observed on read-back', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
   const outcome = (await driver.prepare(parsed.value))[0];
-  expect(outcome?.status).toBe('conflict');
-  if (outcome?.status === 'conflict') expect(outcome.differingKeys).toContain('config.user.key');
+  expect(outcome?.status).toBe('created-mismatch');
+  if (outcome?.status === 'created-mismatch')
+    expect(outcome.differingKeys).toContain('config.user.key');
 });
 
 it.each(['bad project', 'bad/name', 'bad_name', '.', '*', '\ud800'])(
@@ -93,10 +347,26 @@ it.each(['bad project', 'bad/name', 'bad_name', '.', '*', '\ud800'])(
   },
 );
 
+it('rejects a non-string project at runtime', () => {
+  const exec: Exec = () => {
+    throw new Error('must not execute');
+  };
+  expect(() =>
+    createLxdDriver({ exec, project: undefined as unknown as string, canStart: () => true }),
+  ).toThrow('Invalid LXD project');
+});
+
 it('reports the implicit default profile created with a project', async () => {
   const resources: Record<string, unknown>[] = [];
   const exec: Exec = (request) => {
     const args = request.args ?? [];
+    if (args[3] === '/1.0/profiles/default?project=work')
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: '{"name":"default"}',
+      });
     if (args.includes('POST'))
       resources.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
     return Promise.resolve({

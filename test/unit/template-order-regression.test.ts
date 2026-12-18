@@ -39,9 +39,20 @@ it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
     };
     const applied = parseApplyResult({});
     if (!applied.ok) throw new Error(applied.error);
+    const instances = new Map<string, 'stopped' | 'running'>();
     const driver = {
-      create: vi.fn(() => fail('create')),
-      start: vi.fn(() => fail('start')),
+      create: vi.fn(async (_image: string, name: string) => {
+        await fail('create');
+        instances.set(name, 'stopped');
+      }),
+      start: vi.fn(async (name: string) => {
+        await fail('start');
+        instances.set(name, 'running');
+      }),
+      remove: vi.fn((name: string) => {
+        instances.delete(name);
+        return Promise.resolve();
+      }),
       addDiskDevice: vi.fn(() => fail('mount')),
       setEnvironment: vi.fn(() => fail('environment')),
       apply: vi.fn(async () => {
@@ -68,6 +79,8 @@ it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
     expect(events[0]).toBe('create');
     expect(events.at(-1)).toBe(failure);
     expect(result.steps.at(-1)?.kind).toBe(failure);
+    expect(instances.get('pod')).toBe(failure === 'hook' ? 'running' : 'stopped');
+    expect(driver.remove).not.toHaveBeenCalled();
   },
 );
 
