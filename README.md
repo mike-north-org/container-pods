@@ -48,6 +48,13 @@ you pass `killSignal`, and a request without `env` inherits the host
 process's whole environment. Pass `env` to control exactly what a command
 sees.
 
+## Node readers
+
+`container-pods/readers` provides Linux node readings through a supplied `Exec`
+and caller clock, pure parsers, CPU utilization between chosen readings, and
+container marker observations. Counters are bigint; unavailable fields are
+omitted and listed as unknowns. A guest-bound `Exec` observes inside a pod.
+
 ## LXD driver
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
