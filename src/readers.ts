@@ -173,7 +173,7 @@ export function cpuDeltas(
   }
   return { ...(aggregate === undefined ? {} : { aggregate }), perCpu: Object.freeze(perCpu) };
 }
-/** Report sentinel and environment markers, raw cgroup lines, and failed probes. */
+/** Report markers and cgroup lines; sentinel absence requires a successful parent listing. */
 export async function readContainerMarkers(exec: Exec): Promise<{
   markers: readonly string[];
   unknowns: readonly string[];
@@ -184,9 +184,14 @@ export async function readContainerMarkers(exec: Exec): Promise<{
   const cgroups: string[] = [];
   for (const path of ['/.dockerenv', '/run/.containerenv', '/proc/1/environ', '/proc/1/cgroup']) {
     if (path === '/.dockerenv' || path === '/run/.containerenv') {
-      const result = await exec({ command: 'test', args: ['-e', path] });
-      if (result.exitCode === 0) markers.push(path);
-      else if (result.exitCode !== 1) unknowns.push(path);
+      const parent = path === '/.dockerenv' ? '/' : '/run';
+      const name = path === '/.dockerenv' ? '.dockerenv' : '.containerenv';
+      const result = await exec({
+        command: 'find',
+        args: [parent, '-mindepth', '1', '-maxdepth', '1', '-name', name, '-print'],
+      });
+      if (result.exitCode === 0 && result.stdout === `${path}\n`) markers.push(path);
+      else if (result.exitCode !== 0 || result.stdout !== '') unknowns.push(path);
       continue;
     }
     const result = await exec({ command: 'cat', args: ['--', path] });

@@ -97,10 +97,27 @@ it.each([true, false])(
 );
 it('separates marker probes and splits environment only on NUL', async () => {
   const exec: Exec = (req) => {
-    const path = req.args?.at(-1);
-    const isProc = path?.startsWith('/proc/');
-    expect(req.command).toBe(isProc ? 'cat' : 'test');
-    expect(req.args).toEqual(isProc ? ['--', path] : ['-e', path]);
+    const isProc = req.command === 'cat';
+    const path = isProc
+      ? req.args?.at(-1)
+      : req.args?.[0] === '/'
+        ? '/.dockerenv'
+        : '/run/.containerenv';
+    expect(req.command).toBe(isProc ? 'cat' : 'find');
+    expect(req.args).toEqual(
+      isProc
+        ? ['--', path]
+        : [
+            path === '/.dockerenv' ? '/' : '/run',
+            '-mindepth',
+            '1',
+            '-maxdepth',
+            '1',
+            '-name',
+            path === '/.dockerenv' ? '.dockerenv' : '.containerenv',
+            '-print',
+          ],
+    );
     return Promise.resolve({
       exitCode:
         path === '/.dockerenv'
@@ -113,11 +130,13 @@ it('separates marker probes and splits environment only on NUL', async () => {
       signal: null,
       stderr: '',
       stdout:
-        path === '/proc/1/environ'
-          ? 'X=/.dockerenv\ncontainer=fake\0container=lxc\0container=partial'
-          : path === '/proc/1/cgroup'
-            ? '0::/system.slice/docker-backup.service\n'
-            : '',
+        path === '/.dockerenv'
+          ? '/.dockerenv\n'
+          : path === '/proc/1/environ'
+            ? 'X=/.dockerenv\ncontainer=fake\0container=lxc\0container=partial'
+            : path === '/proc/1/cgroup'
+              ? '0::/system.slice/docker-backup.service\n'
+              : '',
     });
   };
   expect(await readContainerMarkers(exec)).toEqual({
@@ -126,22 +145,27 @@ it('separates marker probes and splits environment only on NUL', async () => {
     cgroups: ['0::/system.slice/docker-backup.service'],
   });
 });
-it('treats a negative existence result as absent and a signal as unknown', async () => {
-  const exec: Exec = (req) =>
-    Promise.resolve({
-      exitCode:
-        req.args?.at(-1) === '/.dockerenv'
-          ? 1
-          : req.args?.at(-1) === '/run/.containerenv'
-            ? null
-            : 0,
-      signal: null,
-      stderr: '',
-      stdout: '',
+it.each([
+  { status: 0, stdout: '', markers: [], unknowns: [] },
+  { status: 0, stdout: '/.dockerenv\n', markers: ['/.dockerenv'], unknowns: [] },
+  { status: 1, stdout: '', markers: [], unknowns: ['/.dockerenv'] },
+  { status: 2, stdout: '/.dockerenv\n', markers: [], unknowns: ['/.dockerenv'] },
+  { status: null, stdout: '', markers: [], unknowns: ['/.dockerenv'] },
+  { status: 0, stdout: 'unexpected\n', markers: [], unknowns: ['/.dockerenv'] },
+])(
+  'distinguishes sentinel listing outcomes: $status $stdout',
+  async ({ status, stdout, markers, unknowns }) => {
+    const exec: Exec = (req) =>
+      Promise.resolve({
+        exitCode: req.command === 'find' && req.args?.[0] === '/' ? status : 0,
+        signal: null,
+        stderr: '',
+        stdout: req.command === 'find' && req.args?.[0] === '/' ? stdout : '',
+      });
+    expect(await readContainerMarkers(exec)).toEqual({
+      markers,
+      cgroups: [],
+      unknowns,
     });
-  expect(await readContainerMarkers(exec)).toEqual({
-    markers: [],
-    cgroups: [],
-    unknowns: ['/run/.containerenv'],
-  });
-});
+  },
+);
