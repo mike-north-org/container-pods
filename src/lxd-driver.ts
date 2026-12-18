@@ -576,7 +576,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return hasPendingOperation(result.stdout, name, project);
     },
-    /** Override the selected NIC's IPv4 address; reject concurrent changes with LxdConflictError. */
+    /**
+     * Override the selected NIC's IPv4 address; reject concurrent instance changes
+     * with LxdConflictError. Profile data contributes to the ETag at check time,
+     * but can change before the server reloads it. Verify the expanded NIC after
+     * the write; an unverifiable write may already have committed.
+     */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
       if (

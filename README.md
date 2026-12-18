@@ -197,7 +197,9 @@ The instance description is preserved from the read, but LXD's ETag excludes it;
 a concurrent description-only edit can therefore be lost.
 The conditional guarantee covers the instance's own configuration. Profile data
 is included in the ETag at check time, but profiles can change before the server
-reloads them for the update. Memory configuration is read back after a write.
+reloads them for the update. Memory and NIC configuration are read back after a write.
+HTTPS requires a certificate valid for the configured remote authority; a remote
+whose certificate only matches a different DNS name is refused by TLS verification.
 
 The LXD instance write is conditional on the version read. Conflicts are reported
 without retrying. Consumers may serialize per container as defence in depth;

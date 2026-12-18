@@ -5,6 +5,34 @@ import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
+it('preserves the read description even if a description-only edit races the write', async () => {
+  const fake = new FakeLxd('p');
+  let attempts = 0;
+  const exec: Exec = async (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      attempts++;
+      await fake.exec({
+        command: 'curl',
+        args: ['PATCH', 'http://lxd/1.0/instances/pod?project=p'],
+        stdin: JSON.stringify({ description: 'concurrent edit' }),
+      });
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('configured-only');
+  expect(attempts).toBe(1);
+  const instance = await fake.exec({
+    command: 'curl',
+    args: ['http://lxd/1.0/instances/pod?project=p'],
+  });
+  expect(instance.stdout).toContain('existing description');
+  expect(instance.stdout).not.toContain('concurrent edit');
+});
+
 it('refuses both writes when client and HTTP connections reach different daemons', async () => {
   const fake = new FakeLxd('p');
   const exec: Exec = async (request) => {
@@ -178,6 +206,7 @@ it('refuses to overwrite an instance changed after the read', async () => {
   expect(calls.some((call) => call.command === 'env' && call.args?.includes('--request'))).toBe(
     false,
   );
+  expect(calls.some((call) => call.args?.some((arg) => arg.includes('/operations/')))).toBe(false);
 });
 
 it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', async (scenario) => {
@@ -272,6 +301,39 @@ it('reports a potentially committed write when its response is lost', async () =
   if (result.memoryMax?.status === 'failed')
     expect(result.memoryMax.error).toContain('may have been committed');
   expect(fake.memoryWrites).toBe(1);
+});
+
+it('reports a potentially committed memory write after an operation failure', async () => {
+  const fake = new FakeLxd('p');
+  let attempts = 0;
+  const exec: Exec = async (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      attempts++;
+      await fake.exec(request);
+      return {
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/a"}',
+      };
+    }
+    if (request.command === 'curl' && request.args?.at(-1)?.includes('/operations/'))
+      return {
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":400,"err":"failed"}}',
+      };
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const outcome = (await driver.apply('pod', parsed.value)).memoryMax;
+  expect(outcome?.status).toBe('failed');
+  if (outcome?.status === 'failed') expect(outcome.error).toContain('may have been committed');
+  expect(attempts).toBe(1);
 });
 
 it('fails a clear when the post-write expanded configuration has a memory limit', async () => {
