@@ -564,13 +564,12 @@ export class FakeLxd {
       let guest = args.slice(delimiter + 1);
       if (guest.join(' ') === '/usr/bin/env -0')
         return Promise.resolve(ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0'));
-      if (guest.includes('/usr/bin/getent') && guest.at(-1) === 'root')
+      if (guest.at(-1) === '/etc/passwd')
         return Promise.resolve(ok('root:x:0:0:root:/root:/bin/sh\n'));
-      if (guest.includes('/usr/bin/id') && guest.at(-1) === 'root')
-        return Promise.resolve(ok('0\n'));
+      if (guest.at(-1) === '/etc/group') return Promise.resolve(ok('root:x:0:root\n'));
       if (guest.includes('/usr/bin/setpriv')) {
         const setpriv = guest.indexOf('/usr/bin/setpriv');
-        guest = guest.slice(guest.indexOf('--', setpriv) + 1);
+        guest = guest.slice(guest.indexOf('sh', setpriv) + 2);
         if (guest.join(' ') === '/bin/true') return Promise.resolve(ok());
         const probe = guest
           .at(-1)

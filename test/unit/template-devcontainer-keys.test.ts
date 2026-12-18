@@ -25,10 +25,10 @@ it('fails a default root hook when setpriv is unavailable', async () => {
       calls.push([...argv]);
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.includes('/usr/bin/id'))
-        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
       return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
     },
     execTerminal: async (_name: string, argv: readonly string[]) => {
@@ -59,18 +59,20 @@ it('re-resolves user credentials for each lifecycle command', async () => {
     exec: async (_name: string, argv: readonly string[]) => {
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return {
           exitCode: 0,
           signal: null,
-          stdout: `dev:x:1234:${hooks.length ? '2222' : '1235'}::/home/dev:/bin/sh\n`,
+          stdout: `dev:x:1234:${hooks.length ? '2222' : '1235'}::${hooks.length ? '/home/next' : '/home/dev'}:/bin/sh\n`,
           stderr: '',
         };
-      if (argv.includes('/usr/bin/id'))
+      if (argv.at(-1) === '/etc/group')
         return {
           exitCode: 0,
           signal: null,
-          stdout: hooks.length ? '2222 3333\n' : '1235 2002\n',
+          stdout: hooks.length
+            ? 'main:x:2222:dev\nextra:x:3333:dev\n'
+            : 'main:x:1235:dev\nextra:x:2002:dev\n',
           stderr: '',
         };
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
@@ -89,6 +91,9 @@ it('re-resolves user credentials for each lifecycle command', async () => {
   expect(hooks[0]).toContain('1235,2002');
   expect(hooks[1]).toContain('2222,3333');
   expect(hooks[1]).toContain('2222');
+  expect(hooks[0]).toContain('HOME=/home/dev');
+  expect(hooks[1]).toContain('HOME=/home/next');
+  expect(hooks[1]).toContain('/home/next');
 });
 
 it.each([
@@ -122,23 +127,30 @@ it.each([
   }
 });
 
-it.each([[3000], [[3000, 4000]]])('accepts numeric appPort %j', (appPort) => {
-  const parsed = parseTemplate(JSON.stringify({ image: 'image', appPort }));
-  expect(parsed.ok).toBe(true);
-  if (parsed.ok)
-    expect(parsed.value.forwardPorts).toEqual(Array.isArray(appPort) ? appPort : [appPort]);
-});
+it.each([' ready', 'ready '])(
+  'refuses container environment whitespace trimmed by LXC',
+  (value) => {
+    const result = parseTemplate(
+      JSON.stringify({ image: 'image', containerEnv: { VALUE: value } }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/VALUE.*LXC.*trim/i);
+  },
+);
 
-it('forwards a port appearing in both lists only once', () => {
-  const parsed = parseTemplate('{"image":"image","appPort":[3000,4000],"forwardPorts":[3000]}');
-  expect(parsed.ok).toBe(true);
-  if (parsed.ok) expect(parsed.value.forwardPorts).toEqual([3000, 4000]);
-});
+it.each([3000, [3000, 4000]])(
+  'refuses numeric appPort %j because the guest destination differs',
+  (appPort) => {
+    const result = parseTemplate(JSON.stringify({ image: 'image', appPort }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toMatch(/appPort.*guest.*network/i);
+  },
+);
 
 it('refuses string appPort syntax with a publish reason', () => {
   const parsed = parseTemplate('{"image":"image","appPort":"8080:80"}');
   expect(parsed.ok).toBe(false);
-  if (!parsed.ok) expect(parsed.error).toContain('Docker publish syntax');
+  if (!parsed.ok) expect(parsed.error).toContain('guest network address');
 });
 
 it('retains the last mount for each target in last-occurrence order', () => {
@@ -200,15 +212,15 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
     exec: async (_name: string, argv: readonly string[]) => {
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return {
           exitCode: 0,
           signal: null,
           stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
           stderr: '',
         };
-      if (argv.includes('/usr/bin/id'))
-        return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
       if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       const marker = argv.at(-1)?.match(/echo -n ([a-zA-Z0-9-]+);/)?.[1];
       if (!marker) throw new Error('unexpected preparation');
@@ -280,7 +292,10 @@ it('does not probe a shell when an explicit user has no hooks', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'ok' });
-  expect(calls).toEqual([['/usr/bin/env', '-i', '--', '/usr/bin/getent', 'passwd', 'dev']]);
+  expect(calls).toEqual([
+    ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd'],
+    ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/group'],
+  ]);
 });
 
 it('records missing group switching before executing a hook', async () => {
@@ -296,7 +311,7 @@ it('records missing group switching before executing a hook', async () => {
     exec: async (_name: string, argv: readonly string[]) => {
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return {
           exitCode: 0,
           signal: null,
@@ -395,10 +410,10 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
       events.push(argv[0] ?? '');
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.includes('/usr/bin/id'))
-        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
     execTerminal: async () => {
@@ -494,10 +509,10 @@ it('passes remote environment overrides to the lifecycle command', async () => {
           stdout: 'HOME=/root\0VALUE=container\0HOSTNAME=guest\0',
           stderr: '',
         };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.includes('/usr/bin/id'))
-        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
       if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       hook = argv;
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
@@ -533,7 +548,7 @@ it('records probe failure and never runs a lifecycle command', async () => {
       calls.push([...argv]);
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       if (argv.at(-1) === 'true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       return { exitCode: 1, signal: null, stdout: '', stderr: 'probe failed' };
@@ -630,14 +645,7 @@ it('records an unknown remote user and runs no lifecycle command', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(commands.some((argv) => argv.includes('must-not-run'))).toBe(false);
   expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
-  expect(commands).toContainEqual([
-    '/usr/bin/env',
-    '-i',
-    '--',
-    '/usr/bin/getent',
-    'passwd',
-    'missing',
-  ]);
+  expect(commands).toContainEqual(['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd']);
   const last = result.steps.at(-1);
   expect(last).toHaveProperty('error');
   if (last && 'error' in last) expect(last.error).toContain('unknown user');
@@ -862,10 +870,10 @@ it('runs update content between creation and post-creation hooks', async () => {
     exec: async (_name: string, argv: readonly string[]) => {
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv.includes('/usr/bin/getent'))
+      if (argv.at(-1) === '/etc/passwd')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-      if (argv.includes('/usr/bin/id'))
-        return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
       if (argv.at(-1) !== '/bin/true') calls.push(argv.at(-1) ?? '');
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },

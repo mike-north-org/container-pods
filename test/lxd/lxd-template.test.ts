@@ -79,15 +79,19 @@ it('executes an argv path containing equals and a script without a shebang', asy
   });
   try {
     await chmod(directory, 0o755);
-    await writeFile(join(directory, 'report=ready'), '#!/bin/sh\nprintf executed\n', {
-      mode: 0o755,
-    });
+    await writeFile(
+      join(directory, 'report=ready'),
+      '#!/bin/sh\nfor arg do printf "%s" "$arg" | base64 -w0; printf "\\n"; done\n',
+      {
+        mode: 0o755,
+      },
+    );
     await writeFile(join(directory, 'no-shebang'), 'printf shell-fallback\n', { mode: 0o755 });
     const template = parseTemplate(
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         mounts: [{ type: 'bind', source: directory, target: '/mnt/argv', readonly: true }],
-        onCreateCommand: ['/mnt/argv/report=ready'],
+        onCreateCommand: ['/mnt/argv/report=ready', '', '-n', 'with space', 'line one\nline two'],
         updateContentCommand: ['/mnt/argv/no-shebang'],
       }),
     );
@@ -95,7 +99,11 @@ it('executes an argv path containing equals and a script without a shebang', asy
     const result = await launchTemplate(driver, template.value, name);
     const hooks = result.steps.filter((step) => step.kind === 'hook');
     expect(hooks).toHaveLength(2);
-    expect(hooks[0]).toMatchObject({ hook: 'onCreateCommand', exitCode: 0, stdout: 'executed' });
+    expect(hooks[0]).toMatchObject({ hook: 'onCreateCommand', exitCode: 0 });
+    if (!hooks[0] || !('stdout' in hooks[0])) throw new Error('Missing argv output');
+    expect(hooks[0].stdout.replace(/\r\n/g, '\n')).toBe(
+      '\nLW4=\nd2l0aCBzcGFjZQ==\nbGluZSBvbmUKbGluZSB0d28=\n',
+    );
     expect(hooks[1]).toMatchObject({
       hook: 'updateContentCommand',
       exitCode: 0,
@@ -148,7 +156,7 @@ it('runs hooks with the remote user groups and probed shell environment', async 
     await writeFile(join(home, '.profile'), 'export TEMPLATE_PROBED=from_profile\n');
     await writeFile(
       join(directory, 'passwd'),
-      'root:x:0:0:root:/root:/bin/bash\nfirst:x:1234:1235:First:/home/first:/bin/sh\ndev:x:1234:1235:Dev:/home/dev:/bin/sh\n',
+      'root:x:0:0:root:/root:/bin/bash\nfirst:x:1234:1237:First:/home/first:/bin/sh\ndev:x:1234:1235:Dev:/home/dev:/bin/sh\n',
     );
     await writeFile(
       join(directory, 'group'),
@@ -158,6 +166,7 @@ it('runs hooks with the remote user groups and probed shell environment', async 
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         remoteUser: 'dev',
+        remoteEnv: { LD_PRELOAD: '/nonexistent/container-pods-test.so' },
         mounts: [
           {
             type: 'bind',
@@ -168,7 +177,8 @@ it('runs hooks with the remote user groups and probed shell environment', async 
           { type: 'bind', source: join(directory, 'group'), target: '/etc/group', readonly: true },
           { type: 'bind', source: home, target: '/home/dev' },
         ],
-        onCreateCommand: 'id -u; id -g; id -G; printf "%s\\n" "$TEMPLATE_PROBED"; pwd',
+        onCreateCommand:
+          'id -u; id -g; awk \'/^Groups:/ { for (i=2; i<=NF; i++) printf "%s%s", i==2 ? "" : " ", $i; print "" }\' /proc/self/status; printf "%s\\n" "$TEMPLATE_PROBED" "$HOME" "$LD_PRELOAD"; pwd',
       }),
     );
     if (!template.ok) throw new Error(template.error);
@@ -179,9 +189,11 @@ it('runs hooks with the remote user groups and probed shell environment', async 
     const lines = hook.stdout.trim().split(/\r?\n/);
     expect(lines[0]).toBe('1234');
     expect(lines[1]).toBe('1235');
-    expect(lines[2]?.split(/\s+/).sort()).toEqual(['1235', '1236']);
+    expect(lines[2]?.split(/\s+/).sort()).toEqual(['1236']);
     expect(lines[3]).toBe('from_profile');
     expect(lines[4]).toBe('/home/dev');
+    expect(lines[5]).toBe('/nonexistent/container-pods-test.so');
+    expect(lines[6]).toBe('/home/dev');
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);

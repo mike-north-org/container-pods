@@ -19,8 +19,56 @@ import {
   resolveGuestAccount,
   readGuestEnvironment,
   parseRemoteOptions,
-  resolveGuestGroups,
+  resolveGuestFiles,
 } from '../../src/template-probe.js';
+
+it('uses the selected passwd row and only groups naming that account', () => {
+  const passwd =
+    'first:x:1234:1111::/home/first:/bin/sh\nsecond:x:1234:2222::/home/second:/bin/sh\n';
+  const group = 'first:x:1111:first\nsecond:x:2222:second\nextra:x:3333:second\n';
+  expect(resolveGuestFiles(passwd, group, 'second')).toMatchObject({
+    uid: 1234,
+    gid: 2222,
+    home: '/home/second',
+    groups: [2222, 3333],
+  });
+});
+
+it('assigns an unlisted numeric user home slash and group zero', () => {
+  expect(resolveGuestFiles('', '', '2002')).toMatchObject({
+    uid: 2002,
+    gid: 0,
+    home: '/',
+    groups: [],
+  });
+});
+
+it('does not add a primary group to supplementary groups without explicit membership', () => {
+  const account = resolveGuestFiles(
+    'dev:x:1234:1235::/home/dev:/bin/sh\n',
+    'primary:x:1235:\nextra:x:1236:dev\n',
+    'dev',
+  );
+  expect(account.groups).toEqual([1236]);
+});
+
+it('follows account-file parsing for whitespace, omitted fields, and invalid group IDs', () => {
+  const account = resolveGuestFiles(
+    '# comment\n dev:x:1234:1235:::\n',
+    'valid:x:1236:  dev\nout-of-range:x:2147483648:dev\n',
+    'dev',
+  );
+  expect(account).toMatchObject({ uid: 1234, gid: 1235, home: '/', groups: [1236] });
+});
+
+it('refuses decimal account or group names that would change setpriv credentials', () => {
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n1234:x:999:10::/:/bin/sh\n', '', 'dev'),
+  ).toThrow('1234');
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '10:x:50:\n', 'dev'),
+  ).toThrow('10');
+});
 
 it('reports a missing probe helper instead of accepting a fallback', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
@@ -41,11 +89,11 @@ it('names the environment reader when it is unavailable', async () => {
 
 it('names the account lookup helper when it fails', async () => {
   const exec = async () => ({ exitCode: 127, signal: null, stdout: '', stderr: '' });
-  await expect(resolveGuestAccount(exec, 'pod', 'dev')).rejects.toThrow('/usr/bin/getent');
+  await expect(resolveGuestAccount(exec, 'pod', 'dev')).rejects.toThrow('/usr/bin/cat');
 });
 
 it('uses an unmatched numeric selector as UID with GID zero', async () => {
-  const exec = async () => ({ exitCode: 2, signal: null, stdout: '', stderr: '' });
+  const exec = async () => ({ exitCode: 0, signal: null, stdout: '', stderr: '' });
   const account = await resolveGuestAccount(exec, 'pod', '2002');
   expect(account).toMatchObject({ uid: 2002, gid: 0 });
 });
@@ -90,12 +138,11 @@ it('passes the selected account group list explicitly to credential switching', 
   expect(argv).not.toContain('--init-groups');
 });
 
-it('passes the exact environment to setpriv before the hook arguments', () => {
+it('applies the hook environment only after the credential switch', () => {
   const account = { name: 'root', uid: 0, gid: 0, home: '/root', shell: '/bin/sh', groups: [0] };
   expect(guestCommand(account, ['/opt/report=ready'], { VALUE: 'a=b' })).toEqual([
     '/usr/bin/env',
     '-i',
-    'VALUE=a=b',
     '/usr/bin/setpriv',
     '--reuid',
     '0',
@@ -104,38 +151,32 @@ it('passes the exact environment to setpriv before the hook arguments', () => {
     '--groups',
     '0',
     '--',
+    '/usr/bin/env',
+    '-i',
+    'VALUE=a=b',
+    '/bin/sh',
+    '-c',
+    'cd -- "$1" || exit 126; shift; exec "$@"',
+    'sh',
+    '/root',
     '/opt/report=ready',
   ]);
 });
 
-it('resolves supplementary groups by selected account name, not its shared UID', async () => {
-  const calls: string[][] = [];
-  const exec = async (_name: string, argv: readonly string[]) => {
-    calls.push([...argv]);
-    return {
-      exitCode: 0,
-      signal: null,
-      stdout: argv.at(-1) === 'first' ? '1235 2001\n' : '1235 2002\n',
-      stderr: '',
-    };
-  };
-  const account = { name: 'second', uid: 1234, gid: 1235, home: '/home/second', shell: '/bin/sh' };
-  expect(await resolveGuestGroups(exec, 'pod', { ...account, name: 'first' })).toEqual([
-    1235, 2001,
-  ]);
-  expect(await resolveGuestGroups(exec, 'pod', account)).toEqual([1235, 2002]);
-  expect(calls).toEqual([
-    ['/usr/bin/env', '-i', '--', '/usr/bin/id', '-G', '--', 'first'],
-    ['/usr/bin/env', '-i', '--', '/usr/bin/id', '-G', '--', 'second'],
-  ]);
+it('keeps loader variables out of the environment used to start setpriv', () => {
+  const account = { name: 'dev', uid: 1, gid: 2, home: '/home/dev', shell: '/bin/sh', groups: [] };
+  const command = guestCommand(account, ['/bin/true'], { LD_PRELOAD: '/tmp/untrusted.so' });
+  const switchIndex = command.indexOf('/usr/bin/setpriv');
+  expect(command.slice(0, switchIndex)).toEqual(['/usr/bin/env', '-i']);
+  expect(command.indexOf('LD_PRELOAD=/tmp/untrusted.so')).toBeGreaterThan(switchIndex);
 });
 
 it('preserves the configured terminal over the client terminal', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
-    if (argv.includes('/usr/bin/getent'))
+    if (argv.at(-1) === '/etc/passwd')
       return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-    if (argv.includes('/usr/bin/id'))
-      return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+    if (argv.at(-1) === '/etc/group')
+      return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
     return { exitCode: 0, signal: null, stdout: '', stderr: '' };
   };
   const prepared = await prepareGuest(
@@ -198,9 +239,8 @@ it('aborts the stalled guest execution when the probe times out', async () => {
   }
 });
 
-it('retains environment values when startup tracing includes an earlier marker', () => {
-  const result = parseProbeOutput('MARK\nMARKA=one\0B=two\0MARK', 'MARK');
-  expect(result.B).toBe('two');
+it('rejects a frame corrupted by startup tracing', () => {
+  expect(() => parseProbeOutput('MARK\nMARKA=one\0B=two\0MARK', 'MARK')).toThrow('probe');
 });
 
 it('rejects a marked payload that has no environment entries', () => {
@@ -218,7 +258,7 @@ it('keeps a login shell PATH without reintroducing the container PATH', async ()
         stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
     if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     return {
       exitCode: 0,
@@ -243,7 +283,7 @@ it('keeps a login shell PATH without reintroducing the container PATH', async ()
 
 it('preserves explicitly configured user environment variables', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
-    if (argv.includes('/usr/bin/getent'))
+    if (argv.at(-1) === '/etc/passwd')
       return {
         exitCode: 0,
         signal: null,
@@ -253,7 +293,7 @@ it('preserves explicitly configured user environment variables', async () => {
     return {
       exitCode: 0,
       signal: null,
-      stdout: argv.includes('/usr/bin/id') ? '1235\n' : '',
+      stdout: argv.at(-1) === '/etc/group' ? 'dev:x:1235:dev\n' : '',
       stderr: '',
     };
   };
@@ -285,7 +325,7 @@ it('does not probe with a host terminal value but supplies the terminal default 
         stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
     if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     probe = argv;
     return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
@@ -305,10 +345,10 @@ it('does not probe with a host terminal value but supplies the terminal default 
 
 it('does not treat generated LXD locale and extra paths as container configuration', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
-    if (argv.includes('/usr/bin/getent'))
+    if (argv.at(-1) === '/etc/passwd')
       return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
-    if (argv.includes('/usr/bin/id'))
-      return { exitCode: 0, signal: null, stdout: '0\n', stderr: '' };
+    if (argv.at(-1) === '/etc/group')
+      return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
     return { exitCode: 0, signal: null, stdout: '', stderr: '' };
   };
   const result = await prepareGuest(
@@ -338,7 +378,7 @@ it('does not use the root execution home when probing a non-root guest user', as
         stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
     if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     probe = argv;
     return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
@@ -360,7 +400,7 @@ it('does not pass LXD-generated root identity variables into the remote shell', 
         stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
     if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     probe = argv;
     return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
@@ -381,7 +421,7 @@ it('selects the passwd shell when SHELL is only an execution default', async () 
         stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
     if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     probe = argv;
     return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
@@ -393,7 +433,7 @@ it('selects the passwd shell when SHELL is only an execution default', async () 
 
 it('preserves an explicitly configured HOME for a non-root guest user', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
-    if (argv.includes('/usr/bin/getent'))
+    if (argv.at(-1) === '/etc/passwd')
       return {
         exitCode: 0,
         signal: null,
@@ -403,7 +443,7 @@ it('preserves an explicitly configured HOME for a non-root guest user', async ()
     return {
       exitCode: 0,
       signal: null,
-      stdout: argv.includes('/usr/bin/id') ? '1235\n' : '',
+      stdout: argv.at(-1) === '/etc/group' ? 'dev:x:1235:dev\n' : '',
       stderr: '',
     };
   };
@@ -528,7 +568,7 @@ it('prepares account and environment before any lifecycle command', async () => 
       calls.length === 1
         ? 'dev:x:1001:1002::/home/dev:/bin/sh\n'
         : calls.length === 2
-          ? '1002\n'
+          ? 'dev:x:1002:dev\n'
           : calls.length === 3
             ? ''
             : 'MARKA=probe\0B=probe\0MARK';
@@ -727,6 +767,13 @@ it('selects uid, primary gid and supplementary groups before running a command i
     '--groups',
     '1002',
     '--',
+    '/usr/bin/env',
+    '-i',
+    '/bin/sh',
+    '-c',
+    'cd -- "$1" || exit 126; shift; exec "$@"',
+    'sh',
+    '/home/dev',
     'id',
     '-G',
   ]);
@@ -744,7 +791,10 @@ it('resolves the account through the guest passwd database', async () => {
     };
   };
   expect(await resolveGuestAccount(exec, 'pod', 'dev')).toMatchObject({ uid: 1001, gid: 1002 });
-  expect(calls).toEqual([['/usr/bin/env', '-i', '--', '/usr/bin/getent', 'passwd', 'dev']]);
+  expect(calls).toEqual([
+    ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd'],
+    ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/group'],
+  ]);
 });
 
 it('fails account resolution when the guest reports an unknown user', async () => {
@@ -768,6 +818,27 @@ it.each(['', 'dev:x:no:1002::/home/dev:/bin/sh', 'dev:x:1001:1002::relative:/bin
     expect(() => parseGuestPasswd(entry)).toThrow('passwd');
   },
 );
+
+it('rejects trace text fused into the first probe key', () => {
+  expect(() => parseProbeOutput('MARK\n+ echo MARKA=one\0B=two\0MARK', 'MARK')).toThrow('probe');
+});
+
+it('refuses to send POSIX probe syntax to PowerShell', async () => {
+  const exec = async () => {
+    throw new Error('must not run');
+  };
+  const account = {
+    name: 'dev',
+    uid: 1,
+    gid: 2,
+    home: '/home/dev',
+    shell: '/usr/bin/pwsh',
+    groups: [2],
+  };
+  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
+    'pwsh',
+  );
+});
 
 it('extracts null-separated environment entries between probe markers', () => {
   expect(parseProbeOutput('startup\nMARKA=one\0PWD=/tmp\0B=x=y\0MARKtrailing', 'MARK')).toEqual({

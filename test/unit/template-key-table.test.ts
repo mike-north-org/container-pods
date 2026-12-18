@@ -31,7 +31,7 @@ const cases: readonly [string, unknown, 'honoured' | 'ignored' | 'refused'][] = 
   ['image', 'image', 'honoured'],
   ['build', {}, 'refused'],
   ['dockerFile', 'Dockerfile', 'refused'],
-  ['appPort', 3000, 'honoured'],
+  ['appPort', 3000, 'refused'],
   ['workspaceMount', 'source=/a,target=/b,type=bind', 'refused'],
   ['workspaceFolder', '/a', 'refused'],
   ['runArgs', [], 'refused'],

@@ -49,7 +49,6 @@ const honouredKeys: readonly string[] = [
   'image',
   'containerEnv',
   'forwardPorts',
-  'appPort',
   'remoteUser',
   'remoteEnv',
   'userEnvProbe',
@@ -89,6 +88,8 @@ const refusedKeys: Readonly<Record<string, string>> = {
   runArgs: 'Docker CLI arguments have no exact LXD meaning',
   containerUser: 'init always runs as root',
   overrideCommand: 'LXD boots the image init',
+  appPort:
+    'Docker publishes to the guest network address, which the loopback proxy cannot reproduce; use forwardPorts',
   privileged: 'Docker security option has no exact LXD mapping',
   capAdd: 'Docker security option has no exact LXD mapping',
   securityOpt: 'Docker security option has no exact LXD mapping',
@@ -284,20 +285,6 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         throw new TypeError('Invalid forwardPorts: duplicate port');
       output.forwardPorts = Object.freeze(ports);
     }
-    if (Object.hasOwn(input, 'appPort')) {
-      const entries = Array.isArray(input.appPort) ? input.appPort : [input.appPort];
-      const ports = new Set<number>(
-        Array.isArray(output.forwardPorts) ? (output.forwardPorts as number[]) : [],
-      );
-      for (const port of entries) {
-        if (typeof port === 'string')
-          throw new TypeError('Invalid appPort: Docker publish syntax cannot be reproduced');
-        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
-          throw new TypeError('Invalid appPort: expected a TCP port from 1 to 65535');
-        ports.add(port);
-      }
-      output.forwardPorts = Object.freeze([...ports]);
-    }
     if (Object.hasOwn(input, 'containerEnv')) {
       const env = object(input.containerEnv, 'containerEnv');
       for (const [key, value] of Object.entries(env)) {
@@ -305,6 +292,10 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         if (typeof value === 'string' && /[\r\n]/.test(value))
           throw new TypeError(
             `Invalid containerEnv ${key}: LXC startup configuration is line-oriented`,
+          );
+        if (typeof value === 'string' && value.trim() !== value)
+          throw new TypeError(
+            `Invalid containerEnv ${key}: LXC trims whitespace in startup configuration`,
           );
         if (
           !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
@@ -637,11 +628,16 @@ export async function launchTemplate(
             name,
             template.remoteUser ?? 'root',
           );
-          const groups = await resolveGuestGroups(driver.exec.bind(driver), name, resolved);
+          const groups = resolveGuestGroups(driver.exec.bind(driver), name, resolved);
           const execution = await driver.execTerminal(
             name,
-            guestCommand({ ...resolved, groups }, argv, prepared.environment),
-            { cwd: resolved.home },
+            guestCommand(
+              { ...resolved, groups },
+              argv,
+              prepared.implicitHome
+                ? { ...prepared.environment, HOME: resolved.home }
+                : prepared.environment,
+            ),
           );
           return {
             kind: 'hook',

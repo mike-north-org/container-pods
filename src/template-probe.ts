@@ -12,33 +12,75 @@ export interface GuestAccount {
   readonly unlisted?: boolean;
 }
 
+/** Resolve an exec identity from the guest's account files, without NSS reverse lookup.
+ * @see https://github.com/moby/sys/blob/main/user/user.go#L295-L396
+ * @see https://github.com/util-linux/util-linux/blob/v2.39/sys-utils/setpriv.c#L648-L681
+ */
+export function resolveGuestFiles(passwd: string, group: string, selector: string): GuestAccount {
+  const accounts: GuestAccount[] = passwd.split('\n').flatMap((line) => {
+    const row = line.trim();
+    if (!row || row.startsWith('#')) return [];
+    const fields = row.split(':');
+    const [name, , uid, gid, , home = '', shell = ''] = fields;
+    if (name === undefined || !/^\+?\d+$/.test(uid ?? '') || !/^\+?\d+$/.test(gid ?? '')) return [];
+    if (Number(uid) > 2147483647 || Number(gid) > 2147483647) return [];
+    return [
+      { name, uid: Number(uid), gid: Number(gid), home: home || '/', shell: shell || '/bin/sh' },
+    ];
+  });
+  const numeric = /^\+?\d+$/.test(selector) ? Number(selector) : undefined;
+  if (numeric !== undefined && (!Number.isSafeInteger(numeric) || numeric > 2147483647))
+    throw new Error(`Cannot resolve guest user ${selector}: UID is out of range`);
+  const found = accounts.find((account) =>
+    numeric === undefined ? account.name === selector : account.uid === numeric,
+  );
+  if (!found && numeric === undefined)
+    throw new Error(`Cannot resolve guest user ${selector}: no passwd entry`);
+  const account = found ?? {
+    name: selector,
+    uid: numeric as number,
+    gid: 0,
+    home: '/',
+    shell: '/bin/sh',
+    unlisted: true,
+  };
+  const groups = group.split('\n').flatMap((line) => {
+    const row = line.trim();
+    if (!row || row.startsWith('#')) return [];
+    const fields = row.split(':');
+    if (!/^\+?\d+$/.test(fields[2] ?? '') || Number(fields[2]) > 2147483647) return [];
+    return [
+      {
+        name: fields[0] ?? '',
+        gid: Number(fields[2]),
+        members: (fields[3] ?? '')
+          .split(',')
+          .map((member) => member.replace(/^[ \t\n\v\f\r]+/, ''))
+          .filter(Boolean),
+      },
+    ];
+  });
+  const selected = account.unlisted
+    ? []
+    : groups.filter((entry) => entry.members.includes(account.name)).map((entry) => entry.gid);
+  const ids = account.unlisted ? [] : selected;
+  const userCollision = accounts.find((entry) => entry.name === String(account.uid));
+  if (userCollision) throw new Error(`Ambiguous numeric user entry ${userCollision.name}`);
+  for (const id of [account.gid, ...ids]) {
+    const collision = groups.find((entry) => entry.name === String(id));
+    if (collision) throw new Error(`Ambiguous numeric group entry ${collision.name}`);
+  }
+  return { ...account, groups: ids };
+}
+
 /** Read group membership for the selected account name from the guest database. */
-export async function resolveGuestGroups(
-  exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
-  name: string,
+export function resolveGuestGroups(
+  _exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
+  _name: string,
   account: GuestAccount,
-): Promise<readonly number[]> {
-  if (account.unlisted) return [];
-  const result = await exec(name, [
-    '/usr/bin/env',
-    '-i',
-    '--',
-    '/usr/bin/id',
-    '-G',
-    '--',
-    account.name,
-  ]);
-  if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(
-      `Cannot resolve groups for ${account.name} with /usr/bin/id: ${result.stderr || 'group lookup failed'}`,
-    );
-  const fields = result.stdout.trim().split(/\s+/);
-  if (
-    !fields.length ||
-    fields.some((field) => !/^\d+$/.test(field) || !Number.isSafeInteger(Number(field)))
-  )
-    throw new Error(`Cannot resolve groups for ${account.name}: invalid group list`);
-  return fields.map(Number);
+): readonly number[] {
+  if (account.groups === undefined) throw new Error(`Cannot resolve groups for ${account.name}`);
+  return account.groups;
 }
 
 /** Shell startup modes supported by the devcontainer environment probe. */
@@ -106,6 +148,7 @@ export function parseRemoteOptions(input: Readonly<Record<string, unknown>>): Re
 export interface PreparedGuest {
   readonly account: GuestAccount;
   readonly environment: Readonly<Record<string, string>>;
+  readonly implicitHome: boolean;
 }
 
 /** Read the environment supplied by the guest execution mechanism before user overrides. */
@@ -150,7 +193,7 @@ export async function prepareGuest(
   configured: Readonly<Record<string, string>> = {},
 ): Promise<PreparedGuest> {
   const resolved = await resolveGuestAccount(exec, name, user);
-  const groups = await resolveGuestGroups(exec, name, resolved);
+  const groups = resolveGuestGroups(exec, name, resolved);
   const account = { ...resolved, groups, shell: configured.SHELL || resolved.shell };
   await verifyGuestCredentials(exec, name, account);
   const baseline: Record<string, string> = {
@@ -170,6 +213,10 @@ export async function prepareGuest(
   return {
     account,
     environment: mergeGuestEnvironment({ TERM: 'xterm', ...baseline }, probed, remote),
+    implicitHome:
+      !Object.hasOwn(configured, 'HOME') &&
+      !Object.hasOwn(probed, 'HOME') &&
+      !Object.hasOwn(remote, 'HOME'),
   };
 }
 
@@ -198,11 +245,9 @@ export async function probeGuestEnvironment(
   if (mode === 'none') return {};
   if (!/^[a-zA-Z0-9-]+$/.test(marker)) throw new Error('Invalid probe marker');
   const shellName = account.shell.split('/').at(-1) ?? '';
-  const args = /^pwsh(-preview)?$/.test(shellName)
-    ? mode === 'loginInteractiveShell' || mode === 'loginShell'
-      ? ['-Login', '-Command']
-      : ['-Command']
-    : [mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic'];
+  if (!['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh'].includes(shellName))
+    throw new Error(`Unsupported probe shell: ${account.shell}`);
+  const args = [mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic'];
   for (const [command, separator] of [
     ['/bin/cat /proc/self/environ', '\0'],
     ['/usr/bin/printenv', '\n'],
@@ -221,7 +266,6 @@ export async function probeGuestEnvironment(
       result = await Promise.race([
         exec(name, guestCommand(account, [account.shell, ...args, marked], environment), {
           signal: controller.signal,
-          cwd: account.home,
         }),
         timeout,
       ]);
@@ -254,7 +298,6 @@ export function guestCommand(
   return [
     '/usr/bin/env',
     '-i',
-    ...Object.entries(environment ?? {}).map(([key, value]) => `${key}=${value}`),
     '/usr/bin/setpriv',
     '--reuid',
     String(account.uid),
@@ -262,6 +305,14 @@ export function guestCommand(
     String(account.gid),
     ...(groups.length ? ['--groups', groups.join(',')] : ['--clear-groups']),
     '--',
+    '/usr/bin/env',
+    '-i',
+    ...Object.entries(environment ?? {}).map(([key, value]) => `${key}=${value}`),
+    '/bin/sh',
+    '-c',
+    'cd -- "$1" || exit 126; shift; exec "$@"',
+    'sh',
+    account.home,
     ...argv,
   ];
 }
@@ -300,26 +351,21 @@ export function parseGuestPasswd(output: string): GuestAccount {
   return { name, uid: Number(uidText), gid: Number(gidText), home, shell: shell || '/bin/sh' };
 }
 
-/** Resolve an account in the started guest so NSS-backed databases are respected. */
+/** Resolve credentials from the guest files used by container exec. */
 export async function resolveGuestAccount(
   exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
   name: string,
   user: string,
 ): Promise<GuestAccount> {
-  const result = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/getent', 'passwd', user]);
-  const numeric = /^\+?\d+$/.test(user) ? Number(user) : undefined;
-  if (numeric !== undefined && (!Number.isSafeInteger(numeric) || numeric > 2147483647))
-    throw new Error(`Cannot resolve guest user ${user}: UID is out of range`);
-  if (result.exitCode === 2 && result.signal === null && numeric !== undefined)
-    return { name: user, uid: numeric, gid: 0, home: '/root', shell: '/bin/sh', unlisted: true };
-  if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(
-      `Cannot resolve guest user ${user} with /usr/bin/getent: ${result.stderr || 'passwd lookup failed'}`,
-    );
-  const account = parseGuestPasswd(result.stdout);
-  if (numeric === undefined ? account.name !== user : account.uid !== numeric)
-    throw new Error(`Cannot resolve guest user ${user}: passwd entry does not match selector`);
-  return account;
+  const read = async (path: string): Promise<string> => {
+    const result = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/cat', path]);
+    if (result.exitCode !== 0 || result.signal !== null)
+      throw new Error(
+        `Cannot read ${path} with /usr/bin/cat: ${result.stderr || 'command failed'}`,
+      );
+    return result.stdout;
+  };
+  return resolveGuestFiles(await read('/etc/passwd'), await read('/etc/group'), user);
 }
 
 /** Extract null-separated environment entries and discard the probe's working directory. */
@@ -333,8 +379,15 @@ export function parseProbeOutput(
   if (start < 0 || end <= start + marker.length) throw new Error('Invalid shell probe output');
   const env: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const entry of output.slice(start + marker.length, end).split(separator)) {
+    if (!entry) continue;
     const equals = entry.indexOf('=');
-    if (equals > 0) env[entry.slice(0, equals)] = entry.slice(equals + 1);
+    if (
+      equals <= 0 ||
+      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry.slice(0, equals)) ||
+      entry.slice(0, equals).includes(marker)
+    )
+      throw new Error('Invalid shell probe output');
+    env[entry.slice(0, equals)] = entry.slice(equals + 1);
   }
   if (Object.keys(env).length === 0) throw new Error('Invalid shell probe output');
   delete env.PWD;
