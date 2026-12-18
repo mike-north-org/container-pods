@@ -6,6 +6,8 @@ import type { Exec, ExecRequest } from '../../src/exec.js';
 /** Supply the serving daemon version to instance-focused fixtures. */
 function withServerVersion(exec: Exec): Exec {
   return (request) => {
+    if (request.command === 'printenv')
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
     const root = request.args?.at(-1)?.includes('/1.0?');
     if (!root) return exec(request);
     const identity = {

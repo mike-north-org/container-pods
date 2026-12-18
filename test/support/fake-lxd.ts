@@ -87,6 +87,7 @@ export class FakeLxd {
       stdout: '',
       stderr,
     });
+    if (request.command === 'printenv') return Promise.resolve(fail('unset'));
     if (request.command === 'curl') {
       const args = request.args ?? [];
       const url = new URL(args[args.length - 1] ?? '');

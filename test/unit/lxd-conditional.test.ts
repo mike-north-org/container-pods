@@ -101,6 +101,8 @@ it('refuses to overwrite an instance changed after the read', async () => {
     const args = request.args ?? [];
     const ok = (stdout: string) =>
       Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (request.command === 'printenv')
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
     if (args.includes('get-default')) return ok('local\n');
     if (args.includes('remote') && args.includes('list'))
       return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));

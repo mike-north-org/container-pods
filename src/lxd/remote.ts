@@ -2,6 +2,7 @@
 import type { Exec } from '../exec.js';
 import { posix } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
+import { lxdUsesHttpsProxy } from './proxy.js';
 
 /** Arguments shared by every request to one resolved remote. */
 export interface LxdRemote {
@@ -11,6 +12,13 @@ export interface LxdRemote {
 
 /** Discover a remote through lxc so aliases cannot redirect discovery. */
 export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
+  async function env(name: string): Promise<string> {
+    const result = await exec({ command: 'printenv', args: [name] });
+    if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(`Cannot read ${name}`);
+    return result.exitCode === 0 ? result.stdout.replace(/\n$/, '') : '';
+  }
+  const configured = await env('LXD_CONF');
+  if (configured.includes('$')) throw new Error('Unsupported LXD_CONF expansion');
   async function lxc(args: readonly string[]): Promise<string> {
     const result = await exec({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });
     if (result.exitCode !== 0) throw new Error(`Cannot resolve LXD remote: ${result.stderr}`);
@@ -97,17 +105,13 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
       throw new Error('Invalid LXD remote URL');
     if (!/^[A-Za-z0-9._-]+$/.test(name) || name === '.' || name === '..')
       throw new Error('Invalid LXD remote name');
-    async function env(name: string): Promise<string> {
-      const result = await exec({ command: 'printenv', args: [name] });
-      if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(`Cannot read ${name}`);
-      return result.exitCode === 0 ? result.stdout.replace(/\n$/, '') : '';
-    }
+    const proxy = (await env('HTTPS_PROXY')) || (await env('https_proxy'));
+    const noProxy = (await env('NO_PROXY')) || (await env('no_proxy'));
+    if (lxdUsesHttpsProxy(remote.Addr, proxy, noProxy)) throw new Error('Unsupported LXD proxy');
     // The snap wrapper overwrites LXD_CONF; the native client uses it as given.
     // https://github.com/canonical/lxd/blob/main/lxc/main.go#L369-L383
     // https://github.com/canonical/lxd-pkg-snap/blob/latest-edge/snapcraft/commands/lxc
     const isSnap = await isSnapLxc();
-    const configured = await env('LXD_CONF');
-    if (configured.includes('$')) throw new Error('Unsupported LXD_CONF expansion');
     const home = isSnap || !configured ? await env('HOME') : '';
     if ((isSnap || !configured) && !home)
       throw new Error('Cannot resolve LXD client configuration');

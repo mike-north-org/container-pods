@@ -1,7 +1,17 @@
 /** Remote discovery must use the client's selected endpoint and suppress aliases. */
 import { expect, it } from 'vitest';
-import { resolveLxdRemote } from '../../src/lxd/remote.js';
+import { resolveLxdRemote as resolveRemote } from '../../src/lxd/remote.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+
+/** Ordinary remote fixtures have no proxy environment. */
+function resolveLxdRemote(exec: Exec) {
+  return resolveRemote((request) =>
+    request.command === 'printenv' &&
+    ['HTTPS_PROXY', 'https_proxy', 'NO_PROXY', 'no_proxy'].includes(request.args?.[0] ?? '')
+      ? Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' })
+      : exec(request),
+  );
+}
 
 // A disposable public certificate provides a stable key for pinning assertions.
 const certificate = `-----BEGIN CERTIFICATE-----
@@ -54,6 +64,33 @@ it('refuses an unexpanded LXD_CONF path', async () => {
   await expect(resolveLxdRemote(exec)).rejects.toThrow('LXD_CONF');
 });
 
+it.each([
+  ['proxy:3128', '', true],
+  ['proxy:3128', '192.0.2.1', false],
+  ['', '', false],
+])('follows the LXD proxy decision for an IP remote', async (proxy, bypass, refused) => {
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (request.command === 'which' || request.command === 'readlink') return ok('/usr/bin/lxc\n');
+    if (request.command === 'printenv') {
+      const values: Record<string, string> = {
+        LXD_CONF: '/config',
+        HTTPS_PROXY: proxy,
+        NO_PROXY: bypass,
+        ALL_PROXY: 'ignored:3128',
+      };
+      return ok(values[args[0] ?? ''] ?? '');
+    }
+    if (request.command === 'cat') return ok(namedCertificate);
+    if (args.includes('get-default')) return ok('server\n');
+    return ok(JSON.stringify({ server: { Addr: 'https://192.0.2.1:8443', AuthType: 'tls' } }));
+  };
+  if (refused) await expect(resolveRemote(exec)).rejects.toThrow('proxy');
+  else expect((await resolveRemote(exec)).baseUrl).toBe('https://192.0.2.1:8443');
+});
+
 it('pins the public key from the stored server certificate', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
@@ -88,6 +125,7 @@ it('resolves an explicit Unix socket from the default remote', async () => {
     curlArgs: ['--unix-socket', '/tmp/lxd.socket'],
   });
   expect(calls.map((call) => call.args)).toEqual([
+    ['LXD_CONF'],
     ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
     ['LXC_ALIASES=1', 'lxc', 'remote', 'list', '--format', 'json'],
   ]);
@@ -151,6 +189,8 @@ it('uses LXD_SOCKET ahead of other default paths', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
     if (request.command === 'printenv') {
+      if (args[0] === 'LXD_CONF')
+        return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
       expect(args).toEqual(['LXD_SOCKET']);
       return Promise.resolve({
         exitCode: 0,
