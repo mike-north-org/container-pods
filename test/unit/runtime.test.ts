@@ -1,9 +1,17 @@
 /** Runtime lifecycle must not reconcile containers or leave stream reads pending. */
 import { describe, expect, it, vi } from 'vitest';
 import { readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
 import { strict as assert } from 'node:assert';
+import { getEventListeners } from 'node:events';
 import { createNodeRuntime, RuntimeStoppedError } from '../../src/runtime.js';
-import { encodeStream } from '../../src/wire.js';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { encodeStream } from '../../collector/fixtures/wire.js';
 import { createNodeRuntime as exportedRuntime } from '../../src/index.js';
 import type { RuntimeReport } from '../../src/index.js';
 
@@ -12,7 +20,918 @@ function reading(report: RuntimeReport): string | null | undefined {
   return report.values[0]?.raw;
 }
 
+/** Recognize direct imports of privileged Node modules in every supported import form. */
+const privilegedImport =
+  /(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"](?:node:)?(?:net|child_process|fs)(?:\/[^'"]*)?['"]/u;
+
 describe('node runtime lifecycle', () => {
+  it('allows host timers to stop a stream of immediately available empty chunks', async () => {
+    let reads = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            while (reads < 10000) {
+              reads++;
+              await Promise.resolve();
+              yield new Uint8Array();
+            }
+            await gate;
+          },
+          close() {
+            release();
+          },
+        }),
+      delay: () => Promise.resolve(),
+    });
+    await new Promise<void>((resolve) =>
+      setTimeout(() => {
+        void runtime.stop().then(resolve);
+      }, 0),
+    );
+    expect(reads).toBeLessThan(10000);
+  });
+  it('does not retain attempt cancellation listeners after caller cleanup', async () => {
+    const signals: AbortSignal[] = [];
+    let ready!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: async (_request, signal) => {
+        signals.push(signal);
+        const listener = (): void => {};
+        signal.addEventListener('abort', listener);
+        try {
+          if (signals.length === 5) {
+            ready();
+            await new Promise<void>((resolve) => {
+              signal.addEventListener(
+                'abort',
+                () => {
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+          }
+          throw new Error('offline');
+        } finally {
+          signal.removeEventListener('abort', listener);
+        }
+      },
+      delay: () => Promise.resolve(),
+    });
+    await reached;
+    for (const signal of signals.slice(0, 4))
+      expect(getEventListeners(signal, 'abort')).toHaveLength(0);
+    await runtime.stop();
+    const last = signals[4];
+    assert(last);
+    expect(getEventListeners(last, 'abort')).toHaveLength(0);
+  });
+  it('lets a host timer stop a large coalesced collector read', async () => {
+    const series = [
+      { id: 'x', subject: 's', field: 'x', kind: 'counter', unit: 'n', scale: 1 },
+    ] as const;
+    const frames: Parameters<typeof encodeStream>[0][number][] = [
+      { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+      { kind: 'schema', revision: '1', series },
+      {
+        kind: 'checkpoint',
+        revision: '1',
+        seq: '0',
+        wall: '0',
+        boot: '0',
+        breaks: [false],
+        values: ['0'],
+      },
+      { kind: 'replay-end', seq: '0' },
+    ];
+    for (let seq = 1; seq <= 20000; seq++)
+      frames.push({ kind: 'tick', revision: '1', seq: String(seq), elapsed: '1', values: ['1'] });
+    const bytes = encodeStream(frames, { request: null, position: null });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        }),
+      delay: () => Promise.resolve(),
+    });
+    await new Promise<void>((resolve) =>
+      setTimeout(() => {
+        void runtime.stop().then(resolve);
+      }, 0),
+    );
+    expect(runtime.health().drops).toBeLessThan(20000);
+  });
+  it('does not emit later events from a chunk after stop is requested by a callback', async () => {
+    const bytes = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'end', reason: 'shutdown' },
+      ],
+      { request: null, position: null },
+    );
+    const events: string[] = [];
+    let stopping: Promise<void> | undefined;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        }),
+      delay: () => Promise.resolve(),
+      onEvent: (event) => {
+        events.push(event.kind);
+        if (event.kind === 'timeline') stopping = runtime.stop();
+      },
+    });
+    await vi.waitFor(() => {
+      expect(stopping).toBeDefined();
+    });
+    await stopping;
+    expect(events).toEqual(['timeline']);
+  });
+  it('contains rejected cancellation cleanup in an isolated process', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'runtime-cancel-'));
+    try {
+      writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+      for (const name of ['runtime', 'wire']) {
+        const source = readFileSync(new URL(`../../src/${name}.ts`, import.meta.url), 'utf8');
+        const output = ts.transpileModule(source, {
+          compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        });
+        writeFileSync(join(directory, `${name}.js`), output.outputText);
+      }
+      const runtimeUrl = pathToFileURL(join(directory, 'runtime.js')).href;
+      const script = `
+        import { createNodeRuntime } from ${JSON.stringify(runtimeUrl)};
+        const failure = new Error('cleanup failed');
+        let ready;
+        const entered = new Promise(resolve => { ready = resolve; });
+        const runtime = createNodeRuntime({
+          driver: {}, capacity: 1,
+          connect: (_request, signal, register) => {
+            register(async () => { await new Promise(resolve => setImmediate(resolve)); throw failure; });
+            ready();
+            return new Promise((_resolve, reject) => signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true }));
+          },
+          delay: async () => {},
+        });
+        await entered;
+        await runtime.stop();
+        if (runtime.health().lastError !== failure) throw new Error('missing cleanup failure');
+        await new Promise(resolve => setImmediate(resolve));
+      `;
+      expect(() =>
+        execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8' }),
+      ).not.toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+  it('records synchronous and asynchronous event callback failures', async () => {
+    const bytes = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'end', reason: 'shutdown' },
+      ],
+      { request: null, position: null },
+    );
+    const syncError = new Error('synchronous callback failed');
+    const asyncError = new Error('asynchronous callback failed');
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        }),
+      delay: (signal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+      onEvent: (event) => {
+        if (event.kind === 'timeline') throw syncError;
+        return Promise.reject(asyncError);
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(runtime.health().lastError).toBe(asyncError);
+      });
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('observes the collector gap independently of its subsequent sample', async () => {
+    const series = [
+      { id: 'x', subject: 's', field: 'x', kind: 'counter', unit: 'n', scale: 1 },
+    ] as const;
+    const opening = { request: null, position: null };
+    const start = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '4', newest: '4', opening: 'cold' },
+        { kind: 'schema', revision: '1', series },
+        {
+          kind: 'checkpoint',
+          revision: '1',
+          seq: '4',
+          wall: '0',
+          boot: '0',
+          breaks: [false],
+          values: ['1'],
+        },
+        { kind: 'replay-end', seq: '4' },
+      ],
+      opening,
+    );
+    const request = { timeline: 't', seq: '4', revision: '1' };
+    const gap = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '9', newest: '9', opening: 'cold' },
+        { kind: 'gap', first: '5', last: '8' },
+        { kind: 'schema', revision: '1', series },
+        {
+          kind: 'checkpoint',
+          revision: '1',
+          seq: '9',
+          wall: '0',
+          boot: '0',
+          breaks: [false],
+          values: ['2'],
+        },
+        { kind: 'replay-end', seq: '9' },
+        { kind: 'end', reason: 'shutdown' },
+      ],
+      { request, position: null },
+    );
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const events: unknown[] = [];
+    let calls = 0;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 2,
+      connect: (_request, signal) => {
+        calls++;
+        if (calls > 2)
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'));
+              },
+              { once: true },
+            );
+          });
+        const current = calls;
+        return Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            yield current === 1 ? start : gap;
+            if (current === 1) await gate;
+          },
+          close() {
+            release();
+          },
+        });
+      },
+      delay: () => Promise.resolve(),
+      onEvent: (event) => {
+        events.push(event);
+      },
+    });
+    try {
+      expect((await runtime.next()).seq).toBe('4');
+      release();
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ kind: 'gap', timeline: 't', first: '5', last: '8' });
+      });
+      expect((await runtime.next()).seq).toBe('9');
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('observes a changed timeline and terminal frame without a sample', async () => {
+    const opening = { request: null, position: null };
+    const first = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 'a', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'end', reason: 'timeline-changed' },
+      ],
+      opening,
+    );
+    const second = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 'b', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'end', reason: 'shutdown' },
+      ],
+      opening,
+    );
+    const events: unknown[] = [];
+    let calls = 0;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: (_request, signal) => {
+        calls++;
+        if (calls > 2)
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'));
+              },
+              { once: true },
+            );
+          });
+        const bytes = calls === 1 ? first : second;
+        return Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        });
+      },
+      delay: () => Promise.resolve(),
+      onEvent: (event: unknown) => {
+        events.push(event);
+      },
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(events).toContainEqual({ kind: 'end', timeline: 'b', reason: 'shutdown' });
+      });
+      expect(events).toContainEqual({ kind: 'timeline', previous: 'a', timeline: 'b' });
+      expect(events).toContainEqual({ kind: 'end', timeline: 'a', reason: 'timeline-changed' });
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('awaits and records failures from caller-owned cancellation cleanup', async () => {
+    const failure = new Error('cleanup failed');
+    let ready!: () => void;
+    const entered = new Promise<void>((resolve) => {
+      ready = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: (_request, signal, registerCleanup: (cleanup: () => Promise<void>) => void) => {
+        registerCleanup(async () => {
+          await Promise.resolve();
+          throw failure;
+        });
+        ready();
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
+      },
+      delay: () => Promise.resolve(),
+    });
+    await entered;
+    await runtime.stop();
+    expect(runtime.health().lastError).toBe(failure);
+  });
+  it('uses a fresh cancellation signal for every completed connection attempt', async () => {
+    const signals: AbortSignal[] = [];
+    let notify!: () => void;
+    const reached = new Promise<void>((resolve) => {
+      notify = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: (_request, signal) => {
+        signals.push(signal);
+        signal.addEventListener('abort', () => {}, { once: true });
+        if (signals.length === 4) {
+          notify();
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'));
+              },
+              { once: true },
+            );
+          });
+        }
+        return Promise.reject(new Error('offline'));
+      },
+      delay: () => Promise.resolve(),
+    });
+    await reached;
+    expect(new Set(signals).size).toBe(4);
+    await runtime.stop();
+    expect(signals.slice(0, 3).every((signal) => !signal.aborted)).toBe(true);
+    expect(signals[3]?.aborted).toBe(true);
+  });
+  it('bounds concurrent pending reads and driver operations', async () => {
+    let finish!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: { list: () => gate },
+      capacity: 1,
+      connect: (_request, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        }),
+      delay: () => Promise.resolve(),
+    });
+    const read = runtime.next();
+    const excessRead = runtime.next().then(
+      () => 'accepted',
+      () => 'rejected',
+    );
+    const work = runtime.withDriver((driver) => driver.list());
+    const excessWork = runtime
+      .withDriver((driver) => driver.list())
+      .then(
+        () => 'accepted',
+        () => 'rejected',
+      );
+    const outcome = await Promise.race([
+      Promise.all([excessRead, excessWork]),
+      new Promise<string[]>((resolve) =>
+        setImmediate(() => {
+          resolve(['pending']);
+        }),
+      ),
+    ]);
+    finish();
+    await work;
+    await runtime.stop();
+    await expect(read).rejects.toBeInstanceOf(RuntimeStoppedError);
+    expect(outcome).toEqual(['rejected', 'rejected']);
+  });
+  it.each([false, true])(
+    'preserves replay order when reading during reconnect: %s',
+    async (readDuringReconnect) => {
+      const series = [
+        { id: 'c', subject: 's', field: 'c', kind: 'counter', unit: 'n', scale: 1 },
+      ] as const;
+      const opening = { request: null, position: null };
+      const frames = [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'schema', revision: '1', series },
+        {
+          kind: 'checkpoint',
+          revision: '1',
+          seq: '0',
+          wall: '0',
+          boot: '0',
+          breaks: [false],
+          values: ['1'],
+        },
+        { kind: 'replay-end', seq: '0' },
+        ...[1, 2, 3].map((seq) => ({
+          kind: 'tick' as const,
+          revision: '1',
+          seq: String(seq),
+          elapsed: '1',
+          values: ['1'],
+        })),
+      ] as const;
+      const first = encodeStream(frames, opening);
+      let split = 0;
+      for (let i = 0; i < 4; i++) split += 6 + first.readUInt32LE(split + 2);
+      const request = { timeline: 't', seq: '0', revision: '1' };
+      const position = { ...request, series, values: ['1'] };
+      const replay = encodeStream(
+        [
+          { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '3', opening: 'warm' },
+          ...frames.slice(4),
+          { kind: 'replay-end', seq: '3' },
+        ],
+        { request, position },
+      );
+      let proceed!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        proceed = resolve;
+      });
+      let releaseSecond!: () => void;
+      const secondGate = new Promise<void>((resolve) => {
+        releaseSecond = resolve;
+      });
+      let replayProcessed!: () => void;
+      const replayReady = new Promise<void>((resolve) => {
+        replayProcessed = resolve;
+      });
+      const requests: string[] = [];
+      let allowReplay!: () => void;
+      const replayGate = new Promise<void>((resolve) => {
+        allowReplay = resolve;
+      });
+      const runtime = createNodeRuntime({
+        driver: {},
+        capacity: 2,
+        connect: (bytes, signal) => {
+          requests.push(Buffer.from(bytes).toString());
+          const current = requests.length;
+          if (current === 3)
+            return new Promise((_resolve, reject) => {
+              signal.addEventListener(
+                'abort',
+                () => {
+                  reject(new Error('aborted'));
+                },
+                { once: true },
+              );
+            });
+          return Promise.resolve({
+            async *[Symbol.asyncIterator]() {
+              if (current === 1) {
+                yield first.subarray(0, split);
+                await gate;
+                yield first.subarray(split);
+              } else {
+                await replayGate;
+                yield replay;
+                replayProcessed();
+                await secondGate;
+              }
+            },
+            close() {
+              if (current === 1) proceed();
+              else releaseSecond();
+            },
+          });
+        },
+        delay: () => Promise.resolve(),
+      });
+      try {
+        expect((await runtime.next()).seq).toBe('0');
+        proceed();
+        await vi.waitFor(() => {
+          expect(requests.length).toBeGreaterThan(1);
+        });
+        if (readDuringReconnect) expect((await runtime.next()).seq).toBe('2');
+        allowReplay();
+        await replayReady;
+        await vi.waitFor(() => {
+          expect(runtime.health().drops).toBeGreaterThanOrEqual(1);
+        });
+        if (!readDuringReconnect) expect((await runtime.next()).seq).toBe('2');
+        expect((await runtime.next()).seq).toBe('3');
+        expect(runtime.health().drops).toBe(1);
+        releaseSecond();
+        await vi.waitFor(() => {
+          expect(requests).toHaveLength(3);
+        });
+        expect(requests[2]).toBe('{"timeline":"t","seq":"3","revision":"1"}\n');
+      } finally {
+        allowReplay();
+        await runtime.stop();
+      }
+    },
+  );
+  it('reports interrupted replay and resumes from a delivered checkpoint', async () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../../collector/fixtures/wire.json', import.meta.url), 'utf8'),
+    ) as { valid: { hex: string }[] };
+    const first = fixture.valid[0];
+    assert(first);
+    const bytes = Buffer.from(first.hex, 'hex');
+    let offset = 0;
+    for (let i = 0; i < 3; i++) offset += 6 + bytes.readUInt32LE(offset + 2);
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const requests: string[] = [];
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 2,
+      connect: (request, signal) => {
+        requests.push(Buffer.from(request).toString());
+        if (requests.length === 1)
+          return Promise.resolve({
+            async *[Symbol.asyncIterator]() {
+              yield bytes.subarray(0, offset);
+              await gate;
+            },
+            close() {
+              release();
+            },
+          });
+        return new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        });
+      },
+      delay: () => Promise.resolve(),
+    });
+    try {
+      expect(await runtime.next()).toMatchObject({ seq: '0' });
+      release();
+      await vi.waitFor(() => {
+        expect(requests).toHaveLength(2);
+      });
+      expect(runtime.health().lastError).toMatchObject({ message: 'incomplete stream' });
+      expect(requests[1]).toBe('{"timeline":"boot.epoch.0","seq":"0","revision":"1"}\n');
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('closes a connection after a terminal frame even when its next read would hang', async () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../../collector/fixtures/wire.json', import.meta.url), 'utf8'),
+    ) as { valid: { hex: string }[] };
+    const first = fixture.valid[0];
+    assert(first);
+    let closeCount = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 4,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            yield Buffer.from(first.hex, 'hex');
+            await gate;
+          },
+          close() {
+            closeCount++;
+            release();
+          },
+        }),
+      delay: (signal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+    });
+    try {
+      await vi.waitFor(() => {
+        expect(closeCount).toBe(1);
+      });
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('restricts the LXD capability to lifecycle, settings and inventory', async () => {
+    const exec = vi.fn(() => Promise.reject(new Error('unexpected command')));
+    const driver = createLxdDriver({ exec, project: 'test', canStart: () => true });
+    const runtime = createNodeRuntime({
+      driver,
+      capacity: 1,
+      connect: (_request, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        }),
+      delay: () => Promise.resolve(),
+    });
+    const result = await runtime.withDriver((capability) =>
+      Promise.resolve({
+        samples: 'samples' in capability,
+        exec: 'exec' in capability,
+        list: typeof capability.list,
+      }),
+    );
+    expect(result).toEqual({ ok: true, value: { samples: false, exec: false, list: 'function' } });
+    expect(exec).not.toHaveBeenCalled();
+    await runtime.stop();
+  });
+  it('keeps the report capacity supplied at construction when options are mutated', async () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../../collector/fixtures/wire.json', import.meta.url), 'utf8'),
+    ) as { valid: { hex: string }[] };
+    const first = fixture.valid[0];
+    assert(first);
+    let completed!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      completed = resolve;
+    });
+    const options = {
+      driver: {},
+      capacity: 2,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            try {
+              yield Buffer.from(first.hex, 'hex');
+            } finally {
+              completed();
+            }
+          },
+          close() {},
+        }),
+      delay: (signal: AbortSignal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+    };
+    const runtime = createNodeRuntime(options);
+    options.capacity = 1;
+    try {
+      await finished;
+      expect(runtime.health().drops).toBe(0);
+      expect(await runtime.next()).toMatchObject({ seq: '0' });
+      expect(await runtime.next()).toMatchObject({ seq: '1' });
+    } finally {
+      await runtime.stop();
+    }
+  });
+  it('waits again after delay failure and permits timer-driven stop', async () => {
+    let connects = 0;
+    let delays = 0;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () => {
+        connects++;
+        return Promise.reject(new Error('offline'));
+      },
+      delay: () => {
+        delays++;
+        return Promise.reject(new Error('delay failed'));
+      },
+    });
+    await vi.waitFor(() => {
+      expect(delays).toBeGreaterThan(0);
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    await runtime.stop();
+    expect(connects).toBe(1);
+    expect(delays).toBeGreaterThan(0);
+  });
+  it('yields a host turn between immediate connection failures', async () => {
+    let attempts = 0;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: (_request, signal) => {
+        attempts++;
+        if (attempts === 10000)
+          return new Promise((_resolve, reject) => {
+            signal.addEventListener(
+              'abort',
+              () => {
+                reject(new Error('aborted'));
+              },
+              { once: true },
+            );
+          });
+        return Promise.reject(new Error('unavailable'));
+      },
+      delay: () => Promise.resolve(),
+    });
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(attempts).toBeLessThan(10000);
+    await runtime.stop();
+  });
+  it('closes the transport before waiting for iterator teardown after a decoder error', async () => {
+    let release!: () => void;
+    const closed = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let closes = 0;
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          [Symbol.asyncIterator]() {
+            return {
+              next: () =>
+                Promise.resolve({ done: false as const, value: Buffer.from([2, 1, 0, 0, 0, 0]) }),
+              async return() {
+                await closed;
+                return { done: true as const, value: undefined };
+              },
+            };
+          },
+          close() {
+            closes++;
+            release();
+          },
+        }),
+      delay: (signal) =>
+        new Promise<void>((resolve) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              resolve();
+            },
+            { once: true },
+          );
+        }),
+    });
+    await vi.waitFor(() => {
+      expect(runtime.health().lastError).toBeInstanceOf(Error);
+    });
+    expect(closes).toBe(1);
+    await runtime.stop();
+  });
+  it('observes a pending read rejection while asynchronous stop is settling', async () => {
+    const unhandled: unknown[] = [];
+    const listener = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', listener);
+    let unblock!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      unblock = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await gate;
+            yield* [];
+          },
+          async close() {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            unblock();
+          },
+        }),
+      delay: () => Promise.resolve(),
+    });
+    await vi.waitFor(() => {
+      expect(runtime.health().connected).toBe(true);
+    });
+    const read = runtime.next();
+    await runtime.stop();
+    await expect(read).rejects.toBeInstanceOf(RuntimeStoppedError);
+    expect(unhandled).toEqual([]);
+    process.off('unhandledRejection', listener);
+  });
   it('waits for an asynchronous close and records its failure', async () => {
     const failure = new Error('close failed');
     let release!: () => void;
@@ -155,6 +1074,7 @@ describe('node runtime lifecycle', () => {
         }),
     });
     try {
+      await vi.advanceTimersByTimeAsync(0);
       await entered;
       expect(vi.getTimerCount()).toBe(1);
       await runtime.stop();
@@ -330,7 +1250,7 @@ describe('node runtime lifecycle', () => {
     }
   });
   it('records caller-directed reachability without inventing a probe', async () => {
-    const driver = { reachable: () => Promise.resolve(true) };
+    const driver = { list: () => Promise.resolve(true) };
     const runtime = createNodeRuntime({
       driver,
       capacity: 1,
@@ -347,7 +1267,7 @@ describe('node runtime lifecycle', () => {
       delay: () => Promise.resolve(),
     });
     expect(runtime.health().nodeReachable).toBeNull();
-    expect(await runtime.observeReachability((provider) => provider.reachable())).toEqual({
+    expect(await runtime.observeReachability((provider) => provider.list())).toEqual({
       ok: true,
       value: true,
     });
@@ -371,11 +1291,11 @@ describe('node runtime lifecycle', () => {
         await gate;
         return ['node'];
       }),
-      fail: vi.fn(() => Promise.reject(failure)),
+      get: vi.fn(() => Promise.reject(failure)),
     };
     const runtime = createNodeRuntime({
       driver,
-      capacity: 1,
+      capacity: 2,
       connect: (_request, signal) =>
         new Promise((_resolve, reject) => {
           signal.addEventListener(
@@ -389,7 +1309,7 @@ describe('node runtime lifecycle', () => {
       delay: () => Promise.resolve(),
     });
     const call = runtime.withDriver((provider) => provider.list());
-    const failed = await runtime.withDriver((provider) => provider.fail());
+    const failed = await runtime.withDriver((provider) => provider.get());
     expect(failed).toEqual({ ok: false, error: failure });
     expect(runtime.health().lastError).toBe(failure);
     let stopped = false;
@@ -536,9 +1456,15 @@ describe('node runtime lifecycle', () => {
   });
   it('does not import local sockets, subprocesses, or files', () => {
     const source = readFileSync(new URL('../../src/runtime.ts', import.meta.url), 'utf8');
-    expect(source).not.toMatch(
-      /(?:from\s*|import\s*\()\s*['"]node:(?:net|child_process|fs)(?:\/[^'"]*)?['"]/u,
-    );
+    for (const statement of [
+      "import 'node:fs'",
+      "import x from 'node:net'",
+      "import('node:child_process')",
+      "require('fs/promises')",
+      "export * from 'node:fs'",
+    ])
+      expect(statement).toMatch(privilegedImport);
+    expect(source).not.toMatch(privilegedImport);
   });
   it('marks a subject incomplete when one of its series is absent', async () => {
     const series = [

@@ -106,19 +106,33 @@ ticks overlap user and nice ticks and must not be counted twice when summing.
 connection. The connector receives the request bytes and an `AbortSignal` and
 returns an async iterable of bytes with a `close()` method. It is responsible
 for transmitting the request and releasing its transport when closed. The
-caller supplies the queue capacity and an abortable reconnect delay; the
+caller supplies the capacity and an abortable reconnect delay; the
 runtime does not open sockets or choose a schedule.
+Capacity independently bounds queued reports, pending reads and in-flight driver
+operations. Further reads or driver operations reject with `RuntimeCapacityError`.
 
 `next()` receives reports with the collector subject, timeline, sequence,
 replay status, completeness and readings. Raw values are decimal strings;
 missing values are null. Report time is the checkpoint wall anchor advanced by
-the elapsed boot milliseconds carried by ticks. `health()` reports observed
+the elapsed boot milliseconds carried by ticks.
+The optional `onEvent` callback receives timeline changes, gap ranges, and
+terminal reasons even when no sample is produced. It must return promptly;
+callback failures are recorded in health.
+`health()` reports observed
 connection state, the last error and the number of reports dropped when the
 queue was full. `observeReachability` records a caller-supplied probe; until
 one succeeds, reachability is unknown. `withDriver` executes only a requested
-operation and reports failures in its result and health. `stop()` aborts the
+operation through a restricted lifecycle, settings and inventory capability and
+reports failures in its result and health. That capability omits sampling and
+arbitrary command execution; samples are available only from the collector.
+`stop()` aborts the
 connection and delay, ends pending reads and waits for driver operations. The
 connector and delay must cooperate with the supplied signal for stop to finish.
+Each connection and delay receives a separate signal and a registration function
+for one asynchronous cancellation action. The runtime awaits that action and
+records failures in health. Signal listeners must be removed when their work
+settles and must not throw or return rejected promises; register asynchronous
+cleanup instead.
 
 The embedding process can connect a driver and transport it already owns:
 
