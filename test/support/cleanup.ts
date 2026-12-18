@@ -38,3 +38,18 @@ export async function cleanupNames(
   }
   if (errors.length) throw new AggregateError(errors, 'Could not clean up all test instances');
 }
+
+/** Attempt removal when an observation is unavailable, rather than abandoning cleanup. */
+export async function removeIfPresent(
+  name: string,
+  exists: (name: string) => Promise<boolean>,
+  remove: (name: string) => Promise<void>,
+): Promise<void> {
+  let present = true;
+  try {
+    present = await exists(name);
+  } catch {
+    // An observation failure cannot establish absence.
+  }
+  if (present) await remove(name);
+}

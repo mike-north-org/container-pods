@@ -8,7 +8,7 @@ import {
 } from '../../src/conformance.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createLocalExec } from '../../src/exec.js';
-import { cleanupNames, CreationTracker } from '../support/cleanup.js';
+import { cleanupNames, CreationTracker, removeIfPresent } from '../support/cleanup.js';
 
 const exec = createLocalExec();
 const baseDriver = createLxdDriver({ project: 'default', exec, canStart: () => true });
@@ -35,13 +35,11 @@ describe('LXD driver conformance', () => {
   afterAll(async () => {
     await tracker.settle();
     await cleanupNames(names, async (name) => {
-      let exists = true;
-      try {
-        exists = (await driver.get(name)) !== undefined;
-      } catch {
-        // A failed observation must not prevent an independent removal attempt.
-      }
-      if (exists) await driver.forceRemove(name);
+      await removeIfPresent(
+        name,
+        async (item) => (await driver.get(item)) !== undefined,
+        (item) => driver.forceRemove(item),
+      );
     });
   });
 

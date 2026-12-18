@@ -10,6 +10,7 @@ import { createLocalExec, type Exec } from '../../src/exec.js';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { failingExportProgram } from '../support/archive-fixture.js';
 
 describe('LXD driver conformance', () => {
   const features: ConformanceFeature[] = [
@@ -46,11 +47,7 @@ describe('LXD driver conformance', () => {
           await mkdir(parent);
           const path = join(parent, 'archive');
           await writeFile(path, 'original');
-          await writeFile(
-            join(root, 'lxc'),
-            '#!/bin/sh\nprintf called > "${0%/*}/called"\nprintf partial > "$7"\nexit 1\n',
-            { mode: 0o755 },
-          );
+          await writeFile(join(root, 'lxc'), failingExportProgram, { mode: 0o755 });
           const local = createLocalExec();
           exec = (request) =>
             request.command === 'sh'
