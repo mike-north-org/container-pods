@@ -1,0 +1,206 @@
+/** An isolated LXD command double for portable driver cases. */
+import type { Exec, ExecResult } from '../../src/exec.js';
+import type { ConformanceScenario } from '../../src/conformance.js';
+
+interface Instance {
+  name: string;
+  type: 'container';
+  status: string;
+  config: Record<string, string>;
+  state: { network: { eth0: { addresses: { family: string; address: string }[] } } };
+}
+
+/** Models only commands exercised by the contract and rejects unexpected argv. */
+export class FakeLxd {
+  private readonly instances = new Map<string, Instance>();
+  private nextId = 1;
+  private readonly tunDevices = new Set<string>();
+  private readonly pinnedAddresses = new Set<string>();
+  private readonly runtimeMarkers = new Set<string>();
+  private observation: ConformanceScenario | undefined;
+
+  /** Arrange fabricated observations or change the instance state. */
+  readonly prepare = (scenario: ConformanceScenario, name: string): void => {
+    if (scenario.kind === 'state') {
+      const instance = this.instances.get(name);
+      if (!instance) throw new Error('Instance not found');
+      instance.status = {
+        running: 'Running',
+        stopped: 'Stopped',
+        frozen: 'Frozen',
+        other: 'Unknown',
+      }[scenario.state];
+    } else {
+      this.observation = scenario;
+    }
+  };
+
+  /** Interpret a command as LXD would for the supported contract. */
+  readonly exec: Exec = (request) => {
+    const ok = (stdout = ''): ExecResult => ({ exitCode: 0, signal: null, stdout, stderr: '' });
+    const fail = (stderr: string): ExecResult => ({
+      exitCode: 1,
+      signal: null,
+      stdout: '',
+      stderr,
+    });
+    if (request.command !== 'lxc' || !request.args) throw new Error('Unexpected executable');
+    const args = [...request.args];
+    const verb = args[0];
+    if ((verb === 'launch' || verb === 'init') && args.length === 3) {
+      const name = args[2] as string;
+      if (this.instances.has(name)) return Promise.resolve(fail('already exists'));
+      this.instances.set(name, {
+        name,
+        type: 'container',
+        status: verb === 'launch' ? 'Running' : 'Stopped',
+        config: { 'volatile.uuid': String(this.nextId++) },
+        state: { network: { eth0: { addresses: [{ family: 'inet', address: '203.0.113.7' }] } } },
+      });
+      return Promise.resolve(ok());
+    }
+    if (verb === 'list') {
+      if (this.observation?.kind === 'malformed-inventory') {
+        this.observation = undefined;
+        return Promise.resolve(ok('{'));
+      }
+      let entries = [...this.instances.values()];
+      if (args.length === 5 && args[2] === '--format' && args[3] === 'json')
+        throw new Error('Unexpected list arguments');
+      if (args.length === 4 && args[2] === '--format' && args[3] === 'json') {
+        entries = entries.filter((entry) => `^${entry.name}$` === args[1]);
+      } else if (args.length !== 3 || args[1] !== '--format' || args[2] !== 'json') {
+        throw new Error('Unexpected list arguments');
+      }
+      return Promise.resolve(ok(JSON.stringify(entries)));
+    }
+    if (verb === 'operation' && args.join(' ') === 'operation list --format=json') {
+      const scenario = this.observation;
+      this.observation = undefined;
+      if (scenario?.kind !== 'operation') throw new Error('Missing operation scenario');
+      const name = 'ctr-1';
+      const url = `/1.0/${scenario.outcome === 'pending-container' ? 'containers' : 'instances'}/${name}${scenario.outcome === 'pending-sibling' ? '-extra' : scenario.outcome === 'unrelated' ? '-other' : ''}`;
+      const operation = {
+        status_code: scenario.outcome === 'completed' ? 200 : 103,
+        metadata:
+          scenario.outcome === 'pending-resources'
+            ? {}
+            : scenario.outcome === 'pending-original'
+              ? { original_entity_url: url }
+              : { entity_url: url },
+        resources: scenario.outcome === 'pending-resources' ? { instances: [url] } : {},
+      };
+      return Promise.resolve(ok(JSON.stringify([operation])));
+    }
+    if (verb === 'query' && typeof args[1] === 'string') {
+      const match = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(args[1]);
+      if (!match) throw new Error('Unexpected query');
+      const instance = this.instances.get(decodeURIComponent(match[1] as string));
+      if (!instance) return Promise.resolve(fail('not found'));
+      if (args.length === 2)
+        return Promise.resolve(
+          ok(JSON.stringify({ status: instance.status, cpu: { usage: 5 }, memory: { usage: 8 } })),
+        );
+      if (args.slice(2).join(' ') !== '--request PUT --data {"action":"unfreeze"} --wait')
+        throw new Error('Unexpected query arguments');
+      instance.status = 'Running';
+      return Promise.resolve(ok());
+    }
+    if (verb === 'config' && args[1] === 'set' && args.length >= 4) {
+      const instance = this.instances.get(args[2] as string);
+      if (!instance) return Promise.resolve(fail('not found'));
+      for (const pair of args.slice(3)) {
+        const index = pair.indexOf('=');
+        if (index < 1) throw new Error('Invalid config argument');
+        instance.config[pair.slice(0, index)] = pair.slice(index + 1);
+      }
+      return Promise.resolve(ok());
+    }
+    if (verb === 'config' && args[1] === 'device') {
+      const name = args[3];
+      if (!name || !this.instances.has(name)) return Promise.resolve(fail('not found'));
+      if (args.join(' ') === `config device override ${name} eth0 ipv4.address=203.0.113.7`) {
+        this.pinnedAddresses.add(name);
+        return Promise.resolve(ok());
+      }
+      if (
+        args.join(' ') ===
+        `config device add ${name} tun unix-char source=/dev/net/tun path=/dev/net/tun`
+      ) {
+        this.tunDevices.add(name);
+        return Promise.resolve(ok());
+      }
+      if (args.join(' ') === `config device list ${name}`)
+        return Promise.resolve(ok(this.tunDevices.has(name) ? 'eth0\ntun\n' : 'eth0\n'));
+      throw new Error('Unexpected device command');
+    }
+    if (verb === 'exec' && args[1] && this.instances.has(args[1])) {
+      const delimiter = args.indexOf('--');
+      if (delimiter < 2) throw new Error('Missing guest command');
+      const env: Record<string, string> = {};
+      for (let i = 2; i < delimiter; i += 2) {
+        const pair = args[i + 1];
+        if (args[i] !== '--env' || pair === undefined || !pair.includes('='))
+          throw new Error('Invalid guest environment');
+        const index = pair.indexOf('=');
+        env[pair.slice(0, index)] = pair.slice(index + 1);
+      }
+      const guest = args.slice(delimiter + 1);
+      if (guest.join(' ') === 'id -u') return Promise.resolve(ok('0\n'));
+      if (guest.join(' ') === 'touch /run/container-pods-marker') {
+        this.runtimeMarkers.add(args[1]);
+        return Promise.resolve(ok());
+      }
+      if (guest.join(' ') === 'test -e /run/container-pods-marker') {
+        return Promise.resolve(this.runtimeMarkers.has(args[1]) ? ok() : { ...ok(), exitCode: 1 });
+      }
+      if (guest.join(' ') === 'test -c /dev/net/tun')
+        return Promise.resolve(this.tunDevices.has(args[1]) ? ok() : fail('missing device'));
+      if (guest.join(' ') === 'cat')
+        return Promise.resolve(ok(typeof request.stdin === 'string' ? request.stdin : ''));
+      if (guest.join(' ') === 'sh -c exit 7') return Promise.resolve({ ...ok(), exitCode: 7 });
+      if (guest.join(' ') === 'sh -c printf %s "$EXAMPLE_LABEL"')
+        return Promise.resolve(ok(env['EXAMPLE_LABEL'] ?? ''));
+      throw new Error('Unexpected guest command');
+    }
+    if (['start', 'stop', 'restart', 'pause', 'delete'].includes(verb ?? '')) {
+      const force = args[1] === '--force';
+      const name = args[force ? 2 : 1];
+      const instance = name === undefined ? undefined : this.instances.get(name);
+      if (!instance) return Promise.resolve(fail('not found'));
+      if (verb === 'stop' && this.observation?.kind === 'graceful-stop-fails') {
+        this.observation = undefined;
+        if (force) throw new Error('Graceful stop must not force');
+        return Promise.resolve(fail('stop timed out'));
+      }
+      if (
+        verb === 'stop' &&
+        !force &&
+        (args.length !== 4 || args[2] !== '--timeout' || !/^[1-9][0-9]*$/.test(args[3] ?? ''))
+      )
+        throw new Error('Invalid stop arguments');
+      if (verb !== 'stop' && args.length !== (force ? 3 : 2))
+        throw new Error('Invalid lifecycle arguments');
+      if (verb === 'delete') {
+        if (!force && instance.status !== 'Stopped') return Promise.resolve(fail('running'));
+        this.instances.delete(instance.name);
+        this.runtimeMarkers.delete(instance.name);
+        this.pinnedAddresses.delete(instance.name);
+        this.tunDevices.delete(instance.name);
+      } else if (verb === 'start') {
+        if (instance.status !== 'Stopped') return Promise.resolve(fail('already running'));
+        instance.status = 'Running';
+      } else if (verb === 'stop') instance.status = 'Stopped';
+      else if (verb === 'pause') instance.status = 'Frozen';
+      else {
+        instance.status = 'Running';
+        if (verb === 'restart') this.runtimeMarkers.delete(instance.name);
+        if (verb === 'restart' && !this.pinnedAddresses.has(instance.name)) {
+          instance.state.network.eth0.addresses[0] = { family: 'inet', address: '203.0.113.8' };
+        }
+      }
+      return Promise.resolve(ok());
+    }
+    throw new Error(`Unexpected lxc arguments: ${args.join(' ')}`);
+  };
+}

@@ -131,7 +131,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       const pairs = Object.entries(entries);
-      if (pairs.some(([key]) => key.length === 0 || key.includes('='))) {
+      if (pairs.some(([key]) => key.length === 0 || key.startsWith('-') || key.includes('='))) {
         throw new TypeError('Invalid metadata key');
       }
       if (pairs.length === 0) return;

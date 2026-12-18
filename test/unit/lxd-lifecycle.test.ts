@@ -151,6 +151,17 @@ describe('LXD lifecycle boundaries', () => {
     expect(calls[0]?.args).toEqual(['config', 'set', 'ctr-1', 'user.example.label=a b=c\nline']);
   });
 
+  it('rejects metadata keys that could be parsed as flags', async () => {
+    let calls = 0;
+    const exec: Exec = () => {
+      calls += 1;
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const driver = createLxdDriver({ exec, canStart: () => true });
+    await expect(driver.setMetadata('ctr-1', { '--help': 'x' })).rejects.toThrow();
+    expect(calls).toBe(0);
+  });
+
   it('uses LXD device commands and returns device names', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
