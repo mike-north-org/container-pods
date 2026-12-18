@@ -187,6 +187,10 @@ npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
 ```
 
+The LXD tests create and delete instances, projects, pools, networks and
+profiles. Run them only against an exclusive, disposable LXD daemon, such
+as a CI runner or a throwaway VM, never one that holds other work.
+
 CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24
 and 26, and the LXD tests on GitHub-hosted Ubuntu runners against the
 LXD LTS and latest stable channels.
