@@ -3,11 +3,186 @@
  * @see https://containers.dev/implementors/json_reference/
  * @see https://containers.dev/implementors/spec/
  * @see https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts
+ * @see https://github.com/devcontainers/cli/blob/main/src/spec-node/singleContainer.ts#L314-L320
  */
 import { expect, it } from 'vitest';
 import { launchTemplate, parseTemplate } from '../../src/template.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { parseApplyResult } from '../../src/settings.js';
+
+it('runs a default root hook without requiring setpriv when probing is disabled', async () => {
+  const calls: string[][] = [];
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: async () => ({}),
+    apply: async () => {
+      throw new Error('unexpected');
+    },
+    exec: async (_name: string, argv: readonly string[]) => {
+      calls.push([...argv]);
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
+        return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
+      if (argv.includes('/usr/bin/getent'))
+        return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
+      return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
+    },
+    execTerminal: async (_name: string, argv: readonly string[]) => {
+      calls.push([...argv]);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    },
+  };
+  const parsed = parseTemplate(
+    '{"image":"image","userEnvProbe":"none","onCreateCommand":["/bin/true"]}',
+  );
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await launchTemplate(driver, parsed.value, 'pod');
+  expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
+  expect(calls.some((argv) => argv.includes('/usr/bin/setpriv'))).toBe(false);
+});
+
+it('re-resolves user credentials for each lifecycle command', async () => {
+  const hooks: string[][] = [];
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: async () => ({}),
+    apply: async () => {
+      throw new Error('unexpected');
+    },
+    exec: async (_name: string, argv: readonly string[]) => {
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
+        return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
+      if (argv.includes('/usr/bin/getent'))
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: `dev:x:1234:${hooks.length ? '2222' : '1235'}::/home/dev:/bin/sh\n`,
+          stderr: '',
+        };
+      if (argv.includes('/usr/bin/id'))
+        return {
+          exitCode: 0,
+          signal: null,
+          stdout: hooks.length ? '2222 3333\n' : '1235 2002\n',
+          stderr: '',
+        };
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    },
+    execTerminal: async (_name: string, argv: readonly string[]) => {
+      hooks.push([...argv]);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    },
+  };
+  const parsed = parseTemplate(
+    '{"image":"image","remoteUser":"dev","userEnvProbe":"none","onCreateCommand":["first"],"postCreateCommand":["second"]}',
+  );
+  if (!parsed.ok) throw new Error(parsed.error);
+  await launchTemplate(driver, parsed.value, 'pod');
+  expect(hooks).toHaveLength(2);
+  expect(hooks[0]).toContain('1235,2002');
+  expect(hooks[1]).toContain('2222,3333');
+  expect(hooks[1]).toContain('2222');
+});
+
+it.each([
+  ['{"image":"image","remoteEnv":{"A":"x","A":"y"}}', 'remoteEnv', 'duplicate'],
+  ['{"image":"image","containerEnv":null}', 'containerEnv', 'object'],
+  ['{"image":"image","remoteEnv":null}', 'remoteEnv', 'object'],
+  ['{"image":"image","mounts":[4]}', 'mounts', 'object'],
+  ['{"image":"image","containerEnv":{"EMPTY":""}}', 'containerEnv', 'empty'],
+  ['{"image":"image","remoteEnv":{"EMPTY":""}}', 'remoteEnv', 'empty'],
+  ['{"image":"image","remoteEnv":{"VALUE":42}}', 'remoteEnv', 'string'],
+  ['{"image":"image","containerEnv":{"VALUE":null}}', 'containerEnv', 'string'],
+  ['{"image":"image","mounts":[{"source":"/a","target":"/b"}]}', 'mounts', 'type'],
+  ['{"image":"image","mounts":"bad"}', 'mounts', 'array'],
+  ['{"image":"image","mounts":["type=volume,source=/a,target=/b"]}', 'mounts', 'bind'],
+  ['{"image":"image","remoteUser":42}', 'remoteUser', 'string'],
+  ['{"image":"image","userEnvProbe":"unknown"}', 'userEnvProbe', 'mode'],
+  ['{"image":"image","forwardPorts":42}', 'forwardPorts', 'array'],
+  ['{"image":42}', 'image', 'string'],
+  ['{"image":"image","customizations":null}', 'customizations', 'object'],
+  [
+    '{"image":"image","customizations":{"container-pods":{"unknown":1}}}',
+    'customizations',
+    'unknown',
+  ],
+])('explains invalid input %s', (json, key, reason) => {
+  const parsed = parseTemplate(json);
+  expect(parsed.ok).toBe(false);
+  if (!parsed.ok) {
+    expect(parsed.error).toContain(key);
+    expect(parsed.error.toLowerCase()).toContain(reason);
+  }
+});
+
+it.each([[3000], [[3000, 4000]]])('accepts numeric appPort %j', (appPort) => {
+  const parsed = parseTemplate(JSON.stringify({ image: 'image', appPort }));
+  expect(parsed.ok).toBe(true);
+  if (parsed.ok)
+    expect(parsed.value.forwardPorts).toEqual(Array.isArray(appPort) ? appPort : [appPort]);
+});
+
+it('forwards a port appearing in both lists only once', () => {
+  const parsed = parseTemplate('{"image":"image","appPort":[3000,4000],"forwardPorts":[3000]}');
+  expect(parsed.ok).toBe(true);
+  if (parsed.ok) expect(parsed.value.forwardPorts).toEqual([3000, 4000]);
+});
+
+it('refuses string appPort syntax with a publish reason', () => {
+  const parsed = parseTemplate('{"image":"image","appPort":"8080:80"}');
+  expect(parsed.ok).toBe(false);
+  if (!parsed.ok) expect(parsed.error).toContain('Docker publish syntax');
+});
+
+it('retains the last mount for each target in last-occurrence order', () => {
+  const parsed = parseTemplate(
+    JSON.stringify({
+      image: 'image',
+      mounts: [
+        { type: 'bind', source: '/old', target: '/shared' },
+        { type: 'bind', source: '/other', target: '/other' },
+        { type: 'bind', source: '/new', target: '/shared', readonly: true },
+      ],
+    }),
+  );
+  expect(parsed.ok).toBe(true);
+  if (parsed.ok)
+    expect(parsed.value.mounts).toEqual([
+      { source: '/other', target: '/other' },
+      { source: '/new', target: '/shared', readonly: true },
+    ]);
+});
+
+it('refuses a mount object that omits its required type', () => {
+  const result = parseTemplate('{"image":"image","mounts":[{"source":"/a","target":"/b"}]}');
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.error).toContain('mount');
+});
+
+it.each(['line one\nline two', 'line one\rline two'])(
+  'refuses line breaks in container environment values',
+  (value) => {
+    const result = parseTemplate(
+      JSON.stringify({ image: 'image', containerEnv: { BANNER: value } }),
+    );
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toContain('containerEnv');
+      expect(result.error).toContain('line-oriented');
+    }
+  },
+);
+
+it.each([true, false])('accepts updateRemoteUserUID %s without reporting it ignored', (value) => {
+  const result = parseTemplate(JSON.stringify({ image: 'image', updateRemoteUserUID: value }));
+  expect(result.ok).toBe(true);
+  if (result.ok) expect(result.value.ignoredKeys).not.toContain('updateRemoteUserUID');
+});
 
 it('runs a non-root hook with resolved groups and a probed value', async () => {
   let hook: readonly string[] = [];
@@ -21,16 +196,18 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return {
           exitCode: 0,
           signal: null,
           stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
           stderr: '',
         };
-      if (argv.at(-1) === 'true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      if (argv.includes('/usr/bin/id'))
+        return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
+      if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       const marker = argv.at(-1)?.match(/^echo -n ([a-zA-Z0-9-]+);/)?.[1];
       if (!marker) throw new Error('unexpected preparation');
       return {
@@ -49,11 +226,11 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(hook).toContain('--init-groups');
+  expect(hook).toContain('--groups');
   expect(hook).toContain('1234');
   expect(hook).toContain('1235');
-  expect(hook).toContain('PROBED=from-shell');
-  expect(hook).toContain('HOME=/home/dev');
+  expect(hook).toContainEqual(expect.stringContaining('"PROBED":"from-shell"'));
+  expect(hook).toContainEqual(expect.stringContaining('"HOME":"/home/dev"'));
 });
 
 it('fails an unknown explicit remote user even without lifecycle hooks', async () => {
@@ -101,7 +278,7 @@ it('does not probe a shell when an explicit user has no hooks', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'ok' });
-  expect(calls).toEqual([['getent', 'passwd', 'dev']]);
+  expect(calls).toEqual([['/usr/bin/env', '-i', '--', '/usr/bin/getent', 'passwd', 'dev']]);
 });
 
 it('records missing group switching before executing a hook', async () => {
@@ -115,9 +292,9 @@ it('records missing group switching before executing a hook', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return {
           exitCode: 0,
           signal: null,
@@ -214,9 +391,9 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
     },
     exec: async (_name: string, argv: readonly string[]) => {
       events.push(argv[0] ?? '');
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
@@ -229,7 +406,7 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(events).toEqual(['env', 'getent', 'setpriv', 'terminal']);
+  expect(events).toEqual(['/usr/bin/env', '/usr/bin/env', '/usr/bin/env', 'terminal']);
 });
 
 it('requests an interactive LXD terminal for lifecycle execution', async () => {
@@ -296,14 +473,14 @@ it('passes remote environment overrides to the lifecycle command', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return {
           exitCode: 0,
           signal: null,
           stdout: 'HOME=/root\0VALUE=container\0HOSTNAME=guest\0',
           stderr: '',
         };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       if (argv.at(-1) === 'true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       hook = argv;
@@ -321,8 +498,8 @@ it('passes remote environment overrides to the lifecycle command', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
-  expect(hook).toContain('VALUE=remote');
-  expect(hook).not.toContain('VALUE=container');
+  expect(hook).toContainEqual(expect.stringContaining('"VALUE":"remote"'));
+  expect(hook).not.toContainEqual(expect.stringContaining('"VALUE":"container"'));
 });
 
 it('records probe failure and never runs a lifecycle command', async () => {
@@ -338,9 +515,9 @@ it('records probe failure and never runs a lifecycle command', async () => {
     },
     exec: async (_name: string, argv: readonly string[]) => {
       calls.push([...argv]);
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       if (argv.at(-1) === 'true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       return { exitCode: 1, signal: null, stdout: '', stderr: 'probe failed' };
@@ -425,7 +602,7 @@ it('records an unknown remote user and runs no lifecycle command', async () => {
     },
     exec: async (_name: string, argv: readonly string[]) => {
       commands.push([...argv]);
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
       return { exitCode: 2, signal: null, stdout: '', stderr: 'unknown user' };
     },
@@ -437,7 +614,14 @@ it('records an unknown remote user and runs no lifecycle command', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(commands.some((argv) => argv.includes('must-not-run'))).toBe(false);
   expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
-  expect(commands).toContainEqual(['getent', 'passwd', 'missing']);
+  expect(commands).toContainEqual([
+    '/usr/bin/env',
+    '-i',
+    '--',
+    '/usr/bin/getent',
+    'passwd',
+    'missing',
+  ]);
   const last = result.steps.at(-1);
   expect(last).toHaveProperty('error');
   if (last && 'error' in last) expect(last.error).toContain('unknown user');
@@ -628,7 +812,6 @@ it.each([
   ['runArgs', 'Docker CLI arguments'],
   ['containerUser', 'init always runs as root'],
   ['overrideCommand', 'LXD boots the image init'],
-  ['appPort', 'all interfaces'],
   ['privileged', 'Docker security'],
   ['capAdd', 'Docker security'],
   ['securityOpt', 'Docker security'],
@@ -661,9 +844,9 @@ it('runs update content between creation and post-creation hooks', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
-      if (argv[0] === 'env')
+      if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
-      if (argv[0] === 'getent')
+      if (argv.includes('/usr/bin/getent'))
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       if (argv.at(-1) !== 'true') calls.push(argv.at(-1) ?? '');
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };

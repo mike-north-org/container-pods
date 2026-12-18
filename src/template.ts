@@ -15,6 +15,7 @@ import {
   prepareGuest,
   readGuestEnvironment,
   resolveGuestAccount,
+  resolveGuestGroups,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
 
@@ -37,6 +38,7 @@ export interface ParsedTemplate extends RemoteOptions {
   readonly updateContentCommand?: TemplateCommand;
   readonly postCreateCommand?: TemplateCommand;
   readonly postStartCommand?: TemplateCommand;
+  readonly postAttachCommand?: TemplateCommand;
   readonly settings?: ParsedApplyRequest;
   readonly ignoredKeys: readonly string[];
 }
@@ -47,21 +49,23 @@ const honouredKeys: readonly string[] = [
   'image',
   'containerEnv',
   'forwardPorts',
+  'appPort',
   'remoteUser',
   'remoteEnv',
   'userEnvProbe',
+  'updateRemoteUserUID',
   'mounts',
   'onCreateCommand',
   'updateContentCommand',
   'postCreateCommand',
   'postStartCommand',
+  'postAttachCommand',
   'customizations',
 ];
 
 /** Properties whose effects do not apply to this launch and are reported to the caller. */
 const ignoredKeys: readonly string[] = [
   'name',
-  'postAttachCommand',
   'shutdownAction',
   'portsAttributes',
   'otherPortsAttributes',
@@ -85,7 +89,6 @@ const refusedKeys: Readonly<Record<string, string>> = {
   runArgs: 'Docker CLI arguments have no exact LXD meaning',
   containerUser: 'init always runs as root',
   overrideCommand: 'LXD boots the image init',
-  appPort: 'all interfaces are published by Docker; use forwardPorts',
   privileged: 'Docker security option has no exact LXD mapping',
   capAdd: 'Docker security option has no exact LXD mapping',
   securityOpt: 'Docker security option has no exact LXD mapping',
@@ -94,25 +97,27 @@ const refusedKeys: Readonly<Record<string, string>> = {
 };
 
 /** JSONC objects with duplicate keys cannot express an unambiguous plan. */
-function decode(node: Node): unknown {
+function decode(node: Node, context?: string): unknown {
   if (node.type === 'object') {
     const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
     for (const property of node.children ?? []) {
       const key = property.children?.[0]?.value as unknown;
       const value = property.children?.[1];
-      if (typeof key !== 'string' || !value || Object.hasOwn(result, key))
-        throw new TypeError('Duplicate or invalid key');
-      result[key] = decode(value);
+      if (typeof key !== 'string' || !value)
+        throw new TypeError(`Invalid ${context ?? 'template'}: invalid key`);
+      if (Object.hasOwn(result, key))
+        throw new TypeError(`Invalid ${context ?? key}: duplicate key ${key}`);
+      result[key] = decode(value, context ?? key);
     }
     return result;
   }
-  if (node.type === 'array') return (node.children ?? []).map(decode);
+  if (node.type === 'array') return (node.children ?? []).map((child) => decode(child, context));
   return node.value as unknown;
 }
 
-function object(value: unknown): Record<string, unknown> {
+function object(value: unknown, key = 'template'): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
-    throw new TypeError('Expected object');
+    throw new TypeError(`Invalid ${key}: expected object`);
   return value as Record<string, unknown>;
 }
 
@@ -132,7 +137,7 @@ function rejectSubstitutions(value: unknown, key: string): void {
 
 /** Normalize the standard bind string into the same fields as an object mount. */
 function mountObject(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string') return object(value);
+  if (typeof value !== 'string') return object(value, 'mounts');
   const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
   const fields: string[] = [];
   let field = '';
@@ -153,10 +158,10 @@ function mountObject(value: unknown): Record<string, unknown> {
       field = '';
       closed = false;
     } else if (char === '"' && !field && !closed) quoted = true;
-    else if (char === '"' || closed) throw new TypeError('Invalid mount CSV');
+    else if (char === '"' || closed) throw new TypeError('Invalid mounts: malformed CSV quoting');
     else field += char;
   }
-  if (quoted) throw new TypeError('Invalid mount CSV');
+  if (quoted) throw new TypeError('Invalid mounts: unterminated CSV quote');
   fields.push(field);
   for (const field of fields) {
     const separator = field.indexOf('=');
@@ -168,16 +173,17 @@ function mountObject(value: unknown): Record<string, unknown> {
           string
         >
       )[original] ?? original;
-    if (!key || Object.hasOwn(result, key)) throw new TypeError('Invalid bind mount');
+    if (!key || Object.hasOwn(result, key))
+      throw new TypeError('Invalid mounts: empty or duplicate field');
     const entry = separator < 0 ? undefined : field.slice(separator + 1);
     if (key === 'readonly') {
       if (entry === undefined || ['1', 't', 'T', 'true', 'TRUE', 'True'].includes(entry))
         result[key] = true;
       else if (['0', 'f', 'F', 'false', 'FALSE', 'False'].includes(entry)) result[key] = false;
-      else throw new TypeError('Invalid readonly value');
+      else throw new TypeError('Invalid mounts: readonly must be boolean');
     } else result[key] = key === 'type' ? entry?.toLowerCase() : entry;
   }
-  if (result.type !== 'bind') throw new TypeError('Expected bind mount');
+  if (result.type !== 'bind') throw new TypeError('Invalid mounts: expected bind type');
   return result;
 }
 
@@ -215,6 +221,11 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
     if (!tree || errors.length) throw new TypeError('Invalid JSONC');
     const input = object(decode(tree));
     if (
+      Object.hasOwn(input, 'updateRemoteUserUID') &&
+      typeof input.updateRemoteUserUID !== 'boolean'
+    )
+      throw new TypeError('Invalid updateRemoteUserUID: expected a boolean');
+    if (
       typeof input.remoteEnv === 'object' &&
       input.remoteEnv !== null &&
       !Array.isArray(input.remoteEnv) &&
@@ -228,6 +239,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       'image',
       'containerEnv',
       'forwardPorts',
+      'appPort',
       'remoteUser',
       'remoteEnv',
       'userEnvProbe',
@@ -236,6 +248,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       'updateContentCommand',
       'postCreateCommand',
       'postStartCommand',
+      'postAttachCommand',
     ])
       if (Object.hasOwn(input, key)) rejectSubstitutions(input[key], key);
     if (
@@ -244,10 +257,11 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       input.image.startsWith('-') ||
       /\p{Cc}/u.test(input.image)
     )
-      throw new TypeError('Invalid image');
+      throw new TypeError('Invalid image: expected a nonempty image string');
     const output: Record<string, unknown> = { image: input.image, ...parseRemoteOptions(input) };
     if (Object.hasOwn(input, 'forwardPorts')) {
-      if (!Array.isArray(input.forwardPorts)) throw new TypeError('Invalid forwardPorts');
+      if (!Array.isArray(input.forwardPorts))
+        throw new TypeError('Invalid forwardPorts: expected an array');
       const ports = input.forwardPorts.map((entry: unknown) => {
         const match =
           typeof entry === 'string' ? /^(?:localhost|127\.0\.0\.1):([0-9]+)$/.exec(entry) : null;
@@ -270,42 +284,75 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         throw new TypeError('Invalid forwardPorts: duplicate port');
       output.forwardPorts = Object.freeze(ports);
     }
+    if (Object.hasOwn(input, 'appPort')) {
+      const entries = Array.isArray(input.appPort) ? input.appPort : [input.appPort];
+      const ports = new Set<number>(
+        Array.isArray(output.forwardPorts) ? (output.forwardPorts as number[]) : [],
+      );
+      for (const port of entries) {
+        if (typeof port === 'string')
+          throw new TypeError('Invalid appPort: Docker publish syntax cannot be reproduced');
+        if (typeof port !== 'number' || !Number.isInteger(port) || port < 1 || port > 65535)
+          throw new TypeError('Invalid appPort: expected a TCP port from 1 to 65535');
+        ports.add(port);
+      }
+      output.forwardPorts = Object.freeze([...ports]);
+    }
     if (Object.hasOwn(input, 'containerEnv')) {
-      const env = object(input.containerEnv);
-      for (const [key, value] of Object.entries(env))
+      const env = object(input.containerEnv, 'containerEnv');
+      for (const [key, value] of Object.entries(env)) {
+        if (value === '') throw new TypeError(`Invalid containerEnv ${key}: empty value`);
+        if (typeof value === 'string' && /[\r\n]/.test(value))
+          throw new TypeError(
+            `Invalid containerEnv ${key}: LXC startup configuration is line-oriented`,
+          );
         if (
           !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
           typeof value !== 'string' ||
           value.length === 0 ||
           value.includes('\0')
         )
-          throw new TypeError('Invalid containerEnv');
+          throw new TypeError(
+            `Invalid containerEnv ${key}: expected a valid name and nonempty string without NUL`,
+          );
+      }
       output.containerEnv = Object.freeze(env);
     }
     if (Object.hasOwn(input, 'mounts')) {
-      if (!Array.isArray(input.mounts)) throw new TypeError('Invalid mounts');
+      if (!Array.isArray(input.mounts)) throw new TypeError('Invalid mounts: expected an array');
+      const mounts = input.mounts.map((entry: unknown) => {
+        const mount = mountObject(entry);
+        if (
+          Object.keys(mount).some(
+            (key) => !['type', 'source', 'target', 'readonly'].includes(key),
+          ) ||
+          mount.type !== 'bind' ||
+          typeof mount.source !== 'string' ||
+          !mount.source.startsWith('/') ||
+          typeof mount.target !== 'string' ||
+          !mount.target.startsWith('/') ||
+          /\p{Cc}/u.test(mount.source + mount.target) ||
+          (Object.hasOwn(mount, 'readonly') && typeof mount.readonly !== 'boolean')
+        )
+          throw new TypeError(
+            'Invalid mounts: expected type bind, absolute source and target, and optional boolean readonly',
+          );
+        return Object.freeze({
+          source: mount.source,
+          target: mount.target,
+          ...(Object.hasOwn(mount, 'readonly') ? { readonly: mount.readonly } : {}),
+        });
+      });
+      const targets = new Set<string>();
       output.mounts = Object.freeze(
-        input.mounts.map((entry: unknown) => {
-          const mount = mountObject(entry);
-          if (
-            Object.keys(mount).some(
-              (key) => !['type', 'source', 'target', 'readonly'].includes(key),
-            ) ||
-            (Object.hasOwn(mount, 'type') && mount.type !== 'bind') ||
-            typeof mount.source !== 'string' ||
-            !mount.source.startsWith('/') ||
-            typeof mount.target !== 'string' ||
-            !mount.target.startsWith('/') ||
-            /\p{Cc}/u.test(mount.source + mount.target) ||
-            (Object.hasOwn(mount, 'readonly') && typeof mount.readonly !== 'boolean')
-          )
-            throw new TypeError('Invalid bind mount');
-          return Object.freeze({
-            source: mount.source,
-            target: mount.target,
-            ...(Object.hasOwn(mount, 'readonly') ? { readonly: mount.readonly } : {}),
-          });
-        }),
+        mounts
+          .reverse()
+          .filter((mount) => {
+            if (targets.has(mount.target)) return false;
+            targets.add(mount.target);
+            return true;
+          })
+          .reverse(),
       );
     }
     for (const key of [
@@ -313,6 +360,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       'updateContentCommand',
       'postCreateCommand',
       'postStartCommand',
+      'postAttachCommand',
     ]) {
       if (!Object.hasOwn(input, key)) continue;
       const value = input[key];
@@ -336,16 +384,19 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
     }
     let ignoredCustomizations = false;
     if (Object.hasOwn(input, 'customizations')) {
-      const customizations = object(input.customizations);
+      const customizations = object(input.customizations, 'customizations');
       ignoredCustomizations = Object.keys(customizations).some((key) => key !== 'container-pods');
       if (Object.hasOwn(customizations, 'container-pods')) {
-        const ours = object(customizations['container-pods']);
+        const ours = object(customizations['container-pods'], 'customizations.container-pods');
         rejectSubstitutions(ours, 'customizations');
         if (Object.keys(ours).some((key) => key !== 'settings'))
-          throw new TypeError('Unknown container-pods customization');
+          throw new TypeError('Invalid customizations.container-pods: unknown property');
         if (Object.hasOwn(ours, 'settings')) {
           const settings = parseApplyRequest(ours.settings);
-          if (!settings.ok) throw new TypeError(`Invalid settings: ${settings.error}`);
+          if (!settings.ok)
+            throw new TypeError(
+              `Invalid customizations.container-pods.settings: ${settings.error}`,
+            );
           output.settings = settings.value;
         }
       }
@@ -377,7 +428,11 @@ export interface TemplateDriver {
   getConfiguredEnvironment?(name: string): Promise<Readonly<Record<string, string>>>;
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
-  exec(name: string, argv: readonly string[]): Promise<ExecResult>;
+  exec(
+    name: string,
+    argv: readonly string[],
+    options?: { signal?: AbortSignal },
+  ): Promise<ExecResult>;
   execTerminal?(name: string, argv: readonly string[]): Promise<ExecResult>;
 }
 /** Each entry records an attempted step, including a command's exit status. */
@@ -416,7 +471,8 @@ export interface TemplateLaunchResult {
  * Nothing runs inside the instance until mounts, environment and settings are
  * in place. Only enforced or configured-only settings permit start;
  * configured-only means stored without observed enforcement and can continue.
- * Named hook members run concurrently, and a failed member stops later stages.
+ * Named hook members run concurrently. A failure stops later stages, while an
+ * interruption is recorded and allows them to continue.
  * Hooks run in the remote user's home; workspaceFolder is not supported.
  * The caller owns cleanup after any failure. postStartCommand runs only here,
  * not on subsequent ordinary starts.
@@ -517,11 +573,13 @@ export async function launchTemplate(
   }
   if (!(await run('start', () => driver.start(name)))) return result();
   let prepared: PreparedGuest | undefined;
+  const switchUser = template.remoteUser !== undefined || template.userEnvProbe !== 'none';
   const hasHooks = [
     'onCreateCommand',
     'updateContentCommand',
     'postCreateCommand',
     'postStartCommand',
+    'postAttachCommand',
   ].some((key) => Object.hasOwn(template, key));
   if (!hasHooks && template.remoteUser !== undefined) {
     if (
@@ -547,6 +605,7 @@ export async function launchTemplate(
           template.remoteEnv ?? {},
           randomUUID(),
           configured,
+          switchUser,
         );
       }))
     )
@@ -557,6 +616,7 @@ export async function launchTemplate(
     'updateContentCommand',
     'postCreateCommand',
     'postStartCommand',
+    'postAttachCommand',
   ] as const) {
     const value = template[hook];
     if (value === undefined) continue;
@@ -570,9 +630,17 @@ export async function launchTemplate(
         try {
           if (!prepared) throw new Error('Guest environment is unavailable');
           if (!driver.execTerminal) throw new Error('Terminal guest execution is unavailable');
+          const resolved = await resolveGuestAccount(
+            driver.exec.bind(driver),
+            name,
+            template.remoteUser ?? 'root',
+          );
+          const groups = switchUser
+            ? await resolveGuestGroups(driver.exec.bind(driver), name, resolved)
+            : [];
           const execution = await driver.execTerminal(
             name,
-            guestCommand(prepared.account, argv, prepared.environment),
+            guestCommand({ ...resolved, groups }, argv, prepared.environment, switchUser),
           );
           return {
             kind: 'hook',
@@ -592,7 +660,15 @@ export async function launchTemplate(
       }),
     );
     steps.push(...outcomes);
-    if (outcomes.some((outcome) => !('exitCode' in outcome) || outcome.exitCode !== 0))
+    // Interruptions are recorded but do not prevent subsequent lifecycle stages.
+    // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L490-L505
+    if (
+      outcomes.some(
+        (outcome) =>
+          !('exitCode' in outcome) ||
+          (outcome.exitCode !== 0 && outcome.exitCode !== 130 && outcome.signal !== 'SIGINT'),
+      )
+    )
       return result();
   }
   return result();

@@ -859,7 +859,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async exec(
       name: string,
       argv: readonly string[],
-      settings: { env?: Readonly<Record<string, string>>; stdin?: string | Uint8Array } = {},
+      settings: {
+        env?: Readonly<Record<string, string>>;
+        stdin?: string | Uint8Array;
+        signal?: AbortSignal;
+      } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
       if (argv.length === 0) throw new TypeError('Guest command is empty');
@@ -876,6 +880,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           ...argv,
         ],
         ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
+        ...(settings.signal === undefined ? {} : { signal: settings.signal }),
       });
     },
     /** Run a guest command with a pseudo-terminal for lifecycle execution. */

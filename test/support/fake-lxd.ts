@@ -561,22 +561,19 @@ export class FakeLxd {
         env[pair.slice(0, index)] = pair.slice(index + 1);
       }
       let guest = args.slice(delimiter + 1);
-      if (guest.join(' ') === 'env -0')
+      if (guest.join(' ') === '/usr/bin/env -0')
         return Promise.resolve(ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0'));
-      if (guest.join(' ') === 'getent passwd root')
+      if (guest.includes('/usr/bin/getent') && guest.at(-1) === 'root')
         return Promise.resolve(ok('root:x:0:0:root:/root:/bin/sh\n'));
-      if (guest[0] === 'setpriv') {
-        const home = guest.indexOf('template');
-        if (home < 0) throw new Error('Invalid template command');
-        guest = guest.slice(home + 2);
-        if (guest[0] === 'env' && guest[1] === '-i' && guest[2] === '--') {
-          guest = guest.slice(3);
-          while (guest[0]?.includes('=')) guest.shift();
-        }
-        if (guest.join(' ') === 'true') return Promise.resolve(ok());
+      if (guest.includes('/usr/bin/id') && guest.at(-1) === 'root')
+        return Promise.resolve(ok('0\n'));
+      if (guest.includes('/usr/bin/python3')) {
+        const python = guest.indexOf('/usr/bin/python3');
+        guest = guest.slice(python + 6);
+        if (guest.join(' ') === '/bin/true') return Promise.resolve(ok());
         const probe = guest
           .at(-1)
-          ?.match(/^echo -n ([a-zA-Z0-9-]+); cat \/proc\/self\/environ; echo -n \1$/);
+          ?.match(/^echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/);
         if (probe?.[1])
           return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
       }

@@ -5,19 +5,17 @@ import type { ExecResult } from '../../src/exec.js';
 export function templateExec(hook: (argv: readonly string[]) => Promise<ExecResult>) {
   return async (_name: string, argv: readonly string[]): Promise<ExecResult> => {
     const ok = (stdout = ''): ExecResult => ({ exitCode: 0, signal: null, stdout, stderr: '' });
-    if (argv[0] === 'env') return ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0');
-    if (argv[0] === 'getent') return ok('root:x:0:0:root:/root:/bin/sh\n');
-    const offset = argv.indexOf('template');
+    if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
+      return ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0');
+    if (argv.includes('/usr/bin/getent')) return ok('root:x:0:0:root:/root:/bin/sh\n');
+    if (argv.includes('/usr/bin/id')) return ok('0\n');
+    const offset = argv.indexOf('/usr/bin/python3');
     if (offset < 0) throw new Error('Unexpected guest command');
-    let command = argv.slice(offset + 2);
-    if (command.length === 1 && command[0] === 'true') return ok();
-    if (command[0] === 'env') {
-      command = command.slice(3);
-      while (command[0]?.includes('=')) command = command.slice(1);
-    }
+    const command = argv.slice(offset + 6);
+    if (command.length === 1 && command[0] === '/bin/true') return ok();
     const marker = command
       .at(-1)
-      ?.match(/^echo -n ([a-zA-Z0-9-]+); cat \/proc\/self\/environ; echo -n \1$/)?.[1];
+      ?.match(/^echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/)?.[1];
     if (marker) return ok(`${marker}HOME=/root\0PATH=/usr/bin:/bin\0${marker}`);
     return hook(command);
   };

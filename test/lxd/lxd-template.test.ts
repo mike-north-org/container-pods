@@ -2,10 +2,11 @@
  * @see https://containers.dev/implementors/json_reference/
  * @see https://containers.dev/implementors/spec/
  * @see https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts
+ * @see https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L470-L485
  */
 import { randomBytes } from 'node:crypto';
 import { chmod, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { networkInterfaces, tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createConnection, createServer } from 'node:net';
 import { expect, it } from 'vitest';
@@ -42,6 +43,7 @@ it('launches a template with a read-only bind and a hook', async () => {
       'mount',
       'environment',
       'start',
+      'user',
       'hook',
     ]);
     expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0, stdout: 'example' });
@@ -61,6 +63,46 @@ it('launches a template with a read-only bind and a hook', async () => {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);
       expect(await driver.get(name)).toBeUndefined();
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}, 180000);
+
+it('executes an argv path containing equals and refuses a script without a shebang', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'ctp-argv-'));
+  const name = `ctp-template-${randomBytes(8).toString('hex')}`;
+  const driver = createLxdDriver({
+    exec: createLocalExec(),
+    project: 'default',
+    canStart: () => true,
+  });
+  try {
+    await chmod(directory, 0o755);
+    await writeFile(join(directory, 'report=ready'), '#!/bin/sh\nprintf executed\n', {
+      mode: 0o755,
+    });
+    await writeFile(join(directory, 'no-shebang'), 'printf should-not-run\n', { mode: 0o755 });
+    const template = parseTemplate(
+      JSON.stringify({
+        image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
+        mounts: [{ type: 'bind', source: directory, target: '/mnt/argv', readonly: true }],
+        onCreateCommand: ['/mnt/argv/report=ready'],
+        updateContentCommand: ['/mnt/argv/no-shebang'],
+        postCreateCommand: ['echo', 'must-not-run'],
+      }),
+    );
+    if (!template.ok) throw new Error(template.error);
+    const result = await launchTemplate(driver, template.value, name);
+    const hooks = result.steps.filter((step) => step.kind === 'hook');
+    expect(hooks).toHaveLength(2);
+    expect(hooks[0]).toMatchObject({ hook: 'onCreateCommand', exitCode: 0, stdout: 'executed' });
+    expect(hooks[1]).toMatchObject({ hook: 'updateContentCommand' });
+    if (!hooks[1] || !('exitCode' in hooks[1])) throw new Error('Missing hook exit status');
+    expect(hooks[1].exitCode).not.toBe(0);
+  } finally {
+    try {
+      if (await driver.get(name)) await driver.forceRemove(name);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }
@@ -105,17 +147,25 @@ it('runs hooks with the remote user groups and probed shell environment', async 
     await writeFile(join(home, '.profile'), 'export TEMPLATE_PROBED=from_profile\n');
     await writeFile(
       join(directory, 'passwd'),
-      'root:x:0:0:root:/root:/bin/bash\ndev:x:1234:1235:Dev:/home/dev:/bin/sh\n',
+      'root:x:0:0:root:/root:/bin/bash\nfirst:x:1234:1235:First:/home/first:/bin/sh\ndev:x:1234:1235:Dev:/home/dev:/bin/sh\n',
     );
-    await writeFile(join(directory, 'group'), 'root:x:0:\ndev:x:1235:\nextra:x:1236:dev\n');
+    await writeFile(
+      join(directory, 'group'),
+      'root:x:0:\ndev:x:1235:\nextra:x:1236:dev\nother:x:1237:first\n',
+    );
     const template = parseTemplate(
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         remoteUser: 'dev',
         mounts: [
-          { source: join(directory, 'passwd'), target: '/etc/passwd', readonly: true },
-          { source: join(directory, 'group'), target: '/etc/group', readonly: true },
-          { source: home, target: '/home/dev' },
+          {
+            type: 'bind',
+            source: join(directory, 'passwd'),
+            target: '/etc/passwd',
+            readonly: true,
+          },
+          { type: 'bind', source: join(directory, 'group'), target: '/etc/group', readonly: true },
+          { type: 'bind', source: home, target: '/home/dev' },
         ],
         onCreateCommand: 'id -u; id -g; id -G; printf "%s\\n" "$TEMPLATE_PROBED"; pwd',
       }),
@@ -128,7 +178,7 @@ it('runs hooks with the remote user groups and probed shell environment', async 
     const lines = hook.stdout.trim().split(/\r?\n/);
     expect(lines[0]).toBe('1234');
     expect(lines[1]).toBe('1235');
-    expect(lines[2]?.split(/\s+/)).toContain('1236');
+    expect(lines[2]?.split(/\s+/).sort()).toEqual(['1235', '1236']);
     expect(lines[3]).toBe('from_profile');
     expect(lines[4]).toBe('/home/dev');
   } finally {
@@ -183,6 +233,20 @@ it('forwards a node loopback port to a guest loopback service', async () => {
       });
     });
     expect(response).toBe('hello\n');
+    const external = Object.values(networkInterfaces())
+      .flatMap((entries) => entries ?? [])
+      .find((entry) => entry.family === 'IPv4' && !entry.internal);
+    if (!external) throw new Error('No non-loopback IPv4 address for binding test');
+    const error = await new Promise<NodeJS.ErrnoException>((resolve, reject) => {
+      const socket = createConnection({ host: external.address, port });
+      socket.setTimeout(10000, () => socket.destroy(new Error('Connection timed out')));
+      socket.once('error', resolve);
+      socket.once('connect', () => {
+        socket.destroy();
+        reject(new Error('Unexpected non-loopback connection'));
+      });
+    });
+    expect(error.code).toBe('ECONNREFUSED');
   } finally {
     if (await driver.get(name)) await driver.forceRemove(name);
   }
@@ -213,18 +277,30 @@ it('reports a busy forwarded port at start without running hooks', async () => {
     if (!template.ok) throw new Error(template.error);
     const result = await launchTemplate(driver, template.value, name);
     expect(result.steps.at(-1)).toMatchObject({ kind: 'start', status: 'failed' });
+    const failure = result.steps.at(-1);
+    if (!failure || !('error' in failure) || !failure.error)
+      throw new Error('Missing start failure');
+    expect(failure.error).toContain(String(address.port));
     expect(result.steps.some((step) => step.kind === 'hook')).toBe(false);
     expect(await driver.get(name)).toBeDefined();
+    await new Promise<void>((resolve, reject) =>
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      }),
+    );
+    await driver.start(name);
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);
     } finally {
-      await new Promise<void>((resolve, reject) =>
-        server.close((error) => {
-          if (error) reject(error);
-          else resolve();
-        }),
-      );
+      if (server.listening)
+        await new Promise<void>((resolve, reject) =>
+          server.close((error) => {
+            if (error) reject(error);
+            else resolve();
+          }),
+        );
     }
   }
 }, 180000);
