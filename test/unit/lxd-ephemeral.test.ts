@@ -1,0 +1,155 @@
+import { expect, it } from 'vitest';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { FakeLxd } from '../support/fake-lxd.js';
+import type { Exec } from '../../src/exec.js';
+
+it('treats an ephemeral instance disappearing on forced stop as removed', async () => {
+  const host = new FakeLxd();
+  let deletes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deletes += 1;
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  await expect(driver.forceRemove('ctr-1')).resolves.toBeUndefined();
+  expect(deletes).toBe(0);
+  expect(await driver.get('ctr-1')).toBeUndefined();
+});
+
+it('propagates storage not-found when an ephemeral instance remains after stop', async () => {
+  const host = new FakeLxd();
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE'))
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'Storage volume not found',
+      });
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  host.deferEphemeralRemoval('ctr-1');
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/Storage volume not found/);
+  expect((await driver.get('ctr-1'))?.status).toBe('stopped');
+});
+
+it('fails closed when absence cannot be confirmed after an ephemeral stop', async () => {
+  const host = new FakeLxd();
+  let deletes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deletes += 1;
+    if (request.args?.includes('list'))
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'inventory unavailable',
+      });
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/inventory unavailable/);
+  expect(deletes).toBe(0);
+});
+
+it('does not suppress not-found when no forced stop succeeded', async () => {
+  const exec: Exec = (request) =>
+    Promise.resolve(
+      request.args?.includes('DELETE')
+        ? { exitCode: 1, signal: null, stdout: '', stderr: 'not found' }
+        : {
+            exitCode: 0,
+            signal: null,
+            stdout: '{"status":"Stopped","ephemeral":false}',
+            stderr: '',
+          },
+    );
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/not found/);
+});
+
+it('rejects not-found on DELETE after stopping a persistent instance', async () => {
+  const exec: Exec = (request) =>
+    Promise.resolve(
+      request.args?.includes('DELETE')
+        ? { exitCode: 1, signal: null, stdout: '', stderr: 'not found' }
+        : {
+            exitCode: 0,
+            signal: null,
+            stdout: '{"status":"Running","ephemeral":false}',
+            stderr: '',
+          },
+    );
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/not found/);
+});
+
+it('rejects an observation with no ephemeral flag before stopping', async () => {
+  let changes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('PUT') || request.args?.includes('DELETE')) changes += 1;
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: '{"status":"Running"}',
+      stderr: '',
+    });
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/invalid/i);
+  expect(changes).toBe(0);
+});
+
+it('does not transfer ephemeral behavior to an instance with a reused name', async () => {
+  const host = new FakeLxd();
+  const driver = createLxdDriver({ exec: host.exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  await driver.forceRemove('ctr-1');
+  await driver.launch('image-a', 'ctr-1');
+  await driver.forceStop('ctr-1');
+  expect((await driver.get('ctr-1'))?.status).toBe('stopped');
+});
+
+it('does not suppress unrelated deletion failures after a forced stop', async () => {
+  const exec: Exec = (request) =>
+    Promise.resolve(
+      request.args?.includes('DELETE')
+        ? { exitCode: 1, signal: null, stdout: '', stderr: 'permission denied' }
+        : {
+            exitCode: 0,
+            signal: null,
+            stdout: '{"status":"Running","ephemeral":false}',
+            stderr: '',
+          },
+    );
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/permission denied/);
+});
+
+it('does not continue to deletion after a failed forced stop', async () => {
+  let deleted = false;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deleted = true;
+    return Promise.resolve(
+      request.args?.includes('PUT')
+        ? { exitCode: 1, signal: null, stdout: '', stderr: 'stop failed' }
+        : {
+            exitCode: 0,
+            signal: null,
+            stdout: '{"status":"Running","ephemeral":false}',
+            stderr: '',
+          },
+    );
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/stop failed/);
+  expect(deleted).toBe(false);
+});

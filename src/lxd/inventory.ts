@@ -1,0 +1,120 @@
+/** Decode LXD inventory into provider-neutral pod observations. */
+import { validateInstanceName } from './name.js';
+import type { PodInfo, PodStatus } from '../pod-driver.js';
+import { isIP } from 'node:net';
+
+function optionalObject(value: unknown): Record<string, unknown> | undefined {
+  if (value == null) return undefined;
+  if (typeof value !== 'object' || Array.isArray(value))
+    throw new Error('Invalid LXD network state');
+  return value as Record<string, unknown>;
+}
+
+/** Validate a Linux interface name before using it as a network-state key. */
+function validInterfaceName(value: string): boolean {
+  return (
+    value.length > 0 &&
+    Buffer.byteLength(value, 'utf8') <= 15 &&
+    value !== '.' &&
+    value !== '..' &&
+    !/[\s/:\p{Cc}]/u.test(value)
+  );
+}
+
+/** Reject ambiguous or malformed inventory instead of guessing an identity. */
+export function parseInventory(output: string): PodInfo[] {
+  const entries: unknown = JSON.parse(output);
+  if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
+  const seen = new Set<string>();
+  return (entries as unknown[]).flatMap((value) => {
+    if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      throw new Error('Invalid LXD instance');
+    }
+    const entry = value as Record<string, unknown>;
+    const { name, type, status, config } = entry;
+    if (
+      typeof name !== 'string' ||
+      (type !== 'container' && type !== 'virtual-machine') ||
+      typeof status !== 'string' ||
+      typeof config !== 'object' ||
+      config === null ||
+      Array.isArray(config)
+    ) {
+      throw new Error('Invalid LXD instance');
+    }
+    if (type === 'virtual-machine') return [];
+    validateInstanceName(name);
+    if (seen.has(name)) throw new Error('Ambiguous LXD instance');
+    seen.add(name);
+    const metadata: Record<string, string> = {};
+    for (const [key, item] of Object.entries(config)) {
+      if (typeof item !== 'string') throw new Error('Invalid LXD configuration');
+      metadata[key] = item;
+    }
+    const normalized: PodStatus =
+      status === 'Running'
+        ? 'running'
+        : status === 'Stopped'
+          ? 'stopped'
+          : status === 'Frozen'
+            ? 'frozen'
+            : 'other';
+    const id = metadata['volatile.uuid'];
+    const state = optionalObject(entry['state']);
+    const network = optionalObject(state?.['network']);
+    const byInterface = new Map<string, string[]>();
+    for (const [device, rawNic] of Object.entries(network ?? {})) {
+      const nic = optionalObject(rawNic);
+      if (!nic) throw new Error('Invalid LXD network device');
+      const addresses = nic['addresses'];
+      if (addresses != null && !Array.isArray(addresses)) throw new Error('Invalid LXD addresses');
+      const ipv4: string[] = [];
+      for (const value of (addresses ?? []) as unknown[]) {
+        const address = optionalObject(value);
+        if (
+          !address ||
+          typeof address['family'] !== 'string' ||
+          typeof address['address'] !== 'string' ||
+          typeof address['scope'] !== 'string' ||
+          !['global', 'link', 'local'].includes(address['scope'])
+        )
+          throw new Error('Invalid LXD address');
+        if (address['family'] === 'inet') {
+          if (isIP(address['address']) !== 4) throw new Error('Invalid LXD IPv4 address');
+          if (address['scope'] === 'global') {
+            ipv4.push(address['address']);
+          }
+        }
+      }
+      if (ipv4.length) byInterface.set(device, ipv4);
+    }
+    const devices = optionalObject(entry['expanded_devices']);
+    const ipv4Entries: [string, string[]][] = [];
+    for (const [key, raw] of Object.entries(devices ?? {})) {
+      const device = optionalObject(raw);
+      if (!device || typeof device['type'] !== 'string') throw new Error('Invalid LXD device');
+      if (device['type'] !== 'nic') continue;
+      const configured = device['name'];
+      if (
+        configured !== undefined &&
+        (typeof configured !== 'string' || (configured !== '' && !validInterfaceName(configured)))
+      )
+        throw new Error('Invalid NIC interface');
+      const iface = configured || metadata[`volatile.${key}.name`];
+      if (iface === undefined || iface === '') continue;
+      if (!validInterfaceName(iface)) throw new Error('Invalid NIC interface');
+      const addresses = byInterface.get(iface);
+      if (addresses) ipv4Entries.push([key, addresses]);
+    }
+    return [
+      {
+        name,
+        status: normalized,
+        rawStatus: status,
+        metadata,
+        ...(id === undefined ? {} : { instanceId: id }),
+        ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
+      },
+    ];
+  });
+}
