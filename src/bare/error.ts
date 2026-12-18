@@ -15,15 +15,39 @@ export class BarePythonVersionError extends Error {
   }
 }
 
-/** The node lock remained occupied past the contention window. */
+/** The pod lock is occupied, its ownership failed verification, or a node reply was lost. */
 export class BareLockError extends Error {
   /** Node-side lock. Only clear it after confirming its holder is gone. */
   readonly path: string;
 
-  constructor(path: string) {
-    super(`Bare pod lock is occupied: ${path}`);
+  constructor(path: string, options?: ErrorOptions) {
+    super(`Bare pod lock ownership requires confirmation: ${path}`, options);
     this.name = 'BareLockError';
     this.path = path;
+  }
+}
+
+/** The stage journal could not authorize recovery of the recorded entry. */
+export class BareJournalError extends Error {
+  /** Node-side journal retained for inspection. */
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`Could not verify bare stage journal: ${path}`);
+    this.name = 'BareJournalError';
+    this.path = path;
+  }
+}
+
+/** The node could not determine whether a guest crossed the exec boundary. */
+export class BareAdmissionError extends Error {
+  /** Pod whose guest launch is indeterminate. */
+  readonly pod: string;
+
+  constructor(pod: string, options?: ErrorOptions) {
+    super(`Bare guest admission is indeterminate: ${pod}`, options);
+    this.name = 'BareAdmissionError';
+    this.pod = pod;
   }
 }
 

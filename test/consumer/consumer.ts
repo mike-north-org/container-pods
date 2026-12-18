@@ -9,6 +9,8 @@ import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
 import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
 import {
   bareMacosBackground,
+  BareAdmissionError,
+  BareJournalError,
   BarePythonVersionError,
   BareSettingError,
   BareStorageError,
@@ -58,6 +60,8 @@ export type BareRequiredPython = Assert<
 >;
 export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'node'>, never>>;
 export const bareErrors = [
+  BareAdmissionError,
+  BareJournalError,
   BarePythonVersionError,
   BareSettingError,
   BareStorageError,

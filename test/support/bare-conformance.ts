@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'vitest';
 import { bareTestPython } from './bare-python.js';
+import { injectBareSource } from './bare-injection.js';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { conformanceSkipReason, podDriverConformance } from '../../src/conformance.js';
 import type { ConformanceFeature } from '../../src/conformance.js';
@@ -40,17 +41,20 @@ export function runBareConformance(
           const driver = create({
             exec: async (request) => {
               commands++;
-              if (testCase.id === 'C26' && request.args?.[5] === 'create-archive') {
-                const destination = request.args[8];
-                if (!destination || destination === path) throw new Error('Missing archive stage');
-                await writeFile(destination, 'partial archive');
-                failureReached = true;
-                return {
-                  exitCode: 1,
-                  signal: null,
-                  stderr: 'injected archive failure',
-                  stdout: '',
-                };
+              if (testCase.id === 'C26' && request.args?.[5] === 'export') {
+                const result = await exec(
+                  injectBareSource(
+                    request,
+                    '            create_archive(payload)',
+                    [
+                      '            with open(payload, "wb") as partial:',
+                      '                partial.write(b"partial archive")',
+                      '            raise OSError("injected archive failure")',
+                    ].join('\n'),
+                  ),
+                );
+                failureReached = result.stderr.includes('injected archive failure');
+                return result;
               }
               return exec(request);
             },

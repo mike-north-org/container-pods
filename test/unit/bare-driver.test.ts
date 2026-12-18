@@ -154,12 +154,13 @@ it('never removes a running workspace without force', async () => {
       calls.push(call);
       return Promise.resolve({
         ...success,
-        stdout: JSON.stringify('{"status":"running","metadata":{}}'),
+        exitCode: 1,
+        stderr: 'Cannot remove running bare pod',
       });
     },
   });
   await expect(driver.remove('work')).rejects.toThrow(/running/);
-  expect(calls.map((call) => call.args?.[5])).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
+  expect(calls.map((call) => call.args?.[5])).toEqual(['remove']);
 });
 
 it('checks the start fence before any node command', async () => {
@@ -171,7 +172,7 @@ it('checks the start fence before any node command', async () => {
   await expect(driver.pendingOperations('work')).resolves.toBe(false);
 });
 
-it('releases the lock if the guest request fails before the supervisor is invoked', async () => {
+it('sends no node operation if guest request serialization fails', async () => {
   const operations: (string | undefined)[] = [];
   const driver = createBareLinuxDriver({
     python,
@@ -182,7 +183,7 @@ it('releases the lock if the guest request fails before the supervisor is invoke
       operations.push(operation);
       return Promise.resolve({
         ...success,
-        stdout: operation === 'read' ? JSON.stringify('{"status":"running","metadata":{}}') : '',
+        stdout: '',
       });
     },
   });
@@ -195,7 +196,7 @@ it('releases the lock if the guest request fails before the supervisor is invoke
       },
     }),
   ).rejects.toThrow('environment unavailable');
-  expect(operations).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
+  expect(operations).toEqual([]);
 });
 
 it('closes admission before consulting a refusing restart fence', async () => {
@@ -208,15 +209,19 @@ it('closes admission before consulting a refusing restart fence', async () => {
       return false;
     },
     exec: (call) => {
-      if (['lock', 'clean-stage', 'unlock'].includes(call.args?.[5] ?? '')) {
+      if (call.args?.[5] === 'prepare-restart') {
+        state = '{"status":"stopped","metadata":{}}';
+        return Promise.resolve(success);
+      }
+      if (call.args?.[5] === 'finish-restart') {
+        expect(call.args[10]).toBe('refuse');
         return Promise.resolve(success);
       }
       if (call.args?.[5] === 'read') {
-        return Promise.resolve({ ...success, stdout: JSON.stringify(state) });
+        return Promise.resolve({ ...success, stdout: state });
       }
-      if (call.args?.[5] === 'write' && typeof call.stdin === 'string') {
-        state = call.stdin;
-        return Promise.resolve(success);
+      if (call.args?.[5] === 'admit') {
+        return Promise.resolve({ ...success, exitCode: 1, stdout: 'stopped\n' });
       }
       throw new Error('unexpected command');
     },
@@ -227,48 +232,19 @@ it('closes admission before consulting a refusing restart fence', async () => {
 });
 
 it.each([
-  { failure: 'copy', calls: ['plan-pod', 'stage-pod', 'copy'], method: 'create' },
-  { failure: 'write', calls: ['plan-pod', 'stage-pod', 'copy', 'write'], method: 'create' },
-  {
-    failure: 'publish-pod',
-    calls: ['plan-pod', 'stage-pod', 'copy', 'write', 'publish-pod'],
-    method: 'create',
-  },
-  {
-    failure: 'extract-archive',
-    calls: ['plan-pod', 'stage-pod', 'extract-archive'],
-    method: 'import',
-  },
-  {
-    failure: 'create-archive',
-    calls: ['read', 'plan-archive', 'stage-archive', 'create-archive'],
-    method: 'export',
-  },
-  {
-    failure: 'publish-archive',
-    calls: ['read', 'plan-archive', 'stage-archive', 'create-archive', 'publish-archive'],
-    method: 'export',
-  },
+  { operation: 'create', method: 'create' },
+  { operation: 'prepare-import', method: 'import' },
+  { operation: 'export', method: 'export' },
 ] as const)(
-  'cleans only the stage after $method fails at $failure',
-  async ({ failure, calls, method }) => {
+  'leaves lock and stage handling on the node after a failed $method',
+  async ({ operation, method }) => {
     const operations: string[] = [];
-    const stage = method === 'export' ? '/backups/.container-pods-export-temp' : '/pods/.work-temp';
     const exec: Exec = (call) => {
       expect(call.command).toBe(python);
       expect(call.args?.slice(0, 4)).toEqual(['-I', '-S', '-B', '-c']);
       expect(call.env).toEqual({ LC_ALL: 'C', PATH: '/usr/bin:/bin' });
-      const operation = call.args?.[5];
-      if (!operation) throw new Error('unexpected command');
-      operations.push(operation);
-      if (operation.startsWith('stage-')) expect(call.args.slice(8)).toEqual([stage]);
-      if (operation === failure)
-        return Promise.resolve({ ...success, exitCode: 1, stderr: 'injected' });
-      const stdout =
-        operation === 'read'
-          ? JSON.stringify('{"status":"stopped","metadata":{}}')
-          : JSON.stringify(stage);
-      return Promise.resolve({ ...success, stdout });
+      operations.push(call.args?.[5] ?? '');
+      return Promise.resolve({ ...success, exitCode: 1, stderr: 'injected' });
     };
     const driver = createBareLinuxDriver({ exec, python, root: '/pods', startFence: () => true });
     const archive = '/backups/work.tar';
@@ -278,6 +254,6 @@ it.each([
       export: () => driver.export('work', archive),
     };
     await expect(action[method]()).rejects.toThrow('injected');
-    expect(operations).toEqual(['lock', 'clean-stage', ...calls, 'clean-stage', 'unlock']);
+    expect(operations).toEqual([operation]);
   },
 );

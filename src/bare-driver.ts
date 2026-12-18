@@ -6,14 +6,14 @@
  */
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import { setTimeout as delay } from 'node:timers/promises';
 import {
+  BareJournalError,
   BareLockError,
   BarePythonVersionError,
   BareStorageError,
   BareUnsupportedError,
 } from './bare/error.js';
-import { bareFilesystem, bareLockPath } from './bare/filesystem.js';
+import { bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
 import { validateBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
@@ -76,6 +76,12 @@ export interface BareDriver extends PodDriver {
   create(image: string, name: string): Promise<void>;
   /** Copy and publish as in create, with the fence authorizing running admission. */
   launch(image: string, name: string): Promise<void>;
+  /** Open command admission for a stopped bare pod after the start fence allows it. */
+  start(name: string): Promise<void>;
+  /** Bare pods cannot freeze host processes. Reject with {@link BareUnsupportedError} before dispatch. */
+  pause(name: string): Promise<void>;
+  /** Bare pods have no frozen state to resume. Reject with {@link BareUnsupportedError} before dispatch. */
+  resume(name: string): Promise<void>;
   /** Close admission without signalling or waiting. Requires a positive integer timeout. */
   stop(name: string, settings: { timeoutSeconds: number }): Promise<void>;
   /** Close admission without signalling or waiting. */
@@ -121,13 +127,6 @@ function archivePath(path: string): string {
   return absolute;
 }
 
-/** A directory returned by the filesystem executor must be a single path value. */
-function stagedPath(stdout: string): string {
-  const path: unknown = JSON.parse(stdout);
-  if (typeof path !== 'string') throw new TypeError('Invalid staging path');
-  return nodePath(path);
-}
-
 /** Project only the observations supported by the provider. */
 function info(name: string, state: BareState): PodInfo {
   return { name, status: state.status, rawStatus: state.status, metadata: state.metadata };
@@ -140,9 +139,8 @@ function createBareDriver(
 ): BareDriver {
   const root = nodePath(suppliedRoot);
   const interpreter = nodePath(python);
-  const fs = bareFilesystem(exec, interpreter, root);
-  const place = (name: string) => posix.join(root, name);
-  const workspace = (name: string) => posix.join(place(name), 'workspace');
+  const node = bareNode(exec, interpreter, root, platform);
+  const fs = bareFilesystem(node, root);
 
   const fence = async (name: string): Promise<void> => {
     if (!(await startFence(name))) throw new StartRefusedError(name);
@@ -150,120 +148,56 @@ function createBareDriver(
   const read = async (name: string): Promise<BareState | undefined> => {
     const encoded = await fs('read', name);
     if (encoded === '') return undefined;
-    const state: unknown = JSON.parse(encoded);
-    if (typeof state !== 'string') throw new TypeError('Invalid state response');
-    return parseBareState(state, platform);
-  };
-  const requireState = async (name: string): Promise<BareState> => {
-    const state = await read(name);
-    if (!state) throw new Error(`Bare pod does not exist: ${name}`);
-    return state;
-  };
-  const write = async (name: string, path: string, state: BareState): Promise<void> => {
-    await fs('write', name, [path], JSON.stringify(state));
+    return parseBareState(encoded, platform);
   };
 
-  /** Keep the on-node lock across executor calls and caller-owned fence checks. */
-  const locked = async <T>(
+  /** Complete a prepared transaction with its ownership token and the caller's decision. */
+  const finishFenced = async (
+    operation: 'finish-restart' | 'finish-import',
     name: string,
-    run: (holder: string, transfer: () => void) => Promise<T>,
-  ): Promise<T> => {
-    const holder = randomUUID();
-    const deadline = performance.now() + 3000;
-    while ((await fs('lock', name, [holder])) === 'busy') {
-      if (performance.now() >= deadline) throw new BareLockError(bareLockPath(root, name));
-      await delay(25);
-    }
-    const ownership = { transferred: false };
+    holder: string,
+    needsFence: boolean,
+  ): Promise<void> => {
     try {
-      await fs('clean-stage', name);
-      return await run(holder, () => {
-        ownership.transferred = true;
-      });
-    } finally {
-      // After a handoff only the supervisor knows whether the guest crossed
-      // exec. A lost reply or supervisor crash cannot authorize unlocking.
-      if (!ownership.transferred) await fs('unlock', name, [holder]);
-    }
-  };
-
-  /** Reclaim the named stage even when the staging command loses its reply. */
-  const stageAndPublish = async (name: string, publish: () => Promise<unknown>): Promise<void> => {
-    try {
-      await publish();
+      if (needsFence) await fence(name);
     } catch (failure) {
-      try {
-        await fs('clean-stage', name);
-      } catch (cleanupFailure) {
-        throw new AggregateError([failure, cleanupFailure], 'Bare staging cleanup failed', {
-          cause: cleanupFailure,
-        });
-      }
+      await fs(operation, name, ['refuse'], undefined, holder);
       throw failure;
     }
-    await fs('clean-stage', name);
-  };
-
-  const create = async (image: string, name: string, status: BareState['status']) => {
-    await locked(name, async () => {
-      const stage = stagedPath(await fs('plan-pod', name, [image]));
-      await stageAndPublish(name, async () => {
-        await fs('stage-pod', name, [stage]);
-        await fs('copy', name, [stage, image]);
-        await write(name, stage, { status, metadata: {} });
-        await fs('publish-pod', name, [stage]);
-      });
-    });
-  };
-  const open = async (name: string): Promise<void> => {
-    const state = await requireState(name);
-    if (state.status === 'running') throw new Error(`Bare pod is already running: ${name}`);
-    await write(name, place(name), { ...state, status: 'running' });
-  };
-  const close = async (name: string): Promise<void> => {
-    const state = await requireState(name);
-    if (state.status === 'running') {
-      await write(name, place(name), { ...state, status: 'stopped' });
-    }
+    await fs(operation, name, ['allow'], undefined, holder);
   };
   const remove = async (name: string, force: boolean): Promise<void> => {
     validateInstanceName(name);
-    await locked(name, async () => {
-      const state = await requireState(name);
-      if (!force && state.status === 'running') {
-        throw new Error(`Cannot remove running bare pod: ${name}`);
-      }
-      await fs('remove', name);
-    });
+    await fs('remove', name, [force ? 'force' : 'ordinary']);
   };
 
   return {
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
     async create(image, name) {
       validateInstanceName(name);
-      await create(nodePath(image), name, 'stopped');
+      await fs('create', name, [nodePath(image), 'stopped']);
     },
     async launch(image, name) {
       validateInstanceName(name);
       const source = nodePath(image);
       await fence(name);
-      await create(source, name, 'running');
+      await fs('create', name, [source, 'running']);
     },
     async start(name) {
       validateInstanceName(name);
       await fence(name);
-      await locked(name, () => open(name));
+      await fs('start', name);
     },
     async stop(name, { timeoutSeconds }) {
       if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
       validateInstanceName(name);
-      await locked(name, () => close(name));
+      await fs('stop', name);
     },
     async forceStop(name) {
       validateInstanceName(name);
-      await locked(name, () => close(name));
+      await fs('stop', name);
     },
     pause() {
       return Promise.reject(new BareUnsupportedError('pause'));
@@ -273,20 +207,16 @@ function createBareDriver(
     },
     async restart(name) {
       validateInstanceName(name);
-      await locked(name, async () => {
-        await close(name);
-        await fence(name);
-        await open(name);
-      });
+      const holder = randomUUID();
+      await fs('prepare-restart', name, [], undefined, holder);
+      await finishFenced('finish-restart', name, holder, true);
     },
     remove: (name) => remove(name, false),
     forceRemove: (name) => remove(name, true),
     async get(name) {
       validateInstanceName(name);
-      return locked(name, async () => {
-        const state = await read(name);
-        return state && info(name, state);
-      });
+      const state = await read(name);
+      return state && info(name, state);
     },
     async list() {
       const entries: unknown = JSON.parse(await fs('list', ''));
@@ -310,21 +240,7 @@ function createBareDriver(
       ) {
         throw new TypeError('Invalid guest command');
       }
-      return locked(name, async (holder, transfer) => {
-        const state = await requireState(name);
-        if (state.status !== 'running') throw new Error(`Bare pod is not running: ${name}`);
-        return runPrioritized(
-          exec,
-          interpreter,
-          state,
-          workspace(name),
-          bareLockPath(root, name),
-          holder,
-          transfer,
-          [command, ...args],
-          settings,
-        );
-      });
+      return runPrioritized(node, name, [command, ...args], settings);
     },
     async setMetadata(name, entries) {
       validateInstanceName(name);
@@ -338,19 +254,13 @@ function createBareDriver(
         throw new TypeError('Invalid metadata');
       }
       if (pairs.length === 0) return;
-      await locked(name, async () => {
-        const state = await requireState(name);
-        await write(name, place(name), { ...state, metadata: { ...state.metadata, ...entries } });
-      });
+      await fs('metadata', name, [], JSON.stringify(Object.fromEntries(pairs)));
     },
     async samples(name) {
       validateInstanceName(name);
-      return locked(name, async () => {
-        await requireState(name);
-        const encoded = await fs('sample', name);
-        const bytes = Number(/^(\d+)\n$/.exec(encoded)?.[1]);
-        return Number.isSafeInteger(bytes) ? { diskBytes: { workspace: bytes } } : {};
-      });
+      const encoded = await fs('sample', name);
+      const bytes = Number(/^(\d+)\n$/.exec(encoded)?.[1]);
+      return Number.isSafeInteger(bytes) ? { diskBytes: { workspace: bytes } } : {};
     },
     capabilities() {
       return platform === 'macos' ? ['nice', bareMacosBackground] : ['nice'];
@@ -364,39 +274,24 @@ function createBareDriver(
     async export(name, archive) {
       validateInstanceName(name);
       const target = archivePath(archive);
-      await locked(name, async () => {
-        await requireState(name);
-        const stage = stagedPath(await fs('plan-archive', name, [target]));
-        await stageAndPublish(name, async () => {
-          await fs('stage-archive', name, [stage]);
-          await fs('create-archive', name, [stage]);
-          await fs('publish-archive', name, [stage, target]);
-        });
-      });
+      await fs('export', name, [target]);
     },
     async import(archive, name, storage) {
       validateInstanceName(name);
       const source = archivePath(archive);
       if (storage !== suppliedRoot) throw new BareStorageError();
-      await locked(name, async () => {
-        const stage = stagedPath(await fs('plan-pod', name));
-        await stageAndPublish(name, async () => {
-          await fs('stage-pod', name, [stage]);
-          await fs('extract-archive', name, [stage, source]);
-          const state = parseBareState(await fs('read-stage', name, [stage]), platform);
-          if (state.status === 'running') await fence(name);
-          await fs('publish-pod', name, [stage]);
-        });
-      });
+      const holder = randomUUID();
+      const status = await fs('prepare-import', name, [source], undefined, holder);
+      if (status !== 'running\n' && status !== 'stopped\n') {
+        throw new BareLockError(bareLockPath(root, name));
+      }
+      await finishFenced('finish-import', name, holder, status === 'running\n');
     },
     async apply(name, request) {
       validateInstanceName(name);
-      return applySettings(platform, request, (key, value) =>
-        locked(name, async () => {
-          // JSON omits an undefined priority, leaving later commands to inherit it.
-          await write(name, place(name), { ...(await requireState(name)), [key]: value });
-        }),
-      );
+      return applySettings(platform, request, async (key, value) => {
+        await fs('setting', name, [key], JSON.stringify(value ?? null));
+      });
     },
   };
 }
@@ -423,7 +318,12 @@ async function applySettings(
       await update(key, action.action === 'set' ? action.value : undefined);
       return { status: 'configured-only', reason: 'Stored for later command admission' };
     } catch (error) {
-      if (error instanceof BareLockError || error instanceof BarePythonVersionError) throw error;
+      if (
+        error instanceof BareLockError ||
+        error instanceof BarePythonVersionError ||
+        error instanceof BareJournalError
+      )
+        throw error;
       return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
     }
   }

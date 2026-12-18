@@ -2,6 +2,8 @@ import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import {
   bareMacosBackground,
+  BareAdmissionError,
+  BareJournalError,
   BareLockError,
   BarePythonVersionError,
   BareSettingError,
@@ -26,6 +28,8 @@ it('publishes the portable conformance entrypoint', async () => {
 it('exports both bare providers, their refusals and the background setting from the package root', () => {
   expect(createBareLinuxDriver).toBeTypeOf('function');
   expect(createBareMacosDriver).toBeTypeOf('function');
+  expect(BareAdmissionError.prototype).toBeInstanceOf(Error);
+  expect(BareJournalError.prototype).toBeInstanceOf(Error);
   expect(BarePythonVersionError.prototype).toBeInstanceOf(Error);
   expect(BareSettingError.prototype).toBeInstanceOf(Error);
   expect(BareStorageError.prototype).toBeInstanceOf(Error);

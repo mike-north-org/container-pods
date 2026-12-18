@@ -1,19 +1,25 @@
 /** Inline Python source for node-local management. It runs without writing helper files. */
 
-/** Operate on one pod and its journal, with archive operations using a separate staged file. */
-export const filesystem = String.raw`
+/** Shared control paths, validation and lock ownership for management and admission. */
+export const podControl = String.raw`
 import json
 import os
 import shutil
 import stat
-from uuid import uuid4
+import time
+from uuid import UUID, uuid4
 
-operation, root, name, *operands = sys.argv[1:]
+operation, root, name, holder, platform, *operands = sys.argv[1:]
 pod = os.path.join(root, name)
 prefix = '.container-pods-' + name + '.'
 lock = os.path.join(root, prefix + 'lock')
 journal = os.path.join(root, prefix + 'stage')
-journal_temp = journal + '-temp'
+
+class LockError(Exception):
+    """The caller may need to account for a holder before operating again."""
+
+class JournalError(Exception):
+    """Recovery could not establish authority over the recorded stage."""
 
 def entry(path):
     """Distinguish an absent entry from an unreadable entry, without following links."""
@@ -53,10 +59,66 @@ def write_exclusive(path, data):
         stream.write(data)
 
 def read_state(place):
-    """Only a real workspace beside a private state file constitutes a pod."""
+    """Validate the whole saved state before it can authorize a mutation or guest."""
+    if place == pod and name not in os.listdir(root):
+        raise FileNotFoundError('Bare pod does not exist: ' + name)
     directory(place)
     directory(os.path.join(place, 'workspace'))
-    return read_private(os.path.join(place, 'state.json'))
+    data = json.loads(read_private(os.path.join(place, 'state.json')))
+    if (not isinstance(data, dict)
+        or set(data) - {'status', 'metadata', 'nice', 'background'}
+        or data.get('status') not in ('stopped', 'running')
+        or not isinstance(data.get('metadata'), dict)
+        or any(not isinstance(value, str) for value in data['metadata'].values())
+        or ('nice' in data and (type(data['nice']) not in (int, float)
+                               or not -20 <= data['nice'] <= 19 or int(data['nice']) != data['nice']))
+        or ('background' in data and (platform != 'macos' or type(data['background']) is not bool))):
+        raise ValueError('Invalid bare state')
+    return data
+
+def write_state(place, state):
+    """Replace a complete state record while the pod lock excludes other writers."""
+    directory(place)
+    temp = os.path.join(place, '.state-' + str(uuid4()))
+    try:
+        write_exclusive(temp, json.dumps(state).encode('ascii'))
+        os.replace(temp, os.path.join(place, 'state.json'))
+    finally:
+        if entry(temp) is not None:
+            os.unlink(temp)
+
+def acquire_lock():
+    """Claim the pod on the node, even when the caller loses its connection."""
+    if not os.path.isdir(root):
+        raise ValueError('Invalid bare root')
+    deadline = time.monotonic() + 3
+    while True:
+        try:
+            write_exclusive(lock, holder.encode('ascii'))
+            return
+        except FileExistsError:
+            if time.monotonic() >= deadline:
+                raise LockError()
+            time.sleep(.025)
+        except OSError as error:
+            raise LockError() from error
+
+def require_holder():
+    """Only an invocation with the recorded ownership token may continue a transaction."""
+    try:
+        if read_private(lock) == holder:
+            return
+    except (OSError, ValueError) as error:
+        raise LockError() from error
+    raise LockError()
+
+def release_lock():
+    """Give up ownership only after the node has stopped changing pod state."""
+    require_holder()
+    try:
+        os.unlink(lock)
+    except OSError as error:
+        raise LockError() from error
 
 def contains(ancestor, descendant):
     """Compare directory identities so aliases and case folding respect the same boundary."""
@@ -98,22 +160,123 @@ def archive_parent(path):
         raise ValueError('Archive destination uses a reserved name')
     return os.path.realpath(parent, strict=True)
 
-def plan_stage(parent):
-    """Return a unique stage path before any entry exists there."""
-    print(json.dumps(os.path.join(parent, prefix + str(uuid4()))))
+def stage_location(record):
+    """Derive the only stage path a record can authorize for this pod and operation."""
+    if (not isinstance(record, dict) or set(record) != {'pod', 'operation', 'target', 'token'}
+        or record['pod'] != name):
+        raise ValueError('Invalid stage record')
+    kind, target, token = record['operation'], record['target'], record['token']
+    if not isinstance(token, str) or str(UUID(token, version=4)) != token:
+        raise ValueError('Invalid stage token')
+    if kind in ('create', 'import') and target is None:
+        parent, payload = root, 'pod'
+    elif kind == 'export' and isinstance(target, str) and os.path.isabs(target):
+        parent, payload = archive_parent(target), 'archive'
+        if target != os.path.join(parent, os.path.basename(target)) or not os.path.basename(target):
+            raise ValueError('Invalid stage destination')
+    else:
+        raise ValueError('Invalid stage operation')
+    stage = os.path.join(parent, prefix + kind + '-' + token)
+    return stage, os.path.join(stage, payload)
 
-def record_stage(stage):
-    """Publish the complete stage path before creating anything at that path."""
-    write_exclusive(journal_temp, json.dumps(stage).encode('ascii'))
-    os.replace(journal_temp, journal)
+def create_stage(kind, target=None):
+    """Record a private payload's identity outside the payload that will be renamed."""
+    record = {'pod': name, 'operation': kind, 'target': target, 'token': str(uuid4())}
+    stage, payload = stage_location(record)
+    absent(stage)
+    write_exclusive(journal, json.dumps(record).encode('ascii'))
+    os.mkdir(stage, 0o700)
+    if kind == 'export':
+        write_exclusive(payload, b'')
+    else:
+        os.mkdir(payload, 0o700)
+    saved = os.lstat(payload)
+    identity = [record['token'], saved.st_dev, saved.st_ino]
+    write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))
+    return payload
+
+def owned_stage(expected=None):
+    """Validate the journal, namespace, owner and entry types before touching a stage."""
+    try:
+        record = json.loads(read_private(journal))
+        stage, payload = stage_location(record)
+        kind = record['operation']
+        current = entry(stage)
+        if expected is not None and kind != expected:
+            raise ValueError('Missing transaction stage')
+        if current is None and expected is None:
+            return stage, payload, kind, None
+        directory(stage)
+        proof = read_private(os.path.join(stage, 'owner'))
+        identity = json.loads(proof)
+        if (not isinstance(identity, list) or len(identity) != 3
+            or identity[0] != record['token'] or any(type(value) is not int for value in identity[1:])
+            or set(os.listdir(stage)) - {'owner', os.path.basename(payload)}):
+            raise ValueError('Invalid stage owner or layout')
+        saved = entry(payload)
+        if saved is None:
+            if expected is not None:
+                raise ValueError('Missing transaction payload')
+        elif (
+            identity[1:] != [saved.st_dev, saved.st_ino]
+            or kind == 'export' and (not stat.S_ISREG(saved.st_mode) or saved.st_nlink != 1)
+            or kind != 'export' and not stat.S_ISDIR(saved.st_mode)
+        ):
+            raise ValueError('Invalid stage payload')
+        return stage, payload, kind, proof
+    except (OSError, ValueError, TypeError) as error:
+        raise JournalError() from error
 
 def clean_stage():
-    """Recover the exact stage reported by a previous lock holder."""
-    if entry(journal_temp) is not None:
-        os.unlink(journal_temp)
-    if entry(journal) is not None:
-        erase(json.loads(read_private(journal)))
-        os.unlink(journal)
+    """Recover only the verified payload and its reserved control entries."""
+    if entry(journal) is None:
+        return
+    stage, payload, kind, proof = owned_stage()
+    if proof is not None:
+        if kind != 'export':
+            erase(payload)
+        elif entry(payload) is not None:
+            os.unlink(payload)
+        marker = os.path.join(stage, 'owner')
+        os.unlink(marker)
+        try:
+            os.rmdir(stage)
+        except OSError:
+            write_exclusive(marker, proof.encode('ascii'))
+            raise
+    os.unlink(journal)
+
+def report_control_error(error):
+    """Use a dedicated receipt for failures the caller needs to handle by type."""
+    print('journal-error' if isinstance(error, JournalError) else 'lock-error', flush=True)
+    sys.exit(1)
+`;
+
+/** Perform management transactions and publish complete pod or archive payloads by rename. */
+export const filesystem =
+  podControl +
+  String.raw`
+from contextlib import contextmanager
+
+def copy_image(image, workspace):
+    """Copy image data, modes, mtimes and links without importing host protection metadata."""
+    current = os.lstat(image)
+    mode = current.st_mode
+    if stat.S_ISLNK(mode):
+        os.symlink(os.readlink(image), workspace)
+    elif stat.S_ISREG(mode):
+        shutil.copyfile(image, workspace)
+    elif stat.S_ISDIR(mode):
+        os.mkdir(workspace, 0o700)
+        for child in os.listdir(image):
+            copy_image(os.path.join(image, child), os.path.join(workspace, child))
+    else:
+        raise ValueError('Unsupported image entry: ' + image)
+    if not stat.S_ISLNK(mode):
+        os.chmod(workspace, stat.S_IMODE(mode))
+    elif os.chmod in os.supports_follow_symlinks:
+        os.chmod(workspace, stat.S_IMODE(mode), follow_symlinks=False)
+    os.utime(workspace, ns=(current.st_mtime_ns, current.st_mtime_ns), follow_symlinks=False)
 
 def sample_workspace(path):
     """Count allocated 512-byte blocks once per inode on the workspace filesystem."""
@@ -170,14 +333,93 @@ def member_path(name):
         raise ValueError('Invalid bare archive path: ' + name)
     return parts
 
-def extract_archive(source, stage):
-    """Extract data into an empty stage before making any symlink observable."""
+def pax_fields(data):
+    """Check every PAX record, including records older tar readers silently ignore."""
+    import re
+    from math import isfinite
+
+    fields = {}
+    offset = 0
+    while offset < len(data):
+        match = re.match(rb'([1-9][0-9]*) ', data[offset:offset + 24])
+        if match is None:
+            raise ValueError('Invalid bare archive PAX length')
+        end = offset + int(match[1])
+        record = data[offset + match.end():end]
+        key, separator, value = record[:-1].partition(b'=')
+        if (end > len(data) or not record.endswith(b'\n') or not separator
+            or re.fullmatch(rb'[A-Za-z0-9_.-]+', key) is None or b'\0' in value):
+            raise ValueError('Invalid bare archive PAX record')
+        if key.startswith(b'GNU.sparse.'):
+            raise ValueError('Unsupported sparse archive entry')
+        if key in (b'size', b'uid', b'gid') and re.fullmatch(rb'[0-9]+', value) is None:
+            raise ValueError('Invalid bare archive PAX integer')
+        if key in (b'mtime', b'atime', b'ctime') and not isfinite(float(value)):
+            raise ValueError('Invalid bare archive PAX time')
+        fields[key] = value
+        offset = end
+    return fields
+
+def validate_tar(stream):
+    """Walk physical headers so a corrupt member cannot masquerade as end of archive."""
     import tarfile
 
+    block = tarfile.BLOCKSIZE
+    zero = bytes(block)
+    pending_pax = None
+    while True:
+        header = stream.read(block)
+        if header == zero:
+            if pending_pax is not None or stream.read(block) != zero:
+                raise ValueError('Invalid bare archive terminator')
+            # Writers may add zero padding to a complete record.
+            while tail := stream.read(64 * block):
+                if len(tail) % block or any(tail):
+                    raise ValueError('Invalid data after bare archive terminator')
+            stream.seek(0)
+            return
+        try:
+            member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, 'surrogateescape')
+        except tarfile.HeaderError as error:
+            raise ValueError('Invalid bare archive header') from error
+        size = member.size
+        if size < 0:
+            raise ValueError('Invalid bare archive size')
+        if member.type == tarfile.XHDTYPE:
+            if pending_pax is not None or size == 0:
+                raise ValueError('Invalid bare archive PAX member')
+            data = stream.read(size)
+            if len(data) != size:
+                raise ValueError('Truncated bare archive PAX member')
+            pending_pax = pax_fields(data)
+            stream.seek(-size, os.SEEK_CUR)
+        else:
+            if member.type not in (tarfile.REGTYPE, tarfile.AREGTYPE, tarfile.DIRTYPE,
+                                    tarfile.SYMTYPE, tarfile.LNKTYPE):
+                raise ValueError('Unsupported archive entry: ' + member.name)
+            if pending_pax is not None and b'size' in pending_pax:
+                size = int(pending_pax[b'size'])
+            if not member.isfile() and size != 0:
+                raise ValueError('Invalid bare archive member size')
+            pending_pax = None
+        stream.seek((size + block - 1) // block * block, os.SEEK_CUR)
+
+@contextmanager
+def open_verified_tar(source):
+    """Validate and extract from the same open archive file."""
+    import tarfile
+
+    with open(source, 'rb') as stream:
+        validate_tar(stream)
+        with tarfile.open(fileobj=stream, mode='r:', errorlevel=2) as archive:
+            yield archive
+
+def extract_archive(source, stage):
+    """Extract data into an empty stage before making any symlink observable."""
     members = {}
     metadata = []
     links = []
-    with tarfile.open(source, 'r:', errorlevel=2) as archive:
+    with open_verified_tar(source) as archive:
         for member in archive:
             parts = member_path(member.name)
             if member.name in members:
@@ -237,84 +479,124 @@ def publish_pod(stage):
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), pod)
 
-if not os.path.isdir(root):
-    raise ValueError('Invalid bare root')
+def change_admission(status):
+    """Transition admission under the lock, preserving metadata and settings."""
+    state = read_state(pod)
+    if state['status'] == status:
+        if status == 'running':
+            raise ValueError('Bare pod is already running: ' + name)
+        return
+    state['status'] = status
+    write_state(pod, state)
 
-match operation:
-    case 'lock':
-        try:
-            write_exclusive(lock, operands[0].encode('ascii'))
-        except FileExistsError:
-            sys.stdout.write('busy')
-    case 'unlock':
-        try:
-            holder = read_private(lock)
-        except FileNotFoundError:
-            holder = None
-        if holder == operands[0]:
-            os.unlink(lock)
-    case 'clean-stage':
-        clean_stage()
-    case 'read':
-        # Case-insensitive lookup must still use the name actually in inventory.
-        if entry(pod) is not None and name in os.listdir(root):
-            print(json.dumps(read_state(pod)))
-    case 'list':
-        with os.scandir(root) as entries:
-            print(json.dumps([item.name for item in entries if item.is_dir(follow_symlinks=False)]))
-    case 'plan-pod':
-        absent(pod)
-        if operands:
-            image = operands[0]
+def staged_operation():
+    """Keep recovery under the lock and acknowledge a commit before attempting cleanup."""
+    if operation == 'finish-import':
+        _, payload, _, _ = owned_stage('import')
+    retained = False
+    published = False
+    try:
+        if operation == 'create':
+            image, status = operands
+            absent(pod)
             directory(image)
             if contains(image, root):
                 raise ValueError('Image contains the bare root')
-        plan_stage(root)
-    case 'stage-pod':
-        stage, = operands
-        absent(stage)
-        record_stage(stage)
-        os.mkdir(stage, 0o700)
-    case 'copy':
-        stage, image = operands
-        shutil.copytree(image, os.path.join(stage, 'workspace'), symlinks=True)
-    case 'read-stage':
-        stage, = operands
-        if set(os.listdir(stage)) != {'state.json', 'workspace'}:
-            raise ValueError('Invalid bare archive layout')
-        verify_archive_entries(os.path.join(stage, 'workspace'))
-        sys.stdout.write(read_state(stage))
-    case 'write':
-        place, = operands
-        directory(place)
-        temp = os.path.join(place, '.state-' + str(uuid4()))
-        try:
-            write_exclusive(temp, sys.stdin.buffer.read())
-            os.replace(temp, os.path.join(place, 'state.json'))
-        finally:
-            if entry(temp) is not None:
-                os.unlink(temp)
-    case 'publish-pod':
-        publish_pod(operands[0])
-    case 'sample':
+            payload = create_stage('create')
+            copy_image(image, os.path.join(payload, 'workspace'))
+            write_state(payload, {'status': status, 'metadata': {}})
+            publish_pod(payload)
+        elif operation == 'export':
+            read_state(pod)
+            requested, = operands
+            target = os.path.join(archive_parent(requested), os.path.basename(requested))
+            payload = create_stage('export', target)
+            create_archive(payload)
+            os.replace(payload, target)
+        elif operation == 'prepare-import':
+            source, = operands
+            absent(pod)
+            payload = create_stage('import')
+            extract_archive(source, payload)
+            print(read_state(payload)['status'], flush=True)
+            retained = True
+            return True
+        else:
+            if operands == ['refuse']:
+                return False
+            publish_pod(payload)
+        published = True
+        print('published', flush=True)
+        return False
+    finally:
+        if not retained:
+            try:
+                clean_stage()
+            except (OSError, JournalError):
+                if not published:
+                    raise
+
+def manage():
+    """Run one management operation, returning whether its continuation needs the lock."""
+    if operation in ('create', 'export', 'prepare-import', 'finish-import'):
+        return staged_operation()
+    if operation in ('start', 'stop', 'prepare-restart', 'finish-restart'):
+        if operation == 'start' or (operation == 'finish-restart' and operands == ['allow']):
+            change_admission('running')
+        elif operation != 'finish-restart':
+            change_admission('stopped')
+        return operation == 'prepare-restart'
+    if operation == 'read':
+        # Case-insensitive lookup must still use the name actually in inventory.
+        if entry(pod) is not None and name in os.listdir(root):
+            print(json.dumps(read_state(pod)))
+    elif operation == 'metadata':
+        state = read_state(pod)
+        state['metadata'].update(json.load(sys.stdin))
+        write_state(pod, state)
+    elif operation == 'setting':
+        state = read_state(pod)
+        key, = operands
+        value = json.load(sys.stdin)
+        if value is None:
+            state.pop(key, None)
+        else:
+            state[key] = value
+        write_state(pod, state)
+    elif operation == 'sample':
+        read_state(pod)
         sample_workspace(os.path.join(pod, 'workspace'))
-    case 'plan-archive':
-        plan_stage(archive_parent(operands[0]))
-    case 'stage-archive':
-        stage, = operands
-        absent(stage)
-        record_stage(stage)
-        write_exclusive(stage, b'')
-    case 'create-archive':
-        create_archive(operands[0])
-    case 'extract-archive':
-        stage, source = operands
-        extract_archive(source, stage)
-    case 'publish-archive':
-        stage, archive = operands
-        os.replace(stage, os.path.join(archive_parent(archive), os.path.basename(archive)))
-    case 'remove':
+    elif operation == 'remove':
+        state = read_state(pod)
+        if operands == ['ordinary'] and state['status'] == 'running':
+            raise ValueError('Cannot remove running bare pod: ' + name)
         erase(pod)
-    case _:
+    else:
         raise ValueError('Unknown bare filesystem operation')
+    return False
+
+def run_management():
+    """The helper that mutates also releases, except at a fenced transaction boundary."""
+    if operation == 'list':
+        with os.scandir(root) as entries:
+            print(json.dumps([item.name for item in entries if item.is_dir(follow_symlinks=False)]))
+        return
+    continuation = operation in ('finish-restart', 'finish-import')
+    if continuation:
+        require_holder()
+    else:
+        acquire_lock()
+    retained = False
+    try:
+        if not continuation:
+            clean_stage()
+        retained = manage()
+    finally:
+        if not retained:
+            release_lock()
+
+try:
+    run_management()
+except (JournalError, LockError) as error:
+    report_control_error(error)
 `;

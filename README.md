@@ -123,8 +123,9 @@ the NIC device name from the caller, and inventory reports IPv4 by device.
 `createBareMacosDriver({ exec, python, root, startFence })` and
 `createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
 the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
-directory. The driver copies the image into `<root>/<name>/workspace`,
-preserving modes and copying symlinks as links. Admission state, settings and
+directory. The driver copies image data, modes and modification times into
+`<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
+and file flags are excluded. Admission state, settings and
 metadata live beside the workspace in `<root>/<name>/state.json`.
 
 A bare pod provides **no isolation or resource limits**. Commands run with
@@ -135,7 +136,9 @@ before attempting the fenced start, leaving admission closed if the fence
 refuses. Pause and resume are unsupported. A per-pod lock on the node orders
 lifecycle operations, state writes, archives and guest admission across driver
 instances. Admission holds the lock through guest exec. Existing guests can
-continue after stop. A lock still occupied after three seconds of contention
+continue after stop. Each helper owns the lock for its mutation. Restart and
+import carry the same ownership token across the caller's fence decision. A
+lock still occupied after three seconds of contention or an uncertain reply
 raises `BareLockError` with its path. A crashed holder can leave the lock
 behind. Remove that lock only after confirming the holder and any in-flight
 node command are gone.
@@ -144,8 +147,10 @@ The filesystem boundary covers inputs supplied to the library, including pod
 names, paths, archive contents and argv. A concurrent process running as the
 same host user already has that user's access. Races with changes that process
 makes to the filesystem layout are outside the threat model. Keep managed
-paths free of mounts. Guest argv runs with the supplied environment, or the
-minimal node environment when omitted. The launcher has its own environment.
+paths free of mounts. The launcher has its own environment. It reads the guest
+environment from a private stdin frame and passes the remaining stdin bytes
+through to the guest. Omit the guest environment to use the minimal node
+environment.
 
 Both drivers store exact absolute `nice` values from −20 to 19. macOS also
 supports the boolean `extensions.darwinBackground` setting
@@ -155,6 +160,8 @@ own internal Darwin background mark for `true`, or clears and verifies it for
 The OS describes effects on scheduling, I/O throttling and efficiency-core
 placement on Apple Silicon. Effective policy also depends on other kernel
 inputs. An unapplied setting prevents guest exec and raises `BareSettingError`.
+A signal at the exec boundary can leave the guest's launch indeterminate,
+reported as `BareAdmissionError`.
 See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html)
 and [XNU task policy](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c).
 
@@ -163,18 +170,21 @@ They publish via [macOS exclusive rename](https://keith.github.io/xcode-man-page
 or [Linux no-replace rename](https://man7.org/linux/man-pages/man2/rename.2.html).
 The operation refuses if the destination exists or exclusive rename is
 unavailable. Export stages beside the absolute archive path and publishes via
-same-filesystem rename. Stage names include the pod name and a random token.
-The node computes and returns the name before creating the stage and records
-it for cleanup under the pod lock on the next operation. A confirmed export
-failure before publication leaves the old archive intact. If the publication
-reply is lost, the caller cannot tell whether the archive was replaced.
+same-filesystem rename. The node records each reserved stage in a journal
+and verifies its name, type and ownership before recovery. An invalid
+journal raises `BareJournalError` with its path. Acknowledged publication
+succeeds even when stage cleanup fails. The next locked operation retries
+that cleanup. A confirmed export failure before publication leaves the old
+archive intact. A lost publication reply leaves the outcome unknown.
 
 Plain tar archives contain saved state and all workspace regular files, directories
-and symlinks as links, with permission bits and mtimes. Import restores ordinary
-permissions and creates symlinks after writing file data, so even links pointing
+and symlinks as links, with permission bits and mtimes. Export writes POSIX PAX
+records. Import accepts plain tar headers with optional per-member PAX metadata.
+It restores ordinary permissions and creates symlinks after writing file data, so even links pointing
 outside the workspace are preserved without writing through them. ACLs, xattrs
 and filesystem flags are excluded. Sockets, FIFOs and devices are refused before
-publication.
+publication. Import requires complete member records and a two-block tar
+terminator.
 Keep the workspace stable during export. Admission can stay open and existing
 guest processes can still write. Import takes the configured `root` as storage
 and consults the fence before publishing running admission.

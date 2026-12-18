@@ -16,7 +16,6 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
-import type { ExecRequest } from '../../src/exec.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { BareSettingError } from '../../src/bare/error.js';
@@ -24,6 +23,7 @@ import { createLocalExec } from '../../src/exec.js';
 import type { PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { bareTestPython } from '../support/bare-python.js';
+import { injectBareSource } from '../support/bare-injection.js';
 
 /** Explicitly advance a test only when its peer reaches a known operation. */
 function barrier() {
@@ -35,13 +35,19 @@ function barrier() {
 }
 
 /** Build a literal ustar header so fixture paths bypass the tar writer's normalization. */
-function tarEntry(name: string, type: '0' | '1' | '2' | '5' | '6', link = ''): Buffer {
-  const entry = Buffer.alloc(type === '0' ? 1024 : 512);
+function tarEntry(
+  name: string,
+  type: '0' | '1' | '2' | '5' | '6' | 'x',
+  link = '',
+  data = 'X',
+): Buffer {
+  const hasData = type === '0' || type === 'x';
+  const entry = Buffer.alloc(hasData ? 1024 : 512);
   entry.write(name);
   entry.write('0000644\0', 100);
   entry.write('0000000\0', 108);
   entry.write('0000000\0', 116);
-  entry.write(type === '0' ? '00000000001\0' : '00000000000\0', 124);
+  entry.write((hasData ? Buffer.byteLength(data) : 0).toString(8).padStart(11, '0') + '\0', 124);
   entry.write('00000000000\0', 136);
   entry.fill(32, 148, 156);
   entry.write(type, 156);
@@ -49,7 +55,7 @@ function tarEntry(name: string, type: '0' | '1' | '2' | '5' | '6', link = ''): B
   entry.write('ustar\x0000', 257);
   const checksum = entry.subarray(0, 512).reduce((total, byte) => total + byte, 0);
   entry.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148);
-  if (type === '0') entry.write('X', 512);
+  if (hasData) entry.write(data, 512);
   return entry;
 }
 
@@ -87,19 +93,35 @@ export function runBareIntegration(
       return driver.apply('work', parsed.value);
     }
 
-    /** Pause an operation before its next node command while a second driver contends. */
-    function interleave(match: (request: ExecRequest) => boolean) {
+    /** Keep the first helper inside its lock until the second operation is dispatched. */
+    function interleave(operation: string, statement: string) {
       const entered = barrier();
-      const proceed = barrier();
       const attempted = barrier();
+      const ready = join(directory, 'ready');
+      const next = join(directory, 'next');
       const first = create({
         python,
         exec: async (request) => {
-          if (match(request)) {
-            entered.release();
-            await proceed.reached;
-          }
-          return exec(request);
+          if (request.args?.[5] !== operation) return exec(request);
+          const indent = /^ */.exec(statement)?.[0] ?? '';
+          const running = exec(
+            injectBareSource(
+              request,
+              statement,
+              [
+                'import time',
+                `write_exclusive(${JSON.stringify(ready)}, b'')`,
+                `while entry(${JSON.stringify(next)}) is None:`,
+                '    time.sleep(.01)',
+                statement.trimStart(),
+              ]
+                .map((line) => indent + line)
+                .join('\n'),
+            ),
+          );
+          await vi.waitFor(() => lstat(ready));
+          entered.release();
+          return running;
         },
         root,
         startFence: () => true,
@@ -107,7 +129,7 @@ export function runBareIntegration(
       const second = create({
         python,
         exec: async (request) => {
-          if (request.args?.[5] === 'lock') attempted.release();
+          attempted.release();
           return exec(request);
         },
         root,
@@ -118,18 +140,18 @@ export function runBareIntegration(
         second,
         entered: entered.reached,
         attempted: attempted.reached,
-        proceed: proceed.release,
+        proceed: () => writeFile(next, ''),
       };
     }
 
     it('rechecks running state before removal across driver instances', async () => {
       await driver.create(image, 'work');
-      const pair = interleave((request) => request.args?.[5] === 'write');
+      const pair = interleave('start', '    write_state(pod, state)');
       const starting = pair.first.start('work');
       await pair.entered;
       const removing = expect(pair.second.remove('work')).rejects.toThrow(/running/);
       await pair.attempted;
-      pair.proceed();
+      await pair.proceed();
       await starting;
       await removing;
       await expect(driver.get('work')).resolves.toMatchObject({ status: 'running' });
@@ -137,14 +159,14 @@ export function runBareIntegration(
 
     it('keeps settings written concurrently with metadata', async () => {
       await driver.launch(image, 'work');
-      const pair = interleave((request) => request.args?.[5] === 'write');
+      const pair = interleave('metadata', '        write_state(pod, state)');
       const metadata = pair.first.setMetadata('work', { title: 'saved' });
       await pair.entered;
       const parsed = parseApplyRequest({ nice: { action: 'set', value: 19 } });
       if (!parsed.ok) throw new Error(parsed.error);
       const setting = pair.second.apply('work', parsed.value);
       await pair.attempted;
-      pair.proceed();
+      await pair.proceed();
       await metadata;
       expect((await setting).nice?.status).toBe('configured-only');
       expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
@@ -156,23 +178,18 @@ export function runBareIntegration(
     it('lets an admitted guest outlive stop and rejects subsequent admission', async () => {
       await driver.launch(image, 'work');
       const workspace = join(root, 'work', 'workspace');
-      const pair = interleave((request) => request.cwd === workspace);
-      const guest = pair.first.exec('work', [
+      const guest = driver.exec('work', [
         '/bin/sh',
         '-c',
         ': > entered; while [ ! -f leave ]; do /bin/sleep .02; done',
       ]);
-      await pair.entered;
-      const stopping = pair.second.stop('work', { timeoutSeconds: 1 });
       try {
-        await pair.attempted;
-        pair.proceed();
-        await stopping;
+        await vi.waitFor(() => lstat(join(workspace, 'entered')));
+        await driver.stop('work', { timeoutSeconds: 1 });
         await expect(driver.exec('work', ['/usr/bin/touch', 'late'])).rejects.toThrow(
           /not running/,
         );
       } finally {
-        pair.proceed();
         await writeFile(join(workspace, 'leave'), '');
         await guest;
       }
@@ -181,14 +198,14 @@ export function runBareIntegration(
 
     it('rejects an exec waiting behind stop without starting the guest', async () => {
       await driver.launch(image, 'work');
-      const pair = interleave((request) => request.args?.[5] === 'write');
+      const pair = interleave('stop', '    write_state(pod, state)');
       const stopping = pair.first.forceStop('work');
       await pair.entered;
       const admission = expect(
         pair.second.exec('work', ['/usr/bin/touch', 'late']),
       ).rejects.toThrow(/not running/);
       await pair.attempted;
-      pair.proceed();
+      await pair.proceed();
       await stopping;
       await admission;
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
@@ -202,27 +219,289 @@ export function runBareIntegration(
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
     });
 
-    it('names the lock left by an interrupted admission supervisor', async () => {
+    it('keeps the node lock while removal runs after the caller loses its reply', async () => {
+      await driver.create(image, 'work');
+      const entered = join(directory, 'entered');
+      const release = join(directory, 'release');
+      let pending: ReturnType<typeof exec> | undefined;
+      const disconnected = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: async (request) => {
+          if (request.args?.[5] !== 'remove') return exec(request);
+          pending = exec(
+            injectBareSource(
+              request,
+              '        erase(pod)',
+              [
+                '        import time',
+                `        write_exclusive(${JSON.stringify(entered)}, b'')`,
+                `        while entry(${JSON.stringify(release)}) is None:`,
+                '            time.sleep(.01)',
+                '        erase(pod)',
+              ].join('\n'),
+            ),
+          );
+          await vi.waitFor(() => lstat(entered));
+          throw new Error('lost removal reply');
+        },
+      });
+      try {
+        await expect(disconnected.remove('work')).rejects.toMatchObject({
+          name: 'BareLockError',
+          path: join(root, '.container-pods-work.lock'),
+          cause: { message: 'lost removal reply' },
+        });
+        await expect(driver.start('work')).rejects.toMatchObject({ name: 'BareLockError' });
+      } finally {
+        await writeFile(release, '');
+        if (pending) expect((await pending).exitCode).toBe(0);
+      }
+      await expect(driver.get('work')).resolves.toBeUndefined();
+    }, 10000);
+
+    it('leaves an interrupted fenced transaction locked for its owner', async () => {
+      await driver.launch(image, 'work');
+      const operations: (string | undefined)[] = [];
+      const disconnected = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: async (request) => {
+          operations.push(request.args?.[5]);
+          const result = await exec(request);
+          if (request.args?.[5] === 'prepare-restart') throw new Error('lost restart reply');
+          return result;
+        },
+      });
+      const lock = join(root, '.container-pods-work.lock');
+      await expect(disconnected.restart('work')).rejects.toMatchObject({
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
+      expect(operations).toEqual(['prepare-restart']);
+    });
+
+    it('refuses to reopen admission with a mismatched transaction token', async () => {
+      await driver.launch(image, 'work');
+      const wrongOwner = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          if (request.args?.[5] !== 'finish-restart') return exec(request);
+          const args = [...request.args];
+          args[8] = 'different-owner';
+          return exec({ ...request, args });
+        },
+      });
+      const lock = join(root, '.container-pods-work.lock');
+      await expect(wrongOwner.restart('work')).rejects.toMatchObject({
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        status: 'stopped',
+      });
+    });
+
+    it('refuses a journal naming a sibling pod without deleting either entry', async () => {
+      await driver.create(image, 'other');
+      const journal = join(root, '.container-pods-work.stage');
+      await writeFile(journal, JSON.stringify(join(root, 'other')));
+      await expect(driver.get('work')).rejects.toMatchObject({
+        name: 'BareJournalError',
+        path: journal,
+      });
+      await expect(driver.get('other')).resolves.toMatchObject({ status: 'stopped' });
+      await expect(readFile(journal, 'utf8')).resolves.toContain('other');
+    });
+
+    it('rejects a corrupt tail after both required archive entries', async () => {
+      const archive = join(directory, 'damaged.tar');
+      const prefix = [
+        tarEntry('workspace', '5'),
+        tarEntry('state.json', '0', '', '{"status":"stopped","metadata":{}}'),
+      ];
+      for (const tail of [
+        Buffer.alloc(0),
+        Buffer.alloc(512),
+        Buffer.concat([Buffer.alloc(512, 88), Buffer.alloc(1024)]),
+        Buffer.concat([
+          tarEntry('pax', 'x', '', 'bad pax record'),
+          tarEntry('workspace/file', '0'),
+          Buffer.alloc(1024),
+        ]),
+      ]) {
+        await writeFile(archive, Buffer.concat([...prefix, tail]));
+        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive/i);
+        expect(await readdir(root)).toEqual([]);
+      }
+    });
+
+    it('omits a slot removed after enumeration and reports corrupt remaining state', async () => {
+      await driver.create(image, 'going');
+      await driver.create(image, 'stays');
+      const enumerated = barrier();
+      const proceed = barrier();
+      const inventory = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: async (request) => {
+          const result = await exec(request);
+          if (request.args?.[5] === 'list') {
+            enumerated.release();
+            await proceed.reached;
+          }
+          return result;
+        },
+      });
+      const listing = inventory.list();
+      try {
+        await enumerated.reached;
+        await driver.remove('going');
+      } finally {
+        proceed.release();
+      }
+      await expect(listing).resolves.toMatchObject([{ name: 'stays' }]);
+      await writeFile(join(root, 'stays', 'state.json'), 'invalid');
+      await expect(inventory.list()).rejects.toThrow();
+    });
+
+    it('waits for removal of a slot whose workspace has already disappeared', async () => {
+      await driver.create(image, 'going');
+      const gone = join(directory, 'workspace-gone');
+      const release = join(directory, 'finish-removal');
+      const waiting = join(directory, 'inventory-waiting');
+      const removing = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              '        erase(pod)',
+              [
+                '        erase(os.path.join(pod, "workspace"))',
+                `        write_exclusive(${JSON.stringify(gone)}, b'')`,
+                `        while entry(${JSON.stringify(release)}) is None:`,
+                '            time.sleep(.01)',
+                '        erase(pod)',
+              ].join('\n'),
+            ),
+          ),
+      });
+      const inventory = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'read'
+              ? injectBareSource(
+                  request,
+                  '        except FileExistsError:',
+                  [
+                    '        except FileExistsError:',
+                    `            if entry(${JSON.stringify(waiting)}) is None:`,
+                    `                write_exclusive(${JSON.stringify(waiting)}, b'')`,
+                  ].join('\n'),
+                )
+              : request,
+          ),
+      });
+      const removal = removing.remove('going');
+      try {
+        await vi.waitFor(() => lstat(gone));
+        const listing = expect(inventory.list()).resolves.toEqual([]);
+        try {
+          await vi.waitFor(() => lstat(waiting));
+        } finally {
+          await writeFile(release, '');
+          await listing;
+        }
+      } finally {
+        await writeFile(release, '');
+        await removal;
+      }
+    });
+
+    it('passes the guest environment outside argv and preserves binary stdin', async () => {
+      await driver.launch(image, 'work');
+      const secret = 'private environment value 🪴';
+      const bytes = Buffer.from([0, 255, 127, 10, 13, 0, 128]);
+      const observed = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          expect(request.args?.join(' ')).not.toContain(secret);
+          expect(Object.values(request.env ?? {})).not.toContain(secret);
+          return exec(request);
+        },
+      });
+      await expect(
+        observed.exec(
+          'work',
+          [
+            python,
+            '-I',
+            '-c',
+            'import os, sys; print(os.environ["TOKEN"]); print(sys.stdin.buffer.read().hex())',
+          ],
+          { env: { TOKEN: secret }, stdin: bytes },
+        ),
+      ).resolves.toMatchObject({
+        exitCode: 0,
+        stdout: secret + '\n' + bytes.toString('hex') + '\n',
+      });
+    });
+
+    it('reports child death at the handoff as indeterminate', async () => {
       await driver.launch(image, 'work');
       const interrupted = create({
         python,
         root,
         startFence: () => true,
         exec: (request) =>
-          request.cwd
-            ? Promise.resolve({ exitCode: null, signal: 'SIGKILL', stdout: '', stderr: '' })
-            : exec(request),
+          exec(
+            request.args?.[5] === 'admit'
+              ? injectBareSource(
+                  request,
+                  '        exec_guest(env)',
+                  '        os.kill(os.getpid(), signal.SIGKILL)',
+                )
+              : request,
+          ),
       });
-      await expect(interrupted.exec('work', ['/bin/true'])).rejects.toThrow(/start bare guest/);
+      await expect(
+        interrupted.exec('work', ['/usr/bin/touch', 'unexpected']),
+      ).rejects.toMatchObject({
+        name: 'BareAdmissionError',
+      });
+      expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
+      await driver.forceStop('work');
+    });
+
+    it('does not create a lock if the admission supervisor could not spawn', async () => {
+      await driver.launch(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          request.args?.[5] === 'admit' ? Promise.reject(new Error('spawn E2BIG')) : exec(request),
+      });
+      await expect(interrupted.exec('work', ['/bin/true'])).rejects.toThrow();
       const lock = join(root, '.container-pods-work.lock');
-      const holder = await readFile(lock, 'utf8');
-      expect(holder).toMatch(/^[\da-f-]{36}$/);
-      await expect(driver.forceStop('work')).rejects.toMatchObject({
-        name: 'BareLockError',
-        path: lock,
-      });
-      expect(await readFile(lock, 'utf8')).toBe(holder);
-    }, 10000);
+      await expect(lstat(lock)).rejects.toMatchObject({ code: 'ENOENT' });
+      await driver.forceStop('work');
+    });
 
     it('ignores Python startup and import configuration from the caller', async () => {
       const startup = join(directory, 'startup.py');
@@ -271,7 +550,7 @@ export function runBareIntegration(
         version: '3.9.6',
         message: `Bare node requires Python 3.12 or later at ${python}; found 3.9.6`,
       });
-      expect(operations).toEqual(['lock']);
+      expect(operations).toEqual(['create']);
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -288,7 +567,7 @@ export function runBareIntegration(
         root,
         startFence: () => true,
         exec: (request) => {
-          if (request.cwd) {
+          if (request.args?.[5] === 'admit') {
             expect(Object.keys(request.env ?? {}).sort()).toEqual(['LC_ALL', 'PATH']);
           }
           return exec(request);
@@ -339,10 +618,16 @@ export function runBareIntegration(
     it('does not replace a pod slot that appears at publication', async () => {
       const competing = create({
         python,
-        exec: async (request) => {
-          if (request.args?.[5] === 'publish-pod') await mkdir(join(root, 'work'));
-          return exec(request);
-        },
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  '            publish_pod(payload)',
+                  '            os.mkdir(pod)\n            publish_pod(payload)',
+                )
+              : request,
+          ),
         root,
         startFence: () => true,
       });
@@ -350,33 +635,96 @@ export function runBareIntegration(
       expect(await readdir(join(root, 'work'))).toEqual([]);
     });
 
-    it('cleans a stage even if its creation reply is lost', async () => {
-      let stageCreated = false;
-      const interrupted = create({
+    it('reports acknowledged publication despite failed cleanup and verifies ownership on recovery', async () => {
+      await driver.create(image, 'work');
+      const archive = join(directory, 'backup.tar');
+      const failing = create({
         python,
-        exec: async (request) => {
-          if (request.args?.[5] === 'clean-stage' && stageCreated) {
-            throw new Error('node unavailable for staging cleanup');
-          }
-          const result = await exec(request);
-          if (request.args?.[5] === 'stage-pod') {
-            stageCreated = true;
-            throw new Error('lost staging reply');
-          }
-          return result;
-        },
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'export'
+              ? injectBareSource(
+                  request,
+                  'def clean_stage():',
+                  [
+                    'def clean_stage():',
+                    '    if entry(journal) is not None:',
+                    '        raise OSError("injected cleanup failure")',
+                  ].join('\n'),
+                )
+              : request,
+          ),
         root,
         startFence: () => true,
       });
-      await expect(interrupted.create(image, 'work')).rejects.toMatchObject({
-        errors: [expect.objectContaining({ message: 'lost staging reply' }), expect.any(Error)],
+      await expect(failing.export('work', archive)).resolves.toBeUndefined();
+      await driver.import(archive, 'restored', root);
+      const journal = join(root, '.container-pods-work.stage');
+      const stage = (await readdir(directory)).find((name) =>
+        name.startsWith('.container-pods-work.'),
+      );
+      if (!stage) throw new Error('Expected retained archive stage');
+      const marker = join(directory, stage, 'owner');
+      const token = await readFile(marker, 'utf8');
+      await writeFile(marker, 'foreign');
+      await expect(driver.get('work')).rejects.toMatchObject({
+        name: 'BareJournalError',
+        path: journal,
       });
-      expect(
-        (await readdir(root)).filter((entry) => entry.startsWith('.container-pods-work.')),
-      ).toHaveLength(2);
-      await driver.create(image, 'work');
-      expect(await readdir(root)).toEqual(['work']);
+      await expect(readFile(marker, 'utf8')).resolves.toBe('foreign');
+      await writeFile(marker, token);
+      const foreignArchive = join(directory, stage, 'archive');
+      await writeFile(foreignArchive, 'foreign archive', { flag: 'wx' });
+      await expect(driver.get('work')).rejects.toMatchObject({
+        name: 'BareJournalError',
+        path: journal,
+      });
+      await expect(readFile(foreignArchive, 'utf8')).resolves.toBe('foreign archive');
+      await rm(foreignArchive);
+      await driver.get('work');
+      expect((await readdir(root)).sort()).toEqual(['restored', 'work']);
+      await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
     });
+
+    it.skipIf(platform !== 'darwin')(
+      'can clean a failed create with an immutable image file',
+      async () => {
+        const source = join(image, 'immutable');
+        await writeFile(source, 'kept');
+        expect((await exec({ command: '/usr/bin/chflags', args: ['uchg', source] })).exitCode).toBe(
+          0,
+        );
+        try {
+          const failing = create({
+            python,
+            root,
+            startFence: () => true,
+            exec: (request) =>
+              exec(
+                request.args?.[5] === 'create'
+                  ? injectBareSource(
+                      request,
+                      '            publish_pod(payload)',
+                      '            raise OSError("injected publication failure")',
+                    )
+                  : request,
+              ),
+          });
+          await expect(failing.create(image, 'work')).rejects.toThrow(
+            'injected publication failure',
+          );
+          expect(await readdir(root)).toEqual([]);
+          expect(await readFile(source, 'utf8')).toBe('kept');
+          expect((await exec({ command: '/bin/ls', args: ['-lO', source] })).stdout).toContain(
+            'uchg',
+          );
+        } finally {
+          expect(
+            (await exec({ command: '/usr/bin/chflags', args: ['nouchg', source] })).exitCode,
+          ).toBe(0);
+        }
+      },
+    );
 
     it('leaves the published archive in place if its publication reply is lost', async () => {
       await driver.create(image, 'work');
@@ -385,7 +733,7 @@ export function runBareIntegration(
       const interrupted = create({
         exec: async (request) => {
           const result = await exec(request);
-          if (request.args?.[5] === 'publish-archive' && result.exitCode === 0) {
+          if (request.args?.[5] === 'export' && result.exitCode === 0) {
             throw new Error('lost publication reply');
           }
           return result;
@@ -394,7 +742,10 @@ export function runBareIntegration(
         root,
         startFence: () => true,
       });
-      await expect(interrupted.export('work', archive)).rejects.toThrow('lost publication reply');
+      await expect(interrupted.export('work', archive)).rejects.toMatchObject({
+        name: 'BareLockError',
+        cause: { message: 'lost publication reply' },
+      });
       await driver.import(archive, 'restored', root);
       expect(await readdir(root)).toEqual(['restored', 'work']);
     });
@@ -530,12 +881,19 @@ export function runBareIntegration(
       const failing = create({
         python,
         exec: async (request) => {
-          if (request.args?.[5] !== 'create-archive') return exec(request);
-          const output = request.args[8];
-          if (!output || output === archive) throw new Error('Expected a separate archive stage');
-          await writeFile(output, 'partial backup');
+          if (request.args?.[5] !== 'export') return exec(request);
           wroteStage = true;
-          return { exitCode: 1, signal: null, stdout: '', stderr: 'injected archive failure' };
+          return exec(
+            injectBareSource(
+              request,
+              '            create_archive(payload)',
+              [
+                '            with open(payload, "wb") as partial:',
+                '                partial.write(b"partial backup")',
+                '            raise OSError("injected archive failure")',
+              ].join('\n'),
+            ),
+          );
         },
         root,
         startFence: () => true,
@@ -551,7 +909,7 @@ export function runBareIntegration(
       driver = create({
         python,
         exec: (request) =>
-          request.cwd?.endsWith('/workspace')
+          request.args?.[5] === 'admit'
             ? exec({
                 ...request,
                 command: python,
@@ -593,6 +951,10 @@ export function runBareIntegration(
       await expect(driver.exec('work', ['/bin/sh', '-c', 'exit 79'])).resolves.toMatchObject({
         exitCode: 79,
         stderr: '',
+      });
+      await expect(driver.exec('work', ['/bin/sh', '-c', 'exit 255'])).resolves.toMatchObject({
+        exitCode: 255,
+        signal: null,
       });
       await apply({ nice: { action: 'clear' } });
       expect((await driver.exec('work', probe)).stdout.trim()).toBe(String(inherited));
@@ -674,7 +1036,7 @@ int main(void) {
         driver = create({
           python,
           exec: (request) =>
-            request.cwd?.endsWith('/workspace')
+            request.args?.[5] === 'admit'
               ? exec({
                   ...request,
                   command: '/usr/sbin/taskpolicy',

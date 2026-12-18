@@ -1,32 +1,45 @@
 /** Admit guests under the pod lock and isolate their environment and streams. */
-import type { Exec, ExecResult } from '../exec.js';
+import type { ExecResult } from '../exec.js';
 import type { GuestExecOptions } from '../pod-driver.js';
-import { bareEnvironment, runBarePython } from './command.js';
-import { BareSettingError } from './error.js';
-import type { BareState } from './state.js';
+import { bareEnvironment } from './command.js';
+import { BareAdmissionError, BareSettingError } from './error.js';
+import { podControl } from './filesystem-source.js';
+import type { bareNode } from './filesystem.js';
 
 /**
  * Apply settings in the process that will become the guest. The supervising
- * process holds the pod lock until the close-on-exec pipe confirms the exec
- * boundary or the child reports a refusal. Only the supervisor can put an
- * admission frame ahead of guest stdout. Guest stderr goes directly to Exec.
+ * process holds the pod lock until the close-on-exec pipe closes at exec or
+ * child death. Only the supervisor can frame guest stdout. Guest stderr goes
+ * directly to Exec.
  */
-const admission = String.raw`
+const admission =
+  podControl +
+  String.raw`
 import errno
-import json
-import os
-import shutil
 import signal
 
-_, lock, holder, nice, mark, environment, *argv = sys.argv[1:]
+argv = operands
 
-def configure_nice():
+def guest_environment():
+    """Read the control frame from fd 0 without buffering any guest input."""
+    def exact(size):
+        chunks = []
+        while size:
+            chunk = os.read(0, min(size, 65536))
+            if not chunk:
+                raise ValueError('Truncated bare guest environment')
+            chunks.append(chunk)
+            size -= len(chunk)
+        return b''.join(chunks)
+
+    return json.loads(exact(int.from_bytes(exact(4), 'big')))
+
+def configure_nice(target):
     """Set and verify an absolute priority in the process that will exec."""
-    target = int(nice)
-    os.setpriority(os.PRIO_PROCESS, 0, target)
+    os.setpriority(os.PRIO_PROCESS, 0, int(target))
     return os.getpriority(os.PRIO_PROCESS, 0) == target
 
-def configure_mark():
+def configure_mark(enabled):
     """Use Darwin's process selector to set and read the internal mark."""
     import ctypes
 
@@ -36,14 +49,12 @@ def configure_mark():
     libc = ctypes.CDLL(None, use_errno=True)
     libc.setpriority.argtypes = (ctypes.c_int, ctypes.c_uint, ctypes.c_int)
     libc.getpriority.argtypes = (ctypes.c_int, ctypes.c_uint)
-    enabled = int(mark)
     if libc.setpriority(prio_darwin_process, 0, prio_darwin_bg if enabled else 0) != 0:
         return False
     return libc.getpriority(prio_darwin_process, 0) == enabled
 
-def exec_guest():
+def exec_guest(env):
     """Use the guest's search path and environment while handing off with execve."""
-    env = json.loads(environment)
     if '/' in argv[0]:
         os.execve(argv[0], argv, env)
     else:
@@ -61,51 +72,79 @@ def refuse(channel, status):
     os.write(channel, status.encode())
     os._exit(1)
 
-def run_guest(channel):
+def run_guest(channel, state, env):
     """Apply settings before allowing guest code or its environment to take effect."""
-    for setting, value, configure in [('nice', nice, configure_nice),
-                                       ('darwinBackground', mark, configure_mark)]:
-        if value:
+    for setting, key, configure in [('nice', 'nice', configure_nice),
+                                    ('darwinBackground', 'background', configure_mark)]:
+        if key in state:
             try:
-                if not configure():
+                if not configure(state[key]):
                     refuse(channel, setting)
             except (OSError, AttributeError, ImportError):
                 refuse(channel, setting)
     try:
         signal.signal(signal.SIGPIPE, signal.SIG_DFL)
         os.write(channel, b'exec')
-        exec_guest()
-    except (OSError, ValueError):
+        exec_guest(env)
+    except BaseException:
         refuse(channel, ' failed')
 
-with open(lock) as ownership:
-    if ownership.read() != holder:
-        raise RuntimeError('Bare admission lost its lock')
+def admit():
+    """Acquire only after the supervisor starts and finish admission before releasing."""
+    env = guest_environment()
+    acquire_lock()
+    can_release = True
+    try:
+        clean_stage()
+        state = read_state(pod)
+        if state['status'] != 'running':
+            print('stopped', flush=True)
+            sys.exit(1)
+        os.chdir(os.path.join(pod, 'workspace'))
+        receipt, report = os.pipe()
+        output, guest_output = os.pipe()
+        pid = os.fork()
+        if pid == 0:
+            # The child must never unwind the parent's lock cleanup, even if
+            # descriptor setup or a priority probe fails unexpectedly.
+            try:
+                os.close(receipt)
+                os.close(output)
+                os.dup2(guest_output, 1)
+                os.close(guest_output)
+                run_guest(report, state, env)
+            finally:
+                os._exit(1)
 
-receipt, report = os.pipe()
-output, guest_output = os.pipe()
-pid = os.fork()
-if pid == 0:
-    os.close(receipt)
-    os.close(output)
-    os.dup2(guest_output, 1)
-    os.close(guest_output)
-    run_guest(report)
+        can_release = False
+        try:
+            os.close(report)
+            os.close(guest_output)
+            # EOF means the child crossed exec or died. In either case it can
+            # make no further admission decision using the old state.
+            with os.fdopen(receipt) as channel:
+                result = channel.read()
+            can_release = True
+        except OSError as error:
+            raise LockError() from error
+    finally:
+        if can_release:
+            release_lock()
+    return result, output, pid
 
-os.close(report)
-os.close(guest_output)
-# The report descriptor is non-inheritable. EOF confirms the attempted handoff
-# has crossed exec or the child has exited, and no guest can extend the lock.
-with os.fdopen(receipt) as channel:
-    result = channel.read()
-os.unlink(lock)
+try:
+    result, output, pid = admit()
+except (JournalError, LockError) as error:
+    report_control_error(error)
 
-print(result or 'failed', flush=True)
+print(result or 'indeterminate', flush=True)
 with os.fdopen(output, 'rb') as guest_stdout:
     shutil.copyfileobj(guest_stdout, sys.stdout.buffer)
 sys.stdout.buffer.flush()
 _, status = os.waitpid(pid, 0)
 if os.WIFSIGNALED(status):
+    # The pipe cannot distinguish a signal before execve from one delivered
+    # to a guest that started and exited before it could be observed.
     sig = os.WTERMSIG(status)
     if sig != signal.SIGKILL:
         signal.signal(sig, signal.SIG_DFL)
@@ -115,31 +154,23 @@ sys.exit(os.WEXITSTATUS(status))
 
 /** Carry the lock through the guest exec and return its output and termination. */
 export async function runPrioritized(
-  exec: Exec,
-  python: string,
-  state: BareState,
-  cwd: string,
-  lock: string,
-  holder: string,
-  transfer: () => void,
+  node: ReturnType<typeof bareNode>,
+  name: string,
   argv: readonly [string, ...string[]],
   settings?: GuestExecOptions,
 ): Promise<ExecResult> {
-  const operands = [
-    'admit',
-    lock,
-    holder,
-    state.nice?.toString() ?? '',
-    state.background === undefined ? '' : state.background ? '1' : '0',
-    JSON.stringify(settings?.env ?? bareEnvironment),
-    ...argv,
-  ];
-  const options = { cwd, stdin: settings?.stdin };
-  transfer();
-  const result = await runBarePython(exec, python, admission, operands, options);
+  const env = Buffer.from(JSON.stringify(settings?.env ?? bareEnvironment));
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(env.length);
+  const input = Buffer.concat([length, env, Buffer.from(settings?.stdin ?? '')]);
+  const result = await node(admission, 'admit', name, argv, input);
   const end = result.stdout.indexOf('\n');
   const receipt = result.stdout.slice(0, end);
   if (receipt === 'nice' || receipt === 'darwinBackground') throw new BareSettingError(receipt);
-  if (end < 0 || receipt !== 'exec') throw new Error('Could not start bare guest command');
+  if (receipt === 'stopped') throw new Error(`Bare pod is not running: ${name}`);
+  if (end < 0 || receipt === 'indeterminate' || result.signal) {
+    throw new BareAdmissionError(name);
+  }
+  if (receipt !== 'exec') throw new Error(`Could not start bare guest command: ${name}`);
   return { ...result, stdout: result.stdout.slice(end + 1) };
 }
