@@ -25,7 +25,7 @@ if test -n "$proc" && test -n "$pid"; then
       printf '%s\n' 'Init changed' >&2
       exit 1
     fi
-    membership=$(cat "$fd_root/3/cgroup") || exit 1
+    membership=$(while IFS= read -r line || test -n "$line"; do printf '%s\n' "$line"; done < "$fd_root/3/cgroup") || exit 1
     payload=$(printf '%s\n' "$membership" | awk -v expected="$payload" '
       NR != 1 { bad=1 }
       NR == 1 {
@@ -65,17 +65,20 @@ if test -n "$mountinfo"; then
   awk -v root="$root" -v target="$path" '
     {
       mount = $5
-      if (index(mount, "\\\\") != 0) { print "Ambiguous mount path" > "/dev/stderr"; bad = 1 }
+      if (index(mount, "\\\\") != 0 && (mount == root || index(mount, root "/") == 1)) { print "Ambiguous mount path" > "/dev/stderr"; bad = 1 }
       if (index(mount, root "/") == 1 && (mount == target || index(mount, target "/") == 1 || index(target, mount "/") == 1)) { print "Mount below cgroup" > "/dev/stderr"; bad = 1 }
-      if (mount == root) roots++
+      if (mount == root) { roots++; if ($4 != "/") { print "Invalid cgroup mount root" > "/dev/stderr"; bad=1 } }
       for (i = 6; i <= NF; i++) if ($i == "-" && $(i+1) == "cgroup2" && mount == root) found++
     }
     END { if (bad || roots != 1 || found != 1) exit 1 }
   ' "$mountinfo"
 fi
-test -n "$mountinfo" && test -n "$proc" && test -n "$pid" && test -n "$socket" && test -n "$state_url"
+if test -z "$mountinfo" || test -z "$proc" || test -z "$pid" || test -z "$socket" || test -z "$state_url"; then
+  printf '%s\n' 'Incomplete cgroup evidence' >&2
+  exit 1
+fi
 case "$weight" in ''|*[!0-9]*) exit 1 ;; esac
-test "$weight" -ge 1 && test "$weight" -le 10000
+if test "$weight" -lt 1 || test "$weight" -gt 10000; then exit 1; fi
 test ! -L "$path/cpu.weight"
 test -f "$path/cpu.weight"
 exec 4< "$path"

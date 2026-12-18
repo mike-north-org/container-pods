@@ -112,6 +112,11 @@ export async function applyCpuWeight(
     }
     const old = config['raw.lxc'];
     if (old !== undefined && typeof old !== 'string') throw new Error('Invalid raw.lxc');
+    const effectiveRaw = expanded['raw.lxc'];
+    if (effectiveRaw !== undefined && typeof effectiveRaw !== 'string')
+      throw new Error('Invalid expanded raw.lxc');
+    const layout = /^[ \t]*lxc\.cgroup2?\.(?:dir(?:\.[^\s=]+)?|relative)[ \t]*=/m;
+    const explicitLayout = layout.test(old ?? '') || layout.test(effectiveRaw ?? '');
     if (
       /^[ \t]*lxc\.(?:include|hook(?:\.[^\s=]+)?|net\.[^\s=]+\.script\.[^\s=]+|init\.cmd|execute\.cmd|cgroup2\.cpu\.weight\.[^\s=]+)[ \t]*=/m.test(
         old ?? '',
@@ -126,6 +131,11 @@ export async function applyCpuWeight(
     const updatedConfig = record(updated['config']);
     if (raw === '' ? Object.hasOwn(updatedConfig, 'raw.lxc') : updatedConfig['raw.lxc'] !== raw)
       return { status: 'failed', error: 'Persistent CPU weight read-back did not match' };
+    if (explicitLayout)
+      return {
+        status: 'configured-only',
+        reason: 'Explicit cgroup layout prevents a safe live write',
+      };
     const endpoint = await localEndpoint();
     if (!endpoint)
       return {

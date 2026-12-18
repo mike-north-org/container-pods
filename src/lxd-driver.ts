@@ -358,6 +358,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
       }
       const memory = request.memoryMax;
       if (memory && memory.action !== 'leave') {
+        const combined = request.cpuWeight !== undefined && request.cpuWeight.action !== 'leave';
+        const memoryQuery = combined
+          ? queryPinned
+          : async (path: string): Promise<unknown> => {
+              const response = await run({ command: 'lxc', args: ['query', path] });
+              if (response.exitCode !== 0) throw new Error(response.stderr);
+              return JSON.parse(response.stdout) as unknown;
+            };
         const expected = memory.action === 'clear' ? 'max' : String(memory.value);
         let location: string | undefined;
         let target = '';

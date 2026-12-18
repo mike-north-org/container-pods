@@ -3,8 +3,18 @@ import { chmod, mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createLocalExec } from '../../src/exec.js';
+import { createLocalExec, type ExecRequest } from '../../src/exec.js';
 import { liveCpuWeightScript } from '../../src/lxd/cpu-weight-live.js';
+
+/** Exercise the same helper under each selected POSIX shell. */
+function runFixture(request: ExecRequest) {
+  const shell = process.env.CONTAINER_PODS_TEST_SHELL;
+  const exec = createLocalExec();
+  if (shell === 'busybox')
+    return exec({ ...request, command: 'busybox', args: ['sh', ...(request.args ?? [])] });
+  if (shell === 'dash') return exec({ ...request, command: 'dash' });
+  return exec(request);
+}
 
 it('refuses a symlink in the payload path without modifying its target', async () => {
   const root = await mkdtemp(join(tmpdir(), 'lxd-weight-'));
@@ -15,7 +25,7 @@ it('refuses a symlink in the payload path without modifying its target', async (
     await mkdir(hierarchy);
     await writeFile(join(outside, 'cpu.weight'), '100\n');
     await symlink(outside, join(hierarchy, 'payload'));
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: ['-c', liveCpuWeightScript, 'cpu-weight', hierarchy, 'payload', '500'],
     });
@@ -39,12 +49,33 @@ it('refuses a nested mount beneath the payload directory', async () => {
       mountinfo,
       `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n2 1 0:2 / ${payload}/nested rw - tmpfs tmpfs rw\n`,
     );
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: ['-c', liveCpuWeightScript, 'cpu-weight', hierarchy, 'payload', '500', mountinfo],
     });
     expect(result.exitCode).not.toBe(0);
     expect(result.stderr).toContain('Mount below cgroup');
+    expect(await readFile(join(payload, 'cpu.weight'), 'utf8')).toBe('100\n');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+it('refuses a cgroup hierarchy mounted from a non-root subtree', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lxd-weight-'));
+  try {
+    const hierarchy = join(root, 'hierarchy');
+    const payload = join(hierarchy, 'payload');
+    const mountinfo = join(root, 'mountinfo');
+    await mkdir(payload, { recursive: true });
+    await writeFile(join(payload, 'cpu.weight'), '100\n');
+    await writeFile(mountinfo, `1 0 0:1 /other ${hierarchy} rw - cgroup2 cgroup rw\n`);
+    const result = await runFixture({
+      command: 'sh',
+      args: ['-c', liveCpuWeightScript, 'cpu-weight', hierarchy, 'payload', '500', mountinfo],
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('Invalid cgroup mount root');
     expect(await readFile(join(payload, 'cpu.weight'), 'utf8')).toBe('100\n');
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -63,7 +94,7 @@ it('refuses a mount that shadows an ancestor of the payload', async () => {
       mountinfo,
       `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n2 1 0:2 / ${hierarchy}/parent rw - tmpfs tmpfs rw\n`,
     );
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -83,6 +114,30 @@ it('refuses a mount that shadows an ancestor of the payload', async () => {
   }
 });
 
+it('refuses an ambiguous escaped mount inside the cgroup hierarchy', async () => {
+  const root = await mkdtemp(join(tmpdir(), 'lxd-weight-'));
+  try {
+    const hierarchy = join(root, 'hierarchy');
+    const payload = join(hierarchy, 'payload');
+    const mountinfo = join(root, 'mountinfo');
+    await mkdir(payload, { recursive: true });
+    await writeFile(join(payload, 'cpu.weight'), '100\n');
+    await writeFile(
+      mountinfo,
+      `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n2 1 0:2 / ${hierarchy}/other\\040name rw - tmpfs tmpfs rw\n`,
+    );
+    const result = await runFixture({
+      command: 'sh',
+      args: ['-c', liveCpuWeightScript, 'cpu-weight', hierarchy, 'payload', '500', mountinfo],
+    });
+    expect(result.exitCode).not.toBe(0);
+    expect(result.stderr).toContain('Ambiguous mount path');
+    expect(await readFile(join(payload, 'cpu.weight'), 'utf8')).toBe('100\n');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it('rejects an init PID that is no longer present', async () => {
   const root = await mkdtemp(join(tmpdir(), 'lxd-weight-'));
   try {
@@ -94,7 +149,7 @@ it('rejects an init PID that is no longer present', async () => {
     await mkdir(proc);
     await writeFile(join(payload, 'cpu.weight'), '100\n');
     await writeFile(mountinfo, `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n`);
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -133,7 +188,7 @@ it('rejects a changed init PID after pinning the proc directory', async () => {
       '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1235}}\'\n',
     );
     await chmod(curl, 0o700);
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -175,7 +230,7 @@ it('rejects a stopped instance with the same reported PID', async () => {
       '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Stopped","pid":1234}}\'\n',
     );
     await chmod(curl, 0o700);
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -208,11 +263,13 @@ it('rejects membership outside the selected payload', async () => {
     const proc = join(root, 'proc');
     const mountinfo = join(root, 'mountinfo');
     const curl = join(root, 'curl');
-    const fds = join(root, 'fds');
+    const fds = process.platform === 'linux' ? '/proc/self/fd' : join(root, 'fds');
     await mkdir(payload, { recursive: true });
     await mkdir(join(proc, '1234'), { recursive: true });
-    await mkdir(fds);
-    await symlink(join(proc, '1234'), join(fds, '3'));
+    if (process.platform !== 'linux') {
+      await mkdir(fds);
+      await symlink(join(proc, '1234'), join(fds, '3'));
+    }
     await writeFile(join(proc, '1234', 'cgroup'), '0::/another\n');
     await writeFile(join(payload, 'cpu.weight'), '100\n');
     await writeFile(mountinfo, `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n`);
@@ -221,7 +278,7 @@ it('rejects membership outside the selected payload', async () => {
       '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1234}}\'\n',
     );
     await chmod(curl, 0o700);
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -247,29 +304,39 @@ it('rejects membership outside the selected payload', async () => {
   }
 });
 
-it('writes through the pinned payload directory after verifying the init', async () => {
+it.each([
+  ['500', 'socket', true],
+  ['0', 'socket', false],
+  ['10001', 'socket', false],
+  ['500', '', false],
+])('checks helper evidence for weight %s and socket %s', async (weight, socket, succeeds) => {
   const root = await mkdtemp(join(tmpdir(), 'lxd-weight-'));
   try {
     const hierarchy = join(root, 'hierarchy');
     const payload = join(hierarchy, 'payload');
     const proc = join(root, 'proc');
-    const fds = join(root, 'fds');
+    const fds = process.platform === 'linux' ? '/proc/self/fd' : join(root, 'fds');
     const mountinfo = join(root, 'mountinfo');
     const curl = join(root, 'curl');
     await mkdir(payload, { recursive: true });
     await mkdir(join(proc, '1234'), { recursive: true });
-    await mkdir(fds);
-    await symlink(join(proc, '1234'), join(fds, '3'));
-    await symlink(payload, join(fds, '4'));
+    if (process.platform !== 'linux') {
+      await mkdir(fds);
+      await symlink(join(proc, '1234'), join(fds, '3'));
+      await symlink(payload, join(fds, '4'));
+    }
     await writeFile(join(proc, '1234', 'cgroup'), '0::/payload/init.scope\n');
     await writeFile(join(payload, 'cpu.weight'), '100\n');
-    await writeFile(mountinfo, `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n`);
+    await writeFile(
+      mountinfo,
+      `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n2 0 0:2 / /unrelated\\040space rw - tmpfs tmpfs rw\n`,
+    );
     await writeFile(
       curl,
       '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1234}}\'\n',
     );
     await chmod(curl, 0o700);
-    const result = await createLocalExec()({
+    const result = await runFixture({
       command: 'sh',
       args: [
         '-c',
@@ -277,18 +344,19 @@ it('writes through the pinned payload directory after verifying the init', async
         'cpu-weight',
         hierarchy,
         'payload',
-        '500',
+        weight,
         mountinfo,
         proc,
         '1234',
-        'socket',
+        socket,
         'http://lxd/1.0/instances/pod/state?project=default',
         fds,
       ],
       env: { PATH: `${root}:${process.env.PATH ?? ''}` },
     });
-    expect(result.exitCode).toBe(0);
-    expect(await readFile(join(payload, 'cpu.weight'), 'utf8')).toBe('500\n');
+    if (succeeds) expect(result.exitCode).toBe(0);
+    else expect(result.exitCode).not.toBe(0);
+    expect(await readFile(join(payload, 'cpu.weight'), 'utf8')).toBe(succeeds ? '500\n' : '100\n');
   } finally {
     await rm(root, { recursive: true, force: true });
   }

@@ -13,7 +13,7 @@ it('forces the local remote and the selected socket', async () => {
     const log = join(root, 'observed');
     await writeFile(
       lxc,
-      '#!/bin/sh\nprintf "%s\\n" "$LXD_SOCKET" "$*" > "$LOG"\nprintf "500\\n"\n',
+      '#!/bin/sh\nprintf "%s\\n" "$LXD_SOCKET" "$@" > "$LOG"\nprintf "500\\n"\n',
     );
     await chmod(lxc, 0o700);
     const result = await createLocalExec()({
@@ -24,10 +24,19 @@ it('forces the local remote and the selected socket', async () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('500\n');
     const observed = await readFile(log, 'utf8');
-    expect(observed).toContain('/tmp/selected.socket');
-    expect(observed).toContain(
-      '--force-local --project p exec local:pod -- cat /sys/fs/cgroup/cpu.weight',
-    );
+    expect(observed.split('\n')).toEqual([
+      '/tmp/selected.socket',
+      '--force-local',
+      '--project',
+      'p',
+      'exec',
+      '--force-noninteractive',
+      'local:pod',
+      '--',
+      'cat',
+      '/sys/fs/cgroup/cpu.weight',
+      '',
+    ]);
   } finally {
     await rm(root, { recursive: true, force: true });
   }

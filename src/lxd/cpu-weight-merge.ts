@@ -4,7 +4,7 @@
 export function mergeCpuWeight(raw: string, weight: number | undefined): string {
   const lines = raw.match(/[^\n]*\n|[^\n]+$/g) ?? [];
   const lastReset = lines.findLastIndex((line) =>
-    /^[ \t]*lxc\.cgroup2[ \t]*=[ \t]*(?:\r?\n)?$/.test(line),
+    /^[ \t]*lxc\.cgroup2[ \t]*=[ \t]*(?:""|'')?[ \t]*(?:\r?\n)?$/.test(line),
   );
   let replaced = false;
   const output: string[] = [];

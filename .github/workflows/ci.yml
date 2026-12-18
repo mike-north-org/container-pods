@@ -54,6 +54,13 @@ jobs:
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
+      - name: Verify host helper with Linux POSIX shells
+        if: matrix.node == 24
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y busybox
+          CONTAINER_PODS_TEST_SHELL=dash npx vitest run --project unit test/unit/lxd-cpu-weight-live.test.ts
+          CONTAINER_PODS_TEST_SHELL=busybox npx vitest run --project unit test/unit/lxd-cpu-weight-live.test.ts
       - run: npm run build
       - name: Check package contents
         run: npm pack --dry-run

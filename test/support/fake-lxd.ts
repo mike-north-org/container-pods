@@ -39,6 +39,8 @@ export class FakeLxd {
   rawLxcRefusal: string | undefined;
   /** Live cgroup value and fault controls for host observations. */
   cpuWeight = '100';
+  /** Count attempts to invoke the host-side CPU weight helper. */
+  cpuWeightWriteAttempts = 0;
   cpuWeightReadback: string | undefined;
   cpuWeightWriteRefusal: string | undefined;
   cgroupPath: string | undefined;
@@ -283,6 +285,7 @@ export class FakeLxd {
     if (request.command === 'sh' && request.args?.[2] === 'cpu-weight-exec')
       return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
     if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
+      this.cpuWeightWriteAttempts++;
       return this.runWeightHelper(
         request.args[1] ?? '',
         request.args[4] ?? '',
