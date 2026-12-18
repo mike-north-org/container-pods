@@ -24,6 +24,13 @@ it('preserves all CPU columns and precise deltas, and omits changed or reset CPU
     cpuDeltas(a, reading('cpu 0 2 0 2 0 0 0 0 0 0\ncpu0 0 2 0 2\ncpu1 2 0 0 2')).aggregate,
   ).toBeUndefined();
   expect(parseProcStat('cpu 1 2 3 4 5 6 7 8 9 10')[0]?.ticks).toHaveLength(10);
+  const x = reading('cpu 9007199254740993 0 0 1 0 0 0 0 3 4\ncpu0 1 0 0 1');
+  const y = reading('cpu 9007199254740994 0 0 2 0 0 0 0 5 7\ncpu0 2 0 0 2');
+  expect(cpuDeltas(x, y).aggregate).toEqual([1n, 0n, 0n, 1n, 0n, 0n, 0n, 0n, 2n, 3n]);
+  expect(cpuDeltas({ ...x, unknowns: ['/proc/stat'] }, y)).toEqual({
+    perCpu: { cpu0: [1n, 0n, 0n, 1n] },
+  });
+  expect(cpuDeltas(x, { ...y, unknowns: ['/proc/stat'] }).aggregate).toBeUndefined();
   expect(() => parseProcStat('cpu x 0 0 1')).toThrow(ReaderFormatError);
 });
 it('validates tracked memory and process fields', () => {
@@ -35,6 +42,12 @@ it('validates tracked memory and process fields', () => {
   expect(parseProcPidStat(`42 (a\n(b)) S ${tail}`).comm).toBe('a\n(b)');
   expect(() => parseProcPidStat(`42 (a) ? ${tail}`)).toThrow(ReaderFormatError);
   expect(() => parseProcPidStat(`42 (a) S ${tail.replace('1 0', '1 x')}`)).toThrow(
+    ReaderFormatError,
+  );
+  expect(() => parseProcPidStat(`42 (a) S ${tail.replace('1 0', '1\n0')}`)).toThrow(
+    ReaderFormatError,
+  );
+  expect(() => parseProcPidStat(`42 (a) S ${tail.replace('1 0 0 0 0 0', '1 0 0 0 0 -1')}`)).toThrow(
     ReaderFormatError,
   );
 });
@@ -63,8 +76,8 @@ it.each([true, false])(
         signal: null,
         stderr: '',
         stdout: stat
-          ? 'cpu 1 0 0 3\nMEM\ntruncated'
-          : 'MemTotal: 4 kB\nMemAvailable: 2 kB\ntruncated',
+          ? `cpu 1 0 0 3\nMEM\n${statPartial ? 'cpu1 1 2' : ''}`
+          : `MemTotal: 4 kB\nMemAvailable: 2 kB\n${statPartial ? '' : 'SwapTotal: 7 kB'}`,
       });
     };
     const reading = await readNode(exec, {
@@ -84,19 +97,51 @@ it.each([true, false])(
 );
 it('separates marker probes and splits environment only on NUL', async () => {
   const exec: Exec = (req) => {
-    expect(req.command).toBe('cat');
-    expect(req.args?.[0]).toBe('--');
-    const path = req.args?.[1];
-    expect(req.args).toEqual(['--', path]);
+    const path = req.args?.at(-1);
+    const isProc = path?.startsWith('/proc/');
+    expect(req.command).toBe(isProc ? 'cat' : 'test');
+    expect(req.args).toEqual(isProc ? ['--', path] : ['-e', path]);
     return Promise.resolve({
-      exitCode: path === '/proc/1/environ' ? 0 : 1,
+      exitCode:
+        path === '/.dockerenv'
+          ? 0
+          : path === '/run/.containerenv'
+            ? 2
+            : path === '/proc/1/environ'
+              ? 1
+              : 0,
       signal: null,
       stderr: '',
-      stdout: path === '/proc/1/environ' ? 'X=/.dockerenv\ncontainer=fake\0container=lxc\0' : '',
+      stdout:
+        path === '/proc/1/environ'
+          ? 'X=/.dockerenv\ncontainer=fake\0container=lxc\0container=partial'
+          : path === '/proc/1/cgroup'
+            ? '0::/system.slice/docker-backup.service\n'
+            : '',
     });
   };
   expect(await readContainerMarkers(exec)).toEqual({
-    markers: ['container=lxc'],
-    unknowns: ['/.dockerenv', '/run/.containerenv', '/proc/1/cgroup'],
+    markers: ['/.dockerenv', 'container=lxc'],
+    unknowns: ['/run/.containerenv', '/proc/1/environ'],
+    cgroups: ['0::/system.slice/docker-backup.service'],
+  });
+});
+it('treats a negative existence result as absent and a signal as unknown', async () => {
+  const exec: Exec = (req) =>
+    Promise.resolve({
+      exitCode:
+        req.args?.at(-1) === '/.dockerenv'
+          ? 1
+          : req.args?.at(-1) === '/run/.containerenv'
+            ? null
+            : 0,
+      signal: null,
+      stderr: '',
+      stdout: '',
+    });
+  expect(await readContainerMarkers(exec)).toEqual({
+    markers: [],
+    cgroups: [],
+    unknowns: ['/run/.containerenv'],
   });
 });

@@ -69,11 +69,18 @@ export function parseProcPidStat(text: string): {
 } {
   const match = /^(\d+) \(([\s\S]*)\) ([^\s]) ([\s\S]*)$/.exec(text.trimEnd());
   if (!match) throw new ReaderFormatError('Invalid /proc/pid/stat');
-  const fields = (match[4] ?? '').trim().split(/\s+/);
+  const suffix = match[4] ?? '';
+  const fields = suffix.trim().split(/[ \t]+/);
   if (
     !/^[RSDZTWtXxKWPIN]$/.test(match[3] ?? '') ||
     fields.length < 19 ||
-    fields.slice(0, 19).some((value) => !/^-?\d+$/.test(value))
+    /[\r\n]/.test(suffix) ||
+    fields
+      .slice(0, 19)
+      .some(
+        (value, index) =>
+          !((index >= 5 && index <= 11) || index === 18 ? /^\d+$/ : /^-?\d+$/).test(value),
+      )
   )
     throw new ReaderFormatError('Invalid /proc/pid/stat');
   return {
@@ -132,7 +139,7 @@ export async function readNode(exec: Exec, options: { clock: () => number }): Pr
   ];
   return Object.freeze({ at, cpu, memory, unknowns: Object.freeze(unknowns) });
 }
-/** Return raw state deltas for comparable CPUs, without defining busy states. */
+/** Return raw state deltas; aggregate requires complete CPU sets in both readings. */
 export function cpuDeltas(
   previous: NodeReading,
   current: NodeReading,
@@ -150,7 +157,13 @@ export function cpuDeltas(
     .sort();
   const sameSet = oldIds.length === newIds.length && oldIds.every((id, i) => id === newIds[i]);
   for (const row of current.cpu) {
-    if (row.name === 'cpu' && !sameSet) continue;
+    if (
+      row.name === 'cpu' &&
+      (!sameSet ||
+        previous.unknowns.includes('/proc/stat') ||
+        current.unknowns.includes('/proc/stat'))
+    )
+      continue;
     const old = before.get(row.name);
     if (!old || old.ticks.length !== row.ticks.length) continue;
     const delta = row.ticks.map((value, i) => value - (old.ticks[i] ?? value));
@@ -160,19 +173,24 @@ export function cpuDeltas(
   }
   return { ...(aggregate === undefined ? {} : { aggregate }), perCpu: Object.freeze(perCpu) };
 }
-/** Report observed container markers; failed probes remain unknown. */
-export async function readContainerMarkers(
-  exec: Exec,
-): Promise<{ markers: readonly string[]; unknowns: readonly string[] }> {
+/** Report sentinel and environment markers, raw cgroup lines, and failed probes. */
+export async function readContainerMarkers(exec: Exec): Promise<{
+  markers: readonly string[];
+  unknowns: readonly string[];
+  cgroups: readonly string[];
+}> {
   const markers: string[] = [];
   const unknowns: string[] = [];
+  const cgroups: string[] = [];
   for (const path of ['/.dockerenv', '/run/.containerenv', '/proc/1/environ', '/proc/1/cgroup']) {
-    const result = await exec({ command: 'cat', args: ['--', path] });
-    if (result.exitCode !== 0) unknowns.push(path);
     if (path === '/.dockerenv' || path === '/run/.containerenv') {
+      const result = await exec({ command: 'test', args: ['-e', path] });
       if (result.exitCode === 0) markers.push(path);
+      else if (result.exitCode !== 1) unknowns.push(path);
       continue;
     }
+    const result = await exec({ command: 'cat', args: ['--', path] });
+    if (result.exitCode !== 0) unknowns.push(path);
     if (path === '/proc/1/environ') {
       const entries = result.stdout.split('\0');
       if (result.exitCode !== 0) entries.pop();
@@ -183,9 +201,8 @@ export async function readContainerMarkers(
         result.exitCode === 0
           ? result.stdout
           : result.stdout.slice(0, result.stdout.lastIndexOf('\n') + 1);
-      for (const line of text.split('\n'))
-        if (/(?:docker|podman|kubepods|lxc)/i.test(line)) markers.push(line);
+      for (const line of text.split('\n')) if (line) cgroups.push(line);
     }
   }
-  return { markers, unknowns };
+  return { markers, unknowns, cgroups };
 }

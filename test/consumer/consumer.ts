@@ -1,6 +1,6 @@
-import type { ApplyRequest, ApplyResult } from '../../dist/index.js';
-import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from '../../dist/index.js';
-import { cpuDeltas as subDeltas, parseVmStat as subVm } from '../../dist/readers.js';
+import type { ApplyRequest, ApplyResult } from 'container-pods';
+import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
+import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
 
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
 // @ts-expect-error An arbitrary page count may be absent.
