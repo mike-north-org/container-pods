@@ -1,5 +1,17 @@
 export type { Exec, ExecRequest, ExecResult } from './exec.js';
 export { createLocalExec } from './exec.js';
+export type { CpuCounter, Memory, NodeReading } from './readers.js';
+export {
+  ReaderFormatError,
+  parseProcStat,
+  parseMeminfo,
+  parseProcPidStat,
+  parseBootTime,
+  parseVmStat,
+  readNode,
+  cpuDeltas,
+  readContainerMarkers,
+} from './readers.js';
 export { createLxdDriver, StartRefusedError } from './lxd-driver.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
 export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
