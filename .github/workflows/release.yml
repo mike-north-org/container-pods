@@ -2,7 +2,9 @@ name: Release
 
 # Publishes to npm with trusted publishing (OIDC), so no npm token is
 # stored in this repository. The package's trusted publisher on npmjs.com
-# must name this repository and this workflow file (release.yml).
+# must name this repository, this workflow file (release.yml) and the
+# `npm` environment. Required reviewers on that environment, set in the
+# repository's settings, gate every publish.
 on:
   release:
     types: [published]
@@ -11,7 +13,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release
+  group: release-${{ github.event.release.tag_name }}
   cancel-in-progress: false
 
 jobs:
@@ -19,14 +21,15 @@ jobs:
     name: Publish to npm
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    environment: npm
     permissions:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org

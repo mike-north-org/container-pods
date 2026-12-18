@@ -1,8 +1,37 @@
-import { describe, expect, it } from 'vitest';
+import { existsSync } from 'node:fs';
+import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { afterEach, describe, expect, it } from 'vitest';
 import { createLocalExec } from '../../src/index.js';
 
 const exec = createLocalExec();
 const node = process.execPath;
+
+const dirs: string[] = [];
+afterEach(async () => {
+  await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+});
+
+async function tempDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'container-pods-test-'));
+  dirs.push(dir);
+  return dir;
+}
+
+/** Source that writes a `ready` file once the script's handlers are set up. */
+function ready(dir: string): string {
+  return `require("fs").writeFileSync(${JSON.stringify(join(dir, 'ready'))}, "");`;
+}
+
+async function waitForFile(path: string): Promise<void> {
+  for (let i = 0; i < 500; i++) {
+    if (existsSync(path)) return;
+    await sleep(20);
+  }
+  throw new Error(`Timed out waiting for ${path}`);
+}
 
 /** Run a snippet of JavaScript in a fresh Node process. */
 function script(source: string): { command: string; args: string[] } {
@@ -118,31 +147,96 @@ describe('createLocalExec', () => {
   });
 
   it('sends SIGTERM on abort and rejects with the reason after exit', async () => {
+    const dir = await tempDir();
     const controller = new AbortController();
     const reason = new Error('stop');
     const pending = exec({
-      ...script('process.stdout.write("ready"); setInterval(() => {}, 1000);'),
+      ...script(
+        `process.on("SIGTERM", (s) => { require("fs").writeFileSync(${JSON.stringify(join(dir, 'got'))}, s); process.exit(0); });` +
+          ready(dir) +
+          'setInterval(() => {}, 1000);',
+      ),
       signal: controller.signal,
     });
-    setTimeout(() => {
-      controller.abort(reason);
-    }, 200);
+    await waitForFile(join(dir, 'ready'));
+    controller.abort(reason);
     await expect(pending).rejects.toBe(reason);
+    expect(await readFile(join(dir, 'got'), 'utf8')).toBe('SIGTERM');
   });
 
   it('sends the given killSignal on abort', async () => {
+    const dir = await tempDir();
     const controller = new AbortController();
-    // Ignores SIGTERM, so only SIGKILL ends it.
+    // Records SIGTERM but keeps running, so only SIGKILL ends it.
     const pending = exec({
       ...script(
-        'process.on("SIGTERM", () => {}); process.stdout.write("ready"); setInterval(() => {}, 1000);',
+        `process.on("SIGTERM", (s) => require("fs").writeFileSync(${JSON.stringify(join(dir, 'got'))}, s));` +
+          ready(dir) +
+          'setInterval(() => {}, 1000);',
       ),
       signal: controller.signal,
       killSignal: 'SIGKILL',
     });
-    setTimeout(() => {
-      controller.abort();
-    }, 200);
+    await waitForFile(join(dir, 'ready'));
+    controller.abort();
     await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+    expect(existsSync(join(dir, 'got'))).toBe(false);
+  });
+
+  it('signals the whole process group when killProcessGroup is set', async () => {
+    const dir = await tempDir();
+    const controller = new AbortController();
+    // The grandchild inherits the output pipes and outlives its parent, so
+    // the promise can only settle once the grandchild is gone too.
+    const grandchild = `setInterval(() => {}, 1000);`;
+    const pending = exec({
+      ...script(
+        `require("child_process").spawn(process.execPath, ["-e", ${JSON.stringify(grandchild)}], { stdio: "inherit" });` +
+          ready(dir) +
+          'setInterval(() => {}, 1000);',
+      ),
+      signal: controller.signal,
+      killProcessGroup: true,
+    });
+    await waitForFile(join(dir, 'ready'));
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+  });
+
+  it('rejects an unknown killSignal before running anything', async () => {
+    const dir = await tempDir();
+    const marker = join(dir, 'ran');
+    await expect(
+      exec({
+        ...script(`require("fs").writeFileSync(${JSON.stringify(marker)}, "")`),
+        killSignal: 'SIGNOPE' as NodeJS.Signals,
+      }),
+    ).rejects.toThrow(TypeError);
+    expect(existsSync(marker)).toBe(false);
+  });
+
+  it('rejects when the working directory does not exist', async () => {
+    await expect(
+      exec({ ...script(''), cwd: '/container-pods-no-such-directory' }),
+    ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('looks the program up on env.PATH, not the host PATH, when env is given', async () => {
+    const dir = await tempDir();
+    const program = join(dir, 'container-pods-test-program');
+    await writeFile(program, '#!/bin/sh\necho found\n');
+    await chmod(program, 0o755);
+    const hostPath = process.env.PATH;
+    process.env.PATH = `${dir}:${hostPath ?? ''}`;
+    try {
+      const name = 'container-pods-test-program';
+      expect((await exec({ command: name })).stdout).toBe('found\n');
+      await expect(exec({ command: name, env: { HOME: dir } })).rejects.toMatchObject({
+        code: 'ENOENT',
+      });
+      expect((await exec({ command: name, env: { PATH: dir } })).stdout).toBe('found\n');
+    } finally {
+      process.env.PATH = hostPath;
+    }
   });
 });

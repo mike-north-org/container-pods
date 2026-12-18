@@ -15,7 +15,7 @@ const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
 const name = `ctp-test-${randomBytes(4).toString('hex')}`;
 
 async function lxc(args: string[], stdin?: string): Promise<ExecResult> {
-  return exec({ command: 'lxc', args, ...(stdin === undefined ? {} : { stdin }) });
+  return exec({ command: 'lxc', args, stdin });
 }
 
 /** Run `lxc` and fail with its output when it exits non-zero. */

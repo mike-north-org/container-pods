@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process';
+import { constants } from 'node:os';
 
 /**
  * One command to run on a node.
@@ -7,34 +8,47 @@ import { spawn } from 'node:child_process';
  * through as given.
  */
 export interface ExecRequest {
-  /** Program to run. Resolved against `PATH` when it has no slash. */
+  /**
+   * Program to run. A name without a slash is looked up on the child's
+   * `PATH`: `env.PATH` when `env` is given, otherwise the host process's
+   * `PATH`.
+   */
   readonly command: string;
   /** Arguments, passed as given. */
-  readonly args?: readonly string[];
+  readonly args?: readonly string[] | undefined;
   /**
    * The child's whole environment. When given, it replaces the host
-   * process's environment rather than adding to it. When left out, the
-   * child inherits the host process's environment.
+   * process's environment rather than adding to it, so include `PATH` if
+   * the program or anything it runs needs one. When left out, the child
+   * inherits the host process's environment, as Node's own `spawn` does.
    */
-  readonly env?: Readonly<Record<string, string>>;
+  readonly env?: Readonly<Record<string, string>> | undefined;
   /** Working directory. When left out, the host process's working directory. */
-  readonly cwd?: string;
+  readonly cwd?: string | undefined;
   /**
    * Bytes for the child's standard input, which is closed after they are
    * written. When left out, standard input is closed at once.
    */
-  readonly stdin?: string | Uint8Array;
+  readonly stdin?: string | Uint8Array | undefined;
   /**
-   * Aborting sends `killSignal` to the child. The returned promise then
-   * rejects with the signal's reason once the child has exited.
+   * Aborting sends `killSignal` to the child (or to its process group, see
+   * `killProcessGroup`). The promise then rejects with the signal's reason
+   * once it settles, even if the child had already exited on its own.
    */
-  readonly signal?: AbortSignal;
+  readonly signal?: AbortSignal | undefined;
   /**
-   * Signal sent to the child when `signal` aborts. Defaults to `SIGTERM`,
-   * matching Node's own default. A child that ignores it keeps running and
-   * the promise stays pending; pass `SIGKILL` if that is not acceptable.
+   * Signal sent when `signal` aborts. Defaults to `SIGTERM`, matching
+   * Node's own default. A child that ignores it keeps running and the
+   * promise stays pending; pass `SIGKILL` if that is not acceptable.
+   * An unknown signal name rejects the request before anything runs.
    */
-  readonly killSignal?: NodeJS.Signals;
+  readonly killSignal?: NodeJS.Signals | undefined;
+  /**
+   * When true, the child starts in a new process group and an abort
+   * signals the whole group, so processes it started are signalled too.
+   * When false or left out, only the child itself is signalled. POSIX only.
+   */
+  readonly killProcessGroup?: boolean | undefined;
 }
 
 /** What happened when a command ran to completion. */
@@ -43,9 +57,9 @@ export interface ExecResult {
   readonly exitCode: number | null;
   /** The signal that ended the child, or `null` when it exited on its own. */
   readonly signal: NodeJS.Signals | null;
-  /** Everything the child wrote to standard output, decoded as UTF-8. */
+  /** Everything written to standard output, decoded as UTF-8. */
   readonly stdout: string;
-  /** Everything the child wrote to standard error, decoded as UTF-8. */
+  /** Everything written to standard error, decoded as UTF-8. */
   readonly stderr: string;
 }
 
@@ -54,8 +68,9 @@ export interface ExecResult {
  *
  * A non-zero exit status is a result, not an error: the promise resolves
  * and the caller decides what the status means. The promise rejects only
- * when the command could not be started (for example, the program does not
- * exist) or when the request was aborted.
+ * when the command could not be started (for example, the program or the
+ * working directory does not exist), when the request is invalid, or when
+ * the request was aborted.
  *
  * The library reaches the node only through an `Exec`, so a host process
  * can substitute its own (to add logging, run over SSH, or record calls in
@@ -65,13 +80,25 @@ export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 
 /**
  * An {@link Exec} that runs commands as child processes of the current
- * process. Output is buffered in memory in full, so it suits commands with
- * modest output.
+ * process.
+ *
+ * Output is buffered in memory in full, so it suits commands with modest
+ * output. The promise settles only once standard output and standard error
+ * are closed by every process holding them. A child that leaves a
+ * background process running with those streams open (for example
+ * `sh -c 'daemon &'`) keeps the promise pending until that process exits
+ * or closes them; redirect the background process's output, or use
+ * `killProcessGroup` with an abort signal to end it.
  */
 export function createLocalExec(): Exec {
   return (request) =>
     new Promise<ExecResult>((resolve, reject) => {
       const { signal } = request;
+      const killSignal = request.killSignal ?? 'SIGTERM';
+      if (!Object.hasOwn(constants.signals, killSignal)) {
+        reject(new TypeError(`Unknown killSignal: ${killSignal}`));
+        return;
+      }
       if (signal?.aborted) {
         // Rejecting with the signal's own reason is the AbortSignal
         // convention, whatever the caller chose as the reason.
@@ -80,12 +107,14 @@ export function createLocalExec(): Exec {
         return;
       }
 
+      const group = request.killProcessGroup === true;
       const child = spawn(request.command, request.args ?? [], {
         ...(request.cwd === undefined ? {} : { cwd: request.cwd }),
         env: request.env ?? process.env,
         stdio: ['pipe', 'pipe', 'pipe'],
         shell: false,
         windowsHide: true,
+        detached: group,
       });
 
       const stdout: Buffer[] = [];
@@ -95,7 +124,18 @@ export function createLocalExec(): Exec {
 
       const onAbort = (): void => {
         aborted = true;
-        child.kill(request.killSignal ?? 'SIGTERM');
+        const { pid } = child;
+        if (pid === undefined) return;
+        try {
+          if (group) {
+            process.kill(-pid, killSignal);
+          } else {
+            child.kill(killSignal);
+          }
+        } catch {
+          // The process or group is already gone; 'close' settles the
+          // promise either way.
+        }
       };
       signal?.addEventListener('abort', onAbort, { once: true });
 

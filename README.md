@@ -39,7 +39,14 @@ if (result.exitCode !== 0) throw new Error(result.stderr);
 ```
 
 A non-zero exit status resolves the promise; it rejects only when the
-command cannot be started or the request is aborted.
+command cannot be started, the request is invalid, or it is aborted.
+
+`Exec` takes no timeouts of its own: pass an `AbortSignal` (for example
+`AbortSignal.timeout(ms)`). Two behaviours follow Node's own `spawn`
+rather than any choice of this library: an abort sends `SIGTERM` unless
+you pass `killSignal`, and a request without `env` inherits the host
+process's whole environment. Pass `env` to control exactly what a command
+sees.
 
 ## Development
 
@@ -50,7 +57,7 @@ npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
 ```
 
-CI runs the unit tests on Node 22, 24 and 26, and the LXD tests on
+CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24 and 26, and the LXD tests on
 GitHub-hosted Ubuntu runners against the LXD LTS and latest stable
 channels.
 
@@ -58,7 +65,8 @@ channels.
 
 Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
 from `.github/workflows/release.yml` using npm trusted publishing (no
-stored token). A tag with a prerelease part, such as `v0.1.0-alpha.1`, is
+stored token). The job runs in the `npm` environment, so required
+reviewers on that environment approve each publish. A tag with a prerelease part, such as `v0.1.0-alpha.1`, is
 published under the `next` dist-tag; others go to `latest`.
 
 ## License
