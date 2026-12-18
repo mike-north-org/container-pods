@@ -1,12 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec } from '../../src/exec.js';
+import { hasPendingOperation } from '../../src/lxd/operations.js';
 
 describe('pending LXD operations', () => {
   function driver(output: unknown) {
     const exec: Exec = () =>
       Promise.resolve({ exitCode: 0, signal: null, stdout: JSON.stringify(output), stderr: '' });
-    return createLxdDriver({ exec, canStart: () => true });
+    return createLxdDriver({ project: 'default', exec, canStart: () => true });
   }
 
   it.each([
@@ -25,4 +26,54 @@ describe('pending LXD operations', () => {
       await expect(driver(output).pendingOperations('ctr-1')).rejects.toThrow();
     },
   );
+});
+
+describe('operation URL target scope', () => {
+  const output = (url: string): string =>
+    JSON.stringify([{ status_code: 103, metadata: { entity_url: url } }]);
+  it('distinguishes projects and treats a missing project as default', () => {
+    expect(
+      hasPendingOperation(output('/1.0/instances/ctr-1?project=project-a'), 'ctr-1', 'project-a'),
+    ).toBe(true);
+    expect(
+      hasPendingOperation(output('/1.0/instances/ctr-1?project=project-b'), 'ctr-1', 'project-a'),
+    ).toBe(false);
+    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'project-a')).toBe(false);
+    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'default')).toBe(true);
+  });
+  it('matches encoded names and documented children without matching siblings', () => {
+    expect(
+      hasPendingOperation(
+        output('/1.0/instances/ctr%2D1/backups/b1?project=project%2Da'),
+        'ctr-1',
+        'project-a',
+      ),
+    ).toBe(true);
+    expect(
+      hasPendingOperation(
+        output('/1.0/containers/ctr-1/snapshots/s1?project=project-a'),
+        'ctr-1',
+        'project-a',
+      ),
+    ).toBe(true);
+    expect(
+      hasPendingOperation(
+        output('/1.0/instances/ctr-1-extra/backups/b1?project=project-a'),
+        'ctr-1',
+        'project-a',
+      ),
+    ).toBe(false);
+  });
+  it('rejects ambiguous relative resource references', () => {
+    expect(() => hasPendingOperation(output('1.0/instances/ctr-1'), 'ctr-1', 'default')).toThrow();
+  });
+
+  it.each([
+    '/1.0/instances/other/../ctr-1',
+    '/1.0/instances/other/%2e%2e/ctr-1',
+    '/1.0/instances/ctr-1%2Fbackups/b1',
+    '/1.0/instances/ctr-1?project=default&project=other',
+  ])('rejects ambiguous URL %s', (url) => {
+    expect(() => hasPendingOperation(output(url), 'ctr-1', 'default')).toThrow();
+  });
 });

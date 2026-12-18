@@ -6,9 +6,44 @@ describe('LXD inventory', () => {
   function driver(output: string) {
     const exec: Exec = () =>
       Promise.resolve({ exitCode: 0, signal: null, stdout: output, stderr: '' });
-    return createLxdDriver({ exec, canStart: () => true });
+    return createLxdDriver({ project: 'default', exec, canStart: () => true });
   }
   const entry = { name: 'ctr-1', type: 'container', status: 'Frozen', config: { 'user.x': 'v' } };
+
+  it('excludes virtual machines without hiding malformed containers', async () => {
+    const vm = { name: 'vm-1', type: 'virtual-machine', status: 'Running', config: {} };
+    expect(await driver(JSON.stringify([entry, vm])).list()).toHaveLength(1);
+    await expect(
+      driver(JSON.stringify([entry, { ...entry, config: null }])).list(),
+    ).rejects.toThrow();
+  });
+
+  it('reports global IPv4 by device and rejects invalid or ambiguous addresses', async () => {
+    const network = {
+      lan0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
+      eth0: { addresses: [{ family: 'inet', address: '203.0.113.8', scope: 'global' }] },
+    };
+    expect(
+      (await driver(JSON.stringify([{ ...entry, state: { network } }])).get('ctr-1'))?.ipv4ByDevice,
+    ).toEqual({ lan0: '203.0.113.7', eth0: '203.0.113.8' });
+    const bad = {
+      lan0: { addresses: [{ family: 'inet', address: 'not-an-ip', scope: 'global' }] },
+    };
+    await expect(
+      driver(JSON.stringify([{ ...entry, state: { network: bad } }])).get('ctr-1'),
+    ).rejects.toThrow();
+    const ambiguous = {
+      lan0: {
+        addresses: [
+          { family: 'inet', address: '203.0.113.7', scope: 'global' },
+          { family: 'inet', address: '203.0.113.8', scope: 'global' },
+        ],
+      },
+    };
+    await expect(
+      driver(JSON.stringify([{ ...entry, state: { network: ambiguous } }])).get('ctr-1'),
+    ).rejects.toThrow();
+  });
 
   it('normalizes known states and retains the original status and metadata', async () => {
     expect(await driver(JSON.stringify([entry])).get('ctr-1')).toMatchObject({
@@ -32,14 +67,14 @@ describe('LXD inventory', () => {
         eth0: {
           addresses: [
             { family: 'inet6', address: '::1' },
-            { family: 'inet', address: '203.0.113.7' },
+            { family: 'inet', address: '203.0.113.7', scope: 'global' },
           ],
         },
       },
     };
-    expect((await driver(JSON.stringify([{ ...entry, state }])).get('ctr-1'))?.ipv4).toBe(
-      '203.0.113.7',
-    );
+    expect(
+      (await driver(JSON.stringify([{ ...entry, state }])).get('ctr-1'))?.ipv4ByDevice,
+    ).toEqual({ eth0: '203.0.113.7' });
   });
 
   it.each([

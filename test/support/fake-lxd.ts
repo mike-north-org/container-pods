@@ -7,11 +7,13 @@ interface Instance {
   type: 'container';
   status: string;
   config: Record<string, string>;
-  state: { network: { eth0: { addresses: { family: string; address: string }[] } } };
+  state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
 
 /** Models only commands exercised by the contract and rejects unexpected argv. */
 export class FakeLxd {
+  /** Number of explicit forced stop requests observed. */
+  forceStopAttempts = 0;
   private readonly instances = new Map<string, Instance>();
   private nextId = 1;
   private readonly tunDevices = new Set<string>();
@@ -44,8 +46,26 @@ export class FakeLxd {
       stdout: '',
       stderr,
     });
-    if (request.command !== 'lxc' || !request.args) throw new Error('Unexpected executable');
+    if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const args = [...request.args];
+    if (args.shift() !== 'LXC_ALIASES=1' || args.shift() !== 'lxc')
+      throw new Error('Aliases not suppressed');
+    if (args.shift() !== '--project' || args.shift() !== 'default')
+      throw new Error('Unexpected project');
+    if (args[0] === 'exec') {
+      const dash = args.indexOf('--');
+      if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
+      const name = args[dash + 1] as string;
+      const env = args.slice(1, dash);
+      const guest = args.slice(dash + 2);
+      args.splice(0, args.length, 'exec', name, ...env, '--', ...guest);
+    } else if (args[0] === 'list' && args.length === 5 && args[3] === '--') {
+      args.splice(0, args.length, 'list', args[4] as string, '--format', 'json');
+    } else if (args[0] === 'stop' && args[1] === '--timeout' && args[3] === '--') {
+      args.splice(0, args.length, 'stop', args[4] as string, '--timeout', args[2] as string);
+    } else if (args.includes('--')) {
+      args.splice(args.indexOf('--'), 1);
+    }
     const verb = args[0];
     if ((verb === 'launch' || verb === 'init') && args.length === 3) {
       const name = args[2] as string;
@@ -55,7 +75,11 @@ export class FakeLxd {
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
         config: { 'volatile.uuid': String(this.nextId++) },
-        state: { network: { eth0: { addresses: [{ family: 'inet', address: '203.0.113.7' }] } } },
+        state: {
+          network: {
+            eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
+          },
+        },
       });
       return Promise.resolve(ok());
     }
@@ -93,7 +117,7 @@ export class FakeLxd {
       return Promise.resolve(ok(JSON.stringify([operation])));
     }
     if (verb === 'query' && typeof args[1] === 'string') {
-      const match = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(args[1]);
+      const match = /^\/1\.0\/instances\/([^/]+)\/state\?project=default$/.exec(args[1]);
       if (!match) throw new Error('Unexpected query');
       const instance = this.instances.get(decodeURIComponent(match[1] as string));
       if (!instance) return Promise.resolve(fail('not found'));
@@ -132,6 +156,8 @@ export class FakeLxd {
       }
       if (args.join(' ') === `config device list ${name}`)
         return Promise.resolve(ok(this.tunDevices.has(name) ? 'eth0\ntun\n' : 'eth0\n'));
+      if (args.join(' ') === `config device get ${name} eth0 ipv4.address`)
+        return Promise.resolve(ok(this.pinnedAddresses.has(name) ? '203.0.113.7\n' : '\n'));
       throw new Error('Unexpected device command');
     }
     if (verb === 'exec' && args[1] && this.instances.has(args[1])) {
@@ -165,6 +191,7 @@ export class FakeLxd {
     }
     if (['start', 'stop', 'restart', 'pause', 'delete'].includes(verb ?? '')) {
       const force = args[1] === '--force';
+      if (verb === 'stop' && force) this.forceStopAttempts += 1;
       const name = args[force ? 2 : 1];
       const instance = name === undefined ? undefined : this.instances.get(name);
       if (!instance) return Promise.resolve(fail('not found'));
@@ -188,15 +215,22 @@ export class FakeLxd {
         this.pinnedAddresses.delete(instance.name);
         this.tunDevices.delete(instance.name);
       } else if (verb === 'start') {
-        if (instance.status !== 'Stopped') return Promise.resolve(fail('already running'));
+        if (instance.status !== 'Stopped' && instance.status !== 'Frozen')
+          return Promise.resolve(fail('already running'));
         instance.status = 'Running';
       } else if (verb === 'stop') instance.status = 'Stopped';
-      else if (verb === 'pause') instance.status = 'Frozen';
-      else {
+      else if (verb === 'pause') {
+        if (instance.status !== 'Running') return Promise.resolve(fail('not running'));
+        instance.status = 'Frozen';
+      } else {
         instance.status = 'Running';
         if (verb === 'restart') this.runtimeMarkers.delete(instance.name);
         if (verb === 'restart' && !this.pinnedAddresses.has(instance.name)) {
-          instance.state.network.eth0.addresses[0] = { family: 'inet', address: '203.0.113.8' };
+          instance.state.network.eth0.addresses[0] = {
+            family: 'inet',
+            address: '203.0.113.8',
+            scope: 'global',
+          };
         }
       }
       return Promise.resolve(ok());

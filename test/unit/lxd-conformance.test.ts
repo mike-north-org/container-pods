@@ -1,32 +1,96 @@
 import { describe, it } from 'vitest';
-import { podDriverConformance } from '../../src/conformance.js';
+import {
+  conformanceSkipReason,
+  podDriverConformance,
+  type ConformanceFeature,
+} from '../../src/conformance.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { createLocalExec, type Exec } from '../../src/exec.js';
+import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 describe('LXD driver conformance', () => {
+  const features: ConformanceFeature[] = ['identity', 'counters', 'tun', 'root-exec', 'ipv4'];
   for (const testCase of podDriverConformance) {
-    it(`${testCase.id}: ${testCase.title}`, async () => {
-      const host = new FakeLxd();
-      let commands = 0;
-      const driver = createLxdDriver({ exec: host.exec, canStart: () => true });
-      await testCase.run({
-        driver,
-        devices: driver,
-        name: 'ctr-1',
-        image: 'image-a',
-        timeoutSeconds: 30,
-        prepare: host.prepare,
-        fenced: {
-          driver: createLxdDriver({
-            exec: (request) => {
-              commands += 1;
-              return host.exec(request);
+    const reason = conformanceSkipReason(testCase, features);
+    it.skipIf(reason !== undefined)(
+      `${testCase.id}: ${testCase.title}${reason ? ` (skip: ${reason})` : ''}`,
+      async () => {
+        const host = new FakeLxd();
+        let commands = 0;
+        let directory: string | undefined;
+        let archiveFailure:
+          | {
+              path: string;
+              expectedBytes: string;
+              read: () => Promise<string>;
+              stagingEntries: () => Promise<string[]>;
+            }
+          | undefined;
+        let exec: Exec = host.exec;
+        if (testCase.id === 'C26') {
+          directory = await mkdtemp(join(tmpdir(), 'container-pods-test-'));
+          const root = directory;
+          const parent = join(root, 'literal\n');
+          await mkdir(parent);
+          const path = join(parent, 'archive');
+          await writeFile(path, 'original');
+          await writeFile(
+            join(root, 'lxc'),
+            '#!/bin/sh\nprintf called > "${0%/*}/called"\nprintf partial > "$7"\nexit 1\n',
+            { mode: 0o755 },
+          );
+          const local = createLocalExec();
+          exec = (request) =>
+            request.command === 'sh'
+              ? local({ ...request, env: { PATH: `${root}:/usr/bin:/bin` } })
+              : host.exec(request);
+          archiveFailure = {
+            path,
+            expectedBytes: 'original',
+            read: () => readFile(path, 'utf8'),
+            async stagingEntries() {
+              if ((await readFile(join(root, 'called'), 'utf8')) !== 'called')
+                throw new Error('Export did not run');
+              return (await readdir(parent)).filter((entry) =>
+                entry.startsWith('.container-pods-export.'),
+              );
             },
-            canStart: () => false,
-          }),
-          commandCount: () => commands,
-        },
-      });
-    });
+          };
+        }
+        const driver = createLxdDriver({
+          project: 'default',
+          exec,
+          canStart: () => true,
+        });
+        try {
+          await testCase.run({
+            driver,
+            devices: { ...driver, device: 'eth0' },
+            name: 'ctr-1',
+            image: 'image-a',
+            timeoutSeconds: 30,
+            prepare: host.prepare,
+            forceStopAttempts: () => host.forceStopAttempts,
+            ...(archiveFailure ? { archiveFailure } : {}),
+            fenced: {
+              driver: createLxdDriver({
+                project: 'default',
+                exec: (request) => {
+                  commands += 1;
+                  return host.exec(request);
+                },
+                canStart: () => false,
+              }),
+              commandCount: () => commands,
+            },
+          });
+        } finally {
+          if (directory) await rm(directory, { recursive: true, force: true });
+        }
+      },
+    );
   }
 });

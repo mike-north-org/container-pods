@@ -2,6 +2,9 @@
 import assert from 'node:assert/strict';
 import { StartRefusedError, type PodDriver } from './pod-driver.js';
 
+/** Optional provider and image capabilities needed by selected cases. */
+export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4';
+
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
   | { readonly kind: 'state'; readonly state: 'running' | 'stopped' | 'frozen' | 'other' }
@@ -23,9 +26,23 @@ export interface ConformanceContext {
   readonly prepare?: (scenario: ConformanceScenario, name: string) => void | Promise<void>;
   /** A driver whose start fence always refuses, with a count of executor calls. */
   readonly fenced?: { readonly driver: PodDriver; readonly commandCount: () => number };
+  /** Count force attempts when simulating a failed graceful stop. */
+  readonly forceStopAttempts?: () => number;
+  /** A prepared archive destination and observations for a failed export. */
+  readonly archiveFailure?: {
+    readonly path: string;
+    readonly expectedBytes: string;
+    readonly read: () => Promise<string>;
+    readonly stagingEntries: () => Promise<readonly string[]>;
+  };
   /** Provider-specific network and device operations, when supported. */
   readonly devices?: {
-    readonly pinIPv4: (name: string, address: string) => Promise<void>;
+    readonly device: string;
+    readonly pinIPv4: (
+      name: string,
+      settings: { device: string; address: string },
+    ) => Promise<void>;
+    readonly getPinnedIPv4: (name: string, device: string) => Promise<string>;
     readonly addTunDevice: (name: string) => Promise<void>;
     readonly listDevices: (name: string) => Promise<string[]>;
   };
@@ -39,8 +56,19 @@ export interface ConformanceCase {
   readonly title: string;
   /** True when the case requires fabricated backend observations. */
   readonly fabricated?: boolean;
+  /** Features a backend must declare before this case is run. */
+  readonly requires?: readonly ConformanceFeature[];
   /** Execute the case with a fresh name. */
   readonly run: (context: ConformanceContext) => Promise<void>;
+}
+
+/** Explain an unavailable prerequisite, or return undefined when supported. */
+export function conformanceSkipReason(
+  testCase: ConformanceCase,
+  features: readonly ConformanceFeature[],
+): string | undefined {
+  const missing = (testCase.requires ?? []).filter((feature) => !features.includes(feature));
+  return missing.length ? `Backend does not declare: ${missing.join(', ')}` : undefined;
 }
 
 async function prepare(context: ConformanceContext, scenario: ConformanceScenario): Promise<void> {
@@ -96,7 +124,12 @@ export const podDriverConformance: readonly ConformanceCase[] = [
     title: 'remove refuses a running place',
     async run(c) {
       await c.driver.launch(c.image, c.name);
+      const before = await c.driver.get(c.name);
+      assert.equal(before?.status, 'running');
       await assert.rejects(() => c.driver.remove(c.name));
+      const after = await c.driver.get(c.name);
+      assert.equal(after?.status, 'running');
+      if (before.instanceId !== undefined) assert.equal(after.instanceId, before.instanceId);
       await c.driver.forceRemove(c.name);
       assert.equal(await c.driver.get(c.name), undefined);
     },
@@ -154,6 +187,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C11',
+    requires: ['identity'],
     title: 'identity remains stable across restart',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -174,6 +208,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C13',
+    requires: ['counters'],
     title: 'resource observations and capabilities are well formed',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -232,6 +267,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C17',
+    requires: ['ipv4'],
     title: 'pinned IPv4 survives restart',
     async run(c) {
       if (!c.devices) throw new Error('Backend cannot prepare IPv4 device operations');
@@ -239,16 +275,17 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       const deadline = Date.now() + c.timeoutSeconds * 1000;
       let address: string | undefined;
       do {
-        address = (await c.driver.get(c.name))?.ipv4;
+        address = (await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device];
         if (address) break;
         await new Promise((resolve) => setTimeout(resolve, 250));
       } while (Date.now() < deadline);
       assert.ok(address, 'No IPv4 address became available');
-      await c.devices.pinIPv4(c.name, address);
+      await c.devices.pinIPv4(c.name, { device: c.devices.device, address });
+      assert.equal(await c.devices.getPinnedIPv4(c.name, c.devices.device), address);
       await c.driver.restart(c.name);
       const restartDeadline = Date.now() + c.timeoutSeconds * 1000;
       do {
-        if ((await c.driver.get(c.name))?.ipv4 === address) return;
+        if ((await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device] === address) return;
         await new Promise((resolve) => setTimeout(resolve, 250));
       } while (Date.now() < restartDeadline);
       assert.fail('Pinned IPv4 address did not return after restart');
@@ -256,6 +293,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C18',
+    requires: ['tun'],
     title: 'TUN device is available in the guest',
     async run(c) {
       if (!c.devices) throw new Error('Backend cannot prepare TUN device operations');
@@ -271,14 +309,21 @@ export const podDriverConformance: readonly ConformanceCase[] = [
     title: 'graceful stop does not force after failure',
     fabricated: true,
     async run(c) {
+      if (!c.forceStopAttempts) throw new Error('Backend cannot observe force-stop attempts');
       await c.driver.launch(c.image, c.name);
       await prepare(c, { kind: 'graceful-stop-fails' });
-      await assert.rejects(() => c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds }));
+      const before = c.forceStopAttempts();
+      await assert.rejects(
+        () => c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds }),
+        /stop timed out/,
+      );
+      assert.equal(c.forceStopAttempts(), before);
       assert.equal((await c.driver.get(c.name))?.status, 'running');
     },
   },
   {
     id: 'C20',
+    requires: ['identity'],
     title: 'replacement changes identity and leaves a sibling intact',
     async run(c) {
       const sibling = `${c.name}-sibling`;
@@ -296,6 +341,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C21',
+    requires: ['root-exec'],
     title: 'restart clears guest runtime files',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -312,6 +358,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C22',
+    requires: ['root-exec'],
     title: 'pause and resume preserve guest runtime files',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -352,12 +399,25 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C25',
-    title: 'guest execution uses the image default user',
+    requires: ['root-exec'],
+    title: 'guest execution runs as root when supported',
     async run(c) {
       await c.driver.launch(c.image, c.name);
       const result = await c.driver.exec(c.name, ['id', '-u']);
       assert.equal(result.exitCode, 0);
       assert.equal(result.stdout.trim(), '0');
+    },
+  },
+  {
+    id: 'C26',
+    title: 'failed export preserves bytes and cleans staging',
+    fabricated: true,
+    async run(c) {
+      if (!c.archiveFailure) throw new Error('Backend cannot prepare a failing export');
+      const archive = c.archiveFailure;
+      await assert.rejects(() => c.driver.export(c.name, archive.path));
+      assert.equal(await archive.read(), archive.expectedBytes);
+      assert.deepEqual(await archive.stagingEntries(), []);
     },
   },
 ];

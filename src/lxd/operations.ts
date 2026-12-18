@@ -8,13 +8,41 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /** Return whether an unfinished operation refers to the exact instance. */
-export function hasPendingOperation(output: string, name: string): boolean {
+export function hasPendingOperation(output: string, name: string, project: string): boolean {
   const operations: unknown = JSON.parse(output);
   if (!Array.isArray(operations)) throw new Error('Invalid LXD operation list');
   const matches = (url: unknown): boolean => {
     if (typeof url !== 'string') throw new Error('Invalid LXD resource URL');
-    const path = decodeURIComponent(new URL(url, 'http://localhost').pathname);
-    return path === `/1.0/instances/${name}` || path === `/1.0/containers/${name}`;
+    if (!url.startsWith('/') && !/^https?:\/\//i.test(url))
+      throw new Error('Invalid LXD resource URL');
+    const rawPath = /^(?:https?:\/\/[^/?#]+)?(\/[^?#]*)/i.exec(url)?.[1];
+    if (!rawPath) throw new Error('Invalid LXD resource URL');
+    const segments = rawPath.split('/').slice(1).map(decodeURIComponent);
+    if (
+      segments.some(
+        (part) => part === '.' || part === '..' || part.includes('/') || /[\\\0]/.test(part),
+      )
+    ) {
+      throw new Error('Ambiguous LXD resource URL');
+    }
+    const parsed = new URL(url, 'http://localhost');
+    if (!['http:', 'https:'].includes(parsed.protocol) || url.startsWith('//'))
+      throw new Error('Invalid LXD resource URL');
+    const projects = parsed.searchParams.getAll('project');
+    if (projects.length > 1 || projects[0] === '') throw new Error('Invalid LXD project URL');
+    if ((projects[0] ?? 'default') !== project) return false;
+    if (
+      segments[0] !== '1.0' ||
+      !['instances', 'containers'].includes(segments[1] ?? '') ||
+      segments[2] !== name
+    )
+      return false;
+    return (
+      segments.length === 3 ||
+      (segments.length === 5 &&
+        ['backups', 'snapshots'].includes(segments[3] ?? '') &&
+        !!segments[4])
+    );
   };
   let pending = false;
   for (const value of operations as unknown[]) {

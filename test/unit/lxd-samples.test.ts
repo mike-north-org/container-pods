@@ -6,7 +6,7 @@ describe('LXD resource samples', () => {
   function driver(state: unknown) {
     const exec: Exec = () =>
       Promise.resolve({ exitCode: 0, signal: null, stdout: JSON.stringify(state), stderr: '' });
-    return createLxdDriver({ exec, canStart: () => true });
+    return createLxdDriver({ project: 'default', exec, canStart: () => true });
   }
 
   it('reports available counters and omits unavailable values', async () => {

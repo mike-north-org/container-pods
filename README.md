@@ -50,8 +50,8 @@ sees.
 
 ## LXD driver
 
-`createLxdDriver({ exec, canStart })` runs LXD operations through the supplied
-`Exec`. The required `canStart(name)` fence is consulted before launch, start,
+`createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
+`Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
 restart and resume; it may be asynchronous. Pass a function returning `true`
 when no fence is needed. A refusal throws `StartRefusedError`. Callers must
 serialize lifecycle operations for each name, including across a resume
@@ -62,6 +62,9 @@ Resource samples omit unavailable counters. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
 import takes a caller-selected storage pool.
+Archive publication requires GNU `mv` with `--no-copy`; if unavailable,
+publication fails without replacing an existing destination. IPv4 pinning takes
+the NIC device name from the caller, and inventory reports IPv4 by device.
 
 ## Conformance suite
 
@@ -69,7 +72,8 @@ import takes a caller-selected storage pool.
 runner-independent cases using Node assertions. Supply each case a fresh name,
 driver, image and timeout, and a scenario preparation hook where needed. Cases
 marked `fabricated` require observations a real backend cannot produce on
-demand; skip those when testing a live provider.
+demand; skip those when testing a live provider. Declare optional backend features
+and use `conformanceSkipReason` to explain unsupported cases.
 
 ## Development
 

@@ -9,7 +9,7 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => false });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.start('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     expect(calls).toHaveLength(0);
   });
@@ -20,9 +20,19 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.stop('ctr-1', { timeoutSeconds: 12 });
-    expect(calls[0]?.args).toEqual(['stop', 'ctr-1', '--timeout', '12']);
+    expect(calls[0]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'default',
+      'stop',
+      '--timeout',
+      '12',
+      '--',
+      'ctr-1',
+    ]);
     await expect(driver.stop('ctr-1', { timeoutSeconds: 0 })).rejects.toThrow();
     expect(calls).toHaveLength(1);
   });
@@ -35,7 +45,7 @@ describe('LXD lifecycle boundaries', () => {
         calls += 1;
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = createLxdDriver({ exec, canStart: () => true });
+      const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
       await expect(driver.stop('ctr-1', { timeoutSeconds })).rejects.toThrow();
       expect(calls).toBe(0);
     },
@@ -47,7 +57,7 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => false });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.launch('image', 'ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     await expect(driver.restart('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     expect(calls).toHaveLength(0);
@@ -59,14 +69,14 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.remove('ctr-1');
     await driver.forceRemove('ctr-1');
     await driver.forceStop('ctr-1');
-    expect(calls.map((call) => call.args)).toEqual([
-      ['delete', 'ctr-1'],
-      ['delete', '--force', 'ctr-1'],
-      ['stop', '--force', 'ctr-1'],
+    expect(calls.map((call) => call.args?.slice(4))).toEqual([
+      ['delete', '--', 'ctr-1'],
+      ['delete', '--force', '--', 'ctr-1'],
+      ['stop', '--force', '--', 'ctr-1'],
     ]);
   });
 
@@ -76,7 +86,7 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => false });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.resume('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     expect(calls).toHaveLength(0);
   });
@@ -92,7 +102,7 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await expect(driver.resume('ctr-1')).rejects.toThrow();
     expect(calls).toHaveLength(1);
   });
@@ -108,11 +118,15 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.resume('ctr-1');
     expect(calls[1]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'default',
       'query',
-      '/1.0/instances/ctr-1/state',
+      '/1.0/instances/ctr-1/state?project=default',
       '--request',
       'PUT',
       '--data',
@@ -127,15 +141,26 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 7, signal: null, stdout: 'output', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     const result = await driver.exec('ctr-1', ['cat'], {
       env: { LABEL: 'a b=c' },
       stdin: 'hello\n',
     });
     expect(result.exitCode).toBe(7);
     expect(calls[0]).toEqual({
-      command: 'lxc',
-      args: ['exec', 'ctr-1', '--env', 'LABEL=a b=c', '--', 'cat'],
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'default',
+        'exec',
+        '--env',
+        'LABEL=a b=c',
+        '--',
+        'ctr-1',
+        'cat',
+      ],
       stdin: 'hello\n',
     });
   });
@@ -146,9 +171,19 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.setMetadata('ctr-1', { 'user.example.label': 'a b=c\nline' });
-    expect(calls[0]?.args).toEqual(['config', 'set', 'ctr-1', 'user.example.label=a b=c\nline']);
+    expect(calls[0]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'default',
+      'config',
+      'set',
+      '--',
+      'ctr-1',
+      'user.example.label=a b=c\nline',
+    ]);
   });
 
   it('rejects metadata keys that could be parsed as flags', async () => {
@@ -157,7 +192,7 @@ describe('LXD lifecycle boundaries', () => {
       calls += 1;
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await expect(driver.setMetadata('ctr-1', { '--help': 'x' })).rejects.toThrow();
     expect(calls).toBe(0);
   });
@@ -168,23 +203,43 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: 'eth0\ntun\n', stderr: '' });
     };
-    const driver = createLxdDriver({ exec, canStart: () => true });
-    await driver.pinIPv4('ctr-1', '203.0.113.5');
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    await driver.pinIPv4('ctr-1', { device: 'lan0', address: '203.0.113.5' });
     await driver.addTunDevice('ctr-1');
     expect(await driver.listDevices('ctr-1')).toEqual(['eth0', 'tun']);
-    expect(calls.map((call) => call.args)).toEqual([
-      ['config', 'device', 'override', 'ctr-1', 'eth0', 'ipv4.address=203.0.113.5'],
+    expect(calls.map((call) => call.args?.slice(4))).toEqual([
+      ['config', 'device', 'override', '--', 'ctr-1', 'lan0', 'ipv4.address=203.0.113.5'],
       [
         'config',
         'device',
         'add',
+        '--',
         'ctr-1',
         'tun',
         'unix-char',
         'source=/dev/net/tun',
         'path=/dev/net/tun',
       ],
-      ['config', 'device', 'list', 'ctr-1'],
+      ['config', 'device', 'list', '--', 'ctr-1'],
+    ]);
+  });
+
+  it('reads the configured IPv4 address for the chosen NIC', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '203.0.113.5\n', stderr: '' });
+    };
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    expect(await driver.getPinnedIPv4('ctr-1', 'lan0')).toBe('203.0.113.5');
+    expect(calls[0]?.args?.slice(4)).toEqual([
+      'config',
+      'device',
+      'get',
+      '--',
+      'ctr-1',
+      'lan0',
+      'ipv4.address',
     ]);
   });
 });

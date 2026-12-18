@@ -5,6 +5,6 @@ import type { Exec } from '../../src/exec.js';
 
 it('implements the provider-neutral driver contract', () => {
   const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-  const driver: PodDriver = createLxdDriver({ exec, canStart: () => true });
+  const driver: PodDriver = createLxdDriver({ project: 'default', exec, canStart: () => true });
   expect(driver.kind).toBe('lxd');
 });

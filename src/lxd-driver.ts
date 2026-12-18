@@ -1,5 +1,7 @@
 /** LXD command execution and lifecycle safety boundaries. */
 import type { Exec, ExecResult } from './exec.js';
+import { posix } from 'node:path';
+import { isIP } from 'node:net';
 import { validateInstanceName } from './lxd/name.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
@@ -10,24 +12,46 @@ export { StartRefusedError } from './pod-driver.js';
 // Staging beside the destination makes replacement atomic on the same filesystem.
 const exportScript = `set -eu
 umask 077
-parent=$(dirname -- "$2")
-stage=$(mktemp -d -- "$parent/.container-pods-export.XXXXXXXXXX")
+stage=$(mktemp -d -- "$4/.container-pods-export.XXXXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-lxc export "$1" "$stage/archive" --instance-only
-mv -fT -- "$stage/archive" "$2"`;
+LXC_ALIASES=1 lxc --project "$3" export --instance-only -- "$1" "$stage/archive"
+mv --no-copy -fT -- "$stage/archive" "$2"`;
+
+/** Image references must remain a single positional operand. */
+function validateImage(image: string): void {
+  if (!image || image.startsWith('-') || /[\s\p{Cc}]/u.test(image)) {
+    throw new TypeError('Invalid LXD image');
+  }
+}
 
 /** Dependencies required to run LXD commands. */
 export interface LxdDriverOptions {
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
+  /** LXD project on the client's default remote. */
+  readonly project: string;
   /** Returns whether the named pod may be brought into a running state. */
   readonly canStart: (name: string) => boolean | Promise<boolean>;
 }
 
 /** Construct an LXD driver using the caller's node executor and start fence. */
 export function createLxdDriver(options: LxdDriverOptions) {
+  if (!options.project || options.project.startsWith('-'))
+    throw new TypeError('Invalid LXD project');
+  // LXD uses this re-exec guard to suppress alias expansion. `env` preserves
+  // the node's existing remote, certificate, and environment configuration.
+  const run: Exec = (request) =>
+    options.exec(
+      request.command === 'lxc'
+        ? {
+            ...request,
+            command: 'env',
+            args: ['LXC_ALIASES=1', 'lxc', '--project', options.project, ...(request.args ?? [])],
+          }
+        : request,
+    );
   async function command(args: readonly string[]): Promise<void> {
-    const result = await options.exec({ command: 'lxc', args });
+    const result = await run({ command: 'lxc', args });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
   }
   async function fence(name: string): Promise<void> {
@@ -45,9 +69,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async export(name: string, archive: string): Promise<void> {
       validateInstanceName(name);
       if (!archive) throw new TypeError('Invalid archive path');
-      const result = await options.exec({
+      const result = await run({
         command: 'sh',
-        args: ['-c', exportScript, 'container-pods-export', name, archive],
+        args: [
+          '-c',
+          exportScript,
+          'container-pods-export',
+          name,
+          archive,
+          options.project,
+          posix.dirname(archive),
+        ],
       });
       if (result.exitCode !== 0) throw new Error(`lxc export failed: ${result.stderr}`);
     },
@@ -57,20 +89,20 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-')) {
         throw new TypeError('Invalid archive path or storage pool');
       }
-      await command(['import', archive, name, '--storage', storage]);
+      await command(['import', '--storage', storage, '--', archive, name]);
     },
     /** Observe the LXD inventory. */
     async list(): Promise<PodInfo[]> {
-      const result = await options.exec({ command: 'lxc', args: ['list', '--format', 'json'] });
+      const result = await run({ command: 'lxc', args: ['list', '--format', 'json'] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return parseInventory(result.stdout);
     },
     /** Observe one instance, returning undefined only when absent. */
     async get(name: string): Promise<PodInfo | undefined> {
       validateInstanceName(name);
-      const result = await options.exec({
+      const result = await run({
         command: 'lxc',
-        args: ['list', `^${name}$`, '--format', 'json'],
+        args: ['list', '--format', 'json', '--', `^${name}$`],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const entries = parseInventory(result.stdout);
@@ -81,9 +113,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Read counters as reported by the node, omitting unavailable values. */
     async samples(name: string): Promise<PodSample> {
       validateInstanceName(name);
-      const result = await options.exec({
+      const result = await run({
         command: 'lxc',
-        args: ['query', `/1.0/instances/${encodeURIComponent(name)}/state`],
+        args: [
+          'query',
+          `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(options.project)}`,
+        ],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return parseSample(result.stdout);
@@ -91,17 +126,44 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Observe unfinished LXD operations referring to this instance. */
     async pendingOperations(name: string): Promise<boolean> {
       validateInstanceName(name);
-      const result = await options.exec({
+      const result = await run({
         command: 'lxc',
         args: ['operation', 'list', '--format=json'],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      return hasPendingOperation(result.stdout, name);
+      return hasPendingOperation(result.stdout, name, options.project);
     },
-    /** Override the primary NIC's IPv4 address. */
-    async pinIPv4(name: string, address: string): Promise<void> {
+    /** Override the caller-selected NIC's IPv4 address. */
+    async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
-      await command(['config', 'device', 'override', name, 'eth0', `ipv4.address=${address}`]);
+      if (
+        !settings.device ||
+        settings.device.startsWith('-') ||
+        /[\s\p{Cc}]/u.test(settings.device) ||
+        isIP(settings.address) !== 4
+      )
+        throw new TypeError('Invalid NIC or IPv4 address');
+      await command([
+        'config',
+        'device',
+        'override',
+        '--',
+        name,
+        settings.device,
+        `ipv4.address=${settings.address}`,
+      ]);
+    },
+    /** Read the configured address on a selected LXD NIC. */
+    async getPinnedIPv4(name: string, device: string): Promise<string> {
+      validateInstanceName(name);
+      if (!device || device.startsWith('-') || /[\s\p{Cc}]/u.test(device))
+        throw new TypeError('Invalid NIC');
+      const result = await run({
+        command: 'lxc',
+        args: ['config', 'device', 'get', '--', name, device, 'ipv4.address'],
+      });
+      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
+      return result.stdout.trim();
     },
     /** Attach the node's TUN character device to the instance. */
     async addTunDevice(name: string): Promise<void> {
@@ -110,6 +172,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         'config',
         'device',
         'add',
+        '--',
         name,
         'tun',
         'unix-char',
@@ -120,9 +183,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** List the instance's device names. */
     async listDevices(name: string): Promise<string[]> {
       validateInstanceName(name);
-      const result = await options.exec({
+      const result = await run({
         command: 'lxc',
-        args: ['config', 'device', 'list', name],
+        args: ['config', 'device', 'list', '--', name],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.split('\n').filter((line) => line.length > 0);
@@ -135,7 +198,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
         throw new TypeError('Invalid metadata key');
       }
       if (pairs.length === 0) return;
-      await command(['config', 'set', name, ...pairs.map(([key, value]) => `${key}=${value}`)]);
+      await command([
+        'config',
+        'set',
+        '--',
+        name,
+        ...pairs.map(([key, value]) => `${key}=${value}`),
+      ]);
     },
     /** Run a guest command, preserving its exit status and output. */
     async exec(
@@ -145,16 +214,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
     ): Promise<ExecResult> {
       validateInstanceName(name);
       if (argv.length === 0) throw new TypeError('Guest command is empty');
-      return options.exec({
+      return run({
         command: 'lxc',
         args: [
           'exec',
-          name,
           ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
             '--env',
             `${key}=${value}`,
           ]),
           '--',
+          name,
           ...argv,
         ],
         ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
@@ -162,28 +231,30 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
     /** Launch an instance only if the caller permits it to run. */
     async launch(image: string, name: string): Promise<void> {
+      validateImage(image);
       await fence(name);
-      await command(['launch', image, name]);
+      await command(['launch', '--', image, name]);
     },
     /** Create an instance without starting it. */
     async create(image: string, name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['init', image, name]);
+      validateImage(image);
+      await command(['init', '--', image, name]);
     },
-    /** Start a stopped instance after consulting the caller's fence. */
+    /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string): Promise<void> {
       await fence(name);
-      await command(['start', name]);
+      await command(['start', '--', name]);
     },
     /** Restart an instance only if the caller permits it to run. */
     async restart(name: string): Promise<void> {
       await fence(name);
-      await command(['restart', name]);
+      await command(['restart', '--', name]);
     },
     /** Freeze a running instance. */
     async pause(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['pause', name]);
+      await command(['pause', '--', name]);
     },
     /**
      * Unfreeze a frozen instance. Callers must serialize lifecycle operations
@@ -191,8 +262,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
      */
     async resume(name: string): Promise<void> {
       await fence(name);
-      const path = `/1.0/instances/${encodeURIComponent(name)}/state`;
-      const result = await options.exec({ command: 'lxc', args: ['query', path] });
+      const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(options.project)}`;
+      const result = await run({ command: 'lxc', args: ['query', path] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);
       if (
@@ -216,17 +287,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Remove an instance without forcing it to stop. */
     async remove(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['delete', name]);
+      await command(['delete', '--', name]);
     },
     /** Remove an instance even if it is running. */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['delete', '--force', name]);
+      await command(['delete', '--force', '--', name]);
     },
     /** Force an instance to stop. */
     async forceStop(name: string): Promise<void> {
       validateInstanceName(name);
-      await command(['stop', '--force', name]);
+      await command(['stop', '--force', '--', name]);
     },
     /** Request a graceful stop with a caller-chosen timeout, without forcing. */
     async stop(name: string, settings: { timeoutSeconds: number }): Promise<void> {
@@ -234,7 +305,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!Number.isSafeInteger(settings.timeoutSeconds) || settings.timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
-      await command(['stop', name, '--timeout', String(settings.timeoutSeconds)]);
+      await command(['stop', '--timeout', String(settings.timeoutSeconds), '--', name]);
     },
   };
 }

@@ -1,6 +1,7 @@
 /** Decode LXD inventory into provider-neutral pod observations. */
 import { validateInstanceName } from './name.js';
 import type { PodInfo, PodStatus } from '../pod-driver.js';
+import { isIP } from 'node:net';
 
 function optionalObject(value: unknown): Record<string, unknown> | undefined {
   if (value == null) return undefined;
@@ -14,7 +15,7 @@ export function parseInventory(output: string): PodInfo[] {
   const entries: unknown = JSON.parse(output);
   if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
   const seen = new Set<string>();
-  return (entries as unknown[]).map((value) => {
+  return (entries as unknown[]).flatMap((value) => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
       throw new Error('Invalid LXD instance');
     }
@@ -22,7 +23,7 @@ export function parseInventory(output: string): PodInfo[] {
     const { name, type, status, config } = entry;
     if (
       typeof name !== 'string' ||
-      type !== 'container' ||
+      (type !== 'container' && type !== 'virtual-machine') ||
       typeof status !== 'string' ||
       typeof config !== 'object' ||
       config === null ||
@@ -30,6 +31,7 @@ export function parseInventory(output: string): PodInfo[] {
     ) {
       throw new Error('Invalid LXD instance');
     }
+    if (type === 'virtual-machine') return [];
     validateInstanceName(name);
     if (seen.has(name)) throw new Error('Ambiguous LXD instance');
     seen.add(name);
@@ -49,28 +51,41 @@ export function parseInventory(output: string): PodInfo[] {
     const id = metadata['volatile.uuid'];
     const state = optionalObject(entry['state']);
     const network = optionalObject(state?.['network']);
-    const nic = optionalObject(network?.['eth0']);
-    const addresses = nic?.['addresses'];
-    if (addresses != null && !Array.isArray(addresses)) throw new Error('Invalid LXD addresses');
-    let ipv4: string | undefined;
-    for (const value of (addresses ?? []) as unknown[]) {
-      const address = optionalObject(value);
-      if (
-        !address ||
-        typeof address['family'] !== 'string' ||
-        typeof address['address'] !== 'string'
-      ) {
-        throw new Error('Invalid LXD address');
+    const ipv4Entries: [string, string][] = [];
+    for (const [device, rawNic] of Object.entries(network ?? {})) {
+      const nic = optionalObject(rawNic);
+      if (!nic) throw new Error('Invalid LXD network device');
+      const addresses = nic['addresses'];
+      if (addresses != null && !Array.isArray(addresses)) throw new Error('Invalid LXD addresses');
+      let ipv4: string | undefined;
+      for (const value of (addresses ?? []) as unknown[]) {
+        const address = optionalObject(value);
+        if (
+          !address ||
+          typeof address['family'] !== 'string' ||
+          typeof address['address'] !== 'string'
+        )
+          throw new Error('Invalid LXD address');
+        if (address['family'] === 'inet') {
+          if (isIP(address['address']) !== 4 || typeof address['scope'] !== 'string')
+            throw new Error('Invalid LXD IPv4 address');
+          if (address['scope'] === 'global') {
+            if (ipv4 !== undefined) throw new Error('Ambiguous LXD IPv4 addresses');
+            ipv4 = address['address'];
+          }
+        }
       }
-      if (address['family'] === 'inet' && ipv4 === undefined) ipv4 = address['address'];
+      if (ipv4 !== undefined) ipv4Entries.push([device, ipv4]);
     }
-    return {
-      name,
-      status: normalized,
-      rawStatus: status,
-      metadata,
-      ...(id === undefined ? {} : { instanceId: id }),
-      ...(ipv4 === undefined ? {} : { ipv4 }),
-    };
+    return [
+      {
+        name,
+        status: normalized,
+        rawStatus: status,
+        metadata,
+        ...(id === undefined ? {} : { instanceId: id }),
+        ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
+      },
+    ];
   });
 }

@@ -24,8 +24,8 @@ export interface PodInfo {
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
   readonly instanceId?: string;
-  /** Primary IPv4 address when reported by the provider. */
-  readonly ipv4?: string;
+  /** Global IPv4 addresses keyed by network device, when reported. */
+  readonly ipv4ByDevice?: Readonly<Record<string, string>>;
 }
 
 /** Resource counters; omitted values are unavailable, not zero. */
@@ -56,7 +56,7 @@ export interface PodDriver {
   launch(image: string, name: string): Promise<void>;
   /** Create without starting. */
   create(image: string, name: string): Promise<void>;
-  /** Start a stopped place. */
+  /** Start a stopped place; a frozen place is resumed. */
   start(name: string): Promise<void>;
   /** Gracefully stop without forcing after the caller's timeout. */
   stop(name: string, settings: { timeoutSeconds: number }): Promise<void>;
