@@ -1,4 +1,13 @@
-import type { ApplyRequest, ApplyResult } from '../../dist/index.js';
+import type { ApplyRequest, ApplyResult } from 'container-pods';
+import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
+import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
+
+export const readers = [rootDeltas, subDeltas, rootVm, subVm];
+// @ts-expect-error An arbitrary page count may be absent.
+export const page: bigint = subVm('').missing;
+declare const delta: ReturnType<typeof rootDeltas>;
+// @ts-expect-error An arbitrary CPU may be absent.
+export const cpu: readonly bigint[] = delta.perCpu.missing;
 
 export const request: ApplyRequest = { nice: { action: 'clear' }, extensions: {} };
 export const result: ApplyResult = {};
