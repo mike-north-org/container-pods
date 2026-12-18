@@ -56,7 +56,8 @@ and any settings. Invalid or unsupported settings are refused before launch.
 CPU weight must be 1–10000, memory must be positive, and nice must be -20–19.
 Pass settings returned by `parseSettings`.
 
-The node needs cgroup v2, `/bin/sh`, and systemd 254 or later. The service
+The node needs cgroup v2, systemd 254 or later, and the fixed paths `/bin/sh`,
+`/usr/bin/systemd-notify`, and `/usr/bin/env`. The service
 verifies each requested value in its own process before running the program;
 a mismatch or unreadable value prevents the program from running. A memory limit rounded to a
 page boundary fails verification. The verifier sends readiness with a status naming

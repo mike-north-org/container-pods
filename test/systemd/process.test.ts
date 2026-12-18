@@ -56,9 +56,22 @@ it('verifies effective settings before the program and preserves a live invocati
   await writeFile(`${path}.exit`, '');
   let stopped = false;
   for (let i = 0; i < 100; i++) {
-    if ((await observeSystemdProcess(exec, handle)).status !== 'running') {
+    const observation = await observeSystemdProcess(exec, handle);
+    if (observation.status === 'exited') {
       stopped = true;
       break;
+    }
+    if (observation.status === 'unknown') {
+      // A lost observation alone does not prove the controlled payload exited.
+      const query = await exec({
+        command: 'systemctl',
+        args: ['show', `${unit}.service`, '--property=LoadState', '--value'],
+      });
+      assert.equal(query.exitCode, 0, 'manager query succeeds');
+      if (query.stdout.trim() === 'not-found') {
+        stopped = true;
+        break;
+      }
     }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
