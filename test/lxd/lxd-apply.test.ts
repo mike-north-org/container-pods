@@ -132,3 +132,23 @@ describe('LXD memory apply', () => {
     }
   });
 });
+
+describe('LXD CPU weight apply', () => {
+  const cpuName = `${name}-cpu`;
+  afterAll(async () => {
+    if (await driver.get(cpuName)) await driver.forceRemove(cpuName);
+  });
+  it('retains the exact weight after restart', async () => {
+    await driver.launch(image, cpuName);
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply(cpuName, request.value)).cpuWeight?.status).toBe('enforced');
+    const before = await driver.exec(cpuName, ['cat', '/sys/fs/cgroup/cpu.weight']);
+    expect(before.exitCode).toBe(0);
+    expect(before.stdout.trim()).toBe('500');
+    await driver.restart(cpuName);
+    const after = await driver.exec(cpuName, ['cat', '/sys/fs/cgroup/cpu.weight']);
+    expect(after.exitCode).toBe(0);
+    expect(after.stdout.trim()).toBe('500');
+  });
+});

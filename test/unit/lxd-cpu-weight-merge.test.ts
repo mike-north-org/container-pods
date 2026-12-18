@@ -1,0 +1,24 @@
+/** Raw LXC edits preserve all unrelated lines and their original separators. */
+import { describe, expect, it } from 'vitest';
+import { mergeCpuWeight } from '../../src/lxd/cpu-weight-merge.js';
+
+describe('raw LXC CPU weight merge', () => {
+  it('replaces duplicate settings without altering unrelated lines', () => {
+    expect(
+      mergeCpuWeight('one\r\nlxc.cgroup2.cpu.weight = 2\nthree\nlxc.cgroup2.cpu.weight=3', 500),
+    ).toBe('one\r\nlxc.cgroup2.cpu.weight = 500\nthree\n');
+  });
+  it('appends a setting and clears only the setting', () => {
+    expect(mergeCpuWeight('one\ntwo', 100)).toBe('one\ntwo\nlxc.cgroup2.cpu.weight = 100');
+    expect(mergeCpuWeight('one\nlxc.cgroup2.cpu.weight = 2\ntwo', undefined)).toBe('one\ntwo');
+    expect(mergeCpuWeight('lxc.cgroup2.cpu.weight = 2', undefined)).toBe('');
+  });
+  it('preserves comments, blank lines, and CRLF bytes while clearing', () => {
+    expect(
+      mergeCpuWeight(
+        '# keep\r\n\r\n  lxc.cgroup2.cpu.weight=12\r\nlxc.uts.name = x\r\n',
+        undefined,
+      ),
+    ).toBe('# keep\r\n\r\nlxc.uts.name = x\r\n');
+  });
+});

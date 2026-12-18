@@ -24,6 +24,429 @@ function httpResponse(metadata: unknown) {
 }
 
 describe('LXD apply', () => {
+  it('reports a conflict without overwriting a concurrent raw LXC change', async () => {
+    const fake = new FakeLxd('apply-test');
+    let changed = false;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const response = await fake.exec(request);
+        if (
+          !changed &&
+          request.command === 'curl' &&
+          request.args?.some((arg) => arg.endsWith('/1.0/instances/pod?project=apply-test')) &&
+          !request.args.includes('PATCH')
+        ) {
+          changed = true;
+          await fake.exec({
+            command: 'env',
+            args: [
+              'LXC_ALIASES=1',
+              'lxc',
+              '--project',
+              'apply-test',
+              'config',
+              'set',
+              'pod',
+              'raw.lxc=lxc.uts.name = concurrent',
+            ],
+          });
+        }
+        return response;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('conflict');
+    const response = await fake.exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=apply-test'],
+    });
+    const instance = JSON.parse(response.stdout) as { config: Record<string, string> };
+    expect(instance.config['raw.lxc']).toBe('lxc.uts.name = concurrent');
+    expect(fake.cpuWeight).toBe('100');
+  });
+  it('refuses CPU weight for non-container instances without writing', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.instanceType = 'virtual-machine';
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: fake.exec,
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('unsupported');
+    expect(fake.writes).toBe(before);
+  });
+  it('shares the initial instance read between CPU and memory settings', async () => {
+    const fake = new FakeLxd('apply-test');
+    let instanceReads = 0;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) => {
+        if (
+          request.args?.includes('/1.0/instances/pod?project=apply-test') &&
+          !request.args.includes('--request')
+        )
+          instanceReads++;
+        if (
+          request.command === 'curl' &&
+          request.args?.some((arg) => arg.endsWith('/1.0/instances/pod?project=apply-test')) &&
+          !request.args.includes('PATCH')
+        )
+          instanceReads++;
+        return fake.exec(request);
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({
+      cpuWeight: { action: 'set', value: 500 },
+      memoryMax: { action: 'set', value: 268435456 },
+    });
+    if (!request.ok) throw new Error(request.error);
+    const result = await driver.apply('pod', request.value);
+    expect(result.cpuWeight?.status).toBe('enforced');
+    expect(result.memoryMax?.status).toBe('enforced');
+    expect(instanceReads).toBe(2); // One preflight read and one persistent read-back.
+  });
+  it('enforces an exact CPU weight on a running container', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+    expect(fake.cpuWeight).toBe('500');
+    const response = await fake.exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=apply-test'],
+    });
+    const instance = JSON.parse(response.stdout) as { config: Record<string, string> };
+    expect(instance.config['raw.lxc']).toBe('lxc.cgroup2.cpu.weight = 500');
+  });
+  it('does not write the host cgroup for an instance on another cluster member', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.instanceLocation = 'member-b';
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) =>
+        request.args?.includes('/1.0?project=apply-test')
+          ? Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              stderr: '',
+              stdout: JSON.stringify({
+                environment: { server_clustered: true, server_name: 'member-a' },
+              }),
+            })
+          : fake.exec(request),
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    expect(fake.cpuWeight).toBe('100');
+  });
+  it('writes persistent and live CPU weight even when the value is already set', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+    const before = fake.writes;
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+    expect(fake.writes - before).toBe(2);
+  });
+  it.each(['', 'lxc.uts.name = example\n'])(
+    'clears CPU weight while preserving other lines: %s',
+    async (prefix) => {
+      const fake = new FakeLxd('apply-test');
+      const driver = createLxdDriver({
+        exec: fake.exec,
+        project: 'apply-test',
+        canStart: () => true,
+      });
+      await driver.launch('image', 'pod');
+      await fake.exec({
+        command: 'env',
+        args: [
+          'LXC_ALIASES=1',
+          'lxc',
+          '--project',
+          'apply-test',
+          'config',
+          'set',
+          'pod',
+          `raw.lxc=${prefix}lxc.cgroup2.cpu.weight = 500`,
+        ],
+      });
+      const request = parseApplyRequest({ cpuWeight: { action: 'clear' } });
+      if (!request.ok) throw new Error(request.error);
+      expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+      expect(fake.cpuWeight).toBe('100');
+      const response = await fake.exec({
+        command: 'env',
+        args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=apply-test'],
+      });
+      const instance = JSON.parse(response.stdout) as { config: Record<string, string> };
+      expect(instance.config['raw.lxc']).toBe(prefix || undefined);
+    },
+  );
+  it.each(['write', 'mismatch', 'path', 'foreign'])(
+    'reports unobserved live CPU weight on %s',
+    async (fault) => {
+      const fake = new FakeLxd('apply-test');
+      if (fault === 'write') fake.cpuWeightWriteRefusal = 'denied';
+      if (fault === 'mismatch') fake.cpuWeightReadback = '99';
+      if (fault === 'path') fake.cgroupPath = '/../../outside';
+      if (fault === 'foreign') fake.cgroupPath = '/lxc.payload.other_pod/init.scope';
+      const driver = createLxdDriver({
+        exec: fake.exec,
+        project: 'apply-test',
+        canStart: () => true,
+      });
+      await driver.launch('image', 'pod');
+      const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+      if (!request.ok) throw new Error(request.error);
+      const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+      expect(outcome?.status).toBe('configured-only');
+      if (outcome?.status === 'configured-only') expect(outcome.reason).toBeTruthy();
+      expect(fake.cpuWeight).toBe(fault === 'mismatch' ? '500' : '100');
+    },
+  );
+  it.each([0, 10001])('rejects CPU weight %i without writes', async (value) => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('unsupported');
+    expect(fake.writes).toBe(before);
+  });
+  it.each([1, 10000])('accepts CPU weight boundary %i exactly', async (value) => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+    expect(fake.cpuWeight).toBe(String(value));
+  });
+  it('refuses CPU weight when a profile supplies raw LXC configuration', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.profileRawLxc = 'lxc.uts.name = example';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('unsupported');
+    if (outcome?.status === 'unsupported') expect(outcome.reason).toContain('profile');
+    expect(fake.writes).toBe(before);
+  });
+  it('treats an explicitly present empty profile raw LXC value as supplied', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.profileRawLxc = '';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('unsupported');
+    expect(fake.writes).toBe(before);
+  });
+  it('refuses a profile CPU weight even when local raw LXC overrides it', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.profileRawLxc = 'lxc.cgroup2.cpu.weight = 700';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    await fake.exec({
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'apply-test',
+        'config',
+        'set',
+        'pod',
+        'raw.lxc=lxc.uts.name = local',
+      ],
+    });
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'clear' } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('unsupported');
+    if (outcome?.status === 'unsupported') expect(outcome.reason).toContain('profile');
+    expect(fake.writes).toBe(before);
+  });
+  it('refuses CPU weight in a project blocking low-level container settings', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.restricted = true;
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('unsupported');
+    if (outcome?.status === 'unsupported') expect(outcome.reason).toContain('restricted');
+    expect(fake.writes).toBe(before);
+  });
+  it('allows CPU weight in a restricted project that permits low-level container settings', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.restricted = true;
+    fake.allowLowLevel = true;
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+  });
+  it('refuses CPU weight when an expanded CPU priority is configured', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    await fake.exec({
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'apply-test',
+        'config',
+        'set',
+        'pod',
+        'limits.cpu.priority=5',
+      ],
+    });
+    const before = fake.writes;
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('unsupported');
+    if (outcome?.status === 'unsupported') expect(outcome.reason).toContain('limits.cpu.priority');
+    expect(fake.writes).toBe(before);
+  });
+  it('reports a refused persistent CPU weight write as failed', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.rawLxcRefusal = 'write denied';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('failed');
+    if (outcome?.status === 'failed') expect(outcome.error).toContain('write denied');
+  });
+  it('still applies memory when CPU configuration is refused', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.rawLxcRefusal = 'CPU configuration denied';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({
+      cpuWeight: { action: 'set', value: 500 },
+      memoryMax: { action: 'set', value: 268435456 },
+    });
+    if (!request.ok) throw new Error(request.error);
+    const result = await driver.apply('pod', request.value);
+    expect(result.cpuWeight?.status).toBe('failed');
+    expect(result.memoryMax?.status).toBe('enforced');
+  });
+  it('persists a replacement while preserving unrelated raw LXC lines on a stopped container', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.create('image', 'pod');
+    await fake.exec({
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'apply-test',
+        'config',
+        'set',
+        'pod',
+        'raw.lxc=lxc.uts.name = example\nlxc.cgroup2.cpu.weight = 42\nlxc.mount.auto = proc:mixed',
+      ],
+    });
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
+    expect(outcome?.status).toBe('configured-only');
+    const response = await fake.exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=apply-test'],
+    });
+    const instance = JSON.parse(response.stdout) as { config: Record<string, string> };
+    expect(instance.config['raw.lxc']).toBe(
+      'lxc.uts.name = example\nlxc.cgroup2.cpu.weight = 500\nlxc.mount.auto = proc:mixed',
+    );
+  });
   it('does not enforce a changed observation equal to the member total', async () => {
     const fake = new FakeLxd('apply-test');
     let reads = 0;
@@ -263,7 +686,6 @@ describe('LXD apply', () => {
     const before = writes.length;
     const beforeCommands = commands;
     const unsupported = parseApplyRequest({
-      cpuWeight: { action: 'clear' },
       nice: { action: 'set', value: 1 },
       extensions: { x: { action: 'clear' } },
     });
@@ -463,9 +885,7 @@ describe('LXD apply', () => {
     const result = await driver.apply('pod', request.value);
     expect(result.memoryMax?.status).toBe('failed');
     if (result.memoryMax?.status === 'failed') expect(result.memoryMax.error).toContain('denied');
-    expect(result.cpuWeight?.status).toBe('unsupported');
-    if (result.cpuWeight?.status === 'unsupported')
-      expect(result.cpuWeight.reason).toContain('0–10');
+    expect(result.cpuWeight?.status).toBe('enforced');
     expect(result.nice?.status).toBe('unsupported');
     expect(result.extensions?.['example']?.status).toBe('unsupported');
     expect(result.extensions?.['untouched']).toBeUndefined();

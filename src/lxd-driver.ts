@@ -12,6 +12,8 @@ import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
 import { verifyLxdIdentity } from './lxd/identity.js';
+import { applyCpuWeight } from './lxd/cpu-weight.js';
+import { isLocalCgroupHost } from './lxd/cgroup-locality.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -236,11 +238,100 @@ export function createLxdDriver(options: LxdDriverOptions) {
         nice?: SettingResult;
         extensions?: Record<string, SettingResult>;
       } = {};
-      if (request.cpuWeight && request.cpuWeight.action !== 'leave')
-        result.cpuWeight = {
-          status: 'unsupported',
-          reason: 'LXD CPU priority uses a 0–10 scale, not cgroup weight; rescaling is forbidden',
-        };
+      let remoteRead: Promise<LxdRemote> | undefined;
+      const getRemote = (): Promise<LxdRemote> =>
+        (remoteRead ??= (async () => {
+          const remote = await resolveLxdRemote(options.exec);
+          await verifyLxdIdentity(options.exec, remote, project);
+          return remote;
+        })());
+      let instanceRead: Promise<{ instance: unknown; etag: string }> | undefined;
+      const readInstance = (): Promise<{ instance: unknown; etag: string }> =>
+        (instanceRead ??= (async () => {
+          const response = await requestLxd(options.exec, await getRemote(), instancePath(name));
+          if (response.status !== 200 || !response.etag)
+            throw new Error('Instance read lacks ETag');
+          const envelope: unknown = JSON.parse(response.body);
+          if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+            throw new Error('Invalid instance response');
+          const instance = envelope.metadata;
+          if (typeof instance !== 'object' || instance === null || !('description' in instance) || typeof instance.description !== 'string')
+            throw new Error('Invalid instance description');
+          const location = 'location' in instance && typeof instance.location === 'string' ? instance.location : undefined;
+          await requireConditionalInstanceWrites(options.exec, await getRemote(), project, location);
+          return { instance: envelope.metadata, etag: response.etag };
+        })());
+      const patchCpu = async (etag: string, config: Record<string, string>) => {
+        const snapshot = await readInstance();
+        const instance = snapshot.instance as { description: string };
+        return patchInstanceConfig(await getRemote(), name, etag, config, instance.description);
+      };
+      type CpuWrite = {
+        etag: string;
+        config: Record<string, string>;
+        resolve: (value: 'written' | 'conflict') => void;
+        reject: (error: unknown) => void;
+      };
+      let pendingCpu: CpuWrite | undefined;
+      let signalCpuReady: () => void = () => {};
+      const cpuReady = new Promise<void>((resolve) => {
+        signalCpuReady = resolve;
+      });
+      const batchCpu = request.memoryMax !== undefined && request.memoryMax.action !== 'leave';
+      let cpuPromise: Promise<SettingResult> | undefined;
+      if (request.cpuWeight && request.cpuWeight.action !== 'leave') {
+        cpuPromise = applyCpuWeight(
+          run,
+          project,
+          name,
+          request.cpuWeight,
+          readInstance,
+          async (etag, config) => {
+            if (!batchCpu) return patchCpu(etag, config);
+            return new Promise<'written' | 'conflict'>((resolve, reject) => {
+              pendingCpu = { etag, config, resolve, reject };
+              signalCpuReady();
+            });
+          },
+          async () => {
+            try {
+              const remote = await getRemote();
+              const snapshot = await readInstance();
+              const server = await run({
+                command: 'lxc',
+                args: ['query', `/1.0?project=${encodeURIComponent(project)}`],
+              });
+              if (server.exitCode !== 0) return false;
+              const data: unknown = JSON.parse(server.stdout);
+              if (
+                typeof data !== 'object' ||
+                data === null ||
+                !('environment' in data) ||
+                typeof data.environment !== 'object' ||
+                data.environment === null
+              )
+                return false;
+              const env = data.environment as Record<string, unknown>;
+              const instance = snapshot.instance;
+              const location =
+                typeof instance === 'object' &&
+                instance !== null &&
+                'location' in instance &&
+                typeof instance.location === 'string'
+                  ? instance.location
+                  : undefined;
+              return isLocalCgroupHost(
+                remote.curlArgs.includes('--unix-socket'),
+                env['server_clustered'],
+                typeof env['server_name'] === 'string' ? env['server_name'] : undefined,
+                location,
+              );
+            } catch {
+              return false;
+            }
+          },
+        ).finally(signalCpuReady);
+      } else signalCpuReady();
       if (request.nice && request.nice.action !== 'leave')
         result.nice = {
           status: 'unsupported',
@@ -265,16 +356,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
         let etag = '';
         let description: string | undefined;
         try {
-          remote = await resolveLxdRemote(options.exec);
-          await verifyLxdIdentity(options.exec, remote, project);
-          const response = await requestLxd(options.exec, remote, instancePath(name));
-          if (response.status !== 200 || !response.etag)
-            throw new Error('Instance read lacks ETag');
-          etag = response.etag;
-          const envelope: unknown = JSON.parse(response.body);
-          if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
-            throw new Error('Invalid instance response');
-          const instance: unknown = envelope.metadata;
+          remote = await getRemote();
+          const snapshot = await readInstance();
+          etag = snapshot.etag;
+          const instance: unknown = snapshot.instance;
           if (
             typeof instance !== 'object' ||
             instance === null ||
@@ -404,6 +489,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
             /* An unavailable observation cannot establish enforcement. */
           }
         }
+        await cpuReady;
+        let combinedFailure = false;
         try {
           if (!result.memoryMax) {
             if (!remote) throw new Error('Remote unavailable');
@@ -412,9 +499,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
               remote,
               name,
               etag,
-              { 'limits.memory': memory.action === 'clear' ? '' : expected },
+              { ...(pendingCpu?.config ?? {}), 'limits.memory': memory.action === 'clear' ? '' : expected },
               description,
             );
+            if (pendingCpu) {
+              pendingCpu.resolve(outcome);
+              pendingCpu = undefined;
+            }
             if (outcome === 'conflict')
               result.memoryMax = {
                 status: 'conflict',
@@ -459,6 +550,18 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
+          combinedFailure = pendingCpu !== undefined;
+        }
+        if (pendingCpu) {
+          const cpu = pendingCpu;
+          pendingCpu = undefined;
+          try {
+            if (combinedFailure) throw new Error('Combined instance write failed or was indeterminate');
+            const outcome = await patchCpu(cpu.etag, cpu.config);
+            cpu.resolve(outcome);
+          } catch (error) {
+            cpu.reject(error);
+          }
         }
         if (!result.memoryMax && memory.action === 'clear')
           result.memoryMax = memoryOutcome(undefined, undefined, undefined);
@@ -511,6 +614,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         }
       }
+      if (cpuPromise) result.cpuWeight = await cpuPromise;
       const parsed = parseApplyResult(result);
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;

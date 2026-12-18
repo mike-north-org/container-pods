@@ -25,6 +25,21 @@ export class FakeLxd {
   memoryEnforcement: string | undefined;
   /** A profile-provided limit to expose when a local override is cleared. */
   profileMemory: string | undefined;
+  /** Profile-provided raw LXC configuration, independent of local overrides. */
+  profileRawLxc: string | undefined;
+  /** Project policy controlling low-level container options. */
+  restricted = false;
+  /** Allow low-level configuration in an otherwise restricted project. */
+  allowLowLevel = false;
+  /** Refuse local raw LXC writes when set. */
+  rawLxcRefusal: string | undefined;
+  /** Live cgroup value and fault controls for host observations. */
+  cpuWeight = '100';
+  cpuWeightReadback: string | undefined;
+  cpuWeightWriteRefusal: string | undefined;
+  cgroupPath: string | undefined;
+  private activeCgroup = '';
+  private activePayload = '';
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
   /** Refuse memory configuration writes when set. */
@@ -148,12 +163,15 @@ export class FakeLxd {
         };
         this.writes++;
         if (data.config) {
-          this.memoryWrites++;
-          if (this.memoryRefusal)
+          if (Object.hasOwn(data.config, 'limits.memory')) this.memoryWrites++;
+          const refusal =
+            (Object.hasOwn(data.config, 'limits.memory') && this.memoryRefusal) ||
+            (Object.hasOwn(data.config, 'raw.lxc') && this.rawLxcRefusal);
+          if (refusal)
             return Promise.resolve({
-              ...fail(this.memoryRefusal),
+              ...fail(refusal),
               exitCode: 22,
-              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: this.memoryRefusal })}`,
+              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: refusal })}`,
             });
           for (const [key, value] of Object.entries(data.config)) {
             if (value === '') Reflect.deleteProperty(instance.config, key);
@@ -173,16 +191,34 @@ export class FakeLxd {
         expanded_devices: { ...instance.expanded_devices, ...instance.devices },
         status: instance.status,
         type: this.instanceType,
+        config: instance.config,
         location: this.instanceLocation,
         expanded_config: {
           ...instance.config,
           ...(this.memoryEnforcement ? { 'limits.memory.enforce': this.memoryEnforcement } : {}),
         },
-        profiles: this.profileMemory === undefined ? [] : ['test-profile'],
+        profiles:
+          this.profileMemory === undefined && this.profileRawLxc === undefined
+            ? []
+            : ['test-profile'],
       };
       return Promise.resolve(
         ok(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify({ metadata })}`),
       );
+    }
+    if (request.command === 'cat' && request.args?.join(' ') === '/proc/1234/cgroup')
+      return Promise.resolve(ok(`0::${this.cgroupPath ?? this.activeCgroup}\n`));
+    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
+      if (this.cpuWeightWriteRefusal) return Promise.resolve(fail(this.cpuWeightWriteRefusal));
+      if (
+        request.args[3] !== this.activePayload ||
+        request.args[6] !== (this.cgroupPath ?? this.activeCgroup) ||
+        request.args[5] !== '1234'
+      )
+        return Promise.resolve(fail('cgroup changed'));
+      this.cpuWeight = request.args[4] ?? '';
+      this.writes++;
+      return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const prefix = [...request.args];
@@ -212,7 +248,12 @@ export class FakeLxd {
           ok(
             JSON.stringify({
               name: this.project,
-              config: { 'features.networks': 'true', 'features.profiles': 'true' },
+              config: {
+                'features.networks': 'true',
+                'features.profiles': 'true',
+                restricted: String(this.restricted),
+                ...(this.allowLowLevel ? { 'restricted.containers.lowlevel': 'allow' } : {}),
+              },
             }),
           ),
         );
@@ -299,7 +340,11 @@ export class FakeLxd {
       args.length === 2
     )
       return Promise.resolve(
-        ok(JSON.stringify({ config: { 'limits.memory': this.profileMemory } })),
+        ok(
+          JSON.stringify({
+            config: { 'limits.memory': this.profileMemory, 'raw.lxc': this.profileRawLxc },
+          }),
+        ),
       );
     if (verb === 'query' && args[1] === '/1.0?project=default' && args.length === 2)
       return Promise.resolve(
@@ -382,6 +427,14 @@ export class FakeLxd {
         const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
         if (!instance) return Promise.resolve(fail('not found'));
         const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
+        if (Object.keys(data.config).join() === 'raw.lxc') {
+          if (this.rawLxcRefusal) return Promise.resolve(fail(this.rawLxcRefusal));
+          const value = data.config['raw.lxc'];
+          if (value === '' || value === null) delete instance.config['raw.lxc'];
+          else if (typeof value === 'string') instance.config['raw.lxc'] = value;
+          else throw new Error('Invalid raw LXC value');
+          return Promise.resolve(ok());
+        }
         if (Object.keys(data.config).every((key) => key.startsWith('environment.'))) {
           for (const [key, value] of Object.entries(data.config)) {
             if (typeof value !== 'string') throw new Error('Invalid environment');
@@ -409,8 +462,15 @@ export class FakeLxd {
               expanded_devices: instance.expanded_devices,
               status: instance.status,
               type: instance.type,
-              expanded_config: instance.config,
-              profiles: this.profileMemory === undefined ? [] : ['test-profile'],
+              config: instance.config,
+              expanded_config: {
+                ...(this.profileRawLxc === undefined ? {} : { 'raw.lxc': this.profileRawLxc }),
+                ...instance.config,
+              },
+              profiles:
+                this.profileMemory === undefined && this.profileRawLxc === undefined
+                  ? []
+                  : ['test-profile'],
               ephemeral: this.ephemeral.has(instance.name),
             }),
           ),
@@ -433,11 +493,16 @@ export class FakeLxd {
       if (!match) throw new Error('Unexpected query');
       const instance = this.instances.get(decodeURIComponent(match[1] as string));
       if (!instance) return Promise.resolve(fail('not found'));
+      const identity =
+        this.project === 'default' ? instance.name : `${this.project}_${instance.name}`;
+      this.activePayload = `/lxc.payload.${identity}`;
+      this.activeCgroup = `${this.activePayload}/init.scope`;
       if (args.length === 2)
         return Promise.resolve(
           ok(
             JSON.stringify({
               status: instance.status,
+              pid: instance.status === 'Running' ? 1234 : 0,
               cpu: { usage: 5 },
               memory: {
                 usage: 8,
