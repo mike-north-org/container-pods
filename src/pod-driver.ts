@@ -1,0 +1,93 @@
+/** Provider-neutral operations for observing and managing a pod's place on a node. */
+import type { ExecResult } from './exec.js';
+
+/** The caller's start fence refused an operation that could start a pod. */
+export class StartRefusedError extends Error {
+  constructor(name: string) {
+    super(`Start refused for ${name}`);
+    this.name = 'StartRefusedError';
+  }
+}
+
+/** State normalized across providers; the original state is also retained. */
+export type PodStatus = 'running' | 'stopped' | 'frozen' | 'other';
+
+/** An observed place where a pod lives. */
+export interface PodInfo {
+  /** Provider-local name. */
+  readonly name: string;
+  /** Normalized lifecycle state. */
+  readonly status: PodStatus;
+  /** Unmodified provider state. */
+  readonly rawStatus: string;
+  /** Configuration entries reported by the provider. */
+  readonly metadata: Readonly<Record<string, string>>;
+  /** Provider-assigned stable identity, when available. */
+  readonly instanceId?: string;
+  /** Primary IPv4 address when reported by the provider. */
+  readonly ipv4?: string;
+}
+
+/** Resource counters; omitted values are unavailable, not zero. */
+export interface PodSample {
+  /** CPU time in nanoseconds since start. */
+  readonly cpuNanoseconds?: number;
+  /** Memory in use, in bytes. */
+  readonly memoryBytes?: number;
+  /** Swap in use, in bytes. */
+  readonly swapBytes?: number;
+  /** Used bytes by disk device where measurable. */
+  readonly diskBytes?: Readonly<Record<string, number>>;
+}
+
+/** Input forwarded to a command running in a pod. */
+export interface GuestExecOptions {
+  /** Environment variables added to the guest command. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Bytes written to the guest command's standard input. */
+  readonly stdin?: string | Uint8Array;
+}
+
+/** Common lifecycle and observation mechanisms; callers serialize lifecycle changes. */
+export interface PodDriver {
+  /** Provider kind implemented by this driver. */
+  readonly kind: string;
+  /** Create and start a pod's place from an image. */
+  launch(image: string, name: string): Promise<void>;
+  /** Create without starting. */
+  create(image: string, name: string): Promise<void>;
+  /** Start a stopped place. */
+  start(name: string): Promise<void>;
+  /** Gracefully stop without forcing after the caller's timeout. */
+  stop(name: string, settings: { timeoutSeconds: number }): Promise<void>;
+  /** Stop forcibly. */
+  forceStop(name: string): Promise<void>;
+  /** Freeze execution while preserving memory. */
+  pause(name: string): Promise<void>;
+  /** Resume only a frozen place. */
+  resume(name: string): Promise<void>;
+  /** Restart the place. */
+  restart(name: string): Promise<void>;
+  /** Remove without forcing a running place. */
+  remove(name: string): Promise<void>;
+  /** Remove even if running. */
+  forceRemove(name: string): Promise<void>;
+  /** List observed places. */
+  list(): Promise<PodInfo[]>;
+  /** Observe one place or return undefined if absent. */
+  get(name: string): Promise<PodInfo | undefined>;
+  /** Run a guest command, returning nonzero exits as results. */
+  exec(name: string, argv: readonly string[], settings?: GuestExecOptions): Promise<ExecResult>;
+  /** Set configuration metadata. */
+  setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /** Read available resource counters. */
+  samples(name: string): Promise<PodSample>;
+  /** Report configurable mechanisms, without probing host support. */
+  capabilities(): readonly string[];
+  /** Check for unfinished provider operations for this place. */
+  pendingOperations(name: string): Promise<boolean>;
+  /** Export to a node-local archive without replacing a destination on failure. */
+  export(name: string, archive: string): Promise<void>;
+  /** Import a node-local archive into a caller-selected storage pool. */
+  import(archive: string, name: string, storage: string): Promise<void>;
+}
