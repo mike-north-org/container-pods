@@ -685,6 +685,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
         if (
           typeof device !== 'object' ||
           device === null ||
+          !('type' in device) ||
+          device.type !== 'nic' ||
           !('ipv4.address' in device) ||
           device['ipv4.address'] !== settings.address
         )

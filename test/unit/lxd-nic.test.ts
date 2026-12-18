@@ -32,7 +32,10 @@ function withServerVersion(exec: Exec): Exec {
   };
 }
 
-it('refuses to report success when expanded NIC configuration differs after the write', async () => {
+it.each([
+  { type: 'nic', 'ipv4.address': '192.0.2.4' },
+  { type: 'disk', 'ipv4.address': '203.0.113.7' },
+])('refuses to report success when the expanded device differs after the write', async (after) => {
   let writes = 0;
   const exec: Exec = (request) => {
     const args = request.args ?? [];
@@ -51,7 +54,7 @@ it('refuses to report success when expanded NIC configuration differs after the 
           metadata: {
             description: '',
             devices: {},
-            expanded_devices: { uplink: { type: 'nic', 'ipv4.address': '192.0.2.4' } },
+            expanded_devices: { uplink: writes ? after : { type: 'nic' } },
           },
         }),
     );
