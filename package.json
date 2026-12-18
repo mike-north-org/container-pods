@@ -66,5 +66,8 @@
     "typescript": "~6.0",
     "typescript-eslint": "^8.76.0",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "jsonc-parser": "^3.3.1"
   }
 }

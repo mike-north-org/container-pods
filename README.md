@@ -98,6 +98,22 @@ Existing resources are never updated. Callers must serialize preparation with
 other changes to the same resources; the read and create are separate requests.
 Networks and profiles use the driver's project; projects and pools are global.
 
+## Container templates
+
+`parseTemplate` accepts devcontainer JSONC with an LXD `image`, `containerEnv`,
+bind `mounts`, lifecycle commands and `customizations.container-pods.settings`.
+Unsupported build, feature and compose keys are errors; other unrecognized
+top-level keys are returned in `ignoredKeys`. Other consumers' customizations
+are left to those consumers. Mounts use absolute node `source` and guest
+`target` paths and an optional boolean `readonly`.
+
+`launchTemplate(driver, template, name)` launches through the driver's start
+fence, adds mounts and environment, applies settings, then executes the three
+lifecycle hooks in order. String commands run through `sh -c`; argv commands
+run directly. Named command objects execute in property order. The result
+records attempted steps and hook exits, including the apply result. A failure
+stops the sequence and leaves any created instance for the caller to manage.
+
 ## Settings data
 
 `driver.apply(name, request)` accepts a parsed request and applies each setting

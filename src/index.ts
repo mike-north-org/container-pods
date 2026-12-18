@@ -25,6 +25,15 @@ export type {
   NodeConfig,
 } from './node-profile.js';
 export type { PrepareOutcome } from './lxd/prepare.js';
+export { parseTemplate, launchTemplate } from './template.js';
+export type {
+  ParsedTemplate,
+  TemplateMount,
+  TemplateCommand,
+  TemplateDriver,
+  TemplateStep,
+  TemplateLaunchResult,
+} from './template.js';
 export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
 
 export type {

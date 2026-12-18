@@ -535,6 +535,32 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.trim();
     },
+    /** Attach a caller-specified node path as a disk device. */
+    async addDiskDevice(
+      name: string,
+      device: string,
+      mount: { readonly source: string; readonly target: string; readonly readonly?: boolean },
+    ): Promise<void> {
+      validateInstanceName(name);
+      validateInstanceName(device);
+      if (
+        !mount.source.startsWith('/') ||
+        !mount.target.startsWith('/') ||
+        /\p{Cc}/u.test(mount.source + mount.target)
+      )
+        throw new TypeError('Invalid disk path');
+      await command([
+        'config',
+        'device',
+        'add',
+        name,
+        device,
+        'disk',
+        `source=${mount.source}`,
+        `path=${mount.target}`,
+        `readonly=${mount.readonly === true ? 'true' : 'false'}`,
+      ]);
+    },
     /** Attach the node's TUN character device to the instance. */
     async addTunDevice(name: string): Promise<void> {
       validateInstanceName(name);

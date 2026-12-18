@@ -27,6 +27,14 @@ export class FakeLxd {
   memoryWrites = 0;
   /** Count every command that can mutate the backend. */
   writes = 0;
+  /** Recorded bind devices let template tests inspect exact configuration. */
+  readonly templateDisks: {
+    name: string;
+    device: string;
+    source: string;
+    path: string;
+    readonly: string;
+  }[] = [];
   private readonly ephemeral = new Set<string>();
   private readonly deferredEphemeral = new Set<string>();
   /** Simulate an ephemeral instance whose deletion has not completed. */
@@ -340,6 +348,27 @@ export class FakeLxd {
     if (verb === 'config' && args[1] === 'device') {
       const name = args[3];
       if (!name || !this.instances.has(name)) return Promise.resolve(fail('not found'));
+      if (args[2] === 'add' && args[5] === 'disk' && args.length === 9) {
+        const device = args[4];
+        const source = args[6];
+        const path = args[7];
+        const readonly = args[8];
+        if (
+          !device ||
+          !source?.startsWith('source=') ||
+          !path?.startsWith('path=') ||
+          !readonly?.startsWith('readonly=')
+        )
+          throw new Error('Invalid disk');
+        this.templateDisks.push({
+          name,
+          device,
+          source: source.slice(7),
+          path: path.slice(5),
+          readonly: readonly.slice(9),
+        });
+        return Promise.resolve(ok());
+      }
       if (args.join(' ') === `config device override ${name} eth0 ipv4.address=203.0.113.7`) {
         if (this.pinnedAddresses.has(name)) return Promise.resolve(fail('already local'));
         this.pinnedAddresses.add(name);
