@@ -94,7 +94,7 @@ export class FakeLxd {
       if (url.pathname === '/1.0')
         return Promise.resolve(
           ok(
-            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
           ),
         );
       const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
@@ -276,7 +276,14 @@ export class FakeLxd {
       return Promise.resolve(
         ok(
           JSON.stringify({
-            environment: { server_clustered: false, kernel_architecture: this.architecture },
+            auth: 'trusted',
+            auth_user_name: 'user',
+            environment: {
+              server_clustered: false,
+              kernel_architecture: this.architecture,
+              server_name: 'node',
+              certificate_fingerprint: 'fp',
+            },
           }),
         ),
       );

@@ -14,7 +14,7 @@ it('refuses both write paths on an old server without writing', async () => {
           signal: null,
           stderr: '',
           stdout:
-            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.17","server_clustered":false}}}',
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.17","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
         })
       : fake.exec(request);
   const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
@@ -89,7 +89,7 @@ it('refuses to overwrite an instance changed after the read', async () => {
     if (request.command === 'curl') {
       if (args.at(-1)?.includes('/1.0?'))
         return ok(
-          'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
+          'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
         );
       if (args.includes('PATCH')) {
         expect(args).toContain('If-Match: "version-1"');
@@ -110,7 +110,16 @@ it('refuses to overwrite an instance changed after the read', async () => {
     }
     if (args.includes('/1.0?project=project-a'))
       return ok(
-        JSON.stringify({ environment: { server_clustered: false, kernel_architecture: 'x86_64' } }),
+        JSON.stringify({
+          auth: 'trusted',
+          auth_user_name: 'user',
+          environment: {
+            server_clustered: false,
+            kernel_architecture: 'x86_64',
+            server_name: 'node',
+            certificate_fingerprint: 'fp',
+          },
+        }),
       );
     if (args.includes('/1.0/instances/pod/state?project=project-a')) return ok('{}');
     throw new Error(`Unexpected command ${request.command}`);

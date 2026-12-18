@@ -73,7 +73,14 @@ describe('LXD apply', () => {
             signal: null,
             stderr: '',
             stdout: JSON.stringify({
-              environment: { server_clustered: true, kernel_architecture: 'x86_64' },
+              auth: 'trusted',
+              auth_user_name: 'user',
+              environment: {
+                server_clustered: true,
+                kernel_architecture: 'x86_64',
+                server_name: 'node',
+                certificate_fingerprint: 'fp',
+              },
             }),
           };
         if (path === '/1.0/resources?project=apply-test&target=member-b')
@@ -117,7 +124,8 @@ describe('LXD apply', () => {
           ? Promise.resolve({
               exitCode: 0,
               signal: null,
-              stdout: '{"environment":{"server_clustered":true}}',
+              stdout:
+                '{"auth":"trusted","auth_user_name":"user","environment":{"server_clustered":true,"server_name":"node","certificate_fingerprint":"fp"}}',
               stderr: '',
             })
           : fake.exec(request),
@@ -156,7 +164,14 @@ describe('LXD apply', () => {
             exitCode: 0,
             signal: null,
             stdout: JSON.stringify({
-              environment: { server_clustered: true, kernel_architecture: 'x86_64' },
+              auth: 'trusted',
+              auth_user_name: 'user',
+              environment: {
+                server_clustered: true,
+                kernel_architecture: 'x86_64',
+                server_name: 'node',
+                certificate_fingerprint: 'fp',
+              },
             }),
             stderr: '',
           };

@@ -5,16 +5,29 @@ import type { Exec, ExecRequest } from '../../src/exec.js';
 
 /** Supply the serving daemon version to instance-focused fixtures. */
 function withServerVersion(exec: Exec): Exec {
-  return (request) =>
-    request.command === 'curl' && request.args?.at(-1)?.includes('/1.0?')
-      ? Promise.resolve({
-          exitCode: 0,
-          signal: null,
-          stderr: '',
-          stdout:
-            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
-        })
-      : exec(request);
+  return (request) => {
+    const root = request.args?.at(-1)?.includes('/1.0?');
+    if (!root) return exec(request);
+    const identity = {
+      auth: 'trusted',
+      auth_user_name: 'user',
+      environment: {
+        server_version: '5.21.11',
+        server_clustered: false,
+        server_name: 'node',
+        certificate_fingerprint: 'fp',
+      },
+    };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.command === 'curl'
+          ? 'HTTP/1.1 200 OK\r\n\r\n' + JSON.stringify({ metadata: identity })
+          : JSON.stringify(identity),
+    });
+  };
 }
 
 it('refuses to report success when expanded NIC configuration differs after the write', async () => {

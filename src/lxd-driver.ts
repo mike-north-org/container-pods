@@ -11,6 +11,7 @@ import { parseInventory } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
+import { verifyLxdIdentity } from './lxd/identity.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -251,6 +252,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         let description: string | undefined;
         try {
           remote = await resolveLxdRemote(options.exec);
+          await verifyLxdIdentity(options.exec, remote, project);
           const response = await requestLxd(options.exec, remote, instancePath(name));
           if (response.status !== 200 || !response.etag)
             throw new Error('Instance read lacks ETag');
@@ -593,6 +595,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         throw new TypeError('Invalid NIC or IPv4 address');
       const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
       const remote = await resolveLxdRemote(options.exec);
+      await verifyLxdIdentity(options.exec, remote, project);
       const result = await requestLxd(options.exec, remote, path);
       if (result.status !== 200 || !result.etag) throw new Error('Instance read lacks ETag');
       const envelope: unknown = JSON.parse(result.body);
