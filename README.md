@@ -48,6 +48,20 @@ you pass `killSignal`, and a request without `env` inherits the host
 process's whole environment. Pass `env` to control exactly what a command
 sees.
 
+## Settings data
+
+Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
+data boundary. Each returns either an error or a detached, frozen value;
+drivers and apply operations must act on that returned value. Extension
+values are finite JSON scalars, and extension requests and outcomes live
+in their respective `extensions` maps. Coverage and outcome lookup accept
+only values returned by the relevant parser.
+
+The parsers accept records with `Object.prototype` or a null prototype and
+read only enumerable own data properties. They reject enumerable accessors and the
+exotic types detectable by Node. Any other native object is read only for
+the enumerable data it exposes.
+
 ## Development
 
 ```sh
