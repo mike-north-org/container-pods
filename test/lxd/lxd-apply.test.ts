@@ -59,7 +59,7 @@ describe('LXD memory apply', () => {
     expect(stateResponse.exitCode).toBe(0);
     const state = JSON.parse(stateResponse.stdout) as { memory: { total: number } };
     expect(state.memory.total).toBe(268435456);
-    expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('enforced');
+    expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('configured-only');
     await lxc(['profile', 'create', profile]);
     profileCreated = true;
     await lxc(['profile', 'set', profile, 'limits.memory=536870912']);

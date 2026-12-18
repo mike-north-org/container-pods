@@ -122,7 +122,11 @@ export class FakeLxd {
       );
     if (verb === 'query' && args[1] === '/1.0?project=default' && args.length === 2)
       return Promise.resolve(
-        ok(JSON.stringify({ environment: { server_architecture: this.architecture } })),
+        ok(
+          JSON.stringify({
+            environment: { server_clustered: false, kernel_architecture: this.architecture },
+          }),
+        ),
       );
     if ((verb === 'launch' || verb === 'init') && args.length === 3) {
       const name = args[2] as string;

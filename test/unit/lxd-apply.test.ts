@@ -6,6 +6,140 @@ import { FakeLxd } from '../support/fake-lxd.js';
 import type { ParsedApplyRequest } from '../../src/settings.js';
 
 describe('LXD apply', () => {
+  it('uses hosting member resources for enforcement observation', async () => {
+    const fake = new FakeLxd('apply-test');
+    const reads: string[] = [];
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const args = request.args ?? [];
+        const path = args[3];
+        if (args[2] === 'query' && path) reads.push(path);
+        if (
+          path === '/1.0?project=apply-test' ||
+          path === '/1.0?project=apply-test&target=member-b'
+        )
+          return {
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: JSON.stringify({
+              environment: { server_clustered: true, kernel_architecture: 'x86_64' },
+            }),
+          };
+        if (path === '/1.0/resources?project=apply-test&target=member-b')
+          return {
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: '{"memory":{"total":134217728}}',
+          };
+        const response = await fake.exec(request);
+        if (path === '/1.0/instances/pod?project=apply-test' && !args.includes('--request')) {
+          const data = JSON.parse(response.stdout) as Record<string, unknown>;
+          return { ...response, stdout: JSON.stringify({ ...data, location: 'member-b' }) };
+        }
+        return response;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('configured-only');
+    expect(reads).toContain('/1.0/resources?project=apply-test&target=member-b');
+    expect(reads).toContain('/1.0?project=apply-test&target=member-b');
+  });
+  it.each(['x86_64', 's390x'])('accepts a 4 KiB aligned value on %s', async (architecture) => {
+    const fake = new FakeLxd('apply-test');
+    fake.architecture = architecture;
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268439552 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('enforced');
+  });
+
+  it('fails before writing when clustered placement is unavailable', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) =>
+        request.args?.includes('/1.0?project=apply-test')
+          ? Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              stdout: '{"environment":{"server_clustered":true}}',
+              stderr: '',
+            })
+          : fake.exec(request),
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('failed');
+    expect(fake.writes).toBe(before);
+  });
+  it('does not mistake an unchanged fallback for an enforced limit', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.memoryObservation = '268435456';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('configured-only');
+  });
+
+  it('uses the hosting member architecture before writing', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const args = request.args ?? [];
+        if (args.includes('/1.0?project=apply-test'))
+          return {
+            exitCode: 0,
+            signal: null,
+            stdout: JSON.stringify({
+              environment: { server_clustered: true, kernel_architecture: 'x86_64' },
+            }),
+            stderr: '',
+          };
+        if (args.includes('/1.0?project=apply-test&target=member-b'))
+          return {
+            exitCode: 0,
+            signal: null,
+            stdout: JSON.stringify({
+              environment: { server_clustered: true, kernel_architecture: 'aarch64' },
+            }),
+            stderr: '',
+          };
+        const result = await fake.exec(request);
+        if (args.includes('/1.0/instances/pod?project=apply-test') && !args.includes('--request')) {
+          const data = JSON.parse(result.stdout) as Record<string, unknown>;
+          return { ...result, stdout: JSON.stringify({ ...data, location: 'member-b' }) };
+        }
+        return result;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const before = fake.writes;
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268439552 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('unsupported');
+    expect(fake.writes).toBe(before);
+  });
   it('treats node-sized results as ambiguous and omits leave and absent settings', async () => {
     const fake = new FakeLxd('apply-test');
     const driver = createLxdDriver({

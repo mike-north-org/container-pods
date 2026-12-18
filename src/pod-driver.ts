@@ -62,6 +62,9 @@ export interface PodDriver {
    * Its observed limit is for the instance; ancestors may impose lower limits.
    * LXD reports clear as configured-only because its state API cannot distinguish
    * an unlimited cgroup from an unreadable one.
+   * LXD reads preconditions and then writes without a server-side condition;
+   * callers must serialize configuration and profile changes with apply, as
+   * well as lifecycle operations for the instance.
    */
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */

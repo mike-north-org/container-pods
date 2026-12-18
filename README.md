@@ -91,6 +91,20 @@ After clear, LXD reports configured-only because its state API cannot distinguis
 an unlimited cgroup from an unreadable one. An enforced result describes the
 instance's own observed limit; ancestor cgroups can impose a lower ceiling.
 LXD may also adjust the runtime swap limit when memory changes.
+Preflight reads and the write are not conditional on one another. Callers must
+serialize instance configuration and profile changes with `apply`, alongside
+lifecycle operations for that instance. A `failed` result can also mean a
+preflight read failed before any write.
+
+LXD's state API can substitute system MemTotal for an unreadable limit, while
+its resources total can include kernel-reserved memory. An enforced set must
+therefore match the post-write state, differ from the pre-write state, and be
+below the hosting member's resources total. An unchanged value is ambiguous,
+including when the requested limit was already in force. If host memory changes
+between observations, the fallback can itself change; callers should avoid
+concurrent host memory reconfiguration while applying limits. The state API can
+also change from a readable limit to its fallback if a later cgroup read fails;
+the before-and-after comparison cannot distinguish that case from a real change.
 
 Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
 data boundary. Each returns either an error or a detached, frozen value;

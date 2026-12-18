@@ -34,6 +34,19 @@ mv -fT -- "$stage/archive" "$2"`;
  * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_lxc.go#L7078-L7112
  * https://github.com/canonical/lxd/blob/main/lxd/instance/drivers/driver_lxc.go#L6047-L6081
  * https://github.com/canonical/lxd/blob/main/shared/api/resource.go
+ * The resources total can replace MemTotal with physical memory, so equality
+ * with the post-write state alone cannot exclude LXD's fallback:
+ * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/resources/memory.go#L199-L223
+ * https://github.com/canonical/lxd/blob/main/lxd/resources/memory.go
+ * The instance MemTotal metric also uses the effective cgroup limit, not a
+ * separate node MemTotal:
+ * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_lxc.go#L7987-L7989
+ * https://github.com/canonical/lxd/blob/main/lxd/instance/drivers/driver_lxc.go#L6936-L6939
+ * Require a changed observation below the resources total; an already applied
+ * value is ambiguous. If system memory changes between reads, fallback values
+ * can change too, so callers must avoid concurrent host memory reconfiguration.
+ * A successful first cgroup read followed by an unsuccessful one can also
+ * resemble a change to the fallback value; the API does not expose that failure.
  * This observes the instance's own limit; ancestors may impose a lower ceiling.
  * A clear is ambiguous because an unlimited cgroup and an unreadable one have
  * the same state response.
@@ -42,12 +55,16 @@ function memoryOutcome(
   value: unknown,
   hostTotal: unknown,
   requested: number | undefined,
+  before?: unknown,
 ): SettingResult {
   if (
     requested !== undefined &&
     typeof value === 'number' &&
     value > 0 &&
     value === requested &&
+    typeof before === 'number' &&
+    before > 0 &&
+    before !== value &&
     typeof hostTotal === 'number' &&
     value < hostTotal
   )
@@ -57,7 +74,7 @@ function memoryOutcome(
     reason:
       requested === undefined
         ? 'LXD state cannot distinguish an unlimited cgroup from an unreadable one'
-        : `Observed memory total: ${String(value)}; at or above node memory or an unavailable observation is ambiguous`,
+        : `Observed memory total: ${String(value)}, before: ${String(before)}; unchanged, unavailable, or at or above node memory is ambiguous`,
   };
 }
 
@@ -159,6 +176,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       const memory = request.memoryMax;
       if (memory && memory.action !== 'leave') {
         const expected = memory.action === 'clear' ? 'max' : String(memory.value);
+        let location: string | undefined;
+        let target = '';
+        let before: unknown;
         try {
           const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
           if (response.exitCode !== 0) throw new Error(response.stderr);
@@ -172,6 +192,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
             instance.expanded_config === null
           )
             throw new Error('Invalid instance configuration');
+          location =
+            'location' in instance && typeof instance.location === 'string'
+              ? instance.location
+              : undefined;
           if (instance.type !== 'container')
             result.memoryMax = {
               status: 'unsupported',
@@ -220,7 +244,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             error: `Cannot inspect instance: ${String(error)}`,
           };
         }
-        if (!result.memoryMax && memory.action === 'set') {
+        if (!result.memoryMax) {
           try {
             const server = await run({
               command: 'lxc',
@@ -232,14 +256,37 @@ export function createLxdDriver(options: LxdDriverOptions) {
               typeof data === 'object' && data !== null && 'environment' in data
                 ? data.environment
                 : undefined;
+            if (
+              typeof environment !== 'object' ||
+              environment === null ||
+              !('server_clustered' in environment) ||
+              typeof environment.server_clustered !== 'boolean'
+            )
+              throw new Error('Invalid cluster state');
+            if (environment.server_clustered) {
+              if (!location) throw new Error('Cluster instance location unavailable');
+              target = `&target=${encodeURIComponent(location)}`;
+            }
+            const member = target
+              ? await run({
+                  command: 'lxc',
+                  args: ['query', `/1.0?project=${encodeURIComponent(options.project)}${target}`],
+                })
+              : server;
+            if (member.exitCode !== 0) throw new Error(member.stderr);
+            const memberData: unknown = JSON.parse(member.stdout);
+            const memberEnvironment =
+              typeof memberData === 'object' && memberData !== null && 'environment' in memberData
+                ? memberData.environment
+                : undefined;
             const architecture =
-              typeof environment === 'object' &&
-              environment !== null &&
-              'server_architecture' in environment
-                ? environment.server_architecture
+              typeof memberEnvironment === 'object' &&
+              memberEnvironment !== null &&
+              'kernel_architecture' in memberEnvironment
+                ? memberEnvironment.kernel_architecture
                 : undefined;
             const alignment = architecture === 'x86_64' || architecture === 's390x' ? 4096 : 65536;
-            if (memory.value % alignment !== 0)
+            if (memory.action === 'set' && memory.value % alignment !== 0)
               result.memoryMax = {
                 status: 'unsupported',
                 reason: `Memory must be aligned to ${String(alignment)} bytes`,
@@ -249,6 +296,27 @@ export function createLxdDriver(options: LxdDriverOptions) {
               status: 'failed',
               error: `Cannot inspect server: ${String(error)}`,
             };
+          }
+        }
+        if (!result.memoryMax && memory.action === 'set') {
+          try {
+            const state = await run({ command: 'lxc', args: ['query', instancePath(name, true)] });
+            if (state.exitCode === 0) {
+              const data: unknown = JSON.parse(state.stdout);
+              if (
+                typeof data === 'object' &&
+                data !== null &&
+                'status' in data &&
+                data.status === 'Running' &&
+                'memory' in data &&
+                typeof data.memory === 'object' &&
+                data.memory !== null &&
+                'total' in data.memory
+              )
+                before = data.memory.total;
+            }
+          } catch {
+            /* An unavailable observation cannot establish enforcement. */
           }
         }
         try {
@@ -294,7 +362,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
                   : undefined;
               const resources = await run({
                 command: 'lxc',
-                args: ['query', `/1.0/resources?project=${encodeURIComponent(options.project)}`],
+                args: [
+                  'query',
+                  `/1.0/resources?project=${encodeURIComponent(options.project)}${target}`,
+                ],
               });
               if (resources.exitCode !== 0) throw new Error(resources.stderr);
               const resourceData: unknown = JSON.parse(resources.stdout);
@@ -312,6 +383,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
                 value,
                 hostTotal,
                 memory.action === 'set' ? memory.value : undefined,
+                before,
               );
             }
           } catch (error) {
