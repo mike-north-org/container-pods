@@ -1,7 +1,8 @@
-/** Live preparation includes project-isolated resources and verified cleanup. */
+/** Live preparation uses an exclusive disposable LXD daemon, as on the CI runner. */
 import { randomBytes } from 'node:crypto';
 import { expect, it } from 'vitest';
 import { createLocalExec, createLxdDriver, parseNodeProfile } from '../../src/index.js';
+import { recordPreparationOwnership, type OwnedResource } from '../support/prepare-ownership.js';
 
 it('prepares isolated resources, repeats and detects conflict', async () => {
   const suffix = randomBytes(8).toString('hex');
@@ -20,13 +21,16 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     project,
     canStart: () => true,
   });
-  const resources = [
-    { path: '/1.0/profiles', name: profile, scope: project },
-    { path: '/1.0/profiles', name: profile, scope: 'default' },
-    { path: '/1.0/networks', name: network, scope: 'default' },
-    { path: '/1.0/storage-pools', name: pool },
-    { path: '/1.0/projects', name: project },
-  ];
+  const owned = new Map<string, OwnedResource>();
+  const prepare = async (
+    driver: typeof global,
+    scope: string,
+    input: Parameters<typeof global.prepare>[0],
+  ) => {
+    const outcomes = await driver.prepare(input);
+    recordPreparationOwnership(owned, outcomes, scope);
+    return outcomes;
+  };
   const query = async (path: string, method?: string): Promise<string> => {
     const result = await exec({
       command: 'env',
@@ -71,7 +75,7 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
       storagePools: [{ name: pool, driver: 'dir', config: {} }],
     });
     if (!first.ok) throw new Error(first.error);
-    const initial = await global.prepare(first.value);
+    const initial = await prepare(global, 'default', first.value);
     expect(initial.map((item) => item.status)).toEqual(['created', 'created']);
     expect(initial[0]).toMatchObject({ alsoCreated: [{ kind: 'profile', name: 'default' }] });
     const bridge = parseNodeProfile({
@@ -85,15 +89,15 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     });
     if (!bridge.ok) throw new Error(bridge.error);
     const before = scopedWrites;
-    expect((await scoped.prepare(bridge.value))[0]?.status).toBe('failed');
+    expect((await prepare(scoped, project, bridge.value))[0]?.status).toBe('failed');
     expect(scopedWrites).toBe(before);
-    expect((await global.prepare(bridge.value))[0]?.status).toBe('created');
-    expect((await global.prepare(bridge.value))[0]?.status).toBe('present');
+    expect((await prepare(global, 'default', bridge.value))[0]?.status).toBe('created');
+    expect((await prepare(global, 'default', bridge.value))[0]?.status).toBe('present');
     const changedBridge = parseNodeProfile({
       networks: [{ name: network, type: 'bridge', config: { 'user.test': 'second' } }],
     });
     if (!changedBridge.ok) throw new Error(changedBridge.error);
-    expect((await global.prepare(changedBridge.value))[0]).toMatchObject({
+    expect((await prepare(global, 'default', changedBridge.value))[0]).toMatchObject({
       status: 'conflict',
       differingKeys: ['config.user.test'],
     });
@@ -101,26 +105,33 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
       profiles: [{ name: profile, config: { 'user.test': 'first' }, devices: {} }],
     });
     if (!second.ok) throw new Error(second.error);
-    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual(['created']);
+    expect((await prepare(scoped, project, second.value)).map((item) => item.status)).toEqual([
+      'created',
+    ]);
     expect(await list('/1.0/profiles', project)).toContain(profile);
     expect(await list('/1.0/profiles', 'default')).not.toContain(profile);
-    expect((await global.prepare(first.value)).map((item) => item.status)).toEqual([
+    expect((await prepare(global, 'default', first.value)).map((item) => item.status)).toEqual([
       'present',
       'present',
     ]);
-    expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual(['present']);
+    expect((await prepare(scoped, project, second.value)).map((item) => item.status)).toEqual([
+      'present',
+    ]);
     const changed = parseNodeProfile({
       profiles: [{ name: profile, config: { 'user.test': 'second' }, devices: {} }],
     });
     if (!changed.ok) throw new Error(changed.error);
-    expect((await scoped.prepare(changed.value))[0]).toMatchObject({
+    expect((await prepare(scoped, project, changed.value))[0]).toMatchObject({
       status: 'conflict',
       differingKeys: ['config.user.test'],
     });
   } finally {
     const errors: string[] = [];
+    // Remove children before their project; LXD removes its default profile with it.
+    const resources = [...owned.values()].reverse();
     for (const resource of resources) {
       try {
+        if (resource.implicit) continue;
         if (resource.scope === project && !(await list('/1.0/projects')).includes(project))
           continue;
         if ((await list(resource.path, resource.scope)).includes(resource.name)) {
@@ -131,6 +142,14 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
         }
         if ((await list(resource.path, resource.scope)).includes(resource.name))
           errors.push(`${resource.name} remains`);
+      } catch (error) {
+        errors.push(String(error));
+      }
+    }
+    for (const resource of resources.filter((item) => item.implicit)) {
+      try {
+        if (resource.scope && (await list('/1.0/projects')).includes(resource.scope))
+          errors.push(`Project containing implicit profile remains: ${resource.scope}`);
       } catch (error) {
         errors.push(String(error));
       }
