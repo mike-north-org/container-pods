@@ -3,6 +3,8 @@ import type { Exec, ExecResult } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
 import { validateInstanceName } from './lxd/name.js';
+import { prepareLxd } from './lxd/prepare.js';
+import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
@@ -97,7 +99,15 @@ export interface LxdDriverOptions {
 
 /** Construct an LXD driver using the caller's node executor and start fence. */
 export function createLxdDriver(options: LxdDriverOptions) {
-  if (!options.project || options.project.startsWith('-'))
+  const project = options.project;
+  // LXD validates project names as ASCII entity names and excludes separators.
+  // https://github.com/canonical/lxd/blob/main/lxd/project/project.go#L19-L58
+  if (
+    typeof project !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(project) ||
+    project === '.' ||
+    project === '..'
+  )
     throw new TypeError('Invalid LXD project');
   // LXD uses this re-exec guard to suppress alias expansion. `env` preserves
   // the node's existing remote, certificate, and environment configuration.
@@ -110,7 +120,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             args: [
               'LXC_ALIASES=1',
               'lxc',
-              ...(request.args?.[0] === 'query' ? [] : ['--project', options.project]),
+              ...(request.args?.[0] === 'query' ? [] : ['--project', project]),
               ...(request.args ?? []),
             ],
           }
@@ -125,7 +135,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     if (!(await options.canStart(name))) throw new StartRefusedError(name);
   }
   function instancePath(name: string, state = false): string {
-    return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(options.project)}`;
+    return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(project)}`;
   }
   async function getInstance(name: string): Promise<PodInfo | undefined> {
     const result = await run({
@@ -139,6 +149,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
     return entries[0];
   }
   return {
+    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
+    prepare(profile: ParsedNodeProfile) {
+      return prepareLxd(run, project, profile);
+    },
     /** Apply exact settings independently and report observed enforcement. */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
@@ -217,7 +231,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             )
               throw new Error('Invalid instance profiles');
             for (const profile of instance.profiles) {
-              const path = `/1.0/profiles/${encodeURIComponent(profile)}?project=${encodeURIComponent(options.project)}`;
+              const path = `/1.0/profiles/${encodeURIComponent(profile)}?project=${encodeURIComponent(project)}`;
               const response = await run({ command: 'lxc', args: ['query', path] });
               if (response.exitCode !== 0) throw new Error(response.stderr);
               const data: unknown = JSON.parse(response.stdout);
@@ -248,7 +262,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           try {
             const server = await run({
               command: 'lxc',
-              args: ['query', `/1.0?project=${encodeURIComponent(options.project)}`],
+              args: ['query', `/1.0?project=${encodeURIComponent(project)}`],
             });
             if (server.exitCode !== 0) throw new Error(server.stderr);
             const data: unknown = JSON.parse(server.stdout);
@@ -270,7 +284,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             const member = target
               ? await run({
                   command: 'lxc',
-                  args: ['query', `/1.0?project=${encodeURIComponent(options.project)}${target}`],
+                  args: ['query', `/1.0?project=${encodeURIComponent(project)}${target}`],
                 })
               : server;
             if (member.exitCode !== 0) throw new Error(member.stderr);
@@ -362,10 +376,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
                   : undefined;
               const resources = await run({
                 command: 'lxc',
-                args: [
-                  'query',
-                  `/1.0/resources?project=${encodeURIComponent(options.project)}${target}`,
-                ],
+                args: ['query', `/1.0/resources?project=${encodeURIComponent(project)}${target}`],
               });
               if (resources.exitCode !== 0) throw new Error(resources.stderr);
               const resourceData: unknown = JSON.parse(resources.stdout);
@@ -422,7 +433,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           'container-pods-export',
           name,
           archive,
-          options.project,
+          project,
           posix.dirname(archive),
         ],
       });
@@ -454,7 +465,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         command: 'lxc',
         args: [
           'query',
-          `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(options.project)}`,
+          `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(project)}`,
         ],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
@@ -468,7 +479,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         args: ['operation', 'list', '--format=json'],
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      return hasPendingOperation(result.stdout, name, options.project);
+      return hasPendingOperation(result.stdout, name, project);
     },
     /** Override the caller-selected NIC's IPv4 address. */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
@@ -480,7 +491,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         isIP(settings.address) !== 4
       )
         throw new TypeError('Invalid NIC or IPv4 address');
-      const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(options.project)}`;
+      const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
       const result = await run({ command: 'lxc', args: ['query', path] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const data: unknown = JSON.parse(result.stdout);
@@ -529,6 +540,32 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.trim();
     },
+    /** Attach a caller-specified node path as a disk device. */
+    async addDiskDevice(
+      name: string,
+      device: string,
+      mount: { readonly source: string; readonly target: string; readonly readonly?: boolean },
+    ): Promise<void> {
+      validateInstanceName(name);
+      validateInstanceName(device);
+      if (
+        !mount.source.startsWith('/') ||
+        !mount.target.startsWith('/') ||
+        /\p{Cc}/u.test(mount.source + mount.target)
+      )
+        throw new TypeError('Invalid disk path');
+      await command([
+        'config',
+        'device',
+        'add',
+        name,
+        device,
+        'disk',
+        `source=${mount.source}`,
+        `path=${mount.target}`,
+        `readonly=${mount.readonly === true ? 'true' : 'false'}`,
+      ]);
+    },
     /** Attach the node's TUN character device to the instance. */
     async addTunDevice(name: string): Promise<void> {
       validateInstanceName(name);
@@ -553,6 +590,32 @@ export function createLxdDriver(options: LxdDriverOptions) {
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.split('\n').filter((line) => line.length > 0);
+    },
+    /** Persist literal guest environment values through the project-scoped API. */
+    async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
+      validateInstanceName(name);
+      if (
+        Object.entries(entries).some(
+          ([key, value]) =>
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+            typeof value !== 'string' ||
+            value.length === 0 ||
+            value.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid environment');
+      const config = Object.fromEntries(
+        Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
+      );
+      await command([
+        'query',
+        instancePath(name),
+        '--request',
+        'PATCH',
+        '--data',
+        JSON.stringify({ config }),
+        '--wait',
+      ]);
     },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -626,7 +689,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
      */
     async resume(name: string): Promise<void> {
       await fence(name);
-      const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(options.project)}`;
+      const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(project)}`;
       const result = await run({ command: 'lxc', args: ['query', path] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);

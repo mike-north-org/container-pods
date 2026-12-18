@@ -2,6 +2,23 @@ import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it('captures the validated project rather than reading mutable options later', async () => {
+  const calls: ExecRequest[] = [];
+  const options = {
+    project: 'first',
+    canStart: () => true,
+    exec: (request: ExecRequest) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+    },
+  };
+  const driver = createLxdDriver(options);
+  options.project = 'second';
+  await driver.list();
+  expect(calls[0]?.args).toContain('first');
+  expect(calls[0]?.args).not.toContain('second');
+});
+
 it('targets the selected project for state reads and unfreeze', async () => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
@@ -13,12 +30,12 @@ it('targets the selected project for state reads and unfreeze', async () => {
       stderr: '',
     });
   };
-  const driver = createLxdDriver({ exec, project: 'project a', canStart: () => true });
+  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
   await driver.resume('ctr-1');
   expect(calls).toHaveLength(2);
   for (const call of calls) {
     expect(call.args).not.toContain('--project');
-    expect(call.args).toContain('/1.0/instances/ctr-1/state?project=project%20a');
+    expect(call.args).toContain('/1.0/instances/ctr-1/state?project=project-a');
   }
 });
 

@@ -87,6 +87,51 @@ marked `fabricated` require observations a real backend cannot produce on
 demand; skip those when testing a live provider. Declare optional backend features
 and use `conformanceSkipReason` to explain unsupported cases.
 
+## Preparing an LXD node
+
+`parseNodeProfile` snapshots the projects, storage pools, networks and LXD
+profiles supplied by the caller. Pass its successful result to
+`driver.prepare`. Every object it creates is reported, including the default
+profile LXD implicitly creates with a project. Existing objects are never
+modified. An item is `created` or `present` only after a read-back shows a ready
+object of the requested kind, in the requested project, matching every listed
+key; otherwise it reports a conflict or failure. Acknowledged creates whose
+read-back differs or fails are reported as `created-mismatch` or
+`created-unverified`, respectively; `conflict` applies only to existing objects.
+Errors do not prevent later
+items from being attempted. Callers must serialize preparation with other
+changes to the same resources; reads and creates are separate requests.
+Networks and profiles use the driver's project; projects and pools are global.
+When a project feature would redirect a scoped resource to the default project,
+preparation fails that item without writing. Preparation's result must not
+misreport what exists: read-back establishes the result and `created-mismatch`
+identifies rewritten keys. Pre-write refusal of known generated values is
+best-effort and does not attempt to enumerate every LXD rewrite.
+
+## Container templates
+
+`parseTemplate` accepts devcontainer JSONC with an LXD `image`, `containerEnv`,
+bind `mounts`, lifecycle commands and `customizations.container-pods.settings`.
+A template means exactly what `launchTemplate` does: recognized unsupported
+workspace effects and unresolved substitutions are errors, and unrelated
+unrecognized top-level keys are returned in `ignoredKeys`. Other consumers'
+customizations are left to those consumers. Bind mounts accept standard strings
+or objects with absolute node `source` and guest `target` paths and an optional
+boolean `readonly`.
+Environment values must be nonempty because LXD removes empty config values.
+
+`launchTemplate(driver, template, name)` creates a stopped instance, adds
+mounts and environment, applies settings, then starts through the driver's
+fence and executes lifecycle stages in order. Nothing runs in the instance
+before configuration. Failed, unsupported or missing apply outcomes stop before
+start. A configured-only outcome continues: on a stopped instance settings are
+stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
+commands run directly. Named commands within a stage run in parallel; any
+failure stops later stages. The result records attempted steps, named hook
+exits and the apply result. A failure leaves the instance for the caller.
+`postStartCommand` runs only during this invocation; ordinary driver starts do
+not replay it.
+
 ## Settings data
 
 `driver.apply(name, request)` accepts a parsed request and applies each setting
@@ -141,6 +186,10 @@ npm run check      # typecheck, lint, format check, unit tests
 npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
 ```
+
+The LXD tests create and delete instances, projects, pools, networks and
+profiles. Run them only against an exclusive, disposable LXD daemon, such
+as a CI runner or a throwaway VM, never one that holds other work.
 
 CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24
 and 26, and the LXD tests on GitHub-hosted Ubuntu runners against the

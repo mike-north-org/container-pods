@@ -27,6 +27,14 @@ export class FakeLxd {
   memoryWrites = 0;
   /** Count every command that can mutate the backend. */
   writes = 0;
+  /** Recorded bind devices let template tests inspect exact configuration. */
+  readonly templateDisks: {
+    name: string;
+    device: string;
+    source: string;
+    path: string;
+    readonly: string;
+  }[] = [];
   private readonly ephemeral = new Set<string>();
   private readonly deferredEphemeral = new Set<string>();
   /** Simulate an ephemeral instance whose deletion has not completed. */
@@ -41,6 +49,8 @@ export class FakeLxd {
   /** Number of explicit forced stop requests observed. */
   forceStopAttempts = 0;
   private readonly instances = new Map<string, Instance>();
+  /** Resource collections are isolated by project where LXD scopes them. */
+  private readonly nodeResources = new Map<string, Record<string, unknown>[]>();
   private nextId = 1;
   private readonly tunDevices = new Set<string>();
   private readonly pinnedAddresses = new Set<string>();
@@ -84,6 +94,69 @@ export class FakeLxd {
       throw new Error('Missing project');
     }
     const args = [...prefix];
+    if (args[0] === 'query' && args[1]) {
+      const url = new URL(args[1], 'http://lxd.invalid');
+      const collection = url.pathname;
+      if (collection === '/1.0/profiles/default' && url.searchParams.get('project'))
+        return Promise.resolve(ok(JSON.stringify({ name: 'default', config: {}, devices: {} })));
+      if (collection === `/1.0/projects/${this.project}`)
+        return Promise.resolve(
+          ok(
+            JSON.stringify({
+              name: this.project,
+              config: { 'features.networks': 'true', 'features.profiles': 'true' },
+            }),
+          ),
+        );
+      const match = /^\/1\.0\/(projects|storage-pools|networks|profiles)\/([^/]+)$/.exec(
+        collection,
+      );
+      if (match) {
+        const kind = match[1];
+        const scoped = kind === 'networks' || kind === 'profiles';
+        const key = `/1.0/${kind ?? ''}:${scoped ? this.project : ''}`;
+        const item = this.nodeResources.get(key)?.find((entry) => entry.name === match[2]);
+        if (item)
+          return Promise.resolve(
+            ok(
+              JSON.stringify({
+                ...item,
+                ...(kind === 'networks'
+                  ? { managed: true, status: 'Created' }
+                  : kind === 'storage-pools'
+                    ? { status: 'Created' }
+                    : {}),
+              }),
+            ),
+          );
+      }
+      if (
+        ['/1.0/projects', '/1.0/storage-pools', '/1.0/networks', '/1.0/profiles'].includes(
+          collection,
+        )
+      ) {
+        const scoped = collection === '/1.0/networks' || collection === '/1.0/profiles';
+        if (scoped && url.searchParams.get('project') !== this.project)
+          throw new Error('Unexpected project');
+        const key = `${collection}:${scoped ? this.project : ''}`;
+        const resources = this.nodeResources.get(key) ?? [];
+        if (args.includes('POST')) {
+          const item = JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<
+            string,
+            unknown
+          >;
+          if (resources.some((existing) => existing.name === item.name))
+            return Promise.resolve(fail('Already exists'));
+          resources.push(item);
+          this.nodeResources.set(key, resources);
+          this.writes++;
+          return Promise.resolve(ok());
+        }
+        if (url.searchParams.get('recursion') !== '1')
+          throw new Error('Expected recursive listing');
+        return Promise.resolve(ok(JSON.stringify(resources)));
+      }
+    }
     if (args[0] === 'query' && args[1]) {
       const suffix = `?project=${encodeURIComponent(this.project)}`;
       if (!args[1].endsWith(suffix)) throw new Error('Unexpected project');
@@ -190,9 +263,16 @@ export class FakeLxd {
       ) {
         const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
         if (!instance) return Promise.resolve(fail('not found'));
+        const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
+        if (Object.keys(data.config).every((key) => key.startsWith('environment.'))) {
+          for (const [key, value] of Object.entries(data.config)) {
+            if (typeof value !== 'string') throw new Error('Invalid environment');
+            instance.config[key] = value;
+          }
+          return Promise.resolve(ok());
+        }
         this.memoryWrites++;
         if (this.memoryRefusal) return Promise.resolve(fail(this.memoryRefusal));
-        const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
         if (Object.keys(data.config).join() !== 'limits.memory')
           throw new Error('Unexpected configuration');
         const value = data.config['limits.memory'];
@@ -308,6 +388,27 @@ export class FakeLxd {
     if (verb === 'config' && args[1] === 'device') {
       const name = args[3];
       if (!name || !this.instances.has(name)) return Promise.resolve(fail('not found'));
+      if (args[2] === 'add' && args[5] === 'disk' && args.length === 9) {
+        const device = args[4];
+        const source = args[6];
+        const path = args[7];
+        const readonly = args[8];
+        if (
+          !device ||
+          !source?.startsWith('source=') ||
+          !path?.startsWith('path=') ||
+          !readonly?.startsWith('readonly=')
+        )
+          throw new Error('Invalid disk');
+        this.templateDisks.push({
+          name,
+          device,
+          source: source.slice(7),
+          path: path.slice(5),
+          readonly: readonly.slice(9),
+        });
+        return Promise.resolve(ok());
+      }
       if (args.join(' ') === `config device override ${name} eth0 ipv4.address=203.0.113.7`) {
         if (this.pinnedAddresses.has(name)) return Promise.resolve(fail('already local'));
         this.pinnedAddresses.add(name);
@@ -360,7 +461,8 @@ export class FakeLxd {
         return Promise.resolve(this.tunDevices.has(args[1]) ? ok() : fail('missing device'));
       if (guest.join(' ') === 'cat')
         return Promise.resolve(ok(typeof request.stdin === 'string' ? request.stdin : ''));
-      if (guest.join(' ') === 'sh -c exit 7') return Promise.resolve({ ...ok(), exitCode: 7 });
+      if (guest.join(' ') === 'sh -c exit 7' || guest.join(' ') === '/bin/sh -c exit 7')
+        return Promise.resolve({ ...ok(), exitCode: 7 });
       if (guest.join(' ') === 'sh -c printf %s "$EXAMPLE_LABEL"')
         return Promise.resolve(ok(env['EXAMPLE_LABEL'] ?? ''));
       throw new Error('Unexpected guest command');
