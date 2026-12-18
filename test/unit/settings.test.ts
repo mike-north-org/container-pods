@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { isSettingRequest, isSettingResult, isSettings } from '../src/index.js';
-import type { ApplyRequest, ApplyResult } from '../src/index.js';
+import { isSettingRequest, isSettingResult, isSettings } from '../../src/index.js';
+import type { ApplyRequest, ApplyResult } from '../../src/index.js';
 
 describe('settings', () => {
   it('validates known concrete values while allowing extensions', () => {
