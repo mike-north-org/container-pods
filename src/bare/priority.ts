@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import type { ExecResult } from '../exec.js';
 import type { GuestExecOptions } from '../pod-driver.js';
 import { bareEnvironment } from './command.js';
-import { BareAdmissionError, BareLockError, BareSettingError } from './error.js';
+import { BareAdmissionError, BareExecutorError, BareLockError, BareSettingError } from './error.js';
 import { podControl } from './filesystem-source.js';
 import { bareControlError, type bareNode } from './filesystem.js';
 
@@ -185,7 +185,8 @@ export async function runPrioritized(
     if (cause instanceof BareLockError) throw new BareAdmissionError(name, { cause });
     throw cause;
   });
-  const trailer = readTrailer(result, nonce);
+  if (!result.stdoutBytes || !result.stderrBytes) throw new BareExecutorError(result);
+  const trailer = readTrailer(result, result.stderrBytes, nonce);
   if (!trailer) throw new BareAdmissionError(name, result);
   const { receipt, termination, output } = trailer;
   const controlError = bareControlError(root, name, receipt);
@@ -201,8 +202,7 @@ export async function runPrioritized(
     if (exitCode >= 0 && exitCode <= 255) return { ...output, exitCode, signal: null };
     if (
       termination.startsWith('SIG') &&
-      ((output.stdoutBytes?.length ?? output.stdout.length) > 0 ||
-        (output.stderrBytes?.length ?? output.stderr.length) > 0)
+      (result.stdoutBytes.length > 0 || output.stderrBytes.length > 0)
     ) {
       return { ...output, exitCode: null, signal: termination as NodeJS.Signals };
     }
@@ -210,32 +210,25 @@ export async function runPrioritized(
   throw new BareAdmissionError(name, output);
 }
 
-/** Excise only the complete nonce-tagged line, before decoding stderr when bytes are available. */
-function readTrailer(result: ExecResult, nonce: string) {
-  const bytes = result.stderrBytes;
-  const raw = bytes && Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const stderr = raw ?? result.stderr;
+/** Excise only the complete nonce-tagged line before decoding stderr. */
+function readTrailer(result: ExecResult, bytes: Uint8Array, nonce: string) {
+  const stderr = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const prefix = trailerPrefix + nonce + ' ';
   const start = stderr.indexOf(prefix);
   if (start < 0) return;
   const body = start + prefix.length;
   const end = stderr.indexOf('\n', body);
   if (end < 0) return;
-  const match = /^([a-zA-Z -]+)\t(\d{1,3}|SIG[A-Z0-9]+)?$/.exec(stderr.slice(body, end).toString());
+  const match = /^([a-zA-Z -]+)\t(\d{1,3}|SIG[A-Z0-9]+)?$/.exec(
+    stderr.subarray(body, end).toString(),
+  );
   const receipt = match?.[1];
   if (!receipt) return;
   const termination = match[2] ?? '';
-  if (raw) {
-    const stderrBytes = Buffer.concat([raw.subarray(0, start), raw.subarray(end + 1)]);
-    return {
-      receipt,
-      termination,
-      output: { ...result, stderr: stderrBytes.toString('utf8'), stderrBytes },
-    };
-  }
+  const stderrBytes = Buffer.concat([stderr.subarray(0, start), stderr.subarray(end + 1)]);
   return {
     receipt,
     termination,
-    output: { ...result, stderr: result.stderr.slice(0, start) + result.stderr.slice(end + 1) },
+    output: { ...result, stderr: stderrBytes.toString('utf8'), stderrBytes },
   };
 }

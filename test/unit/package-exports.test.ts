@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import {
   bareMacosBackground,
   BareAdmissionError,
+  BareExecutorError,
   BareJournalError,
   BareLockError,
   BarePythonVersionError,
@@ -29,6 +30,7 @@ it('exports both bare providers, their refusals and the background setting from 
   expect(createBareLinuxDriver).toBeTypeOf('function');
   expect(createBareMacosDriver).toBeTypeOf('function');
   expect(BareAdmissionError.prototype).toBeInstanceOf(Error);
+  expect(BareExecutorError.prototype).toBeInstanceOf(Error);
   expect(BareJournalError.prototype).toBeInstanceOf(Error);
   expect(BarePythonVersionError.prototype).toBeInstanceOf(Error);
   expect(BareSettingError.prototype).toBeInstanceOf(Error);

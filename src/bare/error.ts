@@ -1,6 +1,21 @@
 /** Failures specific to bare provider admission and unsupported operations. */
 import type { ExecResult } from '../exec.js';
 
+/** The executor did not preserve bytes needed to separate guest output from admission control. */
+export class BareExecutorError extends Error {
+  /** Text received from the executor, including any admission trailer. */
+  readonly stdout: string;
+  /** Text received from the executor, including any admission trailer. */
+  readonly stderr: string;
+
+  constructor(result: ExecResult) {
+    super('Bare executor does not capture bytes');
+    this.name = 'BareExecutorError';
+    this.stdout = result.stdout;
+    this.stderr = result.stderr;
+  }
+}
+
 /** The selected interpreter is older than the node protocol's minimum Python version. */
 export class BarePythonVersionError extends Error {
   /** Absolute interpreter path on the node. */

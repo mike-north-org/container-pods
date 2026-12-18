@@ -381,6 +381,50 @@ export function runBareIntegration(
       },
     );
 
+    it.each([
+      {
+        pax: '23 path=workspace/file\n',
+        member: tarEntry(Buffer.from('workspace/\xff', 'latin1'), '0'),
+      },
+      { pax: '19 linkpath=target\n', member: tarEntry('workspace/link', '2', Buffer.from([0xff])) },
+    ])('refuses invalid physical headers even with PAX overrides', async ({ pax, member }) => {
+      const archive = join(directory, 'invalid-physical.tar');
+      await writeFile(
+        archive,
+        Buffer.concat([
+          tarEntry('workspace', '5'),
+          tarEntry('state.json', '0', '', '{"status":"stopped","metadata":{}}'),
+          tarEntry('pax', 'x', '', pax),
+          member,
+          Buffer.alloc(1024),
+        ]),
+      );
+      await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('rejects text-only executor results while preserving received text', async () => {
+      await driver.launch(image, 'work');
+      const textOnly = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: async (request) => {
+          const result = await exec(request);
+          return {
+            stdout: result.stdout,
+            stderr: result.stderr,
+            exitCode: result.exitCode,
+            signal: result.signal,
+          };
+        },
+      });
+      await expect(textOnly.exec('work', [python, '-c', "print('hello')"])).rejects.toMatchObject({
+        name: 'BareExecutorError',
+        stdout: 'hello\n',
+      });
+    });
+
     it('allows a retry after the stage owner marker cannot be written', async () => {
       const failing = create({
         python,

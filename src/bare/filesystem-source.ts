@@ -417,6 +417,12 @@ def validate_tar(stream):
             member = tarfile.TarInfo.frombuf(header, 'utf-8', 'surrogateescape')
         except tarfile.HeaderError as error:
             raise ValueError('Invalid bare archive header') from error
+        # PAX overrides must not hide invalid bytes in the physical ustar fields.
+        try:
+            for field in (header[0:100], header[157:257], header[345:500]):
+                field.split(b'\0', 1)[0].decode('utf-8', errors='strict')
+        except UnicodeError as error:
+            raise ValueError('Invalid bare archive header: expected UTF-8') from error
         size = member.size
         if size < 0:
             raise ValueError('Invalid bare archive size')

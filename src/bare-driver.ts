@@ -38,7 +38,7 @@ import {
 
 /** Node dependencies and the admission fence for a bare workspace provider. */
 export interface BareDriverOptions {
-  /** Executes on the selected host with the supplied argv and explicit environment. */
+  /** Executes on the host and captures bytes when requested; createLocalExec supports this. */
   readonly exec: Exec;
   /** Absolute path of the node's Python 3.12 or later interpreter. */
   readonly python: string;
@@ -99,6 +99,8 @@ export interface BareDriver extends PodDriver {
    * when it emitted output. A silent signal could have occurred on either side
    * of exec. In that case, or without a termination receipt, throws
    * {@link BareAdmissionError} with the output received.
+   * A byte-capable executor is required; missing bytes raise BareExecutorError
+   * with the received text after the guest may already have run.
    */
   exec(name: string, argv: readonly string[], settings?: GuestExecOptions): Promise<ExecResult>;
   /**

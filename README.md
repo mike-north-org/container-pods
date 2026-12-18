@@ -153,9 +153,10 @@ remaining stdin bytes through to the guest. Omit the guest environment to use
 the minimal node environment. The guest writes stdout and stderr directly to
 the executor. After observing termination, the supervisor writes a
 nonce-tagged line to stderr that the driver removes, preserving output on
-either side of that line. With a byte-capable executor such as
-`createLocalExec`, results include the original `stdoutBytes` and `stderrBytes`
-alongside the UTF-8 strings.
+either side of that line. Bare drivers require a byte-capable executor such as
+`createLocalExec`; results include `stdoutBytes` and `stderrBytes` alongside the
+UTF-8 strings. If byte capture is unavailable, `BareExecutorError` carries the
+received text, including the admission trailer. The guest may already have run.
 
 Both drivers store exact absolute `nice` values from −20 to 19. macOS also
 supports the boolean `extensions.darwinBackground` setting
