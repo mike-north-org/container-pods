@@ -12,7 +12,15 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
 describe('LXD driver conformance', () => {
-  const features: ConformanceFeature[] = ['identity', 'counters', 'tun', 'root-exec', 'ipv4'];
+  const features: ConformanceFeature[] = [
+    'identity',
+    'counters',
+    'tun',
+    'root-exec',
+    'ipv4',
+    'pause',
+    'runtime-tmpfs',
+  ];
   for (const testCase of podDriverConformance) {
     const reason = conformanceSkipReason(testCase, features);
     it.skipIf(reason !== undefined)(
@@ -27,6 +35,7 @@ describe('LXD driver conformance', () => {
               expectedBytes: string;
               read: () => Promise<string>;
               stagingEntries: () => Promise<string[]>;
+              failureReached: () => Promise<boolean>;
             }
           | undefined;
         let exec: Exec = host.exec;
@@ -51,6 +60,7 @@ describe('LXD driver conformance', () => {
             path,
             expectedBytes: 'original',
             read: () => readFile(path, 'utf8'),
+            failureReached: async () => (await readFile(join(root, 'called'), 'utf8')) === 'called',
             async stagingEntries() {
               if ((await readFile(join(root, 'called'), 'utf8')) !== 'called')
                 throw new Error('Export did not run');
@@ -74,6 +84,8 @@ describe('LXD driver conformance', () => {
             timeoutSeconds: 30,
             prepare: host.prepare,
             forceStopAttempts: () => host.forceStopAttempts,
+            isInjectedStopFailure: (error) =>
+              error instanceof Error && error.message.includes('stop timed out'),
             ...(archiveFailure ? { archiveFailure } : {}),
             fenced: {
               driver: createLxdDriver({

@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { StartRefusedError, type PodDriver } from './pod-driver.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
-export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4';
+export type ConformanceFeature =
+  'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs';
 
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
@@ -28,12 +29,15 @@ export interface ConformanceContext {
   readonly fenced?: { readonly driver: PodDriver; readonly commandCount: () => number };
   /** Count force attempts when simulating a failed graceful stop. */
   readonly forceStopAttempts?: () => number;
+  /** Identify the failure deliberately injected into a graceful stop. */
+  readonly isInjectedStopFailure?: (error: unknown) => boolean;
   /** A prepared archive destination and observations for a failed export. */
   readonly archiveFailure?: {
     readonly path: string;
     readonly expectedBytes: string;
     readonly read: () => Promise<string>;
     readonly stagingEntries: () => Promise<readonly string[]>;
+    readonly failureReached: () => Promise<boolean>;
   };
   /** Provider-specific network and device operations, when supported. */
   readonly devices?: {
@@ -208,7 +212,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C13',
-    requires: ['counters'],
+    requires: ['counters', 'pause'],
     title: 'resource observations and capabilities are well formed',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -275,7 +279,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       const deadline = Date.now() + c.timeoutSeconds * 1000;
       let address: string | undefined;
       do {
-        address = (await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device];
+        address = (await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device]?.[0];
         if (address) break;
         await new Promise((resolve) => setTimeout(resolve, 250));
       } while (Date.now() < deadline);
@@ -283,9 +287,11 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       await c.devices.pinIPv4(c.name, { device: c.devices.device, address });
       assert.equal(await c.devices.getPinnedIPv4(c.name, c.devices.device), address);
       await c.driver.restart(c.name);
+      assert.equal(await c.devices.getPinnedIPv4(c.name, c.devices.device), address);
       const restartDeadline = Date.now() + c.timeoutSeconds * 1000;
       do {
-        if ((await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device] === address) return;
+        if ((await c.driver.get(c.name))?.ipv4ByDevice?.[c.devices.device]?.includes(address))
+          return;
         await new Promise((resolve) => setTimeout(resolve, 250));
       } while (Date.now() < restartDeadline);
       assert.fail('Pinned IPv4 address did not return after restart');
@@ -310,12 +316,14 @@ export const podDriverConformance: readonly ConformanceCase[] = [
     fabricated: true,
     async run(c) {
       if (!c.forceStopAttempts) throw new Error('Backend cannot observe force-stop attempts');
+      if (!c.isInjectedStopFailure)
+        throw new Error('Backend cannot identify injected stop failure');
       await c.driver.launch(c.image, c.name);
       await prepare(c, { kind: 'graceful-stop-fails' });
       const before = c.forceStopAttempts();
       await assert.rejects(
         () => c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds }),
-        /stop timed out/,
+        c.isInjectedStopFailure,
       );
       assert.equal(c.forceStopAttempts(), before);
       assert.equal((await c.driver.get(c.name))?.status, 'running');
@@ -341,7 +349,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C21',
-    requires: ['root-exec'],
+    requires: ['root-exec', 'runtime-tmpfs'],
     title: 'restart clears guest runtime files',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -358,7 +366,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C22',
-    requires: ['root-exec'],
+    requires: ['root-exec', 'runtime-tmpfs'],
     title: 'pause and resume preserve guest runtime files',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -416,6 +424,11 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       if (!c.archiveFailure) throw new Error('Backend cannot prepare a failing export');
       const archive = c.archiveFailure;
       await assert.rejects(() => c.driver.export(c.name, archive.path));
+      assert.equal(
+        await archive.failureReached(),
+        true,
+        'Export did not reach the injected failure',
+      );
       assert.equal(await archive.read(), archive.expectedBytes);
       assert.deepEqual(await archive.stagingEntries(), []);
     },

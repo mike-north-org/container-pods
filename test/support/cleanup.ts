@@ -1,4 +1,29 @@
 /** Attempt every independently reserved name even when cleanup fails. */
+/** Prevent new creates during teardown and wait for already-started creates. */
+export class CreationTracker {
+  private readonly pending = new Set<Promise<unknown>>();
+  private closing = false;
+
+  /** Register an operation before it can create an instance. */
+  track<T>(start: () => Promise<T>): Promise<T> {
+    if (this.closing) throw new Error('Cleanup has started');
+    const operation = start();
+    this.pending.add(operation);
+    void operation.then(
+      () => this.pending.delete(operation),
+      () => this.pending.delete(operation),
+    );
+    return operation;
+  }
+
+  /** Close admission and wait for every tracked operation to settle. */
+  async settle(): Promise<void> {
+    this.closing = true;
+    await Promise.allSettled([...this.pending]);
+  }
+}
+
+/** Attempt every independently reserved name even when cleanup fails. */
 export async function cleanupNames(
   names: Iterable<string>,
   remove: (name: string) => Promise<void>,

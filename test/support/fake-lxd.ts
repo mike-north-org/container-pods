@@ -7,6 +7,7 @@ interface Instance {
   type: 'container';
   status: string;
   config: Record<string, string>;
+  expanded_devices: Record<string, { type: string }>;
   state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
 
@@ -47,11 +48,17 @@ export class FakeLxd {
       stderr,
     });
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
-    const args = [...request.args];
-    if (args.shift() !== 'LXC_ALIASES=1' || args.shift() !== 'lxc')
+    const prefix = [...request.args];
+    if (prefix.shift() !== 'LXC_ALIASES=1' || prefix.shift() !== 'lxc')
       throw new Error('Aliases not suppressed');
-    if (args.shift() !== '--project' || args.shift() !== 'default')
-      throw new Error('Unexpected project');
+    if (prefix[0] === '--project') {
+      if (prefix[2] === 'query') throw new Error('Query does not support --project');
+      if (prefix.shift() !== '--project' || prefix.shift() !== 'default')
+        throw new Error('Unexpected project');
+    } else if (prefix[0] !== 'query') {
+      throw new Error('Missing project');
+    }
+    const args = [...prefix];
     if (args[0] === 'exec') {
       const dash = args.indexOf('--');
       if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
@@ -75,6 +82,7 @@ export class FakeLxd {
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
         config: { 'volatile.uuid': String(this.nextId++) },
+        expanded_devices: { eth0: { type: 'nic' } },
         state: {
           network: {
             eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
@@ -117,6 +125,19 @@ export class FakeLxd {
       return Promise.resolve(ok(JSON.stringify([operation])));
     }
     if (verb === 'query' && typeof args[1] === 'string') {
+      const instancePath = /^\/1\.0\/instances\/([^/]+)\?project=default$/.exec(args[1]);
+      if (instancePath && args.length === 2) {
+        const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
+        if (!instance) return Promise.resolve(fail('not found'));
+        return Promise.resolve(
+          ok(
+            JSON.stringify({
+              devices: this.pinnedAddresses.has(instance.name) ? instance.expanded_devices : {},
+              expanded_devices: instance.expanded_devices,
+            }),
+          ),
+        );
+      }
       const match = /^\/1\.0\/instances\/([^/]+)\/state\?project=default$/.exec(args[1]);
       if (!match) throw new Error('Unexpected query');
       const instance = this.instances.get(decodeURIComponent(match[1] as string));
@@ -144,7 +165,12 @@ export class FakeLxd {
       const name = args[3];
       if (!name || !this.instances.has(name)) return Promise.resolve(fail('not found'));
       if (args.join(' ') === `config device override ${name} eth0 ipv4.address=203.0.113.7`) {
+        if (this.pinnedAddresses.has(name)) return Promise.resolve(fail('already local'));
         this.pinnedAddresses.add(name);
+        return Promise.resolve(ok());
+      }
+      if (args.join(' ') === `config device set ${name} eth0 ipv4.address=203.0.113.7`) {
+        if (!this.pinnedAddresses.has(name)) return Promise.resolve(fail('not local'));
         return Promise.resolve(ok());
       }
       if (

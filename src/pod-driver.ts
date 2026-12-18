@@ -24,13 +24,13 @@ export interface PodInfo {
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
   readonly instanceId?: string;
-  /** Global IPv4 addresses keyed by network device, when reported. */
-  readonly ipv4ByDevice?: Readonly<Record<string, string>>;
+  /** Global IPv4 addresses keyed by provider device key, when reported. */
+  readonly ipv4ByDevice?: Readonly<Record<string, readonly string[]>>;
 }
 
 /** Resource counters; omitted values are unavailable, not zero. */
 export interface PodSample {
-  /** CPU time in nanoseconds since start. */
+  /** CPU time in nanoseconds since start; absence can mean unavailable or zero. */
   readonly cpuNanoseconds?: number;
   /** Memory in use, in bytes. */
   readonly memoryBytes?: number;

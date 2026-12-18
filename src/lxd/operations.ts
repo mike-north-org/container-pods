@@ -13,8 +13,7 @@ export function hasPendingOperation(output: string, name: string, project: strin
   if (!Array.isArray(operations)) throw new Error('Invalid LXD operation list');
   const matches = (url: unknown): boolean => {
     if (typeof url !== 'string') throw new Error('Invalid LXD resource URL');
-    if (!url.startsWith('/') && !/^https?:\/\//i.test(url))
-      throw new Error('Invalid LXD resource URL');
+    if (!url.startsWith('/') || url.startsWith('//')) throw new Error('Invalid LXD resource URL');
     const rawPath = /^(?:https?:\/\/[^/?#]+)?(\/[^?#]*)/i.exec(url)?.[1];
     if (!rawPath) throw new Error('Invalid LXD resource URL');
     const segments = rawPath.split('/').slice(1).map(decodeURIComponent);

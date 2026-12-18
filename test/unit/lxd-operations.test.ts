@@ -69,6 +69,7 @@ describe('operation URL target scope', () => {
   });
 
   it.each([
+    'https://example.com/1.0/instances/ctr-1',
     '/1.0/instances/other/../ctr-1',
     '/1.0/instances/other/%2e%2e/ctr-1',
     '/1.0/instances/ctr-1%2Fbackups/b1',

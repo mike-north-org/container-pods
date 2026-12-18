@@ -51,31 +51,42 @@ export function parseInventory(output: string): PodInfo[] {
     const id = metadata['volatile.uuid'];
     const state = optionalObject(entry['state']);
     const network = optionalObject(state?.['network']);
-    const ipv4Entries: [string, string][] = [];
+    const byInterface = new Map<string, string[]>();
     for (const [device, rawNic] of Object.entries(network ?? {})) {
       const nic = optionalObject(rawNic);
       if (!nic) throw new Error('Invalid LXD network device');
       const addresses = nic['addresses'];
       if (addresses != null && !Array.isArray(addresses)) throw new Error('Invalid LXD addresses');
-      let ipv4: string | undefined;
+      const ipv4: string[] = [];
       for (const value of (addresses ?? []) as unknown[]) {
         const address = optionalObject(value);
         if (
           !address ||
           typeof address['family'] !== 'string' ||
-          typeof address['address'] !== 'string'
+          typeof address['address'] !== 'string' ||
+          typeof address['scope'] !== 'string' ||
+          !['global', 'link', 'local'].includes(address['scope'])
         )
           throw new Error('Invalid LXD address');
         if (address['family'] === 'inet') {
-          if (isIP(address['address']) !== 4 || typeof address['scope'] !== 'string')
-            throw new Error('Invalid LXD IPv4 address');
+          if (isIP(address['address']) !== 4) throw new Error('Invalid LXD IPv4 address');
           if (address['scope'] === 'global') {
-            if (ipv4 !== undefined) throw new Error('Ambiguous LXD IPv4 addresses');
-            ipv4 = address['address'];
+            ipv4.push(address['address']);
           }
         }
       }
-      if (ipv4 !== undefined) ipv4Entries.push([device, ipv4]);
+      if (ipv4.length) byInterface.set(device, ipv4);
+    }
+    const devices = optionalObject(entry['expanded_devices']);
+    const ipv4Entries: [string, string[]][] = [];
+    for (const [key, raw] of Object.entries(devices ?? {})) {
+      const device = optionalObject(raw);
+      if (!device || typeof device['type'] !== 'string') throw new Error('Invalid LXD device');
+      if (device['type'] !== 'nic') continue;
+      const iface = device['name'] ?? key;
+      if (typeof iface !== 'string' || !iface) throw new Error('Invalid NIC interface');
+      const addresses = byInterface.get(iface);
+      if (addresses) ipv4Entries.push([key, addresses]);
     }
     return [
       {

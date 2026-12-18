@@ -19,5 +19,11 @@ it('explains when a backend lacks an optional feature', () => {
   const sampleCase = podDriverConformance.find((item) => item.id === 'C13');
   if (!sampleCase) throw new Error('Missing case');
   expect(conformanceSkipReason(sampleCase, [])).toMatch(/counters/);
-  expect(conformanceSkipReason(sampleCase, ['counters'])).toBeUndefined();
+  expect(conformanceSkipReason(sampleCase, ['counters'])).toMatch(/pause/);
+  expect(conformanceSkipReason(sampleCase, ['counters', 'pause'])).toBeUndefined();
+  for (const id of ['C21', 'C22']) {
+    const testCase = podDriverConformance.find((item) => item.id === id);
+    if (!testCase) throw new Error('Missing case');
+    expect(conformanceSkipReason(testCase, ['root-exec'])).toMatch(/runtime-tmpfs/);
+  }
 });

@@ -123,8 +123,6 @@ describe('LXD lifecycle boundaries', () => {
     expect(calls[1]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
-      '--project',
-      'default',
       'query',
       '/1.0/instances/ctr-1/state?project=default',
       '--request',
@@ -201,13 +199,20 @@ describe('LXD lifecycle boundaries', () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: 'eth0\ntun\n', stderr: '' });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: request.args?.includes('query')
+          ? JSON.stringify({ devices: {}, expanded_devices: { lan0: { type: 'nic' } } })
+          : 'eth0\ntun\n',
+        stderr: '',
+      });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.pinIPv4('ctr-1', { device: 'lan0', address: '203.0.113.5' });
     await driver.addTunDevice('ctr-1');
     expect(await driver.listDevices('ctr-1')).toEqual(['eth0', 'tun']);
-    expect(calls.map((call) => call.args?.slice(4))).toEqual([
+    expect(calls.slice(1).map((call) => call.args?.slice(4))).toEqual([
       ['config', 'device', 'override', '--', 'ctr-1', 'lan0', 'ipv4.address=203.0.113.5'],
       [
         'config',

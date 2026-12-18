@@ -6,7 +6,7 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createLocalExec, type Exec, type ExecRequest } from '../../src/exec.js';
 
 describe('LXD archives', () => {
-  it('passes a newline-bearing parent literally and requires rename-only publication', async () => {
+  it('passes a newline-bearing parent literally and stages in that directory', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
@@ -15,7 +15,7 @@ describe('LXD archives', () => {
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.export('ctr-1', '/tmp/folder\n/archive');
     expect(calls[0]?.args).toContain('/tmp/folder\n');
-    expect(calls[0]?.args?.[1]).toContain('--no-copy');
+    expect(calls[0]?.args?.[1]).toContain('mv -fT');
     expect(calls[0]?.args?.[1]).not.toContain('dirname');
   });
   it('stages an instance-only export beside its destination', async () => {
@@ -37,7 +37,7 @@ describe('LXD archives', () => {
     const script = calls[0]?.args?.[1] ?? '';
     expect(script).toContain('mktemp -d');
     expect(script).toContain('--instance-only');
-    expect(script.indexOf('lxc --project')).toBeLessThan(script.indexOf('mv --no-copy'));
+    expect(script.indexOf('lxc --project')).toBeLessThan(script.indexOf('mv -fT'));
   });
 
   it('imports into the supplied storage pool', async () => {
@@ -79,6 +79,31 @@ describe('LXD archives', () => {
       await expect(driver.export('ctr-1', archive)).rejects.toThrow();
       expect(await readFile(join(directory, 'called'), 'utf8')).toBe('called');
       expect(await readFile(archive, 'utf8')).toBe('original');
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it('publishes successful export bytes and cleans staging using the real publisher', async () => {
+    const directory = await mkdtemp(join(tmpdir(), 'container-pods-test-'));
+    try {
+      const archive = join(directory, 'archive');
+      await writeFile(archive, 'original');
+      await writeFile(join(directory, 'lxc'), '#!/bin/sh\nprintf new-bytes > "$7"\n', {
+        mode: 0o755,
+      });
+      if (process.platform === 'darwin') {
+        await writeFile(join(directory, 'mv'), '#!/bin/sh\nexec gmv "$@"\n', { mode: 0o755 });
+      }
+      const local = createLocalExec();
+      const exec: Exec = (request) =>
+        local({ ...request, env: { PATH: `${directory}:${process.env.PATH ?? '/usr/bin:/bin'}` } });
+      const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+      await driver.export('ctr-1', archive);
+      expect(await readFile(archive, 'utf8')).toBe('new-bytes');
+      expect(
+        (await readdir(directory)).filter((name) => name.startsWith('.container-pods-export.')),
+      ).toEqual([]);
     } finally {
       await rm(directory, { recursive: true, force: true });
     }

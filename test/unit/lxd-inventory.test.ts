@@ -18,19 +18,26 @@ describe('LXD inventory', () => {
     ).rejects.toThrow();
   });
 
-  it('reports global IPv4 by device and rejects invalid or ambiguous addresses', async () => {
+  it('reports all global IPv4 addresses by LXD device key and rejects invalid values', async () => {
     const network = {
       lan0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
       eth0: { addresses: [{ family: 'inet', address: '203.0.113.8', scope: 'global' }] },
     };
+    const expanded_devices = { uplink: { type: 'nic', name: 'lan0' }, eth0: { type: 'nic' } };
     expect(
-      (await driver(JSON.stringify([{ ...entry, state: { network } }])).get('ctr-1'))?.ipv4ByDevice,
-    ).toEqual({ lan0: '203.0.113.7', eth0: '203.0.113.8' });
+      (
+        await driver(JSON.stringify([{ ...entry, expanded_devices, state: { network } }])).get(
+          'ctr-1',
+        )
+      )?.ipv4ByDevice,
+    ).toEqual({ uplink: ['203.0.113.7'], eth0: ['203.0.113.8'] });
     const bad = {
       lan0: { addresses: [{ family: 'inet', address: 'not-an-ip', scope: 'global' }] },
     };
     await expect(
-      driver(JSON.stringify([{ ...entry, state: { network: bad } }])).get('ctr-1'),
+      driver(JSON.stringify([{ ...entry, expanded_devices, state: { network: bad } }])).get(
+        'ctr-1',
+      ),
     ).rejects.toThrow();
     const ambiguous = {
       lan0: {
@@ -40,8 +47,28 @@ describe('LXD inventory', () => {
         ],
       },
     };
+    expect(
+      (
+        await driver(
+          JSON.stringify([{ ...entry, expanded_devices, state: { network: ambiguous } }]),
+        ).get('ctr-1')
+      )?.ipv4ByDevice,
+    ).toEqual({ uplink: ['203.0.113.7', '203.0.113.8'] });
+    const badScope = {
+      lan0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'bogus' }] },
+    };
     await expect(
-      driver(JSON.stringify([{ ...entry, state: { network: ambiguous } }])).get('ctr-1'),
+      driver(JSON.stringify([{ ...entry, expanded_devices, state: { network: badScope } }])).get(
+        'ctr-1',
+      ),
+    ).rejects.toThrow();
+    const badIPv6Scope = {
+      lan0: { addresses: [{ family: 'inet6', address: '::1', scope: 'bogus' }] },
+    };
+    await expect(
+      driver(
+        JSON.stringify([{ ...entry, expanded_devices, state: { network: badIPv6Scope } }]),
+      ).get('ctr-1'),
     ).rejects.toThrow();
   });
 
@@ -66,15 +93,19 @@ describe('LXD inventory', () => {
       network: {
         eth0: {
           addresses: [
-            { family: 'inet6', address: '::1' },
+            { family: 'inet6', address: '::1', scope: 'local' },
             { family: 'inet', address: '203.0.113.7', scope: 'global' },
           ],
         },
       },
     };
     expect(
-      (await driver(JSON.stringify([{ ...entry, state }])).get('ctr-1'))?.ipv4ByDevice,
-    ).toEqual({ eth0: '203.0.113.7' });
+      (
+        await driver(
+          JSON.stringify([{ ...entry, expanded_devices: { eth0: { type: 'nic' } }, state }]),
+        ).get('ctr-1')
+      )?.ipv4ByDevice,
+    ).toEqual({ eth0: ['203.0.113.7'] });
   });
 
   it.each([

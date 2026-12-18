@@ -20,7 +20,7 @@ describe('LXD resource samples', () => {
     ).toEqual({ cpuNanoseconds: 120, diskBytes: { root: 512 } });
   });
 
-  it('omits indistinguishable zero swap and memory while retaining zero CPU', async () => {
+  it('omits indistinguishable zero CPU, swap and memory', async () => {
     expect(
       await driver({
         status: 'Running',
@@ -28,7 +28,7 @@ describe('LXD resource samples', () => {
         cpu: { usage: 0 },
         memory: { usage: 0, swap_usage: 0 },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 0 });
+    ).toEqual({});
   });
 
   it('reports positive memory and swap counters', async () => {

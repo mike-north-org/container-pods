@@ -52,7 +52,7 @@ export function parseSample(output: string): PodSample {
     if (usage !== undefined && usage !== 0) diskBytes[name] = usage;
   }
   return {
-    ...(!stopped && cpuValue !== undefined ? { cpuNanoseconds: cpuValue } : {}),
+    ...(!stopped && cpuValue !== undefined && cpuValue > 0 ? { cpuNanoseconds: cpuValue } : {}),
     ...(!stopped && memoryValue !== undefined && memoryValue > 0
       ? { memoryBytes: memoryValue }
       : {}),

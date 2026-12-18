@@ -15,11 +15,11 @@ umask 077
 stage=$(mktemp -d -- "$4/.container-pods-export.XXXXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
 LXC_ALIASES=1 lxc --project "$3" export --instance-only -- "$1" "$stage/archive"
-mv --no-copy -fT -- "$stage/archive" "$2"`;
+mv -fT -- "$stage/archive" "$2"`;
 
 /** Image references must remain a single positional operand. */
 function validateImage(image: string): void {
-  if (!image || image.startsWith('-') || /[\s\p{Cc}]/u.test(image)) {
+  if (!image || image.startsWith('-') || /\p{Cc}/u.test(image)) {
     throw new TypeError('Invalid LXD image');
   }
 }
@@ -46,7 +46,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
         ? {
             ...request,
             command: 'env',
-            args: ['LXC_ALIASES=1', 'lxc', '--project', options.project, ...(request.args ?? [])],
+            args: [
+              'LXC_ALIASES=1',
+              'lxc',
+              ...(request.args?.[0] === 'query' ? [] : ['--project', options.project]),
+              ...(request.args ?? []),
+            ],
           }
         : request,
     );
@@ -69,6 +74,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async export(name: string, archive: string): Promise<void> {
       validateInstanceName(name);
       if (!archive) throw new TypeError('Invalid archive path');
+      // The private staging directory is created inside the destination's
+      // parent, so publication is a same-filesystem rename.
       const result = await run({
         command: 'sh',
         args: [
@@ -143,10 +150,37 @@ export function createLxdDriver(options: LxdDriverOptions) {
         isIP(settings.address) !== 4
       )
         throw new TypeError('Invalid NIC or IPv4 address');
+      const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(options.project)}`;
+      const result = await run({ command: 'lxc', args: ['query', path] });
+      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
+      const data: unknown = JSON.parse(result.stdout);
+      if (typeof data !== 'object' || data === null || Array.isArray(data))
+        throw new Error('Invalid LXD instance');
+      const record = data as Record<string, unknown>;
+      const local = record['devices'];
+      const expanded = record['expanded_devices'];
+      if (
+        typeof local !== 'object' ||
+        local === null ||
+        Array.isArray(local) ||
+        typeof expanded !== 'object' ||
+        expanded === null ||
+        Array.isArray(expanded)
+      )
+        throw new Error('Invalid LXD devices');
+      const device = (expanded as Record<string, unknown>)[settings.device];
+      if (
+        typeof device !== 'object' ||
+        device === null ||
+        Array.isArray(device) ||
+        (device as Record<string, unknown>)['type'] !== 'nic'
+      )
+        throw new Error('Selected device is not a NIC');
+      const action = Object.hasOwn(local, settings.device) ? 'set' : 'override';
       await command([
         'config',
         'device',
-        'override',
+        action,
         '--',
         name,
         settings.device,
