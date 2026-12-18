@@ -3,3 +3,22 @@ export { createLocalExec } from './exec.js';
 export { createLxdDriver, StartRefusedError } from './lxd-driver.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
 export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
+
+export type {
+  Settings,
+  SettingRequest,
+  SettingResult,
+  ApplyRequest,
+  ApplyResult,
+  ParseResult,
+  JsonScalar,
+  ParsedApplyRequest,
+  ParsedApplyResult,
+} from './settings.js';
+export {
+  isApplyResultForRequest,
+  outcomeOf,
+  parseSettings,
+  parseApplyRequest,
+  parseApplyResult,
+} from './settings.js';
