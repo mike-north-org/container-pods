@@ -7,6 +7,7 @@ interface Instance {
   type: 'container';
   status: string;
   config: Record<string, string>;
+  devices: Record<string, unknown>;
   expanded_devices: Record<string, { type: string; name?: string }>;
   state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
@@ -98,9 +99,10 @@ export class FakeLxd {
           exitCode: 22,
           stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
         });
-      const etag = `"${JSON.stringify(instance.config).replaceAll('"', '')}"`;
+      const etag = `"${JSON.stringify([instance.config, instance.devices]).replaceAll('"', '')}"`;
       if (args.includes('PATCH')) {
-        if (!args.includes(`If-Match: ${etag}`))
+        const validator = args.find((arg) => arg.startsWith('If-Match: '));
+        if (validator !== undefined && validator !== `If-Match: ${etag}`)
           return Promise.resolve({
             ...fail('conflict'),
             exitCode: 22,
@@ -124,13 +126,16 @@ export class FakeLxd {
             else instance.config[key] = value;
           }
         }
-        if (data.devices) this.pinnedAddresses.add(instance.name);
+        if (data.devices) {
+          instance.devices = data.devices;
+          if (Object.hasOwn(data.devices, 'eth0')) this.pinnedAddresses.add(instance.name);
+        }
         return Promise.resolve(ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}'));
       }
       const metadata = {
         description: 'existing description',
-        devices: this.pinnedAddresses.has(instance.name) ? instance.expanded_devices : {},
-        expanded_devices: instance.expanded_devices,
+        devices: instance.devices,
+        expanded_devices: { ...instance.expanded_devices, ...instance.devices },
         status: instance.status,
         type: this.instanceType,
         location: this.instanceLocation,
@@ -277,6 +282,7 @@ export class FakeLxd {
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
         config: { 'volatile.uuid': String(this.nextId++) },
+        devices: {},
         expanded_devices: { eth0: { type: 'nic', name: 'eth0' } },
         state: {
           network: {

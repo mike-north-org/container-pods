@@ -70,12 +70,15 @@ describe('LXD memory apply', () => {
   });
   it('preserves a concurrent config edit and reports a conflict', async () => {
     const concurrentName = `${name}-race`;
+    let attempts = 0;
     const intercept = createLxdDriver({
       project: 'default',
       canStart: () => true,
       exec: async (request) => {
-        if (request.command === 'curl' && request.args?.includes('PATCH'))
+        if (request.command === 'curl' && request.args?.includes('PATCH')) {
+          attempts++;
           await lxc(['config', 'set', concurrentName, 'limits.memory=536870912']);
+        }
         return exec(request);
       },
     });
@@ -86,6 +89,7 @@ describe('LXD memory apply', () => {
       expect((await intercept.apply(concurrentName, parsed.value)).memoryMax?.status).toBe(
         'conflict',
       );
+      expect(attempts).toBe(1);
       expect((await lxc(['config', 'get', concurrentName, 'limits.memory'])).trim()).toBe(
         '536870912',
       );
