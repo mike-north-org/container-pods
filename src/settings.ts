@@ -53,6 +53,37 @@ export type ParseResult<T> =
 const parsedRequests = new WeakSet<object>();
 const parsedResults = new WeakSet<object>();
 
+/** Native brand operations recognize WebAssembly values even after prototype changes. */
+const wasmChecks: ((value: object) => unknown)[] = [
+  (value) => WebAssembly.Module.exports(value),
+  ...[
+    WebAssembly.Instance.prototype,
+    WebAssembly.Memory.prototype,
+    WebAssembly.Table.prototype,
+    WebAssembly.Global.prototype,
+  ].map((prototype, index) => {
+    const key = ['exports', 'buffer', 'length', 'value'][index];
+    if (!key) throw new Error('Missing WebAssembly brand operation');
+    // The getter is deliberately invoked with its candidate receiver via Reflect.apply.
+    // eslint-disable-next-line @typescript-eslint/unbound-method
+    const getter = Object.getOwnPropertyDescriptor(prototype, key)?.get;
+    if (!getter) throw new Error('Missing WebAssembly brand operation');
+    return (value: object): unknown => Reflect.apply(getter, value, []);
+  }),
+];
+
+/** Test native brands without consulting properties on the candidate. */
+function isWasm(value: object): boolean {
+  return wasmChecks.some((check) => {
+    try {
+      check(value);
+      return true;
+    } catch {
+      return false;
+    }
+  });
+}
+
 /** Snapshot own data properties without invoking getters or proxy traps. */
 function snapshot(value: unknown): Map<string, unknown> | undefined {
   if (
@@ -80,7 +111,8 @@ function snapshot(value: unknown): Map<string, unknown> | undefined {
     types.isSetIterator(value) ||
     types.isKeyObject(value) ||
     types.isCryptoKey(value) ||
-    types.isExternal(value)
+    types.isExternal(value) ||
+    isWasm(value)
   )
     return undefined;
   const proto: unknown = Object.getPrototypeOf(value);
@@ -204,39 +236,6 @@ export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult>
   const parsed = parseApply(value, true) as ParseResult<ParsedApplyResult>;
   if (parsed.ok) parsedResults.add(parsed.value);
   return parsed;
-}
-/** Inherited built-ins can make narrowing a raw record misleading. Avoid calling getters. */
-function safeBuiltins(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null || types.isProxy(value)) return false;
-  for (const key of ['nice', 'memoryMax', 'cpuWeight']) {
-    if (Object.hasOwn(value, key)) continue;
-    let proto: object | null = Object.getPrototypeOf(value) as object | null;
-    while (proto !== null) {
-      const descriptor = Object.getOwnPropertyDescriptor(proto, key);
-      if (descriptor) {
-        if (!Object.hasOwn(descriptor, 'value') || descriptor.value !== undefined) return false;
-        break;
-      }
-      proto = Object.getPrototypeOf(proto) as object | null;
-    }
-  }
-  return true;
-}
-/** Plain-data check; act on parseSettings output instead of the input. */
-export function isSettings(value: unknown): value is Settings {
-  return parseSettings(value).ok && safeBuiltins(value);
-}
-/** Plain-data check; act on parseApplyRequest output instead of the input. */
-export function isApplyRequest(value: unknown): value is ApplyRequest {
-  return parseApplyRequest(value).ok && safeBuiltins(value);
-}
-/** Check a plain-data action without interpreting its value. */
-export function isSettingRequest(value: unknown): value is SettingRequest {
-  return requestEntry(value, (v) => v !== undefined) !== undefined && safeBuiltins(value);
-}
-/** Check a plain-data outcome. */
-export function isSettingResult(value: unknown): value is SettingResult {
-  return resultEntry(value) !== undefined && safeBuiltins(value);
 }
 /** Compare exact requested changes in each namespace. */
 export function isApplyResultForRequest(

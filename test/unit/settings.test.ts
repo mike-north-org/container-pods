@@ -1,17 +1,49 @@
 import { describe, expect, it } from 'vitest';
+import * as api from '../../src/index.js';
 import {
   parseSettings,
   parseApplyRequest,
   parseApplyResult,
   isApplyResultForRequest,
   outcomeOf,
-  isSettings,
-  isApplyRequest,
-  isSettingRequest,
-  isSettingResult,
 } from '../../src/index.js';
 
 describe('settings data', () => {
+  it('exposes parsers rather than raw-object type guards', () => {
+    for (const key of ['isSettings', 'isSettingRequest', 'isApplyRequest', 'isSettingResult']) {
+      expect(Object.hasOwn(api, key)).toBe(false);
+    }
+    const input = Object.defineProperty({}, 'nice', { value: 'invalid' });
+    const parsed = parseSettings(input);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('parse failed');
+    expect(parsed.value.nice).toBeUndefined();
+    const hidden = Object.defineProperty({}, 'nice', {
+      get() {
+        throw new Error('hidden');
+      },
+    });
+    const request = parseApplyRequest(hidden);
+    expect(request.ok).toBe(true);
+    if (!request.ok) throw new Error('parse failed');
+    expect(request.value.nice).toBeUndefined();
+  });
+  it('rejects prototype-stripped WebAssembly objects as records', () => {
+    const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
+    const objects = [
+      module,
+      new WebAssembly.Instance(module),
+      new WebAssembly.Memory({ initial: 1 }),
+      new WebAssembly.Table({ initial: 1, element: 'anyfunc' }),
+      new WebAssembly.Global({ value: 'i32' }, 0),
+    ];
+    for (const object of objects) {
+      Object.setPrototypeOf(object, null);
+      Object.defineProperty(object, 'action', { value: 'clear', enumerable: true });
+      expect(parseApplyRequest({ nice: object }).ok).toBe(false);
+      expect(parseSettings(object).ok).toBe(false);
+    }
+  });
   it('rejects exotic records at every boundary', () => {
     const exotic: object[] = [
       new Date(),
@@ -69,28 +101,17 @@ describe('settings data', () => {
     expect(() => outcomeOf(proxy, 'nice')).toThrow(TypeError);
     expect(() => outcomeOf({ ...res.value }, 'nice')).toThrow(TypeError);
   });
-  it('checks public guards on valid and invalid plain data', () => {
-    expect(isSettings({ nice: -1 })).toBe(true);
-    expect(isSettings({ nice: 0.5 })).toBe(false);
-    expect(isApplyRequest({ nice: { action: 'clear' } })).toBe(true);
-    expect(isApplyRequest({ nice: { action: 'set', value: -1.5 } })).toBe(false);
-    expect(isSettingRequest({ action: 'set', value: 0 })).toBe(true);
-    expect(isSettingRequest({ action: 'clear', value: 1 })).toBe(false);
-    expect(isSettingResult({ status: 'failed', error: 'x' })).toBe(true);
-    expect(isSettingResult({ status: 'failed' })).toBe(false);
+  it('excludes inherited settings from parsed data', () => {
     Object.defineProperty(Object.prototype, 'memoryMax', { configurable: true, value: 'bad' });
-    let accepted: boolean[];
+    let parsed: ReturnType<typeof parseSettings>;
     try {
-      accepted = [
-        isSettings({}),
-        isApplyRequest({}),
-        isSettingRequest({ action: 'clear' }),
-        isSettingResult({ status: 'enforced' }),
-      ];
+      parsed = parseSettings({});
     } finally {
       delete (Object.prototype as Record<string, unknown>).memoryMax;
     }
-    expect(accepted).toEqual([false, false, false, false]);
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('parse failed');
+    expect(parsed.value.memoryMax).toBeUndefined();
   });
   it('rejects missing and extra built-in outcomes', () => {
     const req = parseApplyRequest({ nice: { action: 'clear' } });

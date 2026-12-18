@@ -12,10 +12,6 @@ export type {
   ParsedApplyResult,
 } from './settings.js';
 export {
-  isSettings,
-  isSettingRequest,
-  isSettingResult,
-  isApplyRequest,
   isApplyResultForRequest,
   outcomeOf,
   parseSettings,
