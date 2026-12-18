@@ -73,7 +73,7 @@ def refuse(channel, status):
     os._exit(1)
 
 def run_guest(channel, state, env):
-    """Apply settings before allowing guest code or its environment to take effect."""
+    """Apply settings without writing guest stdout or stderr before execve."""
     for setting, key, configure in [('nice', 'nice', configure_nice),
                                     ('darwinBackground', 'background', configure_mark)]:
         if key in state:
@@ -168,7 +168,9 @@ export async function runPrioritized(
   const receipt = result.stdout.slice(0, end);
   if (receipt === 'nice' || receipt === 'darwinBackground') throw new BareSettingError(receipt);
   if (receipt === 'stopped') throw new Error(`Bare pod is not running: ${name}`);
-  if (end < 0 || receipt === 'indeterminate' || result.signal) {
+  // The child writes neither guest stream before exec, so output proves handoff.
+  const guestOutput = end >= 0 && (result.stdout.length > end + 1 || result.stderr.length > 0);
+  if (end < 0 || receipt === 'indeterminate' || (result.signal && !guestOutput)) {
     throw new BareAdmissionError(name);
   }
   if (receipt !== 'exec') throw new Error(`Could not start bare guest command: ${name}`);

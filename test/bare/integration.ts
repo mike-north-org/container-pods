@@ -335,10 +335,48 @@ export function runBareIntegration(
           tarEntry('workspace/file', '0'),
           Buffer.alloc(1024),
         ]),
+        Buffer.concat([
+          tarEntry('pax', 'x', '', '15 mtime=1_000\n'),
+          tarEntry('workspace/file', '0'),
+          Buffer.alloc(1024),
+        ]),
       ]) {
         await writeFile(archive, Buffer.concat([...prefix, tail]));
         await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive/i);
         expect(await readdir(root)).toEqual([]);
+      }
+    });
+
+    it('allows a retry after the stage owner marker cannot be written', async () => {
+      const failing = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  "        write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))",
+                  '        raise OSError("injected marker failure")',
+                )
+              : request,
+          ),
+      });
+      await expect(failing.create(image, 'work')).rejects.toThrow();
+      await expect(driver.create(image, 'work')).resolves.toBeUndefined();
+    });
+
+    it('returns a signalled guest result when either output stream proves execution', async () => {
+      await driver.launch(image, 'work');
+      for (const fd of [1, 2]) {
+        const result = await driver.exec('work', [
+          python,
+          '-c',
+          `import os, signal; os.write(${String(fd)}, b'guest'); os.kill(os.getpid(), signal.SIGTERM)`,
+        ]);
+        expect(result.signal).toBe('SIGTERM');
+        expect(fd === 1 ? result.stdout : result.stderr).toBe('guest');
       }
     });
 
@@ -464,12 +502,13 @@ export function runBareIntegration(
 
     it('reports child death at the handoff as indeterminate', async () => {
       await driver.launch(image, 'work');
+      let streams: { stdout: string; stderr: string } | undefined;
       const interrupted = create({
         python,
         root,
         startFence: () => true,
-        exec: (request) =>
-          exec(
+        exec: async (request) => {
+          const result = await exec(
             request.args?.[5] === 'admit'
               ? injectBareSource(
                   request,
@@ -477,13 +516,17 @@ export function runBareIntegration(
                   '        os.kill(os.getpid(), signal.SIGKILL)',
                 )
               : request,
-          ),
+          );
+          if (request.args?.[5] === 'admit') streams = result;
+          return result;
+        },
       });
       await expect(
         interrupted.exec('work', ['/usr/bin/touch', 'unexpected']),
       ).rejects.toMatchObject({
         name: 'BareAdmissionError',
       });
+      expect(streams).toMatchObject({ stdout: 'exec\n', stderr: '' });
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
       await driver.forceStop('work');
     });

@@ -55,8 +55,12 @@ def read_private(path):
 def write_exclusive(path, data):
     """Create a private control or staging file without replacing an existing entry."""
     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, 'wb') as stream:
-        stream.write(data)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+    except BaseException:
+        os.unlink(path)
+        raise
 
 def read_state(place):
     """Validate the whole saved state before it can authorize a mutation or guest."""
@@ -184,15 +188,23 @@ def create_stage(kind, target=None):
     record = {'pod': name, 'operation': kind, 'target': target, 'token': str(uuid4())}
     stage, payload = stage_location(record)
     absent(stage)
-    write_exclusive(journal, json.dumps(record).encode('ascii'))
     os.mkdir(stage, 0o700)
-    if kind == 'export':
-        write_exclusive(payload, b'')
-    else:
-        os.mkdir(payload, 0o700)
-    saved = os.lstat(payload)
-    identity = [record['token'], saved.st_dev, saved.st_ino]
-    write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))
+    stage_identity = os.lstat(stage)
+    try:
+        if kind == 'export':
+            write_exclusive(payload, b'')
+        else:
+            os.mkdir(payload, 0o700)
+        saved = os.lstat(payload)
+        identity = [record['token'], saved.st_dev, saved.st_ino]
+        write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))
+        # Recovery may observe a journal only after its ownership proof exists.
+        write_exclusive(journal, json.dumps(record).encode('ascii'))
+    except BaseException:
+        current = entry(stage)
+        if current is not None and (current.st_dev, current.st_ino) == (stage_identity.st_dev, stage_identity.st_ino):
+            erase(stage)
+        raise
     return payload
 
 def owned_stage(expected=None):
@@ -354,7 +366,7 @@ def pax_fields(data):
             raise ValueError('Unsupported sparse archive entry')
         if key in (b'size', b'uid', b'gid') and re.fullmatch(rb'[0-9]+', value) is None:
             raise ValueError('Invalid bare archive PAX integer')
-        if key in (b'mtime', b'atime', b'ctime') and not isfinite(float(value)):
+        if key in (b'mtime', b'atime', b'ctime') and (re.fullmatch(rb'-?[0-9]+(\.[0-9]+)?', value) is None or not isfinite(float(value))):
             raise ValueError('Invalid bare archive PAX time')
         fields[key] = value
         offset = end
