@@ -35,6 +35,9 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
     : undefined;
   if (typeof remote !== 'object' || remote === null || !('Addr' in remote))
     throw new Error('Cannot resolve LXD remote');
+  // An explicitly configured authentication method must be understood on every transport.
+  if ('AuthType' in remote && remote.AuthType !== '' && remote.AuthType !== 'tls')
+    throw new Error('Unsupported LXD remote authentication');
   // lxc refuses public and non-LXD remotes for instance operations.
   // https://github.com/canonical/lxd/blob/main/lxc/config/remote.go#L145-L155
   if (

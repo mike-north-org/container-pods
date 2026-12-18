@@ -104,6 +104,22 @@ it('rejects unsupported remote authentication before HTTP', async () => {
   await expect(resolveLxdRemote(exec)).rejects.toThrow('remote');
 });
 
+it.each(['unix://', 'unix:///tmp/lxd.socket'])(
+  'rejects unsupported authentication for %s',
+  async (addr) => {
+    const exec: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: request.args?.includes('get-default')
+          ? 'local\n'
+          : JSON.stringify({ local: { Addr: addr, AuthType: 'oidc' } }),
+      });
+    await expect(resolveLxdRemote(exec)).rejects.toThrow('authentication');
+  },
+);
+
 it.each([
   { Addr: 'unix:///tmp/lxd.socket', Protocol: 'simplestreams' },
   { Addr: 'unix:///tmp/lxd.socket', Public: true },
