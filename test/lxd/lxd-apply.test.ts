@@ -13,6 +13,7 @@ const driver = createLxdDriver({
 const name = `ctp-apply-${randomBytes(4).toString('hex')}`;
 const profile = `${name}-profile`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
+let profileCreated = false;
 const exec = createLocalExec();
 
 /** Run project-scoped setup operations with aliases disabled. */
@@ -28,10 +29,7 @@ async function lxc(args: string[]): Promise<string> {
 describe('LXD memory apply', () => {
   afterAll(async () => {
     if (await driver.get(name)) await driver.forceRemove(name);
-    await exec({
-      command: 'env',
-      args: ['LXC_ALIASES=1', 'lxc', '--project', 'default', 'profile', 'delete', profile],
-    });
+    if (profileCreated) await lxc(['profile', 'delete', profile]);
   });
   it('observes set and clear while running and reports a stopped instance', async () => {
     await driver.launch(image, name);
@@ -63,6 +61,7 @@ describe('LXD memory apply', () => {
     expect(state.memory.total).toBe(268435456);
     expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('enforced');
     await lxc(['profile', 'create', profile]);
+    profileCreated = true;
     await lxc(['profile', 'set', profile, 'limits.memory=536870912']);
     await lxc(['profile', 'add', name, profile]);
     const clear = parseApplyRequest({ memoryMax: { action: 'clear' } });
