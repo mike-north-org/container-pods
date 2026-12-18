@@ -41,6 +41,8 @@ export class FakeLxd {
   /** Number of explicit forced stop requests observed. */
   forceStopAttempts = 0;
   private readonly instances = new Map<string, Instance>();
+  /** Resource collections are isolated by project where LXD scopes them. */
+  private readonly nodeResources = new Map<string, Record<string, unknown>[]>();
   private nextId = 1;
   private readonly tunDevices = new Set<string>();
   private readonly pinnedAddresses = new Set<string>();
@@ -84,6 +86,36 @@ export class FakeLxd {
       throw new Error('Missing project');
     }
     const args = [...prefix];
+    if (args[0] === 'query' && args[1]) {
+      const url = new URL(args[1], 'http://lxd.invalid');
+      const collection = url.pathname;
+      if (
+        ['/1.0/projects', '/1.0/storage-pools', '/1.0/networks', '/1.0/profiles'].includes(
+          collection,
+        )
+      ) {
+        const scoped = collection === '/1.0/networks' || collection === '/1.0/profiles';
+        if (scoped && url.searchParams.get('project') !== this.project)
+          throw new Error('Unexpected project');
+        const key = `${collection}:${scoped ? this.project : ''}`;
+        const resources = this.nodeResources.get(key) ?? [];
+        if (args.includes('POST')) {
+          const item = JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<
+            string,
+            unknown
+          >;
+          if (resources.some((existing) => existing.name === item.name))
+            return Promise.resolve(fail('Already exists'));
+          resources.push(item);
+          this.nodeResources.set(key, resources);
+          this.writes++;
+          return Promise.resolve(ok());
+        }
+        if (url.searchParams.get('recursion') !== '1')
+          throw new Error('Expected recursive listing');
+        return Promise.resolve(ok(JSON.stringify(resources)));
+      }
+    }
     if (args[0] === 'query' && args[1]) {
       const suffix = `?project=${encodeURIComponent(this.project)}`;
       if (!args[1].endsWith(suffix)) throw new Error('Unexpected project');

@@ -14,6 +14,17 @@ export {
 } from './readers.js';
 export { createLxdDriver, StartRefusedError } from './lxd-driver.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
+export { parseNodeProfile } from './node-profile.js';
+export type {
+  NodeProfile,
+  ParsedNodeProfile,
+  NodeProject,
+  NodeStoragePool,
+  NodeNetwork,
+  NodeLxdProfile,
+  NodeConfig,
+} from './node-profile.js';
+export type { PrepareOutcome } from './lxd/prepare.js';
 export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
 
 export type {

@@ -87,6 +87,17 @@ marked `fabricated` require observations a real backend cannot produce on
 demand; skip those when testing a live provider. Declare optional backend features
 and use `conformanceSkipReason` to explain unsupported cases.
 
+## Preparing an LXD node
+
+`parseNodeProfile` snapshots the projects, storage pools, networks and LXD
+profiles supplied by the caller. Pass its successful result to
+`driver.prepare`. Each resource is created if absent, reported present if all
+listed keys match, or reported as a conflict with differing keys. Errors are
+reported per resource and do not prevent later items from being attempted.
+Existing resources are never updated. Callers must serialize preparation with
+other changes to the same resources; the read and create are separate requests.
+Networks and profiles use the driver's project; projects and pools are global.
+
 ## Settings data
 
 `driver.apply(name, request)` accepts a parsed request and applies each setting

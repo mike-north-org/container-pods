@@ -3,6 +3,8 @@ import type { Exec, ExecResult } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
 import { validateInstanceName } from './lxd/name.js';
+import { prepareLxd } from './lxd/prepare.js';
+import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
@@ -139,6 +141,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
     return entries[0];
   }
   return {
+    /** Prepare only the resources explicitly described by the parsed profile. */
+    prepare(profile: ParsedNodeProfile) {
+      return prepareLxd(run, options.project, profile);
+    },
     /** Apply exact settings independently and report observed enforcement. */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type

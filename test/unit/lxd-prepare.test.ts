@@ -1,0 +1,125 @@
+/** Preparation must never replace an existing differing resource. */
+import { expect, it } from 'vitest';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { parseNodeProfile } from '../../src/node-profile.js';
+import type { Exec, ExecRequest } from '../../src/exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
+
+it('prepares each resource kind through the fake LXD and repeats without writes', async () => {
+  const fake = new FakeLxd('scope');
+  const driver = createLxdDriver({ exec: fake.exec, project: 'scope', canStart: () => true });
+  const parsed = parseNodeProfile({
+    projects: [{ name: 'project', config: {} }],
+    storagePools: [{ name: 'pool', driver: 'dir', config: {} }],
+    networks: [{ name: 'net', type: 'bridge', config: {} }],
+    profiles: [{ name: 'dev', config: {}, devices: {} }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect((await driver.prepare(parsed.value)).map((item) => item.status)).toEqual(
+    Array(4).fill('created'),
+  );
+  expect((await driver.prepare(parsed.value)).map((item) => item.status)).toEqual(
+    Array(4).fill('present'),
+  );
+  expect(fake.writes).toBe(4);
+});
+
+it('creates absent resources, compares listed keys, and continues after failures', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const path = request.args?.[3] ?? '';
+    const post = request.args?.includes('POST');
+    if (path.startsWith('/1.0/storage-pools') && !post)
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
+    const existing = path.startsWith('/1.0/projects')
+      ? [
+          { name: 'same', config: { wanted: 'yes', extra: 'retained' } },
+          { name: 'different', config: { wanted: 'no' } },
+        ]
+      : [];
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(existing),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({
+    projects: [
+      { name: 'same', config: { wanted: 'yes' } },
+      { name: 'different', config: { wanted: 'yes' } },
+      { name: 'new', config: { wanted: 'yes' } },
+    ],
+    storagePools: [{ name: 'pool', driver: 'dir', config: {} }],
+    profiles: [{ name: 'dev', config: {}, devices: {} }],
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  const result = await driver.prepare(parsed.value);
+  expect(result.map((item) => item.status)).toEqual([
+    'present',
+    'conflict',
+    'created',
+    'failed',
+    'created',
+  ]);
+  expect(result[1]).toMatchObject({ differingKeys: ['config.wanted'] });
+  const writes = calls.filter((call) => call.args?.includes('POST'));
+  expect(writes).toHaveLength(2);
+  expect(writes.every((call) => call.command === 'env' && call.args?.[0] === 'LXC_ALIASES=1')).toBe(
+    true,
+  );
+  expect(writes.some((call) => call.args?.[3]?.includes('/profiles?project=scope'))).toBe(true);
+  const args = writes[0]?.args ?? [];
+  expect(JSON.parse(args[args.indexOf('--data') + 1] ?? '')).toEqual({
+    name: 'new',
+    config: { wanted: 'yes' },
+  });
+});
+
+it('is repeatable and reports a changed listed key without writing', async () => {
+  const resources: Record<string, unknown>[] = [];
+  let writes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('POST')) {
+      writes++;
+      const args = request.args ?? [];
+      resources.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
+    }
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(resources),
+      stderr: '',
+    });
+  };
+  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  const first = parseNodeProfile({
+    projects: [{ name: 'work', config: { 'features.images': 'true' } }],
+  });
+  const changed = parseNodeProfile({
+    projects: [{ name: 'work', config: { 'features.images': 'false' } }],
+  });
+  if (!first.ok || !changed.ok) throw new Error('Invalid fixture');
+  expect((await driver.prepare(first.value))[0]?.status).toBe('created');
+  expect((await driver.prepare(first.value))[0]?.status).toBe('present');
+  expect((await driver.prepare(changed.value))[0]).toMatchObject({
+    status: 'conflict',
+    differingKeys: ['config.features.images'],
+  });
+  expect(writes).toBe(1);
+});
+
+it('does not create from an incomplete resource listing', async () => {
+  let writes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('POST')) writes++;
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '[{}]', stderr: '' });
+  };
+  const profile = parseNodeProfile({ projects: [{ name: 'work', config: {} }] });
+  if (!profile.ok) throw new Error(profile.error);
+  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  expect((await driver.prepare(profile.value))[0]?.status).toBe('failed');
+  expect(writes).toBe(0);
+});
