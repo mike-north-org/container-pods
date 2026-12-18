@@ -16,6 +16,7 @@ const admission =
   podControl +
   String.raw`
 import errno
+import io
 import signal
 
 argv = operands
@@ -138,18 +139,17 @@ except (JournalError, LockError) as error:
     report_control_error(error)
 
 print(result or 'indeterminate', flush=True)
+captured = io.BytesIO()
 with os.fdopen(output, 'rb') as guest_stdout:
-    shutil.copyfileobj(guest_stdout, sys.stdout.buffer)
-sys.stdout.buffer.flush()
+    shutil.copyfileobj(guest_stdout, captured)
 _, status = os.waitpid(pid, 0)
 if os.WIFSIGNALED(status):
-    # The pipe cannot distinguish a signal before execve from one delivered
-    # to a guest that started and exited before it could be observed.
-    sig = os.WTERMSIG(status)
-    if sig != signal.SIGKILL:
-        signal.signal(sig, signal.SIG_DFL)
-    os.kill(os.getpid(), sig)
-sys.exit(os.WEXITSTATUS(status))
+    termination = {'signal': signal.Signals(os.WTERMSIG(status)).name, 'exitCode': None}
+else:
+    termination = {'signal': None, 'exitCode': os.WEXITSTATUS(status)}
+print(json.dumps(termination), flush=True)
+sys.stdout.buffer.write(captured.getvalue())
+sys.stdout.buffer.flush()
 `;
 
 /** Carry the lock through the guest exec and return its output and termination. */
@@ -168,11 +168,23 @@ export async function runPrioritized(
   const receipt = result.stdout.slice(0, end);
   if (receipt === 'nice' || receipt === 'darwinBackground') throw new BareSettingError(receipt);
   if (receipt === 'stopped') throw new Error(`Bare pod is not running: ${name}`);
-  // The child writes neither guest stream before exec, so output proves handoff.
-  const guestOutput = end >= 0 && (result.stdout.length > end + 1 || result.stderr.length > 0);
-  if (end < 0 || receipt === 'indeterminate' || (result.signal && !guestOutput)) {
+  const statusEnd = result.stdout.indexOf('\n', end + 1);
+  if (end < 0 || receipt === 'indeterminate' || statusEnd < 0) {
     throw new BareAdmissionError(name);
   }
   if (receipt !== 'exec') throw new Error(`Could not start bare guest command: ${name}`);
-  return { ...result, stdout: result.stdout.slice(end + 1) };
+  let status: { exitCode: number | null; signal: NodeJS.Signals | null };
+  try {
+    const parsed: unknown = JSON.parse(result.stdout.slice(end + 1, statusEnd));
+    if (typeof parsed !== 'object' || parsed === null) throw new Error();
+    status = parsed as typeof status;
+    if (!(
+      (Number.isInteger(status.exitCode) && status.signal === null) ||
+      (status.exitCode === null && typeof status.signal === 'string')
+    ))
+      throw new Error();
+  } catch {
+    throw new BareAdmissionError(name);
+  }
+  return { ...result, ...status, stdout: result.stdout.slice(statusEnd + 1) };
 }

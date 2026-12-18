@@ -340,6 +340,18 @@ export function runBareIntegration(
           tarEntry('workspace/file', '0'),
           Buffer.alloc(1024),
         ]),
+        Buffer.concat([
+          tarEntry('pax', 'x', '', '13 uname=bob\n'),
+          tarEntry('workspace/file', '0'),
+          Buffer.alloc(1024),
+        ]),
+        Buffer.concat([
+          tarEntry('pax', 'x', '', '11 uname=X\n').map((byte, index) =>
+            index === 512 + 9 ? 0xff : byte,
+          ),
+          tarEntry('workspace/file', '0'),
+          Buffer.alloc(1024),
+        ]),
       ]) {
         await writeFile(archive, Buffer.concat([...prefix, tail]));
         await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive/i);
@@ -367,7 +379,7 @@ export function runBareIntegration(
       await expect(driver.create(image, 'work')).resolves.toBeUndefined();
     });
 
-    it('returns a signalled guest result when either output stream proves execution', async () => {
+    it('returns the observed guest signal for either output stream', async () => {
       await driver.launch(image, 'work');
       for (const fd of [1, 2]) {
         const result = await driver.exec('work', [
@@ -378,6 +390,42 @@ export function runBareIntegration(
         expect(result.signal).toBe('SIGTERM');
         expect(fd === 1 ? result.stdout : result.stderr).toBe('guest');
       }
+    });
+
+    it('does not attribute supervisor death after collecting the guest exit to the guest', async () => {
+      await driver.launch(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'admit'
+              ? injectBareSource(
+                  request,
+                  '_, status = os.waitpid(pid, 0)',
+                  '_, status = os.waitpid(pid, 0)\nos.kill(os.getpid(), signal.SIGTERM)',
+                )
+              : request,
+          ),
+      });
+      await expect(
+        interrupted.exec('work', ['/bin/sh', '-c', 'echo guest; exit 42']),
+      ).rejects.toMatchObject({ name: 'BareAdmissionError' });
+    });
+
+    it('round trips a file with a one microsecond mtime', async () => {
+      await driver.create(image, 'work');
+      const file = join(root, 'work', 'workspace', 'microsecond');
+      await writeFile(file, 'data');
+      await utimes(file, 0.000001, 0.000001);
+      const archive = join(directory, 'microsecond.tar');
+      await driver.export('work', archive);
+      await driver.import(archive, 'copy', root);
+      expect((await lstat(join(root, 'copy', 'workspace', 'microsecond'))).mtimeMs).toBeCloseTo(
+        0.001,
+        5,
+      );
     });
 
     it('omits a slot removed after enumeration and reports corrupt remaining state', async () => {
@@ -512,7 +560,7 @@ export function runBareIntegration(
             request.args?.[5] === 'admit'
               ? injectBareSource(
                   request,
-                  '        exec_guest(env)',
+                  "        os.write(channel, b'exec')",
                   '        os.kill(os.getpid(), signal.SIGKILL)',
                 )
               : request,
@@ -526,7 +574,8 @@ export function runBareIntegration(
       ).rejects.toMatchObject({
         name: 'BareAdmissionError',
       });
-      expect(streams).toMatchObject({ stdout: 'exec\n', stderr: '' });
+      expect(streams?.stdout).toMatch(/^indeterminate\n/);
+      expect(streams?.stderr).toBe('');
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
       await driver.forceStop('work');
     });

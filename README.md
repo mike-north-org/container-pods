@@ -179,7 +179,10 @@ archive intact. A lost publication reply leaves the outcome unknown.
 
 Plain tar archives contain saved state and all workspace regular files, directories
 and symlinks as links, with permission bits and mtimes. Export writes POSIX PAX
-records. Import accepts plain tar headers with optional per-member PAX metadata.
+records with only `path`, `linkpath`, `size`, and `mtime` keys. Paths are UTF-8;
+times are POSIX decimal seconds, exported with nine fractional digits. Export
+uses zero numeric ownership and empty owner names. Import accepts plain tar
+headers with optional per-member PAX metadata using only those keys.
 It restores ordinary permissions and creates symlinks after writing file data, so even links pointing
 outside the workspace are preserved without writing through them. ACLs, xattrs
 and filesystem flags are excluded. Sockets, FIFOs and devices are refused before

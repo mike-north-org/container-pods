@@ -332,9 +332,21 @@ def create_archive(stage):
 
     workspace = os.path.join(pod, 'workspace')
     verify_archive_entries(workspace)
+    def metadata(info):
+        """Limit PAX metadata to the portable archive contract and exact mtimes."""
+        info.name.encode('utf-8')
+        info.linkname.encode('utf-8')
+        ns = os.lstat(os.path.join(pod, info.name)).st_mtime_ns
+        sign = '-' if ns < 0 else ''
+        seconds, fraction = divmod(abs(ns), 1000000000)
+        info.pax_headers = {'mtime': f'{sign}{seconds}.{fraction:09d}'}
+        info.mtime = 0
+        info.uid = info.gid = 0
+        info.uname = info.gname = ''
+        return info
     with tarfile.open(stage, 'w', format=tarfile.PAX_FORMAT, dereference=False) as archive:
-        archive.add(workspace, arcname='workspace')
-        archive.add(os.path.join(pod, 'state.json'), arcname='state.json')
+        archive.add(workspace, arcname='workspace', filter=metadata)
+        archive.add(os.path.join(pod, 'state.json'), arcname='state.json', filter=metadata)
 
 def member_path(name):
     """Only the saved state and paths within the workspace belong in an archive."""
@@ -362,11 +374,13 @@ def pax_fields(data):
         if (end > len(data) or not record.endswith(b'\n') or not separator
             or re.fullmatch(rb'[A-Za-z0-9_.-]+', key) is None or b'\0' in value):
             raise ValueError('Invalid bare archive PAX record')
-        if key.startswith(b'GNU.sparse.'):
-            raise ValueError('Unsupported sparse archive entry')
-        if key in (b'size', b'uid', b'gid') and re.fullmatch(rb'[0-9]+', value) is None:
+        if key not in (b'path', b'linkpath', b'size', b'mtime'):
+            raise ValueError('Unsupported bare archive PAX key')
+        if key in (b'path', b'linkpath'):
+            value.decode('utf-8', errors='strict')
+        if key == b'size' and re.fullmatch(rb'[0-9]+', value) is None:
             raise ValueError('Invalid bare archive PAX integer')
-        if key in (b'mtime', b'atime', b'ctime') and (re.fullmatch(rb'-?[0-9]+(\.[0-9]+)?', value) is None or not isfinite(float(value))):
+        if key == b'mtime' and (re.fullmatch(rb'-?[0-9]+(\.[0-9]+)?', value) is None or not isfinite(float(value))):
             raise ValueError('Invalid bare archive PAX time')
         fields[key] = value
         offset = end
