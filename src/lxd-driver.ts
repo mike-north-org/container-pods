@@ -333,14 +333,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Remove an instance even if it is running. */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
-      const result = await run({ command: 'lxc', args: ['query', instancePath(name, true)] });
+      const result = await run({ command: 'lxc', args: ['query', instancePath(name)] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);
       if (
         typeof state !== 'object' ||
         state === null ||
         !('status' in state) ||
-        typeof state.status !== 'string'
+        typeof state.status !== 'string' ||
+        !('ephemeral' in state) ||
+        typeof state.ephemeral !== 'boolean'
       )
         throw new Error('Invalid LXD instance state');
       const stopped = state.status !== 'Stopped';
@@ -358,8 +360,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
         command: 'lxc',
         args: ['query', instancePath(name), '--request', 'DELETE', '--wait'],
       });
-      // LXD deletes ephemeral instances during a successful forced stop.
-      if (removal.exitCode !== 0 && !(stopped && /not found/i.test(removal.stderr))) {
+      // Only known ephemeral instances can disappear as a result of this stop.
+      if (
+        removal.exitCode !== 0 &&
+        !(stopped && state.ephemeral && /not found/i.test(removal.stderr))
+      ) {
         throw new Error(`lxc failed: ${removal.stderr}`);
       }
     },

@@ -70,7 +70,7 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: '{"status":"Running"}',
+        stdout: '{"status":"Running","ephemeral":false}',
         stderr: '',
       });
     };

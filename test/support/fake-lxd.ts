@@ -7,7 +7,7 @@ interface Instance {
   type: 'container';
   status: string;
   config: Record<string, string>;
-  expanded_devices: Record<string, { type: string }>;
+  expanded_devices: Record<string, { type: string; name?: string }>;
   state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
 
@@ -88,7 +88,7 @@ export class FakeLxd {
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
         config: { 'volatile.uuid': String(this.nextId++) },
-        expanded_devices: { eth0: { type: 'nic' } },
+        expanded_devices: { eth0: { type: 'nic', name: 'eth0' } },
         state: {
           network: {
             eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
@@ -140,6 +140,8 @@ export class FakeLxd {
             JSON.stringify({
               devices: this.pinnedAddresses.has(instance.name) ? instance.expanded_devices : {},
               expanded_devices: instance.expanded_devices,
+              status: instance.status,
+              ephemeral: this.ephemeral.has(instance.name),
             }),
           ),
         );
@@ -150,6 +152,7 @@ export class FakeLxd {
         if (!instance) return Promise.resolve(fail('not found'));
         if (instance.status !== 'Stopped') return Promise.resolve(fail('running'));
         this.instances.delete(name);
+        this.ephemeral.delete(name);
         this.pinnedAddresses.delete(name);
         this.tunDevices.delete(name);
         this.runtimeMarkers.delete(name);
@@ -197,7 +200,10 @@ export class FakeLxd {
       )
         throw new Error('Missing stop timeout');
       instance.status = 'Stopped';
-      if (data.force && this.ephemeral.has(instance.name)) this.instances.delete(instance.name);
+      if (data.force && this.ephemeral.has(instance.name)) {
+        this.instances.delete(instance.name);
+        this.ephemeral.delete(instance.name);
+      }
       return Promise.resolve(ok());
     }
     if (verb === 'config' && args[1] === 'set' && args.length >= 4) {
@@ -286,6 +292,7 @@ export class FakeLxd {
       if (verb === 'delete') {
         if (!force && instance.status !== 'Stopped') return Promise.resolve(fail('running'));
         this.instances.delete(instance.name);
+        this.ephemeral.delete(instance.name);
         this.runtimeMarkers.delete(instance.name);
         this.pinnedAddresses.delete(instance.name);
         this.tunDevices.delete(instance.name);
