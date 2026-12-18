@@ -25,7 +25,7 @@ EQQXMBWCE3NlcnZlci5leGFtcGxlLnRlc3QwBQYDK2VwA0EAW/lZCXeZRey2R5nJ
 LWPgBw==
 -----END CERTIFICATE-----`;
 
-it('uses the certificate DNS identity while connecting to the configured remote', async () => {
+it('retains the configured remote authority even when the certificate has a DNS name', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
     const ok = (stdout: string) =>
@@ -37,8 +37,21 @@ it('uses the certificate DNS identity while connecting to the configured remote'
     return ok(JSON.stringify({ server: { Addr: 'https://192.0.2.1:8443', AuthType: 'tls' } }));
   };
   const remote = await resolveLxdRemote(exec);
-  expect(remote.baseUrl).toBe('https://server.example.test:8443');
-  expect(remote.curlArgs).toContain('server.example.test:8443:192.0.2.1:8443');
+  expect(remote.baseUrl).toBe('https://192.0.2.1:8443');
+});
+
+it('refuses an unexpanded LXD_CONF path', async () => {
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (request.command === 'which') return ok('/usr/bin/lxc\n');
+    if (request.command === 'readlink') return ok('/usr/bin/lxc\n');
+    if (request.command === 'printenv') return ok('$HOME/config\n');
+    if (args.includes('get-default')) return ok('server\n');
+    return ok(JSON.stringify({ server: { Addr: 'https://example.test', AuthType: 'tls' } }));
+  };
+  await expect(resolveLxdRemote(exec)).rejects.toThrow('LXD_CONF');
 });
 
 it('pins the public key from the stored server certificate', async () => {

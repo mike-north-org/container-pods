@@ -107,6 +107,7 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
     // https://github.com/canonical/lxd-pkg-snap/blob/latest-edge/snapcraft/commands/lxc
     const isSnap = await isSnapLxc();
     const configured = await env('LXD_CONF');
+    if (configured.includes('$')) throw new Error('Unsupported LXD_CONF expansion');
     const home = isSnap || !configured ? await env('HOME') : '';
     if ((isSnap || !configured) && !home)
       throw new Error('Cannot resolve LXD client configuration');
@@ -126,18 +127,9 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
       format: 'der',
     });
     const pin = `sha256//${createHash('sha256').update(publicKey).digest('base64')}`;
-    // LXD verifies against the certificate's first DNS name before trying the remote host.
-    // https://github.com/canonical/lxd/blob/main/shared/network.go
-    const dns = certificate.subjectAltName
-      ?.split(', ')
-      .find((entry) => entry.startsWith('DNS:'))
-      ?.slice(4);
-    if (dns && !/^[A-Za-z0-9.-]+$/.test(dns)) throw new Error('Unsupported certificate DNS name');
-    const port = url.port || '443';
-    const baseUrl = dns ? `https://${dns}:${port}` : url.origin;
-    const connect = dns ? ['--connect-to', `${dns}:${port}:${url.hostname}:${port}`] : [];
     return {
-      baseUrl,
+      // Keep the remote authority for virtual-host routing and TLS verification.
+      baseUrl: url.origin,
       curlArgs: [
         '--cert',
         posix.join(config, 'client.crt'),
@@ -147,7 +139,6 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
         serverCert,
         '--pinnedpubkey',
         pin,
-        ...connect,
       ],
     };
   }
