@@ -10,6 +10,17 @@ function optionalObject(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>;
 }
 
+/** Validate a Linux interface name before using it as a network-state key. */
+function validInterfaceName(value: string): boolean {
+  return (
+    value.length > 0 &&
+    Buffer.byteLength(value, 'utf8') <= 15 &&
+    value !== '.' &&
+    value !== '..' &&
+    !/[\s/:\p{Cc}]/u.test(value)
+  );
+}
+
 /** Reject ambiguous or malformed inventory instead of guessing an identity. */
 export function parseInventory(output: string): PodInfo[] {
   const entries: unknown = JSON.parse(output);
@@ -83,8 +94,14 @@ export function parseInventory(output: string): PodInfo[] {
       const device = optionalObject(raw);
       if (!device || typeof device['type'] !== 'string') throw new Error('Invalid LXD device');
       if (device['type'] !== 'nic') continue;
-      const iface = device['name'] || metadata[`volatile.${key}.name`] || key;
-      if (typeof iface !== 'string' || !iface) throw new Error('Invalid NIC interface');
+      const configured = device['name'];
+      if (
+        configured !== undefined &&
+        (typeof configured !== 'string' || (configured !== '' && !validInterfaceName(configured)))
+      )
+        throw new Error('Invalid NIC interface');
+      const iface = configured || metadata[`volatile.${key}.name`] || key;
+      if (!validInterfaceName(iface)) throw new Error('Invalid NIC interface');
       const addresses = byInterface.get(iface);
       if (addresses) ipv4Entries.push([key, addresses]);
     }

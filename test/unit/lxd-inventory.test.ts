@@ -125,6 +125,34 @@ describe('LXD inventory', () => {
     });
   });
 
+  it.each([false, 0, 'bad name', 'bad/name', 'bad:name', 'x'.repeat(16)])(
+    'rejects malformed configured NIC name %j instead of falling back',
+    async (value) => {
+      const instance = {
+        ...entry,
+        config: { 'volatile.uplink.name': 'eth0' },
+        expanded_devices: { uplink: { type: 'nic', name: value } },
+      };
+      await expect(driver(JSON.stringify([instance])).get('ctr-1')).rejects.toThrow();
+    },
+  );
+
+  it('uses the volatile interface for an empty configured name', async () => {
+    const instance = {
+      ...entry,
+      config: { 'volatile.uplink.name': 'eth0' },
+      expanded_devices: { uplink: { type: 'nic', name: '' } },
+      state: {
+        network: {
+          eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
+        },
+      },
+    };
+    expect((await driver(JSON.stringify([instance])).get('ctr-1'))?.ipv4ByDevice).toEqual({
+      uplink: ['203.0.113.7'],
+    });
+  });
+
   it.each([
     'not json',
     '{}',

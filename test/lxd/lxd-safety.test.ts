@@ -10,6 +10,7 @@ const id = randomBytes(4).toString('hex');
 const project = `ctp-test-${id}`;
 const name = `ctp-safety-${id}`;
 const aliasName = `ctp-alias-${id}`;
+const ephemeralName = `ctp-ephemeral-${id}`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
 const defaultDriver = createLxdDriver({ exec: local, project: 'default', canStart: () => true });
 const selectedDriver = createLxdDriver({ exec: local, project, canStart: () => true });
@@ -57,6 +58,7 @@ describe('LXD targeting and aliases', () => {
       [defaultDriver, name],
       [selectedDriver, name],
       [defaultDriver, aliasName],
+      [defaultDriver, ephemeralName],
     ] as const) {
       try {
         await removeIfPresent(
@@ -171,12 +173,17 @@ describe('LXD targeting and aliases', () => {
       'TimeoutStopSec=300',
       'sh',
       '-c',
-      'trap "" TERM; while :; do sleep 1; done',
+      'trap "" TERM; touch /run/ctp-slow-ready; while :; do sleep 1; done',
     ]);
     expect(unit.exitCode).toBe(0);
-    const active = await driver.exec(aliasName, ['systemctl', 'is-active', 'ctp-slow.service']);
-    expect(active.exitCode).toBe(0);
-    expect(active.stdout.trim()).toBe('active');
+    const deadline = Date.now() + 30_000;
+    let ready: boolean;
+    do {
+      ready = (await driver.exec(aliasName, ['test', '-f', '/run/ctp-slow-ready'])).exitCode === 0;
+      if (ready) break;
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    } while (Date.now() < deadline);
+    expect(ready, 'slow-stop service did not install its trap').toBe(true);
     const stopArgs = [
       'query',
       url,
@@ -200,10 +207,32 @@ describe('LXD targeting and aliases', () => {
     });
     expect(unguardedDelete.exitCode).not.toBe(0);
     expect(unguardedDelete.stderr).toMatch(/unknown flag.*request/i);
-    await expect(driver.remove(aliasName)).rejects.toThrow();
+    await expect(driver.remove(aliasName)).rejects.toThrow(/instance is running/i);
     expect((await driver.get(aliasName))?.status).toBe('running');
     await driver.forceStop(aliasName);
     expect((await driver.get(aliasName))?.status).toBe('stopped');
     await driver.forceRemove(aliasName);
+  });
+
+  it('force-removes a running ephemeral instance', async () => {
+    const result = await tracker.track(() =>
+      local({
+        command: 'env',
+        args: [
+          'LXC_ALIASES=1',
+          'lxc',
+          '--project',
+          'default',
+          'launch',
+          '--ephemeral',
+          '--',
+          image,
+          ephemeralName,
+        ],
+      }),
+    );
+    expect(result.exitCode, result.stderr).toBe(0);
+    await defaultDriver.forceRemove(ephemeralName);
+    expect(await defaultDriver.get(ephemeralName)).toBeUndefined();
   });
 });
