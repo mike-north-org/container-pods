@@ -139,10 +139,11 @@ it('refuses non-ready pools even when listed configuration matches', async () =>
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
+    const item = { name: 'pool', driver: 'dir', config: {}, status: 'Pending' };
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: JSON.stringify([{ name: 'pool', driver: 'dir', config: {}, status: 'Pending' }]),
+      stdout: JSON.stringify(request.args?.[3]?.includes('recursion=1') ? [item] : item),
       stderr: '',
     });
   };
@@ -150,6 +151,35 @@ it('refuses non-ready pools even when listed configuration matches', async () =>
   if (!parsed.ok) throw new Error(parsed.error);
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
   expect((await driver.prepare(parsed.value))[0]?.status).toBe('failed');
+  expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
+});
+
+it('reports an unmanaged interface as a conflict without writing', async () => {
+  const calls: ExecRequest[] = [];
+  const item = { name: 'net', type: 'bridge', config: {}, managed: false };
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const path = request.args?.[3] ?? '';
+    const value =
+      path === '/1.0/projects/default'
+        ? { config: {} }
+        : path.includes('recursion=1')
+          ? [item]
+          : item;
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify(value),
+      stderr: '',
+    });
+  };
+  const parsed = parseNodeProfile({ networks: [{ name: 'net', type: 'bridge', config: {} }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  expect((await driver.prepare(parsed.value))[0]).toMatchObject({
+    status: 'conflict',
+    differingKeys: ['managed'],
+  });
   expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
 });
 
