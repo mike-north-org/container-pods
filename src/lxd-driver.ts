@@ -336,11 +336,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /**
      * Remove an instance even if it is running.
      *
-     * Success means the instance no longer exists as far as the caller's
-     * credentials can observe in this project. LXD reports an instance the
-     * caller may not view exactly as it reports a missing one, so if the caller
-     * loses view permission during the call, an instance that survives is
-     * indistinguishable from one that was removed.
+     * For an ephemeral instance, removal after the forced stop is confirmed by
+     * a project-scoped inventory read. LXD omits instances the caller may not
+     * view from that read, so if the caller loses view permission during the
+     * call, an instance that survives looks the same to this check as one that
+     * was removed.
      */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
