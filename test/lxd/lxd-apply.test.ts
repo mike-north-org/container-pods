@@ -2,7 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, describe, expect, it } from 'vitest';
 import { createLocalExec } from '../../src/exec.js';
-import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 
 const driver = createLxdDriver({
@@ -67,5 +67,68 @@ describe('LXD memory apply', () => {
     const clear = parseApplyRequest({ memoryMax: { action: 'clear' } });
     if (!clear.ok) throw new Error(clear.error);
     expect((await driver.apply(name, clear.value)).memoryMax?.status).toBe('unsupported');
+  });
+  it('preserves a concurrent config edit and reports a conflict', async () => {
+    const concurrentName = `${name}-race`;
+    let attempts = 0;
+    const intercept = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: async (request) => {
+        if (request.command === 'curl' && request.args?.includes('PATCH')) {
+          attempts++;
+          await lxc(['config', 'set', concurrentName, 'limits.memory=536870912']);
+        }
+        return exec(request);
+      },
+    });
+    try {
+      await driver.create(image, concurrentName);
+      const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect((await intercept.apply(concurrentName, parsed.value)).memoryMax?.status).toBe(
+        'conflict',
+      );
+      expect(attempts).toBe(1);
+      expect((await lxc(['config', 'get', concurrentName, 'limits.memory'])).trim()).toBe(
+        '536870912',
+      );
+    } finally {
+      if (await driver.get(concurrentName)) await driver.forceRemove(concurrentName);
+    }
+  });
+  it('refuses NIC pinning after an unrelated device edit', async () => {
+    const concurrentName = `${name}-nic-race`;
+    let attempts = 0;
+    const intercept = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: async (request) => {
+        if (request.command === 'curl' && request.args?.includes('PATCH')) {
+          attempts++;
+          await lxc([
+            'config',
+            'device',
+            'add',
+            concurrentName,
+            'race-disk',
+            'disk',
+            'source=/tmp',
+            'path=/mnt/race',
+          ]);
+        }
+        return exec(request);
+      },
+    });
+    try {
+      await driver.create(image, concurrentName);
+      await expect(
+        intercept.pinIPv4(concurrentName, { device: 'eth0', address: '192.0.2.10' }),
+      ).rejects.toBeInstanceOf(LxdConflictError);
+      expect(attempts).toBe(1);
+      expect(await lxc(['config', 'device', 'list', concurrentName])).toContain('race-disk');
+    } finally {
+      if (await driver.get(concurrentName)) await driver.forceRemove(concurrentName);
+    }
   });
 });

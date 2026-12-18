@@ -19,11 +19,12 @@ export type SettingRequest<T = unknown> =
   | { readonly action: 'set'; readonly value: T & (NonNullable<unknown> | null) }
   | { readonly action: 'clear'; readonly value?: never }
   | { readonly action: 'leave'; readonly value?: never };
-/** Outcome of an independent change. */
+/** Outcome of an independent change. A conflict means the observed version changed before the write. */
 export type SettingResult =
   | { readonly status: 'enforced' }
   | { readonly status: 'configured-only'; readonly reason: string }
   | { readonly status: 'unsupported'; readonly reason: string }
+  | { readonly status: 'conflict'; readonly reason: string }
   | { readonly status: 'failed'; readonly error: string };
 /** Built-ins and driver extensions occupy separate namespaces. */
 export interface ApplyRequest {
@@ -156,7 +157,7 @@ function resultEntry(value: unknown): object | undefined {
   const field =
     status === 'failed'
       ? 'error'
-      : status === 'unsupported' || status === 'configured-only'
+      : status === 'unsupported' || status === 'configured-only' || status === 'conflict'
         ? 'reason'
         : undefined;
   if (status !== 'enforced' && !field) return undefined;

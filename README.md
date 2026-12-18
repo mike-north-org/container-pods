@@ -164,7 +164,7 @@ Environment values must be nonempty because LXD removes empty config values.
 `launchTemplate(driver, template, name)` creates a stopped instance, adds
 mounts and environment, applies settings, then starts through the driver's
 fence and executes lifecycle stages in order. Nothing runs in the instance
-before configuration. Failed, unsupported or missing apply outcomes stop before
+before configuration. Failed, unsupported, conflict or missing apply outcomes stop before
 start. A configured-only outcome continues: on a stopped instance settings are
 stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
 commands run directly. Named commands within a stage run in parallel; any
@@ -178,7 +178,8 @@ not replay it.
 `driver.apply(name, request)` accepts a parsed request and applies each setting
 independently, without rounding or rescaling. Each set or clear has an outcome:
 `enforced` means observed in effect, `configured-only` means stored but not
-observed in effect, `failed` reports a write error, and `unsupported` means
+observed in effect, `conflict` means the instance changed before the write,
+`failed` reports a write error, and `unsupported` means
 the driver cannot express the setting exactly and did not write it. Leave and
 omitted settings have no outcome. LXD supports memory limits; CPU weight,
 instance nice, and extensions are unsupported. Memory limits apply to containers
@@ -189,10 +190,32 @@ After clear, LXD reports configured-only because its state API cannot distinguis
 an unlimited cgroup from an unreadable one. An enforced result describes the
 instance's own observed limit; ancestor cgroups can impose a lower ceiling.
 LXD may also adjust the runtime swap limit when memory changes.
-Preflight reads and the write are not conditional on one another. Callers must
-serialize instance configuration and profile changes with `apply`, alongside
-lifecycle operations for that instance. A `failed` result can also mean a
-preflight read failed before any write.
+Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
+transfer timeout; the client identity query has a 60-second deadline, and
+asynchronous operation waits ask the server for at most 45 seconds.
+Conditional instance writes require LXD 5.18 or later, or the 5.0.3 backport;
+the version is checked on the member hosting the instance.
+An uncertain write is not retried and may already have committed.
+The instance description is preserved from the read, but LXD's ETag excludes it;
+a concurrent description-only edit can therefore be lost.
+The conditional guarantee covers changes through LXD's instance and profile APIs
+that are fenced by the instance ETag. Profile data is included at check time, but
+profiles can change before the server reloads them for the update. LXD's internal
+writers can bypass the update lock and are outside this guarantee: for example,
+a concurrent DevLXD change to `volatile.last_state.ready` can be reverted by the
+library's write. See [LXD issue #18833](https://github.com/canonical/lxd/issues/18833),
+the [DevLXD handler](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142),
+the [instance PATCH check](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108),
+and [VolatileSet](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367).
+Memory and NIC configuration are read back after a write.
+HTTPS requires a certificate valid for the configured remote authority; a remote
+whose certificate only matches a different DNS name is refused by TLS verification.
+
+The LXD instance write uses the ETag from the read. Conflicts are reported
+without retrying. Consumers may serialize per container as defence in depth.
+Continue to serialize
+lifecycle operations. A `failed` result can also mean a preflight
+read failed before any write.
 
 LXD's state API can substitute system MemTotal for an unreadable limit, while
 its resources total can include kernel-reserved memory. An enforced set must

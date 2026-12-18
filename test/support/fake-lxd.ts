@@ -6,7 +6,9 @@ interface Instance {
   name: string;
   type: 'container';
   status: string;
+  description: string;
   config: Record<string, string>;
+  devices: Record<string, unknown>;
   expanded_devices: Record<string, { type: string; name?: string }>;
   state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
@@ -17,6 +19,10 @@ export class FakeLxd {
   constructor(private readonly project = 'default') {}
   /** Architecture reported by the server for alignment decisions. */
   architecture = 'x86_64';
+  /** Instance properties exposed to configuration reads. */
+  instanceLocation: string | undefined;
+  instanceType = 'container';
+  memoryEnforcement: string | undefined;
   /** A profile-provided limit to expose when a local override is cleared. */
   profileMemory: string | undefined;
   /** Override effective guest memory independently of stored configuration. */
@@ -82,10 +88,112 @@ export class FakeLxd {
       stdout: '',
       stderr,
     });
+    if (request.command === 'printenv') return Promise.resolve(fail('unset'));
+    if (request.command === 'curl') {
+      const args = request.args ?? [];
+      const url = new URL(args[args.length - 1] ?? '');
+      if (url.searchParams.get('project') !== this.project) throw new Error('Unexpected project');
+      if (url.pathname === '/1.0')
+        return Promise.resolve(
+          ok(
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { auth: 'trusted', auth_user_name: 'user', environment: { server_version: '5.21.11', server_clustered: false, server_name: 'node', server_pid: 42, certificate_fingerprint: 'fp', kernel_architecture: this.architecture } } })}`,
+          ),
+        );
+      if (url.pathname === '/1.0/resources')
+        return Promise.resolve(
+          ok('HTTP/1.1 200 OK\r\n\r\n{"metadata":{"memory":{"total":8589934592}}}'),
+        );
+      if (url.pathname === '/1.0/profiles/test-profile')
+        return Promise.resolve(
+          ok(
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory } } })}`,
+          ),
+        );
+      const stateMatch = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(url.pathname);
+      if (stateMatch) {
+        const current = this.instances.get(decodeURIComponent(stateMatch[1] ?? ''));
+        if (!current)
+          return Promise.resolve({
+            ...fail('not found'),
+            exitCode: 22,
+            stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
+          });
+        return Promise.resolve(
+          ok(
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
+          ),
+        );
+      }
+      const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
+      const instance = match ? this.instances.get(decodeURIComponent(match[1] ?? '')) : undefined;
+      if (!instance)
+        return Promise.resolve({
+          ...fail('not found'),
+          exitCode: 22,
+          stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
+        });
+      const etag = `"${JSON.stringify([instance.config, instance.devices]).replaceAll('"', '')}"`;
+      if (args.includes('PATCH')) {
+        const validator = args.find((arg) => arg.startsWith('If-Match: '));
+        if (validator !== undefined && validator !== `If-Match: ${etag}`)
+          return Promise.resolve({
+            ...fail('conflict'),
+            exitCode: 22,
+            stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
+          });
+        const data = JSON.parse(String(request.stdin)) as {
+          config?: Record<string, string>;
+          devices?: Record<string, unknown>;
+          description?: string;
+        };
+        this.writes++;
+        if (data.config) {
+          this.memoryWrites++;
+          if (this.memoryRefusal)
+            return Promise.resolve({
+              ...fail(this.memoryRefusal),
+              exitCode: 22,
+              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: this.memoryRefusal })}`,
+            });
+          for (const [key, value] of Object.entries(data.config)) {
+            if (value === '') Reflect.deleteProperty(instance.config, key);
+            else instance.config[key] = value;
+          }
+        }
+        if (data.devices) {
+          instance.devices = data.devices;
+          if (Object.hasOwn(data.devices, 'eth0')) this.pinnedAddresses.add(instance.name);
+        }
+        instance.description = data.description ?? '';
+        return Promise.resolve(ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}'));
+      }
+      const metadata = {
+        description: instance.description,
+        devices: instance.devices,
+        expanded_devices: { ...instance.expanded_devices, ...instance.devices },
+        status: instance.status,
+        type: this.instanceType,
+        location: this.instanceLocation,
+        expanded_config: {
+          ...instance.config,
+          ...(this.memoryEnforcement ? { 'limits.memory.enforce': this.memoryEnforcement } : {}),
+        },
+        profiles: this.profileMemory === undefined ? [] : ['test-profile'],
+      };
+      return Promise.resolve(
+        ok(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify({ metadata })}`),
+      );
+    }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const prefix = [...request.args];
     if (prefix.shift() !== 'LXC_ALIASES=1' || prefix.shift() !== 'lxc')
       throw new Error('Aliases not suppressed');
+    if (prefix[0] === 'remote') {
+      if (prefix[1] === 'get-default') return Promise.resolve(ok('local\n'));
+      if (prefix[1] === 'list')
+        return Promise.resolve(ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } })));
+      throw new Error('Unexpected remote command');
+    }
     if (prefix[0] === '--project') {
       if (prefix[2] === 'query') throw new Error('Query does not support --project');
       if (prefix.shift() !== '--project' || prefix.shift() !== this.project)
@@ -197,7 +305,15 @@ export class FakeLxd {
       return Promise.resolve(
         ok(
           JSON.stringify({
-            environment: { server_clustered: false, kernel_architecture: this.architecture },
+            auth: 'trusted',
+            auth_user_name: 'user',
+            environment: {
+              server_clustered: false,
+              kernel_architecture: this.architecture,
+              server_name: 'node',
+              server_pid: 42,
+              certificate_fingerprint: 'fp',
+            },
           }),
         ),
       );
@@ -208,7 +324,9 @@ export class FakeLxd {
         name,
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
+        description: 'existing description',
         config: { 'volatile.uuid': String(this.nextId++) },
+        devices: {},
         expanded_devices: { eth0: { type: 'nic', name: 'eth0' } },
         state: {
           network: {

@@ -12,7 +12,8 @@ export {
   cpuDeltas,
   readContainerMarkers,
 } from './readers.js';
-export { createLxdDriver, StartRefusedError } from './lxd-driver.js';
+export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
+export { UnsupportedLxdVersionError } from './lxd/version.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
 export { parseNodeProfile } from './node-profile.js';
 export type {

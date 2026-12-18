@@ -8,6 +8,10 @@ import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
+import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
+import { requestLxd, waitLxdOperation } from './lxd/http.js';
+import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
+import { verifyLxdIdentity } from './lxd/identity.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -17,6 +21,14 @@ import {
   type SettingResult,
 } from './settings.js';
 export { StartRefusedError } from './pod-driver.js';
+
+/** An instance changed after it was read, so the conditional write was refused. */
+export class LxdConflictError extends Error {
+  constructor() {
+    super('LXD instance changed since it was read');
+    this.name = 'LxdConflictError';
+  }
+}
 
 // Staging beside the destination makes replacement atomic on the same filesystem.
 const exportScript = `set -eu
@@ -137,6 +149,50 @@ export function createLxdDriver(options: LxdDriverOptions) {
   function instancePath(name: string, state = false): string {
     return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(project)}`;
   }
+  /** Read a project-scoped API representation through the operation's resolved connection. */
+  async function queryRemote(remote: LxdRemote, path: string): Promise<unknown> {
+    const response = await requestLxd(options.exec, remote, path);
+    if (response.status !== 200) throw new Error(`LXD read HTTP ${String(response.status)}`);
+    const envelope: unknown = JSON.parse(response.body);
+    if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+      throw new Error('Invalid LXD response');
+    return envelope.metadata;
+  }
+  /**
+   * Write an instance's settings together against the version used to decide them.
+   * LXD's ETag excludes description, so a concurrent description-only edit can be lost.
+   * LXD holds its instance operation lock across the ETag check and update:
+   * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
+   * https://github.com/canonical/lxd/blob/main/lxd/instance_patch.go
+   */
+  async function patchInstanceConfig(
+    remote: LxdRemote,
+    name: string,
+    etag: string,
+    config: Readonly<Record<string, string>>,
+    description: string,
+  ): Promise<'written' | 'conflict'> {
+    let response;
+    try {
+      response = await requestLxd(options.exec, remote, instancePath(name), {
+        etag,
+        body: JSON.stringify({ config, description }),
+      });
+    } catch (error) {
+      throw new Error(`Instance write may have been committed: ${String(error)}`, { cause: error });
+    }
+    if (response.status === 412) return 'conflict';
+    if (response.status < 200 || response.status >= 300)
+      throw new Error(
+        `Instance write may have been committed; HTTP ${String(response.status)}: ${response.body}`,
+      );
+    try {
+      await waitLxdOperation(options.exec, remote, project, response.body);
+    } catch (error) {
+      throw new Error(`Instance write may have been committed: ${String(error)}`, { cause: error });
+    }
+    return 'written';
+  }
   async function getInstance(name: string): Promise<PodInfo | undefined> {
     const result = await run({
       command: 'lxc',
@@ -153,7 +209,19 @@ export function createLxdDriver(options: LxdDriverOptions) {
     prepare(profile: ParsedNodeProfile) {
       return prepareLxd(run, project, profile);
     },
-    /** Apply exact settings independently and report observed enforcement. */
+    /**
+     * Apply settings conditionally and report observed enforcement. Conflicts
+     * are reported and never retried. The guarantee covers instance and profile
+     * API changes fenced by the instance ETag. Profile data is included at
+     * check time, but profiles may change before the update reloads them.
+     * LXD internal writers can bypass the update lock: for example, a DevLXD
+     * update to volatile.last_state.ready can be reverted by this write. That
+     * race is outside the guarantee. The ETag also excludes description.
+     * https://github.com/canonical/lxd/issues/18833
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
+     */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
     async apply(this: void, name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
@@ -193,10 +261,20 @@ export function createLxdDriver(options: LxdDriverOptions) {
         let location: string | undefined;
         let target = '';
         let before: unknown;
+        let remote: LxdRemote | undefined;
+        let etag = '';
+        let description: string | undefined;
         try {
-          const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
-          if (response.exitCode !== 0) throw new Error(response.stderr);
-          const instance: unknown = JSON.parse(response.stdout);
+          remote = await resolveLxdRemote(options.exec);
+          await verifyLxdIdentity(options.exec, remote, project);
+          const response = await requestLxd(options.exec, remote, instancePath(name));
+          if (response.status !== 200 || !response.etag)
+            throw new Error('Instance read lacks ETag');
+          etag = response.etag;
+          const envelope: unknown = JSON.parse(response.body);
+          if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+            throw new Error('Invalid instance response');
+          const instance: unknown = envelope.metadata;
           if (
             typeof instance !== 'object' ||
             instance === null ||
@@ -206,10 +284,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
             instance.expanded_config === null
           )
             throw new Error('Invalid instance configuration');
+          if (!('description' in instance) || typeof instance.description !== 'string')
+            throw new Error('Invalid instance description');
+          description = instance.description;
           location =
             'location' in instance && typeof instance.location === 'string'
               ? instance.location
               : undefined;
+          await requireConditionalInstanceWrites(options.exec, remote, project, location);
           if (instance.type !== 'container')
             result.memoryMax = {
               status: 'unsupported',
@@ -232,9 +314,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
               throw new Error('Invalid instance profiles');
             for (const profile of instance.profiles) {
               const path = `/1.0/profiles/${encodeURIComponent(profile)}?project=${encodeURIComponent(project)}`;
-              const response = await run({ command: 'lxc', args: ['query', path] });
-              if (response.exitCode !== 0) throw new Error(response.stderr);
-              const data: unknown = JSON.parse(response.stdout);
+              const data = await queryRemote(remote, path);
               if (
                 typeof data !== 'object' ||
                 data === null ||
@@ -253,19 +333,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
             }
           }
         } catch (error) {
-          result.memoryMax = {
-            status: 'failed',
-            error: `Cannot inspect instance: ${String(error)}`,
-          };
+          result.memoryMax =
+            error instanceof UnsupportedLxdVersionError
+              ? { status: 'unsupported', reason: error.message }
+              : { status: 'failed', error: `Cannot inspect instance: ${String(error)}` };
         }
         if (!result.memoryMax) {
           try {
-            const server = await run({
-              command: 'lxc',
-              args: ['query', `/1.0?project=${encodeURIComponent(project)}`],
-            });
-            if (server.exitCode !== 0) throw new Error(server.stderr);
-            const data: unknown = JSON.parse(server.stdout);
+            if (!remote) throw new Error('Remote unavailable');
+            const data = await queryRemote(remote, `/1.0?project=${encodeURIComponent(project)}`);
             const environment =
               typeof data === 'object' && data !== null && 'environment' in data
                 ? data.environment
@@ -281,14 +357,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
               if (!location) throw new Error('Cluster instance location unavailable');
               target = `&target=${encodeURIComponent(location)}`;
             }
-            const member = target
-              ? await run({
-                  command: 'lxc',
-                  args: ['query', `/1.0?project=${encodeURIComponent(project)}${target}`],
-                })
-              : server;
-            if (member.exitCode !== 0) throw new Error(member.stderr);
-            const memberData: unknown = JSON.parse(member.stdout);
+            const memberData = target
+              ? await queryRemote(remote, `/1.0?project=${encodeURIComponent(project)}${target}`)
+              : data;
             const memberEnvironment =
               typeof memberData === 'object' && memberData !== null && 'environment' in memberData
                 ? memberData.environment
@@ -314,9 +385,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         }
         if (!result.memoryMax && memory.action === 'set') {
           try {
-            const state = await run({ command: 'lxc', args: ['query', instancePath(name, true)] });
-            if (state.exitCode === 0) {
-              const data: unknown = JSON.parse(state.stdout);
+            if (!remote) throw new Error('Remote unavailable');
+            {
+              const data = await queryRemote(remote, instancePath(name, true));
               if (
                 typeof data === 'object' &&
                 data !== null &&
@@ -334,18 +405,58 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         }
         try {
-          if (!result.memoryMax)
-            await command([
-              'query',
-              instancePath(name),
-              '--request',
-              'PATCH',
-              '--data',
-              JSON.stringify({
-                config: { 'limits.memory': memory.action === 'clear' ? '' : expected },
-              }),
-              '--wait',
-            ]);
+          if (!result.memoryMax) {
+            if (!remote) throw new Error('Remote unavailable');
+            if (description === undefined) throw new Error('Instance description unavailable');
+            const outcome = await patchInstanceConfig(
+              remote,
+              name,
+              etag,
+              { 'limits.memory': memory.action === 'clear' ? '' : expected },
+              description,
+            );
+            if (outcome === 'conflict')
+              result.memoryMax = {
+                status: 'conflict',
+                reason: 'Instance changed since it was read',
+              };
+            else
+              try {
+                const observed = await requestLxd(options.exec, remote, instancePath(name));
+                if (observed.status !== 200) throw new Error('Post-write instance read failed');
+                const envelope: unknown = JSON.parse(observed.body);
+                if (
+                  typeof envelope !== 'object' ||
+                  envelope === null ||
+                  !('metadata' in envelope) ||
+                  typeof envelope.metadata !== 'object' ||
+                  envelope.metadata === null ||
+                  !('expanded_config' in envelope.metadata) ||
+                  typeof envelope.metadata.expanded_config !== 'object' ||
+                  envelope.metadata.expanded_config === null
+                )
+                  throw new Error('Invalid post-write expanded configuration');
+                const effective = (envelope.metadata.expanded_config as Record<string, unknown>)[
+                  'limits.memory'
+                ];
+                if (
+                  (envelope.metadata.expanded_config as Record<string, unknown>)[
+                    'limits.memory.enforce'
+                  ] === 'soft'
+                )
+                  throw new Error('Post-write memory enforcement is soft');
+                if (
+                  memory.action === 'clear'
+                    ? effective !== undefined && effective !== ''
+                    : effective !== expected
+                )
+                  throw new Error(`Post-write memory configuration differs: ${String(effective)}`);
+              } catch (error) {
+                throw new Error(`Instance write may have been committed: ${String(error)}`, {
+                  cause: error,
+                });
+              }
+          }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
         }
@@ -353,33 +464,28 @@ export function createLxdDriver(options: LxdDriverOptions) {
           result.memoryMax = memoryOutcome(undefined, undefined, undefined);
         if (!result.memoryMax) {
           try {
-            const instance = await getInstance(name);
-            if (instance?.status !== 'running') {
+            if (!remote) throw new Error('Remote unavailable');
+            const state = await queryRemote(remote, instancePath(name, true));
+            if (
+              typeof state !== 'object' ||
+              state === null ||
+              !('status' in state) ||
+              state.status !== 'Running'
+            ) {
               result.memoryMax = {
                 status: 'configured-only',
-                reason: `Instance state: ${instance?.status ?? 'unavailable'}`,
+                reason: 'Instance state is not observed running',
               };
             } else {
-              const observed = await run({
-                command: 'lxc',
-                args: ['query', instancePath(name, true)],
-              });
-              if (observed.exitCode !== 0) throw new Error(observed.stderr);
-              const state: unknown = JSON.parse(observed.stdout);
-              const memoryState =
-                typeof state === 'object' && state !== null && 'memory' in state
-                  ? state.memory
-                  : undefined;
+              const memoryState = 'memory' in state ? state.memory : undefined;
               const value =
                 typeof memoryState === 'object' && memoryState !== null && 'total' in memoryState
                   ? memoryState.total
                   : undefined;
-              const resources = await run({
-                command: 'lxc',
-                args: ['query', `/1.0/resources?project=${encodeURIComponent(project)}${target}`],
-              });
-              if (resources.exitCode !== 0) throw new Error(resources.stderr);
-              const resourceData: unknown = JSON.parse(resources.stdout);
+              const resourceData = await queryRemote(
+                remote,
+                `/1.0/resources?project=${encodeURIComponent(project)}${target}`,
+              );
               const hostMemory =
                 typeof resourceData === 'object' &&
                 resourceData !== null &&
@@ -481,7 +587,20 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return hasPendingOperation(result.stdout, name, project);
     },
-    /** Override the caller-selected NIC's IPv4 address. */
+    /**
+     * Override the selected NIC's IPv4 address; reject instance and profile API
+     * changes fenced by the instance ETag with LxdConflictError. Profile data
+     * contributes to the ETag at check time but can change before the server
+     * reloads it. LXD internal writers can bypass the update lock: for example,
+     * a DevLXD update to volatile.last_state.ready can be reverted by this write.
+     * That race is outside the guarantee; the ETag also excludes description.
+     * Verify the expanded NIC after the write; an unverifiable write may already
+     * have committed.
+     * https://github.com/canonical/lxd/issues/18833
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
+     */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
       if (
@@ -492,12 +611,21 @@ export function createLxdDriver(options: LxdDriverOptions) {
       )
         throw new TypeError('Invalid NIC or IPv4 address');
       const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
-      const result = await run({ command: 'lxc', args: ['query', path] });
-      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      const data: unknown = JSON.parse(result.stdout);
+      const remote = await resolveLxdRemote(options.exec);
+      await verifyLxdIdentity(options.exec, remote, project);
+      const result = await requestLxd(options.exec, remote, path);
+      if (result.status !== 200 || !result.etag) throw new Error('Instance read lacks ETag');
+      const envelope: unknown = JSON.parse(result.body);
+      if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+        throw new Error('Invalid LXD response');
+      const data: unknown = envelope.metadata;
       if (typeof data !== 'object' || data === null || Array.isArray(data))
         throw new Error('Invalid LXD instance');
       const record = data as Record<string, unknown>;
+      const location = typeof record['location'] === 'string' ? record['location'] : undefined;
+      await requireConditionalInstanceWrites(options.exec, remote, project, location);
+      if (typeof record['description'] !== 'string')
+        throw new Error('Invalid instance description');
       const local = record['devices'];
       const expanded = record['expanded_devices'];
       if (
@@ -509,7 +637,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         Array.isArray(expanded)
       )
         throw new Error('Invalid LXD devices');
-      const device = (expanded as Record<string, unknown>)[settings.device];
+      const device = Object.hasOwn(expanded, settings.device)
+        ? (expanded as Record<string, unknown>)[settings.device]
+        : undefined;
       if (
         typeof device !== 'object' ||
         device === null ||
@@ -517,16 +647,68 @@ export function createLxdDriver(options: LxdDriverOptions) {
         (device as Record<string, unknown>)['type'] !== 'nic'
       )
         throw new Error('Selected device is not a NIC');
-      const action = Object.hasOwn(local, settings.device) ? 'set' : 'override';
-      await command([
-        'config',
-        'device',
-        action,
-        '--',
-        name,
-        settings.device,
-        `ipv4.address=${settings.address}`,
-      ]);
+      const ownDevice: unknown = Object.hasOwn(local, settings.device)
+        ? (local as Record<string, unknown>)[settings.device]
+        : undefined;
+      if (
+        ownDevice !== undefined &&
+        (typeof ownDevice !== 'object' || ownDevice === null || Array.isArray(ownDevice))
+      )
+        throw new Error('Invalid local LXD device');
+      let response;
+      try {
+        response = await requestLxd(options.exec, remote, path, {
+          etag: result.etag,
+          body: JSON.stringify({
+            description: record['description'],
+            devices: {
+              ...local,
+              [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
+            },
+          }),
+        });
+      } catch (error) {
+        throw new Error(`Instance write may have been committed: ${String(error)}`, {
+          cause: error,
+        });
+      }
+      if (response.status === 412) throw new LxdConflictError();
+      if (response.status < 200 || response.status >= 300)
+        throw new Error(`Instance write may have been committed; HTTP ${String(response.status)}`);
+      try {
+        await waitLxdOperation(options.exec, remote, project, response.body);
+        const observed = await requestLxd(options.exec, remote, path);
+        if (observed.status !== 200) throw new Error('Post-write instance read failed');
+        const envelope: unknown = JSON.parse(observed.body);
+        if (
+          typeof envelope !== 'object' ||
+          envelope === null ||
+          !('metadata' in envelope) ||
+          typeof envelope.metadata !== 'object' ||
+          envelope.metadata === null ||
+          !('expanded_devices' in envelope.metadata) ||
+          typeof envelope.metadata.expanded_devices !== 'object' ||
+          envelope.metadata.expanded_devices === null ||
+          !Object.hasOwn(envelope.metadata.expanded_devices, settings.device)
+        )
+          throw new Error('Post-write NIC unavailable');
+        const device: unknown = (envelope.metadata.expanded_devices as Record<string, unknown>)[
+          settings.device
+        ];
+        if (
+          typeof device !== 'object' ||
+          device === null ||
+          !('type' in device) ||
+          device.type !== 'nic' ||
+          !('ipv4.address' in device) ||
+          device['ipv4.address'] !== settings.address
+        )
+          throw new Error('Post-write NIC address differs');
+      } catch (error) {
+        throw new Error(`Instance write may have been committed: ${String(error)}`, {
+          cause: error,
+        });
+      }
     },
     /** Read the configured address on a selected LXD NIC. */
     async getPinnedIPv4(name: string, device: string): Promise<string> {

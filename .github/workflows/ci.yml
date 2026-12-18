@@ -118,3 +118,10 @@ jobs:
       - name: Show LXD version
         run: lxc version
       - run: npm run test:lxd
+      - name: Test conditional writes over a TLS remote
+        run: |
+          lxc config set core.https_address '127.0.0.1:8443'
+          token=$(lxc --quiet config trust add --name conditional-write-ci)
+          lxc remote add conditional-write-ci "$token"
+          lxc remote switch conditional-write-ci
+          npx vitest run --project lxd test/lxd/lxd-apply.test.ts
