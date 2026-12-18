@@ -23,7 +23,7 @@ describe('parseTemplate', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.image).toBe('images:alpine/3.20');
-    expect(result.value.ignoredKeys).toEqual(['name']);
+    expect(result.value.ignoredKeys).toEqual(['customizations', 'name']);
     expect(result.value.mounts).toEqual([{ source: '/srv/data', target: '/data', readonly: true }]);
     expect(result.value.settings?.memoryMax).toEqual({ action: 'set', value: 4096 });
   });
@@ -46,7 +46,6 @@ describe('parseTemplate', () => {
     '{"image":"x", "image":"y"}',
     '{"image":"x", "mounts":[{"source":"/a", "target":"/b", "extra":true}]}',
     '{"image":"x", "mounts":[{"source":"/a"}]}',
-    '{"image":"x", "onCreateCommand": []}',
     '{"image":"x", "onCreateCommand": "echo \\u0000"}',
     '{"image":"x", "postCreateCommand": {"a": [3]}}',
     '{"image":"x", "customizations":{"container-pods":{"settings":{"unknown":{}}}}}',

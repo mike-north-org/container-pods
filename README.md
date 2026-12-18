@@ -260,15 +260,32 @@ best-effort and does not attempt to enumerate every LXD rewrite.
 
 ## Container templates
 
-`parseTemplate` accepts devcontainer JSONC with an LXD `image`, `containerEnv`,
-bind `mounts`, lifecycle commands and `customizations.container-pods.settings`.
-A template means exactly what `launchTemplate` does: recognized unsupported
-workspace effects and unresolved substitutions are errors, and unrelated
-unrecognized top-level keys are returned in `ignoredKeys`. Other consumers'
-customizations are left to those consumers. Bind mounts accept standard strings
-or objects with absolute node `source` and guest `target` paths and an optional
-boolean `readonly`.
-Environment values must be nonempty because LXD removes empty config values.
+`parseTemplate` accepts devcontainer JSONC with `image`, `containerEnv`, bind
+`mounts`, `remoteUser`, `remoteEnv`, `userEnvProbe`, `forwardPorts`, the
+`onCreateCommand`, `updateContentCommand`, `postCreateCommand`, and
+`postStartCommand` lifecycle stages, and `customizations.container-pods.settings`.
+Bind mounts accept standard strings or objects with absolute node `source` and
+guest `target` paths and an optional boolean `readonly`. Environment values must
+be nonempty; null remote environment values are refused because unsetting an
+inherited variable is not supported.
+
+Lifecycle commands run as `remoteUser`, defaulting to root. The guest must be
+able to resolve that account and initialize its supplementary groups. Hook
+environment values layer the container environment, the user's shell probe,
+and `remoteEnv`, in that order. `userEnvProbe` accepts `none`,
+`interactiveShell`, `loginShell`, and `loginInteractiveShell`; the default is
+`loginInteractiveShell`. A failed user lookup or probe stops the launch before
+any hook runs.
+
+The parser refuses `build`, `dockerFile`, `dockerComposeFile`, `features`,
+`overrideFeatureInstallOrder`, `service`, `runServices`, `workspaceMount`,
+`workspaceFolder`, `initializeCommand`, `runArgs`, `containerUser`,
+`overrideCommand`, `appPort`, `privileged`, `capAdd`, `securityOpt`, `init`,
+and `hostRequirements`, as well as unknown top-level keys and substitutions in
+supported values. It reports `name`, `postAttachCommand`, `shutdownAction`,
+`portsAttributes`, `otherPortsAttributes`, `waitFor`, `secrets`, and `$schema`
+in `ignoredKeys`. Other consumers' customizations are reported there as
+`customizations`, including when container-pods settings are also present.
 
 `launchTemplate(driver, template, name)` creates a stopped instance, adds
 mounts and environment, applies settings, then starts through the driver's
@@ -279,8 +296,15 @@ stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
 commands run directly. Named commands within a stage run in parallel; any
 failure stops later stages. The result records attempted steps, named hook
 exits and the apply result. A failure leaves the instance for the caller.
+Hooks run in the remote user's home directory; `workspaceFolder` is refused.
 `postStartCommand` runs only during this invocation; ordinary driver starts do
 not replay it.
+
+`forwardPorts` accepts TCP ports from 1 through 65535 as integers, or as strings
+with a `localhost` or `127.0.0.1` host. Each uses the same port on node and
+guest loopback; duplicates and other hosts are refused. If a port is busy, LXD
+fails the instance start; the start step records the error and no hooks run.
+The caller retains the instance after the failure.
 
 ## Settings data
 

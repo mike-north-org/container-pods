@@ -8,6 +8,15 @@ import {
 } from './settings.js';
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
+import { randomUUID } from 'node:crypto';
+import {
+  guestCommand,
+  parseRemoteOptions,
+  prepareGuest,
+  readGuestEnvironment,
+  resolveGuestAccount,
+} from './template-probe.js';
+import type { RemoteOptions, PreparedGuest } from './template-probe.js';
 
 /** A bind mount from the node into the container. */
 export interface TemplateMount {
@@ -19,17 +28,70 @@ export interface TemplateMount {
 export type TemplateCommand =
   string | readonly string[] | Readonly<Record<string, string | readonly string[]>>;
 /** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. */
-export interface ParsedTemplate {
+export interface ParsedTemplate extends RemoteOptions {
   readonly image: string;
   readonly containerEnv?: Readonly<Record<string, string>>;
   readonly mounts?: readonly TemplateMount[];
+  readonly forwardPorts?: readonly number[];
   readonly onCreateCommand?: TemplateCommand;
+  readonly updateContentCommand?: TemplateCommand;
   readonly postCreateCommand?: TemplateCommand;
   readonly postStartCommand?: TemplateCommand;
   readonly settings?: ParsedApplyRequest;
   readonly ignoredKeys: readonly string[];
 }
 const parsedTemplates = new WeakSet<object>();
+
+/** Properties that contribute to the launch plan or its settings. */
+const honouredKeys: readonly string[] = [
+  'image',
+  'containerEnv',
+  'forwardPorts',
+  'remoteUser',
+  'remoteEnv',
+  'userEnvProbe',
+  'mounts',
+  'onCreateCommand',
+  'updateContentCommand',
+  'postCreateCommand',
+  'postStartCommand',
+  'customizations',
+];
+
+/** Properties whose effects do not apply to this launch and are reported to the caller. */
+const ignoredKeys: readonly string[] = [
+  'name',
+  'postAttachCommand',
+  'shutdownAction',
+  'portsAttributes',
+  'otherPortsAttributes',
+  'waitFor',
+  'secrets',
+  '$schema',
+];
+
+/** Properties whose effects cannot be reproduced by this launch model. */
+const refusedKeys: Readonly<Record<string, string>> = {
+  build: 'changes the image',
+  dockerFile: 'changes the image',
+  dockerComposeFile: 'changes the image',
+  features: 'changes the image',
+  overrideFeatureInstallOrder: 'changes the image',
+  service: 'changes the image',
+  runServices: 'changes the image',
+  workspaceMount: 'no local workspace is available',
+  workspaceFolder: 'no local workspace is available',
+  initializeCommand: 'local machine commands are not executed',
+  runArgs: 'Docker CLI arguments have no exact LXD meaning',
+  containerUser: 'init always runs as root',
+  overrideCommand: 'LXD boots the image init',
+  appPort: 'all interfaces are published by Docker; use forwardPorts',
+  privileged: 'Docker security option has no exact LXD mapping',
+  capAdd: 'Docker security option has no exact LXD mapping',
+  securityOpt: 'Docker security option has no exact LXD mapping',
+  init: 'Docker security or init option has no exact LXD mapping',
+  hostRequirements: 'cannot verify node requirements',
+};
 
 /** JSONC objects with duplicate keys cannot express an unambiguous plan. */
 function decode(node: Node): unknown {
@@ -55,14 +117,16 @@ function object(value: unknown): Record<string, unknown> {
 }
 
 /** Supported fields must not retain unresolved devcontainer variables. */
-function rejectSubstitutions(value: unknown): void {
+function rejectSubstitutions(value: unknown, key: string): void {
   if (typeof value === 'string' && value.includes('${'))
-    throw new TypeError('Unsupported substitution');
-  if (Array.isArray(value)) for (const entry of value) rejectSubstitutions(entry);
+    throw new TypeError(
+      `Unsupported template key: ${key} (substitutions require context not supplied by this library)`,
+    );
+  if (Array.isArray(value)) for (const entry of value) rejectSubstitutions(entry, key);
   else if (typeof value === 'object' && value !== null)
-    for (const [key, entry] of Object.entries(value)) {
-      rejectSubstitutions(key);
-      rejectSubstitutions(entry);
+    for (const [entryKey, entry] of Object.entries(value)) {
+      rejectSubstitutions(entryKey, key);
+      rejectSubstitutions(entry, key);
     }
 }
 
@@ -118,7 +182,8 @@ function mountObject(value: unknown): Record<string, unknown> {
 }
 
 function command(value: unknown, nested = false): TemplateCommand {
-  if (typeof value === 'string' && value.length > 0 && !value.includes('\0')) return value;
+  if (typeof value === 'string' && (nested || value.length > 0) && !value.includes('\0'))
+    return value;
   if (
     Array.isArray(value) &&
     value.length > 0 &&
@@ -149,44 +214,30 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
     const tree = parseTree(json, errors, { allowTrailingComma: true });
     if (!tree || errors.length) throw new TypeError('Invalid JSONC');
     const input = object(decode(tree));
-    for (const key of [
-      'build',
-      'dockerFile',
-      'dockerComposeFile',
-      'features',
-      'service',
-      'runServices',
-      'workspaceMount',
-      'workspaceFolder',
-      'updateContentCommand',
-      'initializeCommand',
-      'runArgs',
-      'containerUser',
-      'remoteUser',
-      'overrideCommand',
-      'forwardPorts',
-      'appPort',
-      'privileged',
-      'capAdd',
-      'securityOpt',
-      'init',
-      'remoteEnv',
-      'userEnvProbe',
-      'waitFor',
-      'overrideFeatureInstallOrder',
-      'hostRequirements',
-      'secrets',
-    ])
-      if (Object.hasOwn(input, key)) throw new TypeError(`Unsupported template key: ${key}`);
+    if (
+      typeof input.remoteEnv === 'object' &&
+      input.remoteEnv !== null &&
+      !Array.isArray(input.remoteEnv) &&
+      Object.values(input.remoteEnv).some((value) => value === null)
+    )
+      throw new TypeError('Unsupported template key: remoteEnv (cannot unset inherited variables)');
+    for (const [key, reason] of Object.entries(refusedKeys))
+      if (Object.hasOwn(input, key))
+        throw new TypeError(`Unsupported template key: ${key} (${reason})`);
     for (const key of [
       'image',
       'containerEnv',
+      'forwardPorts',
+      'remoteUser',
+      'remoteEnv',
+      'userEnvProbe',
       'mounts',
       'onCreateCommand',
+      'updateContentCommand',
       'postCreateCommand',
       'postStartCommand',
     ])
-      if (Object.hasOwn(input, key)) rejectSubstitutions(input[key]);
+      if (Object.hasOwn(input, key)) rejectSubstitutions(input[key], key);
     if (
       typeof input.image !== 'string' ||
       !input.image ||
@@ -194,7 +245,31 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       /\p{Cc}/u.test(input.image)
     )
       throw new TypeError('Invalid image');
-    const output: Record<string, unknown> = { image: input.image };
+    const output: Record<string, unknown> = { image: input.image, ...parseRemoteOptions(input) };
+    if (Object.hasOwn(input, 'forwardPorts')) {
+      if (!Array.isArray(input.forwardPorts)) throw new TypeError('Invalid forwardPorts');
+      const ports = input.forwardPorts.map((entry: unknown) => {
+        const match =
+          typeof entry === 'string' ? /^(?:localhost|127\.0\.0\.1):([0-9]+)$/.exec(entry) : null;
+        if (
+          typeof entry === 'string' &&
+          entry.includes(':') &&
+          !/^(?:localhost|127\.0\.0\.1):/.test(entry)
+        )
+          throw new TypeError(
+            'Invalid forwardPorts: forwarding to another host cannot be reproduced',
+          );
+        const port = typeof entry === 'number' ? entry : match ? Number(match[1]) : NaN;
+        if (!Number.isInteger(port) || port < 1 || port > 65535)
+          throw new TypeError(
+            'Invalid forwardPorts: expected a localhost TCP port from 1 to 65535',
+          );
+        return port;
+      });
+      if (new Set(ports).size !== ports.length)
+        throw new TypeError('Invalid forwardPorts: duplicate port');
+      output.forwardPorts = Object.freeze(ports);
+    }
     if (Object.hasOwn(input, 'containerEnv')) {
       const env = object(input.containerEnv);
       for (const [key, value] of Object.entries(env))
@@ -233,13 +308,39 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         }),
       );
     }
-    for (const key of ['onCreateCommand', 'postCreateCommand', 'postStartCommand'])
-      if (Object.hasOwn(input, key)) output[key] = command(input[key]);
+    for (const key of [
+      'onCreateCommand',
+      'updateContentCommand',
+      'postCreateCommand',
+      'postStartCommand',
+    ]) {
+      if (!Object.hasOwn(input, key)) continue;
+      const value = input[key];
+      if (typeof value === 'string' && value.trim().length === 0) continue;
+      if (Array.isArray(value) && value.length === 0) continue;
+      if (
+        typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value) &&
+        Object.keys(value).length === 0
+      )
+        continue;
+      try {
+        output[key] = command(value);
+      } catch (error) {
+        throw new TypeError(
+          `Invalid ${key}: ${error instanceof Error ? error.message : 'invalid command'}`,
+          { cause: error },
+        );
+      }
+    }
+    let ignoredCustomizations = false;
     if (Object.hasOwn(input, 'customizations')) {
       const customizations = object(input.customizations);
+      ignoredCustomizations = Object.keys(customizations).some((key) => key !== 'container-pods');
       if (Object.hasOwn(customizations, 'container-pods')) {
         const ours = object(customizations['container-pods']);
-        rejectSubstitutions(ours);
+        rejectSubstitutions(ours, 'customizations');
         if (Object.keys(ours).some((key) => key !== 'settings'))
           throw new TypeError('Unknown container-pods customization');
         if (Object.hasOwn(ours, 'settings')) {
@@ -249,16 +350,16 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         }
       }
     }
-    const known = [
-      'image',
-      'containerEnv',
-      'mounts',
-      'onCreateCommand',
-      'postCreateCommand',
-      'postStartCommand',
-      'customizations',
-    ];
-    output.ignoredKeys = Object.freeze(Object.keys(input).filter((key) => !known.includes(key)));
+    for (const key of Object.keys(input))
+      if (!honouredKeys.includes(key) && !ignoredKeys.includes(key))
+        throw new TypeError(
+          `Unsupported template key: ${key} (not a devcontainer property this library recognises)`,
+        );
+    output.ignoredKeys = Object.freeze(
+      Object.keys(input).filter(
+        (key) => ignoredKeys.includes(key) || (key === 'customizations' && ignoredCustomizations),
+      ),
+    );
     const value = Object.freeze(output) as unknown as ParsedTemplate;
     parsedTemplates.add(value);
     return { ok: true, value };
@@ -272,14 +373,17 @@ export interface TemplateDriver {
   create(image: string, name: string): Promise<void>;
   start(name: string): Promise<void>;
   addDiskDevice(name: string, device: string, mount: TemplateMount): Promise<void>;
+  addProxyDevice?(name: string, device: string, port: number): Promise<void>;
+  getConfiguredEnvironment?(name: string): Promise<Readonly<Record<string, string>>>;
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   exec(name: string, argv: readonly string[]): Promise<ExecResult>;
+  execTerminal?(name: string, argv: readonly string[]): Promise<ExecResult>;
 }
 /** Each entry records an attempted step, including a command's exit status. */
 export type TemplateStep =
   | {
-      readonly kind: 'create' | 'start' | 'mount' | 'environment' | 'apply';
+      readonly kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user';
       readonly status: 'ok' | 'failed';
       readonly error?: string;
       readonly device?: string;
@@ -313,8 +417,11 @@ export interface TemplateLaunchResult {
  * in place. Only enforced or configured-only settings permit start;
  * configured-only means stored without observed enforcement and can continue.
  * Named hook members run concurrently, and a failed member stops later stages.
+ * Hooks run in the remote user's home; workspaceFolder is not supported.
  * The caller owns cleanup after any failure. postStartCommand runs only here,
  * not on subsequent ordinary starts.
+ * A busy forwarded port causes the LXD start to fail; the error is recorded
+ * on the start step and no hook is run.
  */
 export async function launchTemplate(
   driver: TemplateDriver,
@@ -329,7 +436,7 @@ export async function launchTemplate(
     ...(applyResult === undefined ? {} : { applyResult }),
   });
   const run = async (
-    kind: 'create' | 'start' | 'mount' | 'environment' | 'apply',
+    kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user',
     operation: () => Promise<void>,
     device?: string,
   ): Promise<boolean> => {
@@ -354,6 +461,21 @@ export async function launchTemplate(
     }
   };
   if (!(await run('create', () => driver.create(template.image, name)))) return result();
+  for (const port of template.forwardPorts ?? []) {
+    const device = `template-port-${String(port)}`;
+    if (
+      !(await run(
+        'proxy',
+        async () => {
+          if (!driver.addProxyDevice)
+            throw new Error('Proxy devices are not supported by this driver');
+          await driver.addProxyDevice(name, device, port);
+        },
+        device,
+      ))
+    )
+      return result();
+  }
   for (const [index, mount] of (template.mounts ?? []).entries())
     if (
       !(await run(
@@ -394,7 +516,48 @@ export async function launchTemplate(
       return result();
   }
   if (!(await run('start', () => driver.start(name)))) return result();
-  for (const hook of ['onCreateCommand', 'postCreateCommand', 'postStartCommand'] as const) {
+  let prepared: PreparedGuest | undefined;
+  const hasHooks = [
+    'onCreateCommand',
+    'updateContentCommand',
+    'postCreateCommand',
+    'postStartCommand',
+  ].some((key) => Object.hasOwn(template, key));
+  if (!hasHooks && template.remoteUser !== undefined) {
+    if (
+      !(await run('user', async () => {
+        await resolveGuestAccount(driver.exec.bind(driver), name, template.remoteUser ?? 'root');
+      }))
+    )
+      return result();
+  }
+  if (hasHooks) {
+    if (
+      !(await run('user', async () => {
+        if (!driver.getConfiguredEnvironment)
+          throw new Error('Configured guest environment is unavailable');
+        const configured = await driver.getConfiguredEnvironment(name);
+        const base = await readGuestEnvironment(driver.exec.bind(driver), name);
+        prepared = await prepareGuest(
+          driver.exec.bind(driver),
+          name,
+          template.remoteUser ?? 'root',
+          template.userEnvProbe,
+          base,
+          template.remoteEnv ?? {},
+          randomUUID(),
+          configured,
+        );
+      }))
+    )
+      return result();
+  }
+  for (const hook of [
+    'onCreateCommand',
+    'updateContentCommand',
+    'postCreateCommand',
+    'postStartCommand',
+  ] as const) {
     const value = template[hook];
     if (value === undefined) continue;
     const commands: [string | undefined, string | readonly string[]][] =
@@ -405,7 +568,12 @@ export async function launchTemplate(
       commands.map(async ([member, item]): Promise<TemplateStep> => {
         const argv = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
         try {
-          const execution = await driver.exec(name, argv);
+          if (!prepared) throw new Error('Guest environment is unavailable');
+          if (!driver.execTerminal) throw new Error('Terminal guest execution is unavailable');
+          const execution = await driver.execTerminal(
+            name,
+            guestCommand(prepared.account, argv, prepared.environment),
+          );
           return {
             kind: 'hook',
             hook,

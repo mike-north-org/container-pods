@@ -86,7 +86,6 @@ it.each([
 it.each([
   'workspaceMount',
   'workspaceFolder',
-  'updateContentCommand',
   'initializeCommand',
   'runArgs',
   'containerUser',
@@ -104,18 +103,14 @@ it.each([
   if (!result.ok) expect(result.error).toContain(key);
 });
 
-it.each([
-  'remoteEnv',
-  'userEnvProbe',
-  'waitFor',
-  'overrideFeatureInstallOrder',
-  'hostRequirements',
-  'secrets',
-])('rejects unsupported recognized key %s', (key) => {
-  const result = parseTemplate(JSON.stringify({ image: 'image', [key]: {} }));
-  expect(result.ok).toBe(false);
-  if (!result.ok) expect(result.error).toContain(key);
-});
+it.each(['userEnvProbe', 'overrideFeatureInstallOrder', 'hostRequirements'])(
+  'rejects unsupported recognized key %s',
+  (key) => {
+    const result = parseTemplate(JSON.stringify({ image: 'image', [key]: {} }));
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error).toContain(key);
+  },
+);
 
 it('accepts standard bind strings and objects, preserving readonly', () => {
   const result = parseTemplate(

@@ -4,6 +4,7 @@ import { launchTemplate, parseTemplate } from '../../src/template.js';
 import { parseApplyResult } from '../../src/settings.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
+import { templateExec } from '../support/template-exec.js';
 
 it('writes a literal dash as structured project-scoped environment', async () => {
   const calls: ExecRequest[] = [];
@@ -59,10 +60,16 @@ it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
         await fail('apply');
         return applied.value;
       }),
-      exec: vi.fn(async () => {
-        await fail('hook');
-        return { exitCode: 0, signal: null, stdout: '', stderr: '' };
-      }),
+      getConfiguredEnvironment: () => Promise.resolve({}),
+      execTerminal(name: string, argv: readonly string[]) {
+        return this.exec(name, argv);
+      },
+      exec: vi.fn(
+        templateExec(async () => {
+          await fail('hook');
+          return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+        }),
+      ),
     };
     const parsed = parseTemplate(
       JSON.stringify({
@@ -138,10 +145,16 @@ it('creates, configures and applies before the fenced start', async () => {
       events.push('apply');
       return Promise.resolve(applied.value);
     }),
-    exec: vi.fn(() => {
-      events.push('hook');
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-    }),
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    execTerminal(name: string, argv: readonly string[]) {
+      return this.exec(name, argv);
+    },
+    exec: vi.fn(
+      templateExec(() => {
+        events.push('hook');
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      }),
+    ),
   };
   const parsed = parseTemplate(
     JSON.stringify({
@@ -158,7 +171,7 @@ it('creates, configures and applies before the fenced start', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(events).toEqual(['create', 'mount', 'environment', 'apply', 'start', 'hook']);
   expect(driver.setEnvironment).toHaveBeenCalledWith('pod', { VALUE: '-' });
-  expect(driver.exec).toHaveBeenCalledWith('pod', ['/bin/sh', '-c', 'true']);
+  expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', command: ['/bin/sh', '-c', 'true'] });
   expect(result.applyResult).toBe(applied.value);
 });
 
@@ -210,12 +223,18 @@ it('starts named hooks concurrently and reports names before skipping the next s
     addDiskDevice: vi.fn(async () => {}),
     setEnvironment: vi.fn(async () => {}),
     apply: vi.fn(),
-    exec: vi.fn(async (_name: string, argv: readonly string[]) => {
-      started.push(argv[0] ?? '');
-      if (argv[0] === 'first') await gate;
-      else release?.();
-      return { exitCode: argv[0] === 'second' ? 7 : 0, signal: null, stdout: '', stderr: '' };
-    }),
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    execTerminal(name: string, argv: readonly string[]) {
+      return this.exec(name, argv);
+    },
+    exec: vi.fn(
+      templateExec(async (argv: readonly string[]) => {
+        started.push(argv[0] ?? '');
+        if (argv[0] === 'first') await gate;
+        else release?.();
+        return { exitCode: argv[0] === 'second' ? 7 : 0, signal: null, stdout: '', stderr: '' };
+      }),
+    ),
   };
   const parsed = parseTemplate(
     JSON.stringify({

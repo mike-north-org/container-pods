@@ -5,6 +5,20 @@ import { parseApplyResult } from '../../src/settings.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { templateExec } from '../support/template-exec.js';
+
+it('stops later lifecycle stages when update content fails', async () => {
+  const fake = new FakeLxd('scope');
+  const driver = createLxdDriver({ exec: fake.exec, project: 'scope', canStart: () => true });
+  const template = parseTemplate(
+    '{"image":"image","updateContentCommand":"exit 7","postCreateCommand":"exit 9"}',
+  );
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod');
+  expect(result.steps.filter((step) => step.kind === 'hook')).toMatchObject([
+    { hook: 'updateContentCommand', exitCode: 7 },
+  ]);
+});
 
 it('launches through the fake LXD and stops after a failing guest hook', async () => {
   const fake = new FakeLxd('scope');
@@ -26,6 +40,7 @@ it('launches through the fake LXD and stops after a failing guest hook', async (
     'mount',
     'environment',
     'start',
+    'user',
     'hook',
     'hook',
   ]);
@@ -101,10 +116,16 @@ it('runs mounts, environment, settings and hooks in order', async () => {
       events.push('apply');
       return Promise.resolve(applied.value);
     }),
-    exec: vi.fn((_name: string, argv: readonly string[]) => {
-      events.push(argv.join(' '));
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-    }),
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    execTerminal(name: string, argv: readonly string[]) {
+      return this.exec(name, argv);
+    },
+    exec: vi.fn(
+      templateExec((argv: readonly string[]) => {
+        events.push(argv.join(' '));
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      }),
+    ),
   };
   const template = parseTemplate(
     JSON.stringify({
@@ -132,7 +153,9 @@ it('runs mounts, environment, settings and hooks in order', async () => {
     'echo third',
   ]);
   expect(driver.setEnvironment).toHaveBeenCalledWith('example', { A: 'value' });
-  expect(driver.exec).toHaveBeenCalledWith('example', ['/bin/sh', '-c', 'echo first']);
+  expect(result.steps.filter((step) => step.kind === 'hook')[0]).toMatchObject({
+    command: ['/bin/sh', '-c', 'echo first'],
+  });
   expect(driver.addDiskDevice).toHaveBeenCalledWith('example', 'template-mount-0', {
     source: '/srv/data',
     target: '/data',
@@ -164,13 +187,21 @@ it('stops on a nonzero hook without removing the instance', async () => {
     addDiskDevice: vi.fn(() => Promise.resolve()),
     setEnvironment: vi.fn(() => Promise.resolve()),
     apply: vi.fn(),
-    exec: vi.fn(() => Promise.resolve({ exitCode: 7, signal: null, stdout: '', stderr: 'failed' })),
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    execTerminal(name: string, argv: readonly string[]) {
+      return this.exec(name, argv);
+    },
+    exec: vi.fn(
+      templateExec(() =>
+        Promise.resolve({ exitCode: 7, signal: null, stdout: '', stderr: 'failed' }),
+      ),
+    ),
   };
   const template = parseTemplate(
     '{"image":"x","onCreateCommand":"exit 7","postStartCommand":"echo later"}',
   );
   if (!template.ok) throw new Error(template.error);
   const result = await launchTemplate(driver, template.value, 'example');
-  expect(driver.exec).toHaveBeenCalledTimes(1);
+  expect(result.steps.filter((step) => step.kind === 'hook')).toHaveLength(1);
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 7 });
 });

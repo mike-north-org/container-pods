@@ -274,7 +274,7 @@ export class FakeLxd {
       const dash = args.indexOf('--');
       if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
       const name = args[dash + 1] as string;
-      const env = args.slice(1, dash);
+      const env = args.slice(1, dash).filter((value) => value !== '--force-interactive');
       const guest = args.slice(dash + 2);
       args.splice(0, args.length, 'exec', name, ...env, '--', ...guest);
     } else if (args[0] === 'list' && args.length === 5 && args[3] === '--') {
@@ -560,7 +560,26 @@ export class FakeLxd {
         const index = pair.indexOf('=');
         env[pair.slice(0, index)] = pair.slice(index + 1);
       }
-      const guest = args.slice(delimiter + 1);
+      let guest = args.slice(delimiter + 1);
+      if (guest.join(' ') === 'env -0')
+        return Promise.resolve(ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0'));
+      if (guest.join(' ') === 'getent passwd root')
+        return Promise.resolve(ok('root:x:0:0:root:/root:/bin/sh\n'));
+      if (guest[0] === 'setpriv') {
+        const home = guest.indexOf('template');
+        if (home < 0) throw new Error('Invalid template command');
+        guest = guest.slice(home + 2);
+        if (guest[0] === 'env' && guest[1] === '-i' && guest[2] === '--') {
+          guest = guest.slice(3);
+          while (guest[0]?.includes('=')) guest.shift();
+        }
+        if (guest.join(' ') === 'true') return Promise.resolve(ok());
+        const probe = guest
+          .at(-1)
+          ?.match(/^echo -n ([a-zA-Z0-9-]+); cat \/proc\/self\/environ; echo -n \1$/);
+        if (probe?.[1])
+          return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
+      }
       if (guest.join(' ') === 'cat /sys/fs/cgroup/memory.max') {
         const instance = this.instances.get(args[1]);
         return Promise.resolve(
