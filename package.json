@@ -1,0 +1,62 @@
+{
+  "name": "container-pods",
+  "version": "0.0.0-development",
+  "description": "Provision and run development workspaces (pods) on nodes: LXD containers first, bare hosts later. Mechanism and observation only.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "types": "./dist/index.d.ts",
+  "files": [
+    "dist",
+    "src",
+    "!dist/**/*.tsbuildinfo"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=22.14.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/mike-north-org/container-pods.git"
+  },
+  "bugs": {
+    "url": "https://github.com/mike-north-org/container-pods/issues"
+  },
+  "homepage": "https://github.com/mike-north-org/container-pods#readme",
+  "keywords": [
+    "lxd",
+    "containers",
+    "pods",
+    "development-environments",
+    "provisioning"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.build.json",
+    "clean": "rm -rf dist",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "lint": "eslint .",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
+    "test": "vitest run --project unit",
+    "test:lxd": "vitest run --project lxd",
+    "check": "npm run typecheck && npm run lint && npm run format:check && npm test"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^22.20.8",
+    "eslint": "^10.17.0",
+    "prettier": "^3.10.3",
+    "typescript": "~6.0",
+    "typescript-eslint": "^8.76.0",
+    "vitest": "^5.1.2"
+  }
+}
