@@ -144,7 +144,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     return entries[0];
   }
   return {
-    /** Prepare only the resources explicitly described by the parsed profile. */
+    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
     prepare(profile: ParsedNodeProfile) {
       return prepareLxd(run, project, profile);
     },
