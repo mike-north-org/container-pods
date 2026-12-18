@@ -195,15 +195,22 @@ transfer timeout; asynchronous operation waits ask the server for at most 45 sec
 An uncertain write is not retried and may already have committed.
 The instance description is preserved from the read, but LXD's ETag excludes it;
 a concurrent description-only edit can therefore be lost.
-The conditional guarantee covers the instance's own configuration. Profile data
-is included in the ETag at check time, but profiles can change before the server
-reloads them for the update. Memory and NIC configuration are read back after a write.
+The conditional guarantee covers changes through LXD's instance and profile APIs
+that are fenced by the instance ETag. Profile data is included at check time, but
+profiles can change before the server reloads them for the update. LXD's internal
+writers can bypass the update lock and are outside this guarantee: for example,
+a concurrent DevLXD change to `volatile.last_state.ready` can be reverted by the
+library's write. See [LXD issue #18833](https://github.com/canonical/lxd/issues/18833),
+the [DevLXD handler](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142),
+the [instance PATCH check](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108),
+and [VolatileSet](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367).
+Memory and NIC configuration are read back after a write.
 HTTPS requires a certificate valid for the configured remote authority; a remote
 whose certificate only matches a different DNS name is refused by TLS verification.
 
-The LXD instance write is conditional on the version read. Conflicts are reported
-without retrying. Consumers may serialize per container as defence in depth;
-the conditional write does not depend on serialization. Continue to serialize
+The LXD instance write uses the ETag from the read. Conflicts are reported
+without retrying. Consumers may serialize per container as defence in depth.
+Continue to serialize
 lifecycle operations. A `failed` result can also mean a preflight
 read failed before any write.
 

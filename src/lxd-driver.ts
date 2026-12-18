@@ -210,12 +210,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
       return prepareLxd(run, project, profile);
     },
     /**
-     * Apply exact settings conditionally on the instance version read and report
-     * observed enforcement. Conflicts are reported and never retried. Consumers
-     * may serialize per container as defence in depth, but correctness does not
-     * rely on serialization of the instance's own configuration. Profile data
-     * is included in the ETag at check time, but profiles may change after that
-     * check and before the update reloads them.
+     * Apply settings conditionally and report observed enforcement. Conflicts
+     * are reported and never retried. The guarantee covers instance and profile
+     * API changes fenced by the instance ETag. Profile data is included at
+     * check time, but profiles may change before the update reloads them.
+     * LXD internal writers can bypass the update lock: for example, a DevLXD
+     * update to volatile.last_state.ready can be reverted by this write. That
+     * race is outside the guarantee. The ETag also excludes description.
+     * https://github.com/canonical/lxd/issues/18833
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
      */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
@@ -583,10 +588,18 @@ export function createLxdDriver(options: LxdDriverOptions) {
       return hasPendingOperation(result.stdout, name, project);
     },
     /**
-     * Override the selected NIC's IPv4 address; reject concurrent instance changes
-     * with LxdConflictError. Profile data contributes to the ETag at check time,
-     * but can change before the server reloads it. Verify the expanded NIC after
-     * the write; an unverifiable write may already have committed.
+     * Override the selected NIC's IPv4 address; reject instance and profile API
+     * changes fenced by the instance ETag with LxdConflictError. Profile data
+     * contributes to the ETag at check time but can change before the server
+     * reloads it. LXD internal writers can bypass the update lock: for example,
+     * a DevLXD update to volatile.last_state.ready can be reverted by this write.
+     * That race is outside the guarantee; the ETag also excludes description.
+     * Verify the expanded NIC after the write; an unverifiable write may already
+     * have committed.
+     * https://github.com/canonical/lxd/issues/18833
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
+     * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
      */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
