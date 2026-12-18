@@ -57,8 +57,13 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
       return item.name;
     });
   };
+  // An absent project also establishes that its isolated profile cannot exist.
+  // Check every name before entering cleanup, so a collision is never deleted.
+  expect(await list('/1.0/projects')).not.toContain(project);
+  expect(await list('/1.0/storage-pools')).not.toContain(pool);
+  expect(await list('/1.0/networks', 'default')).not.toContain(network);
+  expect(await list('/1.0/profiles', 'default')).not.toContain(profile);
   try {
-    expect(await list('/1.0/profiles', 'default')).not.toContain(profile);
     const first = parseNodeProfile({
       projects: [
         { name: project, config: { 'features.networks': 'false', 'features.profiles': 'true' } },
