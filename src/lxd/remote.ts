@@ -58,6 +58,8 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
   )
     throw new Error('Unsupported LXD remote');
   if (remote.Addr === 'unix://') {
+    // A wrapper may override socket environment even when a snap socket is writable.
+    const snapLauncher = await isSnapLxc();
     // The client checks LXD_SOCKET, LXD_DIR, then whether the snap socket is writable.
     // https://github.com/canonical/lxd/blob/main/client/connection.go
     const socketEnv = await exec({ command: 'printenv', args: ['LXD_SOCKET'] });
@@ -75,7 +77,7 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
     if (exists.exitCode !== 0 && exists.exitCode !== 1)
       throw new Error('Cannot inspect LXD socket');
     if (exists.exitCode === 1) {
-      if (await isSnapLxc()) {
+      if (snapLauncher) {
         const userSocket = '/var/snap/lxd/common/lxd-user/unix.socket';
         const writable = await exec({ command: 'test', args: ['-w', userSocket] });
         if (writable.exitCode !== 0 && writable.exitCode !== 1)

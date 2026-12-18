@@ -207,6 +207,8 @@ it.each([
 it('uses LXD_SOCKET ahead of other default paths', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
+    if (request.command === 'which' || request.command === 'readlink')
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '/usr/bin/lxc\n', stderr: '' });
     if (request.command === 'printenv') {
       if (args[0] === 'LXD_CONF')
         return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
@@ -268,6 +270,22 @@ it('refuses an unrecognized wrapper when implicit socket discovery is ambiguous'
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
     if (request.command === 'which' || request.command === 'readlink')
       return ok('/usr/local/bin/lxc\n');
+    if (args.includes('get-default')) return ok('local\n');
+    return ok(JSON.stringify({ local: { Addr: 'unix://' } }));
+  };
+  await expect(resolveLxdRemote(exec)).rejects.toThrow('launcher');
+});
+
+it('refuses an ambiguous wrapper even if the snap socket is writable', async () => {
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (request.command === 'printenv')
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
+    if (request.command === 'which' || request.command === 'readlink')
+      return ok('/usr/local/bin/lxc\n');
+    if (request.command === 'test') return ok('');
     if (args.includes('get-default')) return ok('local\n');
     return ok(JSON.stringify({ local: { Addr: 'unix://' } }));
   };

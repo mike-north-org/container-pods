@@ -96,7 +96,7 @@ export class FakeLxd {
       if (url.pathname === '/1.0')
         return Promise.resolve(
           ok(
-            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { auth: 'trusted', auth_user_name: 'user', environment: { server_version: '5.21.11', server_clustered: false, server_name: 'node', certificate_fingerprint: 'fp', kernel_architecture: this.architecture } } })}`,
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { auth: 'trusted', auth_user_name: 'user', environment: { server_version: '5.21.11', server_clustered: false, server_name: 'node', server_pid: 42, certificate_fingerprint: 'fp', kernel_architecture: this.architecture } } })}`,
           ),
         );
       if (url.pathname === '/1.0/resources')
@@ -311,6 +311,7 @@ export class FakeLxd {
               server_clustered: false,
               kernel_architecture: this.architecture,
               server_name: 'node',
+              server_pid: 42,
               certificate_fingerprint: 'fp',
             },
           }),

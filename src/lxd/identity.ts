@@ -4,7 +4,7 @@ import { requestLxd } from './http.js';
 import type { LxdRemote } from './remote.js';
 
 /** Extract the fields that bind an operation to a daemon and authenticated user. */
-function identity(value: unknown): readonly string[] {
+function identity(value: unknown, unix: boolean): readonly (string | number)[] {
   if (
     typeof value !== 'object' ||
     value === null ||
@@ -24,6 +24,15 @@ function identity(value: unknown): readonly string[] {
     value.auth_user_name,
   ];
   if (!fields.every((field) => typeof field === 'string')) throw new Error('Invalid LXD identity');
+  if (unix) {
+    if (
+      !('server_pid' in value.environment) ||
+      !Number.isSafeInteger(value.environment.server_pid) ||
+      Number(value.environment.server_pid) <= 0
+    )
+      throw new Error('Invalid LXD identity PID');
+    return [...fields, Number(value.environment.server_pid)];
+  }
   return fields;
 }
 
@@ -34,7 +43,12 @@ export async function verifyLxdIdentity(
   project: string,
 ): Promise<void> {
   const path = `/1.0?project=${encodeURIComponent(project)}`;
-  const client = await exec({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', 'query', path] });
+  const client = await exec({
+    command: 'env',
+    args: ['LXC_ALIASES=1', 'lxc', 'query', path],
+    signal: AbortSignal.timeout(60000),
+    killSignal: 'SIGKILL',
+  });
   if (client.exitCode !== 0) throw new Error('Cannot inspect LXD client identity');
   const server = await requestLxd(exec, remote, path);
   if (server.status !== 200) throw new Error('Cannot inspect LXD HTTP identity');
@@ -42,8 +56,9 @@ export async function verifyLxdIdentity(
   if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
     throw new Error('Invalid LXD identity');
   if (
-    JSON.stringify(identity(JSON.parse(client.stdout) as unknown)) !==
-    JSON.stringify(identity(envelope.metadata))
+    JSON.stringify(
+      identity(JSON.parse(client.stdout) as unknown, remote.curlArgs.includes('--unix-socket')),
+    ) !== JSON.stringify(identity(envelope.metadata, remote.curlArgs.includes('--unix-socket')))
   )
     throw new Error('LXD identity mismatch');
 }

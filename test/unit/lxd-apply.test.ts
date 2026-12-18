@@ -93,6 +93,7 @@ describe('LXD apply', () => {
               server_version: '5.21.11',
               kernel_architecture: 'x86_64',
               server_name: 'node',
+              server_pid: 42,
               certificate_fingerprint: 'fp',
             },
           });
@@ -133,7 +134,7 @@ describe('LXD apply', () => {
               exitCode: 0,
               signal: null,
               stdout:
-                'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":true,"server_name":"node","certificate_fingerprint":"fp"}}}',
+                'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":true,"server_name":"node","server_pid":42,"certificate_fingerprint":"fp"}}}',
               stderr: '',
             })
           : fake.exec(request),
@@ -176,6 +177,7 @@ describe('LXD apply', () => {
               server_version: '5.21.11',
               kernel_architecture: 'x86_64',
               server_name: 'node',
+              server_pid: 42,
               certificate_fingerprint: 'fp',
             },
           });

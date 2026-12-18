@@ -1,9 +1,45 @@
 /** Conditional instance writes must retain the version returned by the server. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+
+it('bounds a stalled identity query before a write', async () => {
+  vi.useFakeTimers();
+  try {
+    vi.spyOn(AbortSignal, 'timeout').mockImplementation((milliseconds) => {
+      expect(milliseconds).toBe(60000);
+      const controller = new AbortController();
+      setTimeout(() => {
+        controller.abort();
+      }, 10);
+      return controller.signal;
+    });
+    const fake = new FakeLxd('p');
+    const exec: Exec = (request) => {
+      if (request.command === 'env' && request.args?.includes('query'))
+        return new Promise((_resolve, reject) => {
+          request.signal?.addEventListener('abort', () => {
+            reject(new Error('identity timed out'));
+          });
+        });
+      return fake.exec(request);
+    };
+    const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+    await driver.create('image', 'pod');
+    const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const pending = driver.apply('pod', parsed.value);
+    await vi.advanceTimersByTimeAsync(60001);
+    const result = await pending;
+    expect(result.memoryMax?.status).toBe('failed');
+    expect(fake.memoryWrites).toBe(0);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
 
 it('preserves the read description even if a description-only edit races the write', async () => {
   const fake = new FakeLxd('p');
@@ -83,7 +119,7 @@ it('refuses both write paths on an old server without writing', async () => {
           signal: null,
           stderr: '',
           stdout:
-            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.17","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.17","server_clustered":false,"server_name":"node","server_pid":42,"certificate_fingerprint":"fp"}}}',
         })
       : fake.exec(request);
   const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
@@ -160,7 +196,7 @@ it('refuses to overwrite an instance changed after the read', async () => {
     if (request.command === 'curl') {
       if (args.at(-1)?.includes('/1.0?'))
         return ok(
-          'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
+          'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":false,"server_name":"node","server_pid":42,"certificate_fingerprint":"fp"}}}',
         );
       if (args.includes('PATCH')) {
         expect(args).toContain('If-Match: "version-1"');
@@ -188,6 +224,7 @@ it('refuses to overwrite an instance changed after the read', async () => {
             server_clustered: false,
             kernel_architecture: 'x86_64',
             server_name: 'node',
+            server_pid: 42,
             certificate_fingerprint: 'fp',
           },
         }),
@@ -211,13 +248,13 @@ it('refuses to overwrite an instance changed after the read', async () => {
 
 it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', async (scenario) => {
   const calls: ExecRequest[] = [];
+  const fake = new FakeLxd('project-a');
   const exec: Exec = (request) => {
     calls.push(request);
     const args = request.args ?? [];
     const ok = (stdout: string) =>
       Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
-    if (args.includes('get-default')) return ok('local\n');
-    if (args.includes('remote'))
+    if (args.includes('remote') && args.includes('list') && scenario !== 'missing-curl')
       return ok(
         JSON.stringify(
           scenario === 'unknown'
@@ -231,7 +268,7 @@ it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', asyn
         ),
       );
     if (request.command === 'curl') return Promise.reject(new Error('curl unavailable'));
-    throw new Error('Unexpected command');
+    return fake.exec(request);
   };
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
@@ -240,47 +277,34 @@ it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', asyn
     parsed.value,
   );
   expect(outcome.memoryMax?.status).toBe('failed');
+  if (outcome.memoryMax?.status === 'failed')
+    expect(outcome.memoryMax.error).toContain(
+      scenario === 'unknown'
+        ? 'remote'
+        : scenario === 'oidc'
+          ? 'authentication'
+          : 'curl unavailable',
+    );
+  expect(calls.some((call) => call.command === 'curl')).toBe(scenario === 'missing-curl');
   expect(calls.some((call) => call.args?.includes('PATCH'))).toBe(false);
 });
 
 it('reports a non-conflict write failure as failed', async () => {
+  const fake = new FakeLxd('project-a');
+  fake.memoryRefusal = 'denied';
+  let writes = 0;
   const exec: Exec = (request) => {
-    const args = request.args ?? [];
-    const ok = (stdout: string) =>
-      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
-    if (args.includes('get-default')) return ok('local\n');
-    if (args.includes('remote'))
-      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
-    if (args.includes('PATCH'))
-      return Promise.resolve({
-        exitCode: 22,
-        signal: null,
-        stdout: 'HTTP/1.1 403 Forbidden\r\n\r\n{}',
-        stderr: '',
-      });
-    if (request.command === 'curl')
-      return ok(
-        'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
-          JSON.stringify({
-            metadata: { description: '', type: 'container', expanded_config: {}, profiles: [] },
-          }),
-      );
-    if (args.includes('/1.0?project=project-a'))
-      return ok(
-        JSON.stringify({ environment: { server_clustered: false, kernel_architecture: 'x86_64' } }),
-      );
-    return ok('{}');
+    if (request.args?.includes('PATCH')) writes++;
+    return fake.exec(request);
   };
+  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  await driver.create('image', 'pod');
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
-  expect(
-    (
-      await createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
-        'pod',
-        parsed.value,
-      )
-    ).memoryMax?.status,
-  ).toBe('failed');
+  const outcome = (await driver.apply('pod', parsed.value)).memoryMax;
+  expect(outcome?.status).toBe('failed');
+  if (outcome?.status === 'failed') expect(outcome.error).toContain('403');
+  expect(writes).toBe(1);
 });
 
 it('reports a potentially committed write when its response is lost', async () => {

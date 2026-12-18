@@ -5,13 +5,21 @@ import { BlockList, isIP } from 'node:net';
 export function lxdUsesHttpsProxy(address: string, proxy: string, noProxy: string): boolean {
   if (!proxy) return false;
   const host = new URL(address).hostname.replace(/^\[|\]$/g, '').toLowerCase();
+  // URL normalization can change the textual IPv6 host LXD compares to NO_PROXY.
+  const rawV6 = /^https:\/\/\[([^\]]+)\]/i.exec(address)?.[1]?.toLowerCase();
+  if (rawV6 !== undefined && rawV6 !== host) return true;
   if (host === 'localhost' || host === '::1' || (isIP(host) === 4 && /^127\./.test(host)))
     return false;
   if (noProxy === '*') return false;
   const family = isIP(host);
+  // LXD compares the host from its authority with IPv6 brackets retained.
+  const authorityHost = family === 6 ? `[${host}]` : host;
   for (const entry of noProxy.split(',')) {
     let rule = entry.trim().toLowerCase();
     if (!rule) continue;
+    // LXD strips the last colon suffix whenever it follows the last bracket.
+    if (rule.lastIndexOf(':') > rule.lastIndexOf(']')) rule = rule.slice(0, rule.lastIndexOf(':'));
+    if (authorityHost === rule) return false;
     const cidr = /^(.+)\/(\d+)$/.exec(rule);
     if (cidr && family) {
       const network = cidr[1] ?? '';
@@ -23,10 +31,8 @@ export function lxdUsesHttpsProxy(address: string, proxy: string, noProxy: strin
       }
       continue;
     }
-    if (!rule.includes(']') && rule.indexOf(':') === rule.lastIndexOf(':'))
-      rule = rule.replace(/:\d+$/, '');
     if (
-      host === rule ||
+      authorityHost === rule ||
       (rule.startsWith('.') && (host === rule.slice(1) || host.endsWith(rule))) ||
       (!rule.startsWith('.') && host.endsWith(`.${rule}`))
     )

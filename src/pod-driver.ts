@@ -63,11 +63,14 @@ export interface PodDriver {
    * Its observed limit is for the instance; ancestors may impose lower limits.
    * LXD reports clear as configured-only because its state API cannot distinguish
    * an unlimited cgroup from an unreadable one.
-   * LXD writes only if the instance version read remains current. Conflicts are
-   * reported and never retried. Consumers may serialize per container as
-   * defence in depth; correctness does not rely on that serialization. The
-   * instance ETag does not cover profiles, so a profile edit between its read
-   * and the instance write is not detected. Serialize lifecycle operations.
+   * LXD uses the instance ETag for changes fenced by its instance and profile
+   * APIs; conflicts are reported and never retried. Profile data is included at
+   * check time, but can change before the server reloads profiles. The ETag
+   * excludes description, so a concurrent description edit can be lost. LXD
+   * internal writers can bypass the update lock: a concurrent DevLXD volatile
+   * update can be reverted (https://github.com/canonical/lxd/issues/18833).
+   * Conditional writes require LXD 5.18 or the 5.0.3 backport, checked on the
+   * serving member. Serialize lifecycle operations.
    */
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */

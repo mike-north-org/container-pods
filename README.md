@@ -164,7 +164,7 @@ Environment values must be nonempty because LXD removes empty config values.
 `launchTemplate(driver, template, name)` creates a stopped instance, adds
 mounts and environment, applies settings, then starts through the driver's
 fence and executes lifecycle stages in order. Nothing runs in the instance
-before configuration. Failed, unsupported or missing apply outcomes stop before
+before configuration. Failed, unsupported, conflict or missing apply outcomes stop before
 start. A configured-only outcome continues: on a stopped instance settings are
 stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
 commands run directly. Named commands within a stage run in parallel; any
@@ -191,7 +191,10 @@ an unlimited cgroup from an unreadable one. An enforced result describes the
 instance's own observed limit; ancestor cgroups can impose a lower ceiling.
 LXD may also adjust the runtime swap limit when memory changes.
 Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
-transfer timeout; asynchronous operation waits ask the server for at most 45 seconds.
+transfer timeout; the client identity query has a 60-second deadline, and
+asynchronous operation waits ask the server for at most 45 seconds.
+Conditional instance writes require LXD 5.18 or later, or the 5.0.3 backport;
+the version is checked on the member hosting the instance.
 An uncertain write is not retried and may already have committed.
 The instance description is preserved from the read, but LXD's ETag excludes it;
 a concurrent description-only edit can therefore be lost.

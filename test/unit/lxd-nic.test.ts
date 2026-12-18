@@ -17,6 +17,7 @@ function withServerVersion(exec: Exec): Exec {
         server_version: '5.21.11',
         server_clustered: false,
         server_name: 'node',
+        server_pid: 42,
         certificate_fingerprint: 'fp',
       },
     };

@@ -2,6 +2,34 @@
 import { expect, it } from 'vitest';
 import { verifyLxdIdentity } from '../../src/lxd/identity.js';
 
+it.each([true, false])('compares daemon PID for Unix %s', async (unix) => {
+  const client = {
+    environment: { certificate_fingerprint: 'fp', server_name: 'node', server_pid: 1 },
+    auth: 'trusted',
+    auth_user_name: 'user',
+  };
+  const server = { ...client, environment: { ...client.environment, server_pid: 2 } };
+  const work = verifyLxdIdentity(
+    (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout:
+          request.command === 'curl'
+            ? 'HTTP/1.1 200 OK\r\n\r\n' + JSON.stringify({ metadata: server })
+            : JSON.stringify(client),
+      }),
+    {
+      baseUrl: unix ? 'http://lxd' : 'https://example.test',
+      curlArgs: unix ? ['--unix-socket', '/tmp/sock'] : [],
+    },
+    'p',
+  );
+  if (unix) await expect(work).rejects.toThrow('identity');
+  else await expect(work).resolves.toBeUndefined();
+});
+
 it.each(['certificate_fingerprint', 'server_name', 'auth', 'auth_user_name'])(
   'refuses a mismatch in %s',
   async (field) => {
