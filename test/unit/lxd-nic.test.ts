@@ -3,6 +3,38 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it('pins an inherited NIC named constructor', async () => {
+  let body = '';
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) {
+      body = String(request.stdin);
+      return ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}');
+    }
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
+        JSON.stringify({
+          metadata: {
+            devices: {},
+            expanded_devices: { constructor: { type: 'nic' } },
+          },
+        }),
+    );
+  };
+  await createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+    device: 'constructor',
+    address: '203.0.113.7',
+  });
+  expect(JSON.parse(body) as unknown).toEqual({
+    devices: { constructor: { type: 'nic', 'ipv4.address': '203.0.113.7' } },
+  });
+});
+
 it.each([false, true])('conditionally pins a NIC with local ownership %s', async (local) => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {

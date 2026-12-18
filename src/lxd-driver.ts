@@ -558,7 +558,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         Array.isArray(expanded)
       )
         throw new Error('Invalid LXD devices');
-      const device = (expanded as Record<string, unknown>)[settings.device];
+      const device = Object.hasOwn(expanded, settings.device)
+        ? (expanded as Record<string, unknown>)[settings.device]
+        : undefined;
       if (
         typeof device !== 'object' ||
         device === null ||
@@ -566,7 +568,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         (device as Record<string, unknown>)['type'] !== 'nic'
       )
         throw new Error('Selected device is not a NIC');
-      const ownDevice: unknown = (local as Record<string, unknown>)[settings.device];
+      const ownDevice: unknown = Object.hasOwn(local, settings.device)
+        ? (local as Record<string, unknown>)[settings.device]
+        : undefined;
       if (
         ownDevice !== undefined &&
         (typeof ownDevice !== 'object' || ownDevice === null || Array.isArray(ownDevice))
