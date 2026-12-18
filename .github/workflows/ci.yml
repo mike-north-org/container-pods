@@ -122,6 +122,6 @@ jobs:
         run: |
           lxc config set core.https_address '[::]:8443'
           token=$(lxc --quiet config trust add --name conditional-write-ci)
-          lxc remote add conditional-write-ci "$token" --accept-certificate
+          lxc remote add conditional-write-ci "$token"
           lxc remote switch conditional-write-ci
           npx vitest run --project lxd test/lxd/lxd-apply.test.ts

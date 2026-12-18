@@ -310,7 +310,7 @@ export interface TemplateLaunchResult {
 /**
  * Create and configure a stopped instance before the fenced start and hooks.
  * Nothing runs inside the instance until mounts, environment and settings are
- * in place. Failed, unsupported or missing settings stop before start;
+ * in place. Only enforced or configured-only settings permit start;
  * configured-only means stored without observed enforcement and can continue.
  * Named hook members run concurrently, and a failed member stops later stages.
  * The caller owns cleanup after any failure. postStartCommand runs only here,
@@ -382,7 +382,10 @@ export async function launchTemplate(
         ];
         if (
           values.some(
-            (outcome) => outcome?.status === 'failed' || outcome?.status === 'unsupported',
+            (outcome) =>
+              outcome !== undefined &&
+              outcome.status !== 'enforced' &&
+              outcome.status !== 'configured-only',
           )
         )
           throw new Error('Settings were not applied');

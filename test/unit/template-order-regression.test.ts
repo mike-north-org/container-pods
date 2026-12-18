@@ -162,7 +162,7 @@ it('creates, configures and applies before the fenced start', async () => {
   expect(result.applyResult).toBe(applied.value);
 });
 
-it.each(['failed', 'unsupported'] as const)(
+it.each(['failed', 'unsupported', 'conflict'] as const)(
   'does not start after an %s setting',
   async (status) => {
     const applied = parseApplyResult({
@@ -184,12 +184,16 @@ it.each(['failed', 'unsupported'] as const)(
         customizations: {
           'container-pods': { settings: { cpuWeight: { action: 'set', value: 100 } } },
         },
+        onCreateCommand: 'true',
+        postCreateCommand: 'true',
+        postStartCommand: 'true',
       }),
     );
     if (!parsed.ok) throw new Error(parsed.error);
     const result = await launchTemplate(driver, parsed.value, 'pod');
     expect(driver.create).toHaveBeenCalledOnce();
     expect(driver.start).not.toHaveBeenCalled();
+    expect(driver.exec).not.toHaveBeenCalled();
     expect(result.applyResult).toBe(applied.value);
   },
 );
