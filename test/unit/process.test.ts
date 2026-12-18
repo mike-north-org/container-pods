@@ -17,6 +17,72 @@ const withFreshUnit =
     request.command === 'systemctl' ? Promise.resolve(fresh) : exec(request);
 
 describe('systemd process launch', () => {
+  it('snapshots mutable input before handing the request to the transport', async () => {
+    const argv = ['/bin/echo', 'original'];
+    const env = { KEY: 'original' };
+    let request: ExecRequest | undefined;
+    const exec: Exec = (value) => {
+      request = value;
+      argv[1] = 'changed';
+      env.KEY = 'changed';
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    await launchSystemdProcess({ exec, unit: 'snapshot', user: 'root', argv, env });
+    assert.deepEqual(request?.args?.slice(-4), ['--', 'KEY=original', '/bin/echo', 'original']);
+  });
+  it('accepts readiness even if the payload is missing and permits collected identity', async () => {
+    const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    const handle = await launchSystemdProcess({
+      exec,
+      unit: 'missing',
+      user: 'root',
+      argv: ['/missing'],
+    });
+    assert.equal(handle.invocationId, null);
+    assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
+  });
+  it('keeps payload arguments and environment behind the readiness helper', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    await launchSystemdProcess({
+      exec,
+      unit: 'args',
+      user: 'root',
+      argv: ['/bin/sh', '-c', '--help', '', ';'],
+      env: { PATH: '/custom' },
+    });
+    const args = calls[0]?.args ?? [];
+    assert.equal(calls[0]?.command, 'systemd-run');
+    assert.ok(!args.some((arg) => arg.startsWith('--setenv=')));
+    assert.deepEqual(args.slice(-8), [
+      '/usr/bin/env',
+      '--',
+      'PATH=/custom',
+      '/bin/sh',
+      '-c',
+      '--help',
+      '',
+      ';',
+    ]);
+    assert.ok(args.some((arg) => arg.includes("--exec -- ';'")));
+  });
+  it('refuses values that cannot safely represent the payload', async () => {
+    const exec: Exec = () => {
+      throw new Error('unexpected execution');
+    };
+    const base = { exec, unit: 'args', user: 'root', argv: ['/bin/true'] };
+    for (const change of [
+      { argv: ['A=B'] },
+      { argv: ['/bin/true', 'bad\\'] },
+      { env: { A: 'bad\\' } },
+      { workingDirectory: '/tmp/ ' },
+      { workingDirectory: '/tmp/\\' },
+    ])
+      await assert.rejects(launchSystemdProcess({ ...base, ...change }));
+  });
   it('uses only read-only show and launch commands without signals', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
@@ -30,49 +96,11 @@ describe('systemd process launch', () => {
     await launchSystemdProcess({ exec, unit: 'guard', user: 'root', argv: ['/bin/true'] });
     assert.deepEqual(
       calls.map((call) => call.command),
-      ['systemctl', 'systemd-run'],
+      ['systemd-run'],
     );
-    assert.equal(calls[0]?.args?.[0], 'show');
-    assert.ok(calls[0].args.includes('--all'));
     for (const call of calls) {
       assert.equal('signal' in call, false);
       assert.equal('killSignal' in call, false);
-    }
-  });
-  it('refuses inherited configuration before starting a service', async () => {
-    const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
-      return Promise.resolve({
-        exitCode: 0,
-        signal: null,
-        stdout:
-          'LoadState=not-found\nFragmentPath=\nDropInPaths=/etc/systemd/system/service.d/override.conf\n',
-        stderr: '',
-      });
-    };
-    await assert.rejects(
-      launchSystemdProcess({ exec, unit: 'example', user: 'root', argv: ['/bin/true'] }),
-    );
-    assert.equal(calls.length, 1);
-    assert.equal(calls[0]?.command, 'systemctl');
-  });
-  it('refuses loaded, fragmented, malformed and failed preflight responses', async () => {
-    for (const response of [
-      { ...fresh, stdout: fresh.stdout.replace('not-found', 'loaded') },
-      { ...fresh, stdout: fresh.stdout.replace('FragmentPath=', 'FragmentPath=/tmp/unit') },
-      { ...fresh, stdout: 'LoadState=not-found\n' },
-      { ...fresh, exitCode: 1 },
-    ]) {
-      let calls = 0;
-      const exec: Exec = () => {
-        calls++;
-        return Promise.resolve(response);
-      };
-      await assert.rejects(
-        launchSystemdProcess({ exec, unit: 'example', user: 'root', argv: ['/bin/true'] }),
-      );
-      assert.equal(calls, 1);
     }
   });
   it('rejects control characters in launch data before executing commands', async () => {
@@ -179,7 +207,7 @@ describe('systemd process launch', () => {
       'NotifyAccess=main',
       '--collect',
       '--working-directory=/tmp',
-      '--setenv=FOO=bar',
+      'FOO=bar',
     ])
       assert.ok(args.includes(argument));
     for (const argument of ['--wait', '--pty', '--scope']) assert.ok(!args.includes(argument));

@@ -17,7 +17,7 @@ export interface SystemdProcessOptions {
   readonly settings?: Settings;
   /** Absolute service working directory. */
   readonly workingDirectory?: string;
-  /** Environment entries added to the service environment. */
+  /** Environment entries applied to the payload after readiness. */
   readonly env?: Readonly<Record<string, string>>;
 }
 
@@ -36,8 +36,9 @@ export interface SystemdProcessHandle {
 /** Refuses invalid inputs, unsafe unit configuration, or a failed start. */
 export class ProcessLaunchRefusedError extends Error {}
 
-// Unit properties are serialized by systemd, so control characters cannot
-// safely round-trip through the transient unit representation.
+// v255 quotes each ExecStart argument and escapes specifiers and shell syntax;
+// control characters and trailing backslashes are refused conservatively.
+// https://github.com/systemd/systemd/blob/v255/src/core/unit.c#L4147-L4233
 const hasControl = (value: string): boolean =>
   Array.from(value).some((character) => {
     const code = character.codePointAt(0) ?? 0;
@@ -61,6 +62,9 @@ if [ "$memory" != - ] || [ "$cpu" != - ]; then
   cg=
   while IFS= read -r line; do case "$line" in 0::*) cg=\${line#0::};; esac; done < /proc/self/cgroup
   [ -n "$cg" ] || { echo 'cgroup unreadable' >&2; exit 122; }
+  member=no
+  while IFS= read -r pid; do [ "$pid" = "$$" ] && member=yes; done < "/sys/fs/cgroup$cg/cgroup.procs" || exit 122
+  [ "$member" = yes ] || { echo 'cgroup membership mismatch' >&2; exit 122; }
   if [ "$memory" != - ]; then
     IFS= read -r actual < "/sys/fs/cgroup$cg/memory.max" && [ "$actual" = "$memory" ] || { echo 'memoryMax mismatch or unreadable' >&2; exit 122; }
   fi
@@ -68,14 +72,23 @@ if [ "$memory" != - ] || [ "$cpu" != - ]; then
     IFS= read -r actual < "/sys/fs/cgroup$cg/cpu.weight" && [ "$actual" = "$cpu" ] || { echo 'cpuWeight mismatch or unreadable' >&2; exit 123; }
   fi
 fi
-exec systemd-notify --ready --exec ';' "$@"
+exec /usr/bin/systemd-notify --ready --exec -- ';' "$@"
 `;
 
-/** Launch a transient service with settings configured before its executable starts. */
+/** Launch after verifying settings and sending readiness. Payload exec can fail afterwards.
+ * The node's systemd configuration, including all drop-ins and dependencies, is trusted;
+ * choose a unit-name prefix that no drop-in targets. */
 export async function launchSystemdProcess(
   options: SystemdProcessOptions,
 ): Promise<SystemdProcessHandle> {
-  const { exec, unit, user, argv, settings } = options;
+  const { exec, unit, user } = options;
+  const argv = Object.freeze([...options.argv]);
+  const env = Object.freeze({ ...options.env });
+  const workingDirectory = options.workingDirectory;
+  if (options.settings !== undefined && !isParsedSettings(options.settings))
+    throw new ProcessLaunchRefusedError('expected parsed settings');
+  const settings =
+    options.settings === undefined ? undefined : Object.freeze({ ...options.settings });
   if (
     !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(unit) ||
     unit.length > 240 ||
@@ -85,15 +98,15 @@ export async function launchSystemdProcess(
   if (
     !user ||
     hasControl(user) ||
+    user.includes('\\') ||
     !argv.length ||
     !argv[0] ||
     argv[0].startsWith('-') ||
+    argv[0].includes('=') ||
     (argv[0].includes('/') && !argv[0].startsWith('/')) ||
-    argv.some(hasControl)
+    argv.some((value) => hasControl(value) || value.endsWith('\\'))
   )
     throw new ProcessLaunchRefusedError('invalid user or argv');
-  if (settings !== undefined && !isParsedSettings(settings))
-    throw new ProcessLaunchRefusedError('expected parsed settings');
   const props: string[] = [];
   const outcomes: Record<string, SettingResult> = {};
   for (const [key, value] of Object.entries(settings ?? {})) {
@@ -114,7 +127,7 @@ export async function launchSystemdProcess(
   }
   const name = unit.endsWith('.service') ? unit : `${unit}.service`;
   // systemd-run(1), version 255: a transient service is detached from its client;
-  // --property, --unit, --uid, --working-directory and --setenv configure it.
+  // --property, --unit, --uid and --working-directory configure it.
   // --collect permits collection of completed units, so observation may be unknown.
   // systemd-notify --exec requires systemd 254 and a semicolon argument.
   // https://www.freedesktop.org/software/systemd/man/255/systemd-notify.html
@@ -133,36 +146,22 @@ export async function launchSystemdProcess(
     'NotifyAccess=main',
     ...props,
   ];
-  if (options.workingDirectory !== undefined) {
-    if (!options.workingDirectory.startsWith('/') || hasControl(options.workingDirectory))
+  if (workingDirectory !== undefined) {
+    if (
+      !workingDirectory.startsWith('/') ||
+      hasControl(workingDirectory) ||
+      workingDirectory.trim() !== workingDirectory ||
+      workingDirectory.includes('\\')
+    )
       throw new ProcessLaunchRefusedError('invalid working directory');
-    args.push(`--working-directory=${options.workingDirectory}`);
+    args.push(`--working-directory=${workingDirectory}`);
   }
-  for (const [key, value] of Object.entries(options.env ?? {})) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || hasControl(value))
+  const assignments: string[] = [];
+  for (const [key, value] of Object.entries(env)) {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || hasControl(value) || value.endsWith('\\'))
       throw new ProcessLaunchRefusedError('invalid environment');
-    args.push(`--setenv=${key}=${value}`);
+    assignments.push(`${key}=${value}`);
   }
-  const preflight = await exec({
-    command: 'systemctl',
-    args: ['show', '--all', '--property=LoadState,FragmentPath,DropInPaths', '--', name],
-  });
-  const entries = preflight.stdout.trim().split('\n');
-  const fields = new Map(
-    entries.map((line) => {
-      const i = line.indexOf('=');
-      return [line.slice(0, i), line.slice(i + 1)];
-    }),
-  );
-  if (
-    preflight.exitCode !== 0 ||
-    entries.length !== 3 ||
-    fields.size !== 3 ||
-    fields.get('LoadState') !== 'not-found' ||
-    fields.get('FragmentPath') !== '' ||
-    fields.get('DropInPaths') !== ''
-  )
-    throw new ProcessLaunchRefusedError('unit is loaded or has inherited configuration');
   const result = await exec({
     command: 'systemd-run',
     args: [
@@ -176,6 +175,9 @@ export async function launchSystemdProcess(
       String(settings?.memoryMax ?? '-'),
       String(settings?.cpuWeight ?? '-'),
       '--',
+      '/usr/bin/env',
+      '--',
+      ...assignments,
       ...argv,
     ],
   });
