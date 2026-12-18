@@ -56,10 +56,20 @@ and any settings. Invalid or unsupported settings are refused before launch.
 CPU weight must be 1–10000, memory must be positive, and nice must be -20–19.
 Pass settings returned by `parseSettings`.
 
-Settings are configured before the executable starts. Their outcomes are
-`configured-only`: the library does not observe them in effect. Observation
+The node needs cgroup v2, `/bin/sh`, and systemd 254 or later. The service
+verifies each requested value in its own process before running the program;
+a mismatch or unreadable value refuses launch. A memory limit rounded to a
+page boundary is refused. Successful requested settings are `enforced`.
+The preflight refuses existing units and inherited drop-ins; administrative
+configuration changes concurrent with launch are outside its protection.
+Control characters in launch data are refused. Arguments and environment
+values can be visible in unit status, D-Bus and logs.
+
+Observation
 reports a running or exited state only for a matching invocation ID; missing
-or ambiguous information is unknown. The service is detached from the launch
+or ambiguous information is unknown. Collected units become unknown. Exit
+`code` is the CLD discriminator and `exitStatus` is an exit code or signal;
+systemd's `Result` describes the service as a whole. The service is detached from the launch
 client. Serialize other lifecycle changes to the same unit during launch:
 systemd-run reads the invocation ID after starting the unit, so replacement
 can race that read. The library has no operation to stop, signal, restart or reconfigure

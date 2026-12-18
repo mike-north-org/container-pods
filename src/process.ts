@@ -29,12 +29,47 @@ export interface SystemdProcessHandle {
    * replacement can race systemd-run's own read; callers must serialize unit
    * lifecycle changes through launch to bind this identity to the launch. */
   readonly invocationId: string | null;
-  /** Settings configured at service creation. */
+  /** Settings verified in the main process before readiness. */
   readonly settings: Readonly<Record<string, SettingResult>>;
 }
 
-/** Rejects a launch before the command transport is invoked. */
+/** Refuses invalid inputs, unsafe unit configuration, or a failed start. */
 export class ProcessLaunchRefusedError extends Error {}
+
+// Unit properties are serialized by systemd, so control characters cannot
+// safely round-trip through the transient unit representation.
+const hasControl = (value: string): boolean =>
+  Array.from(value).some((character) => {
+    const code = character.codePointAt(0) ?? 0;
+    return code < 32 || (code >= 127 && code <= 159);
+  });
+
+// The main process verifies its own effective values before notifying readiness.
+// Positional parameters keep caller data out of shell source.
+const verifyScript = `
+nice=$1 memory=$2 cpu=$3
+shift 3
+[ "$1" = -- ] || exit 120
+shift
+if [ "$nice" != - ]; then
+  IFS= read -r stat < /proc/self/stat || { echo 'nice unreadable' >&2; exit 121; }
+  stat=\${stat##*) }
+  check_nice() { set -- $stat; shift 16; [ "$1" = "$nice" ]; }
+  check_nice || { echo 'nice mismatch' >&2; exit 121; }
+fi
+if [ "$memory" != - ] || [ "$cpu" != - ]; then
+  cg=
+  while IFS= read -r line; do case "$line" in 0::*) cg=\${line#0::};; esac; done < /proc/self/cgroup
+  [ -n "$cg" ] || { echo 'cgroup unreadable' >&2; exit 122; }
+  if [ "$memory" != - ]; then
+    IFS= read -r actual < "/sys/fs/cgroup$cg/memory.max" && [ "$actual" = "$memory" ] || { echo 'memoryMax mismatch or unreadable' >&2; exit 122; }
+  fi
+  if [ "$cpu" != - ]; then
+    IFS= read -r actual < "/sys/fs/cgroup$cg/cpu.weight" && [ "$actual" = "$cpu" ] || { echo 'cpuWeight mismatch or unreadable' >&2; exit 123; }
+  fi
+fi
+exec systemd-notify --ready --exec ';' "$@"
+`;
 
 /** Launch a transient service with settings configured before its executable starts. */
 export async function launchSystemdProcess(
@@ -49,12 +84,12 @@ export async function launchSystemdProcess(
     throw new ProcessLaunchRefusedError('invalid unit');
   if (
     !user ||
-    user.includes('\0') ||
+    hasControl(user) ||
     !argv.length ||
     !argv[0] ||
     argv[0].startsWith('-') ||
     (argv[0].includes('/') && !argv[0].startsWith('/')) ||
-    argv.some((v) => v.includes('\0'))
+    argv.some(hasControl)
   )
     throw new ProcessLaunchRefusedError('invalid user or argv');
   if (settings !== undefined && !isParsedSettings(settings))
@@ -64,6 +99,7 @@ export async function launchSystemdProcess(
   for (const [key, value] of Object.entries(settings ?? {})) {
     const valid =
       typeof value === 'number' &&
+      Number.isSafeInteger(value) &&
       (key === 'cpuWeight'
         ? value >= 1 && value <= 10000
         : key === 'memoryMax'
@@ -74,46 +110,96 @@ export async function launchSystemdProcess(
     if (!valid) throw new ProcessLaunchRefusedError(`unsupported or invalid setting ${key}`);
     const property = key === 'cpuWeight' ? 'CPUWeight' : key === 'memoryMax' ? 'MemoryMax' : 'Nice';
     props.push('-p', `${property}=${String(value)}`);
-    outcomes[key] = { status: 'configured-only', reason: 'configured before exec; not observed' };
+    outcomes[key] = { status: 'enforced' };
   }
   const name = unit.endsWith('.service') ? unit : `${unit}.service`;
   // systemd-run(1), version 255: a transient service is detached from its client;
   // --property, --unit, --uid, --working-directory and --setenv configure it.
-  // --remain-after-exit retains successful exits for observation; --collect is
-  // omitted because early collection would discard useful exit information.
+  // --collect permits collection of completed units, so observation may be unknown.
+  // systemd-notify --exec requires systemd 254 and a semicolon argument.
+  // https://www.freedesktop.org/software/systemd/man/255/systemd-notify.html
   // https://www.freedesktop.org/software/systemd/man/255/systemd-run.html
   const args = [
     '--system',
     '--no-ask-password',
-    '--remain-after-exit',
+    '--collect',
     '--expand-environment=no',
     `--unit=${name}`,
+    `--description=${name}`,
     `--uid=${user}`,
     '-p',
-    'Type=exec',
+    'Type=notify',
+    '-p',
+    'NotifyAccess=main',
     ...props,
   ];
   if (options.workingDirectory !== undefined) {
-    if (!options.workingDirectory.startsWith('/') || options.workingDirectory.includes('\0'))
+    if (!options.workingDirectory.startsWith('/') || hasControl(options.workingDirectory))
       throw new ProcessLaunchRefusedError('invalid working directory');
     args.push(`--working-directory=${options.workingDirectory}`);
   }
   for (const [key, value] of Object.entries(options.env ?? {})) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || value.includes('\0'))
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || hasControl(value))
       throw new ProcessLaunchRefusedError('invalid environment');
     args.push(`--setenv=${key}=${value}`);
   }
-  const result = await exec({ command: 'systemd-run', args: [...args, '--', ...argv] });
-  if (result.exitCode !== 0) throw new Error(`systemd-run failed: ${result.stderr}`);
+  const preflight = await exec({
+    command: 'systemctl',
+    args: ['show', '--all', '--property=LoadState,FragmentPath,DropInPaths', '--', name],
+  });
+  const entries = preflight.stdout.trim().split('\n');
+  const fields = new Map(
+    entries.map((line) => {
+      const i = line.indexOf('=');
+      return [line.slice(0, i), line.slice(i + 1)];
+    }),
+  );
+  if (
+    preflight.exitCode !== 0 ||
+    entries.length !== 3 ||
+    fields.size !== 3 ||
+    fields.get('LoadState') !== 'not-found' ||
+    fields.get('FragmentPath') !== '' ||
+    fields.get('DropInPaths') !== ''
+  )
+    throw new ProcessLaunchRefusedError('unit is loaded or has inherited configuration');
+  const result = await exec({
+    command: 'systemd-run',
+    args: [
+      ...args,
+      '--',
+      '/bin/sh',
+      '-c',
+      verifyScript,
+      'container-pods-launch',
+      String(settings?.nice ?? '-'),
+      String(settings?.memoryMax ?? '-'),
+      String(settings?.cpuWeight ?? '-'),
+      '--',
+      ...argv,
+    ],
+  });
+  if (result.exitCode !== 0)
+    throw new ProcessLaunchRefusedError(`systemd-run failed: ${result.stderr}`);
   // systemd 255 reads the unit's InvocationID after its start job completes.
   // Concurrent replacement can race even that read, so callers must serialize
   // lifecycle changes during launch. Do not add a later, wider-race read.
   // https://github.com/systemd/systemd/blob/v255/src/run/run.c
-  const match = /Invocation ID:\s*([0-9a-f]{32})/i.exec(`${result.stdout}\n${result.stderr}`);
-  return { unit: name, invocationId: match?.[1]?.toLowerCase() ?? null, settings: outcomes };
+  const lines = `${result.stdout}\n${result.stderr}`.split('\n');
+  const ids = lines.flatMap((line) => {
+    const match = /^Running as unit: ([^;]+); invocation ID: ([0-9a-f]{32})$/i.exec(line);
+    return match && match[1] === name && match[2] ? [match[2].toLowerCase()] : [];
+  });
+  return {
+    unit: name,
+    invocationId: ids.length === 1 ? (ids[0] ?? null) : null,
+    settings: outcomes,
+  };
 }
 
-/** Read-only observation, scoped to one service invocation. */
+/** Read-only observation, scoped to one service invocation. For an exit, code
+ * is the CLD discriminator and exitStatus is the exit code or signal number.
+ * systemd's Result describes the service as a whole, not just its main process. */
 export type SystemdProcessObservation =
   | { readonly status: 'running' }
   | { readonly status: 'exited'; readonly code: number; readonly exitStatus: number }
@@ -159,20 +245,29 @@ export async function observeSystemdProcess(
       return unknown('incomplete response');
     const active = fields.get('ActiveState');
     const sub = fields.get('SubState');
+    const code = fields.get('ExecMainCode') ?? '';
+    const status = fields.get('ExecMainStatus') ?? '';
+    const codeNumber =
+      code === 'exited'
+        ? 1
+        : code === 'killed'
+          ? 2
+          : code === 'dumped'
+            ? 3
+            : /^[0-3]$/.test(code)
+              ? Number(code)
+              : -1;
+    if (
+      codeNumber < 0 ||
+      !/^(0|[1-9][0-9]*)$/.test(status) ||
+      Number(status) > 255 ||
+      (codeNumber === 0 && status !== '0') ||
+      (codeNumber >= 2 && (Number(status) < 1 || Number(status) > 64))
+    )
+      return unknown('invalid execution status');
     if (active === 'active' && sub === 'running') return { status: 'running' };
     if ((active === 'active' && sub === 'exited') || active === 'failed' || active === 'inactive') {
-      const code = fields.get('ExecMainCode');
-      const status = fields.get('ExecMainStatus');
-      const codeNumber =
-        code === 'exited' ? 1 : code === 'killed' ? 2 : code === 'dumped' ? 3 : Number(code);
-      if (
-        !fields.get('Result') ||
-        !code ||
-        !status ||
-        ![1, 2, 3].includes(codeNumber) ||
-        !/^\d+$/.test(status)
-      )
-        return unknown('exit status unavailable');
+      if (![1, 2, 3].includes(codeNumber)) return unknown('exit status unavailable');
       return { status: 'exited', code: codeNumber, exitStatus: Number(status) };
     }
     return unknown('state is transitional or unrecognized');

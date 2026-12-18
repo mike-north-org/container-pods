@@ -4,7 +4,98 @@ import type { Exec, ExecRequest } from '../../src/exec.js';
 import { parseSettings } from '../../src/settings.js';
 import { launchSystemdProcess, observeSystemdProcess } from '../../src/process.js';
 
+// A fresh unit has no fragment or inherited configuration.
+const fresh = {
+  exitCode: 0,
+  signal: null,
+  stdout: 'LoadState=not-found\nFragmentPath=\nDropInPaths=\n',
+  stderr: '',
+} as const;
+const withFreshUnit =
+  (exec: Exec): Exec =>
+  (request) =>
+    request.command === 'systemctl' ? Promise.resolve(fresh) : exec(request);
+
 describe('systemd process launch', () => {
+  it('uses only read-only show and launch commands without signals', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve(
+        request.command === 'systemctl'
+          ? fresh
+          : { exitCode: 0, signal: null, stdout: '', stderr: '' },
+      );
+    };
+    await launchSystemdProcess({ exec, unit: 'guard', user: 'root', argv: ['/bin/true'] });
+    assert.deepEqual(
+      calls.map((call) => call.command),
+      ['systemctl', 'systemd-run'],
+    );
+    assert.equal(calls[0]?.args?.[0], 'show');
+    assert.ok(calls[0].args.includes('--all'));
+    for (const call of calls) {
+      assert.equal('signal' in call, false);
+      assert.equal('killSignal' in call, false);
+    }
+  });
+  it('refuses inherited configuration before starting a service', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout:
+          'LoadState=not-found\nFragmentPath=\nDropInPaths=/etc/systemd/system/service.d/override.conf\n',
+        stderr: '',
+      });
+    };
+    await assert.rejects(
+      launchSystemdProcess({ exec, unit: 'example', user: 'root', argv: ['/bin/true'] }),
+    );
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0]?.command, 'systemctl');
+  });
+  it('refuses loaded, fragmented, malformed and failed preflight responses', async () => {
+    for (const response of [
+      { ...fresh, stdout: fresh.stdout.replace('not-found', 'loaded') },
+      { ...fresh, stdout: fresh.stdout.replace('FragmentPath=', 'FragmentPath=/tmp/unit') },
+      { ...fresh, stdout: 'LoadState=not-found\n' },
+      { ...fresh, exitCode: 1 },
+    ]) {
+      let calls = 0;
+      const exec: Exec = () => {
+        calls++;
+        return Promise.resolve(response);
+      };
+      await assert.rejects(
+        launchSystemdProcess({ exec, unit: 'example', user: 'root', argv: ['/bin/true'] }),
+      );
+      assert.equal(calls, 1);
+    }
+  });
+  it('rejects control characters in launch data before executing commands', async () => {
+    let calls = 0;
+    const exec: Exec = () => {
+      calls++;
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const base = { exec, unit: 'example', user: 'root', argv: ['/bin/true'] };
+    for (const bad of ['\n', '\r', '\t', '\x7f', '\x01']) {
+      for (const change of [
+        { unit: `example${bad}` },
+        { user: `root${bad}` },
+        { argv: ['/bin/true', bad] },
+        { workingDirectory: `/tmp/${bad}` },
+        { env: { KEY: bad } },
+        { env: { [`KEY${bad}`]: 'value' } },
+      ]) {
+        await assert.rejects(launchSystemdProcess({ ...base, ...change }));
+      }
+    }
+    assert.equal(calls, 0);
+  });
   it('reports unknown for missing, malformed, transitional and failed observations', async () => {
     const id = 'a'.repeat(32);
     const handle = { unit: 'example.service', invocationId: id, settings: {} };
@@ -38,12 +129,29 @@ describe('systemd process launch', () => {
         stderr: 'Running as unit: example.service\n',
       });
     const handle = await launchSystemdProcess({
-      exec,
+      exec: withFreshUnit(exec),
       unit: 'example.service',
       user: 'root',
       argv: ['/bin/true'],
     });
     assert.equal(handle.invocationId, null);
+  });
+  it('does not attribute unrelated or ambiguous invocation IDs to a launch', async () => {
+    const id = 'a'.repeat(32);
+    for (const stderr of [
+      `Running as unit: other.service; invocation ID: ${id}\n`,
+      `Running as unit: example.service; invocation ID: ${id}f\n`,
+      `Running as unit: example.service; invocation ID: ${id}\nRunning as unit: example.service; invocation ID: ${id}\n`,
+    ]) {
+      const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr });
+      const handle = await launchSystemdProcess({
+        exec: withFreshUnit(exec),
+        unit: 'example',
+        user: 'root',
+        argv: ['/bin/true'],
+      });
+      assert.equal(handle.invocationId, null);
+    }
   });
   it('propagates a failed launch and includes explicit launch options', async () => {
     const calls: ExecRequest[] = [];
@@ -53,7 +161,7 @@ describe('systemd process launch', () => {
     };
     await assert.rejects(
       launchSystemdProcess({
-        exec,
+        exec: withFreshUnit(exec),
         unit: 'example',
         user: 'root',
         argv: ['/bin/true'],
@@ -67,7 +175,9 @@ describe('systemd process launch', () => {
       '--no-ask-password',
       '--uid=root',
       '--unit=example.service',
-      'Type=exec',
+      'Type=notify',
+      'NotifyAccess=main',
+      '--collect',
       '--working-directory=/tmp',
       '--setenv=FOO=bar',
     ])
@@ -87,13 +197,13 @@ describe('systemd process launch', () => {
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
       const handle = await launchSystemdProcess({
-        exec,
+        exec: withFreshUnit(exec),
         unit: 'boundary',
         user: 'root',
         argv: ['sleep', '1'],
         settings: parsed.value,
       });
-      assert.equal(handle.settings.cpuWeight?.status, 'configured-only');
+      assert.equal(handle.settings.cpuWeight?.status, 'enforced');
       assert.ok(calls[0]?.args?.includes(`CPUWeight=${String(values.cpuWeight)}`));
       assert.ok(calls[0]?.args?.includes(`Nice=${String(values.nice)}`));
     }
@@ -127,7 +237,7 @@ describe('systemd process launch', () => {
       });
     };
     const result = await launchSystemdProcess({
-      exec,
+      exec: withFreshUnit(exec),
       unit: 'example',
       user: 'root',
       argv: ['/bin/sleep', '1'],
@@ -164,6 +274,33 @@ describe('systemd process launch', () => {
       assert.equal('signal' in call, false);
       assert.equal('killSignal' in call, false);
     }
+  });
+  it('validates status fields before classifying running or terminal states', async () => {
+    const id = 'a'.repeat(32);
+    const handle = { unit: 'example.service', invocationId: id, settings: {} };
+    let output = `InvocationID=${id}\nActiveState=active\nSubState=running\nResult=success\nExecMainCode=0\nExecMainStatus=0\n`;
+    const exec: Exec = () =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout: output, stderr: '' });
+    output = output.replace('ExecMainCode=0', 'ExecMainCode=garbage');
+    assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
+    output = output
+      .replace('ActiveState=active', 'ActiveState=failed')
+      .replace('SubState=running', 'SubState=failed')
+      .replace('ExecMainCode=garbage', 'ExecMainCode=1')
+      .replace('ExecMainStatus=0', 'ExecMainStatus=999');
+    assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
+    output = output
+      .replace('ExecMainCode=1', 'ExecMainCode=2')
+      .replace('ExecMainStatus=999', 'ExecMainStatus=15');
+    assert.deepEqual(await observeSystemdProcess(exec, handle), {
+      status: 'exited',
+      code: 2,
+      exitStatus: 15,
+    });
+    output = output
+      .replace('ExecMainCode=2', 'ExecMainCode=0')
+      .replace('ExecMainStatus=15', 'ExecMainStatus=0');
+    assert.equal((await observeSystemdProcess(exec, handle)).status, 'unknown');
   });
   it('refuses unsupported and out-of-range settings before executing anything', async () => {
     const calls: ExecRequest[] = [];
