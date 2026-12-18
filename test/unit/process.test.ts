@@ -33,6 +33,7 @@ describe('systemd process launch', () => {
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     await launchSystemdProcess({ exec, unit: 'membership', user: 'root', argv: ['/bin/true'] });
+    assert.ok(script.includes('--ready --status="container-pods verified $INVOCATION_ID" --exec'));
     const section = script.slice(script.indexOf('  member=no'), script.indexOf('  if [ "$memory"'));
     assert.ok(section.includes('membership mismatch'));
     const dir = mkdtempSync(join(tmpdir(), 'membership-'));
@@ -50,14 +51,19 @@ describe('systemd process launch', () => {
       rmSync(dir, { recursive: true, force: true });
     }
   });
-  it('reports enforcement only for the matching notify boundary', async () => {
+  it('reports enforcement only for the matching verifier acknowledgement', async () => {
     const parsed = parseSettings({ nice: 7 });
     if (!parsed.ok) throw new Error(parsed.error);
     const id = 'a'.repeat(32);
     for (const [show, expected] of [
-      [`InvocationID=${id}\nType=notify\nNotifyAccess=main\n`, 'enforced'],
-      [`InvocationID=${id}\nType=simple\nNotifyAccess=main\n`, 'configured-only'],
-      [`InvocationID=${'b'.repeat(32)}\nType=notify\nNotifyAccess=main\n`, 'configured-only'],
+      [`InvocationID=${id}\nStatusText=container-pods verified ${id}\n`, 'enforced'],
+      [`InvocationID=${id}\nStatusText=\n`, 'configured-only'],
+      [`InvocationID=${id}\nStatusText=changed\n`, 'configured-only'],
+      [
+        `InvocationID=${'b'.repeat(32)}\nStatusText=container-pods verified ${id}\n`,
+        'configured-only',
+      ],
+      [`InvocationID=${id}\nStatusText=container-pods verified ${id} extra\n`, 'configured-only'],
       ['', 'configured-only'],
     ] as const) {
       const exec: Exec = (request) =>

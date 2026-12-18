@@ -29,7 +29,7 @@ export interface SystemdProcessHandle {
    * replacement can race systemd-run's own read; callers must serialize unit
    * lifecycle changes through launch to bind this identity to the launch. */
   readonly invocationId: string | null;
-  /** Enforcement requires confirmation of the matching invocation's readiness boundary. */
+  /** Enforcement requires the matching invocation's verifier acknowledgement. */
   readonly settings: Readonly<Record<string, SettingResult>>;
 }
 
@@ -73,7 +73,7 @@ if [ "$memory" != - ] || [ "$cpu" != - ]; then
     IFS= read -r actual < "/sys/fs/cgroup$cg/cpu.weight" && [ "$actual" = "$cpu" ] || { echo 'cpuWeight mismatch or unreadable' >&2; exit 123; }
   fi
 fi
-exec /usr/bin/systemd-notify --ready --exec -- ';' "$@"
+exec /usr/bin/systemd-notify --ready --status="container-pods verified $INVOCATION_ID" --exec -- ';' "$@"
 `;
 
 /** Launch a service whose verifier checks settings before running the payload.
@@ -81,7 +81,8 @@ exec /usr/bin/systemd-notify --ready --exec -- ';' "$@"
  * a changed service type can return sooner. Payload exec can fail afterwards.
  * The node's systemd configuration, including all drop-ins and dependencies, is trusted;
  * choose a unit-name prefix that no drop-in targets. Enforcement is reported only
- * when a subsequent read confirms the same invocation uses notify/main. */
+ * when a subsequent read finds the verifier's exact status for that invocation.
+ * A payload status update before the read leaves enforcement unconfirmed. */
 export async function launchSystemdProcess(
   options: SystemdProcessOptions,
 ): Promise<SystemdProcessHandle> {
@@ -200,20 +201,23 @@ export async function launchSystemdProcess(
     return match && match[1] === name && match[2] ? [match[2].toLowerCase()] : [];
   });
   const invocationId = ids.length === 1 ? (ids[0] ?? null) : null;
+  // The verifier's status is an acknowledgement tied to its service invocation.
+  // A later payload status update or collection makes confirmation unavailable.
+  // systemd supplies INVOCATION_ID to service processes:
+  // https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html
   let confirmed = false;
   try {
     const show = await exec({
       command: 'systemctl',
-      args: ['show', '--no-pager', '--property=InvocationID,Type,NotifyAccess', '--', name],
+      args: ['show', '--no-pager', '--property=InvocationID,StatusText', '--', name],
     });
     const fields = show.stdout.trim().split('\n');
     confirmed =
       show.exitCode === 0 &&
       invocationId !== null &&
-      fields.length === 3 &&
+      fields.length === 2 &&
       fields.includes(`InvocationID=${invocationId}`) &&
-      fields.includes('Type=notify') &&
-      fields.includes('NotifyAccess=main');
+      fields.includes(`StatusText=container-pods verified ${invocationId}`);
   } catch {
     /* A failed read cannot confirm the boundary. */
   }

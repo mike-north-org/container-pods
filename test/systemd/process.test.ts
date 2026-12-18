@@ -39,6 +39,8 @@ it('verifies effective settings before the program and preserves a live invocati
   };
   const handle = await launchSystemdProcess(options);
   created = true;
+  for (const key of ['nice', 'cpuWeight', 'memoryMax'] as const)
+    assert.equal(handle.settings[key]?.status, 'enforced');
   for (let i = 0; i < 100; i++) {
     try {
       if (await readFile(path, 'utf8')) break;
@@ -98,7 +100,48 @@ it('refuses a rounded memory limit', async () => {
     command: 'journalctl',
     args: ['-u', `${unit}-rounded.service`, '--no-pager'],
   });
-  assert.match(journal.stdout, /memoryMax mismatch: 134221824/);
+  const pageSize = Number((await exec({ command: 'getconf', args: ['PAGESIZE'] })).stdout.trim());
+  assert.ok(Number.isSafeInteger(pageSize) && pageSize > 0);
+  assert.ok(
+    journal.stdout.includes(
+      `memoryMax mismatch: ${String(Math.floor(134217729 / pageSize) * pageSize)}`,
+    ),
+  );
+});
+
+it('does not report enforcement when an execution condition skips the verifier', async () => {
+  const name = `${dropUnit}-condition`;
+  const dir = `/etc/systemd/system/${name}.service.d`;
+  assert.equal((await exec({ command: 'mkdir', args: ['-p', dir] })).exitCode, 0);
+  try {
+    assert.equal(
+      (
+        await exec({
+          command: 'sh',
+          args: [
+            '-c',
+            'printf "[Service]\\nExecCondition=/bin/false\\n" > "$1/override.conf"',
+            'setup',
+            dir,
+          ],
+        })
+      ).exitCode,
+      0,
+    );
+    const parsed = parseSettings({ nice: 7 });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const handle = await launchSystemdProcess({
+      exec,
+      unit: name,
+      user: 'root',
+      argv: ['/usr/bin/touch', `${path}.condition`],
+      settings: parsed.value,
+    });
+    assert.equal(handle.settings.nice?.status, 'configured-only');
+    await assert.rejects(readFile(`${path}.condition`), { code: 'ENOENT' });
+  } finally {
+    await exec({ command: 'rm', args: ['-rf', dir] });
+  }
 });
 
 it('does not report enforcement when a drop-in changes the readiness boundary', async () => {
@@ -195,7 +238,11 @@ it('reports a missing payload after readiness or an unknown collected invocation
         .split('\n')
         .filter(Boolean)
         .map((line) => JSON.parse(line) as { MESSAGE?: string; _SYSTEMD_INVOCATION_ID?: string });
-      entry = entries.find((item) => item.MESSAGE?.includes('/no-such-container-pods-executable'));
+      entry = entries.find(
+        (item) =>
+          item.MESSAGE?.includes('/usr/bin/env:') &&
+          item.MESSAGE.includes('/no-such-container-pods-executable'),
+      );
       if (!entry) await new Promise((resolve) => setTimeout(resolve, 100));
     }
     assert.match(entry?._SYSTEMD_INVOCATION_ID ?? '', /^[0-9a-f]{32}$/);
