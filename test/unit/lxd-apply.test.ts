@@ -57,7 +57,7 @@ describe('LXD apply', () => {
       (JSON.parse(result.stdout) as { config: Record<string, string> }).config['raw.lxc'],
     ).toBe(`${raw}\nlxc.cgroup2.cpu.weight = 500`);
   });
-  it('reconciles a lost CPU-only fallback reply without issuing a stale memory write', async () => {
+  it('does not retry either setting after the combined write is refused', async () => {
     const fake = new FakeLxd('apply-test');
     fake.memoryRefusal = 'memory denied';
     let patches = 0;
@@ -68,7 +68,6 @@ describe('LXD apply', () => {
         const response = await fake.exec(request);
         if (request.command === 'curl' && request.args?.includes('PATCH')) {
           patches++;
-          if (patches === 2) return { ...response, exitCode: 1, stdout: '', stderr: 'reply lost' };
         }
         return response;
       },
@@ -80,11 +79,11 @@ describe('LXD apply', () => {
     });
     if (!request.ok) throw new Error(request.error);
     const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('enforced');
+    expect(result.cpuWeight?.status).toBe('failed');
     expect(result.memoryMax?.status).toBe('failed');
-    expect(patches).toBe(2);
+    expect(patches).toBe(1);
   });
-  it('does not issue memory PATCH after an unconfirmed CPU-only fallback', async () => {
+  it('does not retry an unconfirmed combined write', async () => {
     const fake = new FakeLxd('apply-test');
     fake.memoryRefusal = 'memory denied';
     let patches = 0;
@@ -92,7 +91,7 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
       exec: async (request) => {
-        if (request.command === 'curl' && request.args?.includes('PATCH') && ++patches === 2)
+        if (request.command === 'curl' && request.args?.includes('PATCH') && ++patches === 1)
           return { exitCode: 1, signal: null, stdout: '', stderr: 'reply lost' };
         return fake.exec(request);
       },
@@ -106,7 +105,7 @@ describe('LXD apply', () => {
     const result = await driver.apply('pod', request.value);
     expect(result.cpuWeight?.status).toBe('failed');
     expect(result.memoryMax?.status).toBe('failed');
-    expect(patches).toBe(2);
+    expect(patches).toBe(1);
   });
   it('uses the pinned profile for a combined memory clear after the default remote changes', async () => {
     const fake = new FakeLxd('apply-test');
@@ -197,7 +196,9 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    expect((await driver.apply('pod', request.value)).cpuWeight).toMatchObject({
+      status: 'configured-only',
+    });
     expect(fake.cpuWeightWriteAttempts).toBe(0);
   });
   it('does not write live weight when persistent read-back differs', async () => {
@@ -261,7 +262,7 @@ describe('LXD apply', () => {
     expect(result.memoryMax?.status).toBe('failed');
     expect(writes).toBe(1);
   });
-  it('reconciles a combined update whose reply is lost after commit', async () => {
+  it('reports uncertainty without retrying when a combined write reply is lost', async () => {
     const fake = new FakeLxd('apply-test');
     let writes = 0;
     const driver = createLxdDriver({
@@ -283,8 +284,8 @@ describe('LXD apply', () => {
     });
     if (!request.ok) throw new Error(request.error);
     const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('enforced');
-    expect(result.memoryMax?.status).toBe('enforced');
+    expect(result.cpuWeight?.status).toBe('failed');
+    expect(result.memoryMax?.status).toBe('failed');
     expect(writes).toBe(1);
   });
   it.each([null, ''])('does not treat raw.lxc %s as confirmed removal', async (value) => {
@@ -480,7 +481,7 @@ describe('LXD apply', () => {
               exitCode: 0,
               signal: null,
               stderr: '',
-              stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { environment: { server_clustered: true, server_name: 'member-a' } } })}`,
+              stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { auth: 'trusted', auth_user_name: 'user', environment: { server_clustered: true, server_name: 'node', server_version: '5.21.11', server_pid: 42, certificate_fingerprint: 'fp', kernel_architecture: 'x86_64' } } })}`,
             })
           : fake.exec(request),
     });
@@ -720,7 +721,7 @@ describe('LXD apply', () => {
     expect(outcome?.status).toBe('failed');
     if (outcome?.status === 'failed') expect(outcome.error).toContain('write denied');
   });
-  it('still applies memory when CPU configuration is refused', async () => {
+  it('reports both settings failed when the combined CPU configuration is refused', async () => {
     const fake = new FakeLxd('apply-test');
     fake.rawLxcRefusal = 'CPU configuration denied';
     const driver = createLxdDriver({
@@ -736,7 +737,7 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     const result = await driver.apply('pod', request.value);
     expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('enforced');
+    expect(result.memoryMax?.status).toBe('failed');
   });
   it('persists a replacement while preserving unrelated raw LXC lines on a stopped container', async () => {
     const fake = new FakeLxd('apply-test');
@@ -1210,7 +1211,7 @@ describe('LXD apply', () => {
     const result = await driver.apply('pod', request.value);
     expect(result.memoryMax?.status).toBe('failed');
     if (result.memoryMax?.status === 'failed') expect(result.memoryMax.error).toContain('denied');
-    expect(result.cpuWeight?.status).toBe('enforced');
+    expect(result.cpuWeight?.status).toBe('failed');
     expect(result.nice?.status).toBe('unsupported');
     expect(result.extensions?.['example']?.status).toBe('unsupported');
     expect(result.extensions?.['untouched']).toBeUndefined();

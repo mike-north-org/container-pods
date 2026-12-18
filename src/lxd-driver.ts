@@ -102,7 +102,6 @@ function validateImage(image: string): void {
 }
 
 /** An HTTP rejection confirms the instance update was not accepted. */
-class InstanceUpdateRejected extends Error {}
 
 /** Dependencies required to run LXD commands. */
 export interface LxdDriverOptions {
@@ -266,10 +265,23 @@ export function createLxdDriver(options: LxdDriverOptions) {
           if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
             throw new Error('Invalid instance response');
           const instance = envelope.metadata;
-          if (typeof instance !== 'object' || instance === null || !('description' in instance) || typeof instance.description !== 'string')
+          if (
+            typeof instance !== 'object' ||
+            instance === null ||
+            !('description' in instance) ||
+            typeof instance.description !== 'string'
+          )
             throw new Error('Invalid instance description');
-          const location = 'location' in instance && typeof instance.location === 'string' ? instance.location : undefined;
-          await requireConditionalInstanceWrites(options.exec, await getRemote(), project, location);
+          const location =
+            'location' in instance && typeof instance.location === 'string'
+              ? instance.location
+              : undefined;
+          await requireConditionalInstanceWrites(
+            options.exec,
+            await getRemote(),
+            project,
+            location,
+          );
           return { instance: envelope.metadata, etag: response.etag };
         })());
       const patchCpu = async (etag: string, config: Record<string, string>) => {
@@ -358,14 +370,6 @@ export function createLxdDriver(options: LxdDriverOptions) {
       }
       const memory = request.memoryMax;
       if (memory && memory.action !== 'leave') {
-        const combined = request.cpuWeight !== undefined && request.cpuWeight.action !== 'leave';
-        const memoryQuery = combined
-          ? queryPinned
-          : async (path: string): Promise<unknown> => {
-              const response = await run({ command: 'lxc', args: ['query', path] });
-              if (response.exitCode !== 0) throw new Error(response.stderr);
-              return JSON.parse(response.stdout) as unknown;
-            };
         const expected = memory.action === 'clear' ? 'max' : String(memory.value);
         let location: string | undefined;
         let target = '';
@@ -517,7 +521,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
               remote,
               name,
               etag,
-              { ...(pendingCpu?.config ?? {}), 'limits.memory': memory.action === 'clear' ? '' : expected },
+              {
+                ...(pendingCpu?.config ?? {}),
+                'limits.memory': memory.action === 'clear' ? '' : expected,
+              },
               description,
             );
             if (pendingCpu) {
@@ -568,53 +575,18 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
-          combinedFailure = pendingCpu !== undefined && error instanceof InstanceUpdateRejected;
-          if (pendingCpu && !combinedFailure) {
+          combinedFailure = pendingCpu !== undefined;
+          if (pendingCpu) {
             const cpu = pendingCpu;
             pendingCpu = undefined;
-            try {
-              const response = await requestLxd(
-                options.exec,
-                await getRemote(),
-                instancePath(name),
-              );
-              const envelope: unknown = JSON.parse(response.body);
-              if (
-                response.status !== 200 ||
-                typeof envelope !== 'object' ||
-                envelope === null ||
-                !('metadata' in envelope) ||
-                typeof envelope.metadata !== 'object' ||
-                envelope.metadata === null ||
-                !('config' in envelope.metadata) ||
-                typeof envelope.metadata.config !== 'object' ||
-                envelope.metadata.config === null
-              )
-                throw new Error('Cannot reconcile instance configuration', { cause: error });
-              const config = envelope.metadata.config as Record<string, unknown>;
-              const expectedConfig = {
-                ...cpu.config,
-                'limits.memory': memory.action === 'clear' ? '' : expected,
-              };
-              const matches = Object.entries(expectedConfig).every(([key, value]) =>
-                value === '' ? !Object.hasOwn(config, key) : config[key] === value,
-              );
-              if (!matches)
-                throw new Error('Instance configuration does not confirm the update', {
-                  cause: error,
-                });
-              delete result.memoryMax;
-              cpu.resolve('written');
-            } catch (reconcileError) {
-              cpu.reject(reconcileError);
-            }
+            cpu.reject(error);
           }
         }
         if (pendingCpu) {
           const cpu = pendingCpu;
-          pendingCpu = undefined;
           try {
-            if (combinedFailure) throw new Error('Combined instance write failed or was indeterminate');
+            if (combinedFailure)
+              throw new Error('Combined instance write failed or was indeterminate');
             const outcome = await patchCpu(cpu.etag, cpu.config);
             cpu.resolve(outcome);
           } catch (error) {

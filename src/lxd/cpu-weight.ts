@@ -26,6 +26,9 @@ async function observeLive(
       throw new Error('Running instance PID unavailable');
     const live = await run({
       command: 'sh',
+      signal: AbortSignal.timeout(60000),
+      killSignal: 'SIGKILL',
+      killProcessGroup: true,
       args: [
         '-c',
         namespacePreflightScript,

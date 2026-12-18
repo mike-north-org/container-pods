@@ -1,5 +1,6 @@
 /** An isolated LXD command double for portable driver cases. */
 import type { Exec, ExecResult } from '../../src/exec.js';
+import { createHash } from 'node:crypto';
 import { createLocalExec } from '../../src/exec.js';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -161,7 +162,7 @@ export class FakeLxd {
       if (url.pathname === '/1.0/profiles/test-profile')
         return Promise.resolve(
           ok(
-            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory } } })}`,
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory, 'raw.lxc': this.profileRawLxc } } })}`,
           ),
         );
       const stateMatch = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(url.pathname);
@@ -175,7 +176,7 @@ export class FakeLxd {
           });
         return Promise.resolve(
           ok(
-            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, pid: current.status === 'Running' ? 1234 : 0, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
           ),
         );
       }
@@ -199,7 +200,9 @@ export class FakeLxd {
           exitCode: 22,
           stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
         });
-      const etag = `"${JSON.stringify([instance.config, instance.devices]).replaceAll('"', '')}"`;
+      const etag = `"${createHash('sha256')
+        .update(JSON.stringify([instance.config, instance.devices]))
+        .digest('hex')}"`;
       if (args.includes('PATCH')) {
         const validator = args.find((arg) => arg.startsWith('If-Match: '));
         if (validator !== undefined && validator !== `If-Match: ${etag}`)
@@ -246,6 +249,7 @@ export class FakeLxd {
         config: instance.config,
         location: this.instanceLocation,
         expanded_config: {
+          ...(this.profileRawLxc === undefined ? {} : { 'raw.lxc': this.profileRawLxc }),
           ...instance.config,
           ...(this.memoryEnforcement ? { 'limits.memory.enforce': this.memoryEnforcement } : {}),
         },

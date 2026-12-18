@@ -14,7 +14,7 @@ test -n "$proc" && test -n "$socket" && test -n "$state_url" && test -n "$fd_roo
 case "$pid" in ''|0|1|0*|*[!0-9]*) printf '%s\n' 'Invalid init PID' >&2; exit 1 ;; esac
 test -d "$proc/$pid"
 exec 3< "$proc/$pid"
-state=$(curl -q --silent --show-error --fail --noproxy '*' --unix-socket "$socket" "$state_url")
+state=$(curl -q --silent --show-error --fail --connect-timeout 10 --max-time 60 --noproxy '*' --unix-socket "$socket" "$state_url")
 printf '%s\n' "$state" | awk -v pid="$pid" '${stateJsonAwk}'
 awk '${cgroupMountAwk}' < "$fd_root/3/mountinfo"
 path="$fd_root/3/root"
