@@ -94,9 +94,34 @@ export class FakeLxd {
       if (url.pathname === '/1.0')
         return Promise.resolve(
           ok(
-            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":false,"server_name":"node","certificate_fingerprint":"fp"}}}',
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { auth: 'trusted', auth_user_name: 'user', environment: { server_version: '5.21.11', server_clustered: false, server_name: 'node', certificate_fingerprint: 'fp', kernel_architecture: this.architecture } } })}`,
           ),
         );
+      if (url.pathname === '/1.0/resources')
+        return Promise.resolve(
+          ok('HTTP/1.1 200 OK\r\n\r\n{"metadata":{"memory":{"total":8589934592}}}'),
+        );
+      if (url.pathname === '/1.0/profiles/test-profile')
+        return Promise.resolve(
+          ok(
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory } } })}`,
+          ),
+        );
+      const stateMatch = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(url.pathname);
+      if (stateMatch) {
+        const current = this.instances.get(decodeURIComponent(stateMatch[1] ?? ''));
+        if (!current)
+          return Promise.resolve({
+            ...fail('not found'),
+            exitCode: 22,
+            stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
+          });
+        return Promise.resolve(
+          ok(
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
+          ),
+        );
+      }
       const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
       const instance = match ? this.instances.get(decodeURIComponent(match[1] ?? '')) : undefined;
       if (!instance)

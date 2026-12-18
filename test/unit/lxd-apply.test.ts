@@ -4,6 +4,24 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from '../../src/settings.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { ParsedApplyRequest } from '../../src/settings.js';
+import type { ExecRequest } from '../../src/exec.js';
+
+/** Match the HTTP endpoint used for a single resolved LXD connection. */
+function httpPath(request: ExecRequest): string | undefined {
+  if (request.command !== 'curl') return undefined;
+  const url = new URL(request.args?.at(-1) ?? '');
+  return `${url.pathname}${url.search}`;
+}
+
+/** Return a synchronous LXD API envelope for an observation fixture. */
+function httpResponse(metadata: unknown) {
+  return {
+    exitCode: 0,
+    signal: null,
+    stderr: '',
+    stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata })}`,
+  };
+}
 
 describe('LXD apply', () => {
   it('does not enforce a changed observation equal to the member total', async () => {
@@ -14,8 +32,8 @@ describe('LXD apply', () => {
       canStart: () => true,
       exec: async (request) => {
         const result = await fake.exec(request);
-        if (request.args?.includes('/1.0/instances/pod/state?project=apply-test') && reads++ === 0)
-          return { ...result, stdout: '{"status":"Running","memory":{"total":134217728}}' };
+        if (httpPath(request) === '/1.0/instances/pod/state?project=apply-test' && reads++ === 0)
+          return httpResponse({ status: 'Running', memory: { total: 134217728 } });
         return result;
       },
     });
@@ -35,7 +53,7 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
       exec: (request) => {
-        if (request.args?.includes('/1.0/instances/pod/state?project=apply-test') && reads++ === 0)
+        if (httpPath(request) === '/1.0/instances/pod/state?project=apply-test' && reads++ === 0)
           return Promise.resolve({
             exitCode: 1,
             signal: null,
@@ -61,35 +79,25 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
       exec: async (request) => {
-        const args = request.args ?? [];
-        const path = args[3];
-        if (args[2] === 'query' && path) reads.push(path);
+        const path = httpPath(request);
+        if (path) reads.push(path);
         if (
           path === '/1.0?project=apply-test' ||
           path === '/1.0?project=apply-test&target=member-b'
         )
-          return {
-            exitCode: 0,
-            signal: null,
-            stderr: '',
-            stdout: JSON.stringify({
-              auth: 'trusted',
-              auth_user_name: 'user',
-              environment: {
-                server_clustered: true,
-                kernel_architecture: 'x86_64',
-                server_name: 'node',
-                certificate_fingerprint: 'fp',
-              },
-            }),
-          };
+          return httpResponse({
+            auth: 'trusted',
+            auth_user_name: 'user',
+            environment: {
+              server_clustered: true,
+              server_version: '5.21.11',
+              kernel_architecture: 'x86_64',
+              server_name: 'node',
+              certificate_fingerprint: 'fp',
+            },
+          });
         if (path === '/1.0/resources?project=apply-test&target=member-b')
-          return {
-            exitCode: 0,
-            signal: null,
-            stderr: '',
-            stdout: '{"memory":{"total":134217728}}',
-          };
+          return httpResponse({ memory: { total: 134217728 } });
         return fake.exec(request);
       },
     });
@@ -120,12 +128,12 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
       exec: (request) =>
-        request.args?.includes('/1.0?project=apply-test')
+        httpPath(request) === '/1.0?project=apply-test'
           ? Promise.resolve({
               exitCode: 0,
               signal: null,
               stdout:
-                '{"auth":"trusted","auth_user_name":"user","environment":{"server_clustered":true,"server_name":"node","certificate_fingerprint":"fp"}}',
+                'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":true,"server_name":"node","certificate_fingerprint":"fp"}}}',
               stderr: '',
             })
           : fake.exec(request),
@@ -158,32 +166,27 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
       exec: async (request) => {
-        const args = request.args ?? [];
-        if (args.includes('/1.0?project=apply-test'))
-          return {
-            exitCode: 0,
-            signal: null,
-            stdout: JSON.stringify({
-              auth: 'trusted',
-              auth_user_name: 'user',
-              environment: {
-                server_clustered: true,
-                kernel_architecture: 'x86_64',
-                server_name: 'node',
-                certificate_fingerprint: 'fp',
-              },
-            }),
-            stderr: '',
-          };
-        if (args.includes('/1.0?project=apply-test&target=member-b'))
-          return {
-            exitCode: 0,
-            signal: null,
-            stdout: JSON.stringify({
-              environment: { server_clustered: true, kernel_architecture: 'aarch64' },
-            }),
-            stderr: '',
-          };
+        const path = httpPath(request);
+        if (path === '/1.0?project=apply-test')
+          return httpResponse({
+            auth: 'trusted',
+            auth_user_name: 'user',
+            environment: {
+              server_clustered: true,
+              server_version: '5.21.11',
+              kernel_architecture: 'x86_64',
+              server_name: 'node',
+              certificate_fingerprint: 'fp',
+            },
+          });
+        if (path === '/1.0?project=apply-test&target=member-b')
+          return httpResponse({
+            environment: {
+              server_version: '5.21.11',
+              server_clustered: true,
+              kernel_architecture: 'aarch64',
+            },
+          });
         return fake.exec(request);
       },
     });
@@ -274,11 +277,8 @@ describe('LXD apply', () => {
     const driver = createLxdDriver({
       exec: async (request) => {
         const response = await fake.exec(request);
-        if (request.args?.includes('/1.0/instances/pod/state?project=apply-test'))
-          return {
-            ...response,
-            stdout: JSON.stringify({ status: 'Running', memory: { total: 123 } }),
-          };
+        if (httpPath(request) === '/1.0/instances/pod/state?project=apply-test')
+          return httpResponse({ status: 'Running', memory: { total: 123 } });
         return response;
       },
       project: 'apply-test',
@@ -423,7 +423,7 @@ describe('LXD apply', () => {
     const fake = new FakeLxd('apply-test');
     const driver = createLxdDriver({
       exec: (request) =>
-        request.args?.includes('/1.0/instances/pod/state?project=apply-test')
+        httpPath(request) === '/1.0/instances/pod/state?project=apply-test'
           ? Promise.resolve({
               exitCode: 1,
               signal: null,
@@ -439,7 +439,7 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     const outcome = (await driver.apply('pod', request.value)).memoryMax;
     expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('unreadable');
+    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('transport failed');
   });
 
   it('continues after a refusal and never writes unsupported settings', async () => {

@@ -5,6 +5,24 @@ import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
+it('does not resolve a new client connection for apply observations', async () => {
+  const fake = new FakeLxd('p');
+  let clientQueries = 0;
+  const exec: Exec = (request) => {
+    if (request.command === 'env' && request.args?.includes('query')) {
+      clientQueries++;
+      if (clientQueries > 1) throw new Error('default remote changed');
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!request.ok) throw new Error(request.error);
+  expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('configured-only');
+  expect(clientQueries).toBe(1);
+});
+
 it('refuses both write paths on an old server without writing', async () => {
   const fake = new FakeLxd('p');
   const exec: Exec = (request) =>

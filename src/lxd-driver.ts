@@ -149,6 +149,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
   function instancePath(name: string, state = false): string {
     return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(project)}`;
   }
+  /** Read a project-scoped API representation through the operation's resolved connection. */
+  async function queryRemote(remote: LxdRemote, path: string): Promise<unknown> {
+    const response = await requestLxd(options.exec, remote, path);
+    if (response.status !== 200) throw new Error(`LXD read HTTP ${String(response.status)}`);
+    const envelope: unknown = JSON.parse(response.body);
+    if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+      throw new Error('Invalid LXD response');
+    return envelope.metadata;
+  }
   /**
    * Write an instance's settings together against the version used to decide them.
    * LXD's ETag excludes description, so a concurrent description-only edit can be lost.
@@ -300,9 +309,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
               throw new Error('Invalid instance profiles');
             for (const profile of instance.profiles) {
               const path = `/1.0/profiles/${encodeURIComponent(profile)}?project=${encodeURIComponent(project)}`;
-              const response = await run({ command: 'lxc', args: ['query', path] });
-              if (response.exitCode !== 0) throw new Error(response.stderr);
-              const data: unknown = JSON.parse(response.stdout);
+              const data = await queryRemote(remote, path);
               if (
                 typeof data !== 'object' ||
                 data === null ||
@@ -328,12 +335,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
         }
         if (!result.memoryMax) {
           try {
-            const server = await run({
-              command: 'lxc',
-              args: ['query', `/1.0?project=${encodeURIComponent(project)}`],
-            });
-            if (server.exitCode !== 0) throw new Error(server.stderr);
-            const data: unknown = JSON.parse(server.stdout);
+            if (!remote) throw new Error('Remote unavailable');
+            const data = await queryRemote(remote, `/1.0?project=${encodeURIComponent(project)}`);
             const environment =
               typeof data === 'object' && data !== null && 'environment' in data
                 ? data.environment
@@ -349,14 +352,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
               if (!location) throw new Error('Cluster instance location unavailable');
               target = `&target=${encodeURIComponent(location)}`;
             }
-            const member = target
-              ? await run({
-                  command: 'lxc',
-                  args: ['query', `/1.0?project=${encodeURIComponent(project)}${target}`],
-                })
-              : server;
-            if (member.exitCode !== 0) throw new Error(member.stderr);
-            const memberData: unknown = JSON.parse(member.stdout);
+            const memberData = target
+              ? await queryRemote(remote, `/1.0?project=${encodeURIComponent(project)}${target}`)
+              : data;
             const memberEnvironment =
               typeof memberData === 'object' && memberData !== null && 'environment' in memberData
                 ? memberData.environment
@@ -382,9 +380,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         }
         if (!result.memoryMax && memory.action === 'set') {
           try {
-            const state = await run({ command: 'lxc', args: ['query', instancePath(name, true)] });
-            if (state.exitCode === 0) {
-              const data: unknown = JSON.parse(state.stdout);
+            if (!remote) throw new Error('Remote unavailable');
+            {
+              const data = await queryRemote(remote, instancePath(name, true));
               if (
                 typeof data === 'object' &&
                 data !== null &&
@@ -455,33 +453,28 @@ export function createLxdDriver(options: LxdDriverOptions) {
           result.memoryMax = memoryOutcome(undefined, undefined, undefined);
         if (!result.memoryMax) {
           try {
-            const instance = await getInstance(name);
-            if (instance?.status !== 'running') {
+            if (!remote) throw new Error('Remote unavailable');
+            const state = await queryRemote(remote, instancePath(name, true));
+            if (
+              typeof state !== 'object' ||
+              state === null ||
+              !('status' in state) ||
+              state.status !== 'Running'
+            ) {
               result.memoryMax = {
                 status: 'configured-only',
-                reason: `Instance state: ${instance?.status ?? 'unavailable'}`,
+                reason: 'Instance state is not observed running',
               };
             } else {
-              const observed = await run({
-                command: 'lxc',
-                args: ['query', instancePath(name, true)],
-              });
-              if (observed.exitCode !== 0) throw new Error(observed.stderr);
-              const state: unknown = JSON.parse(observed.stdout);
-              const memoryState =
-                typeof state === 'object' && state !== null && 'memory' in state
-                  ? state.memory
-                  : undefined;
+              const memoryState = 'memory' in state ? state.memory : undefined;
               const value =
                 typeof memoryState === 'object' && memoryState !== null && 'total' in memoryState
                   ? memoryState.total
                   : undefined;
-              const resources = await run({
-                command: 'lxc',
-                args: ['query', `/1.0/resources?project=${encodeURIComponent(project)}${target}`],
-              });
-              if (resources.exitCode !== 0) throw new Error(resources.stderr);
-              const resourceData: unknown = JSON.parse(resources.stdout);
+              const resourceData = await queryRemote(
+                remote,
+                `/1.0/resources?project=${encodeURIComponent(project)}${target}`,
+              );
               const hostMemory =
                 typeof resourceData === 'object' &&
                 resourceData !== null &&
