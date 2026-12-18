@@ -1,8 +1,16 @@
 import { strict as assert } from 'node:assert';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { parseSettings } from '../../src/settings.js';
-import { launchSystemdProcess, observeSystemdProcess } from '../../src/process.js';
+import {
+  launchSystemdProcess,
+  observeSystemdProcess,
+  ProcessLaunchRefusedError,
+} from '../../src/process.js';
 
 // A fresh unit has no fragment or inherited configuration.
 const fresh = {
@@ -17,12 +25,112 @@ const withFreshUnit =
     request.command === 'systemctl' ? Promise.resolve(fresh) : exec(request);
 
 describe('systemd process launch', () => {
+  it('checks cgroup membership regardless of later PIDs and refuses missing files', async () => {
+    let script = '';
+    const exec: Exec = (request) => {
+      if (request.command === 'systemd-run')
+        script = request.args?.find((arg) => arg.includes('member=no')) ?? '';
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    await launchSystemdProcess({ exec, unit: 'membership', user: 'root', argv: ['/bin/true'] });
+    const section = script.slice(script.indexOf('  member=no'), script.indexOf('  if [ "$memory"'));
+    assert.ok(section.includes('membership mismatch'));
+    const dir = mkdtempSync(join(tmpdir(), 'membership-'));
+    try {
+      const file = join(dir, 'procs');
+      const check = section.replace('"/sys/fs/cgroup$cg/cgroup.procs"', '"$1"');
+      const run = (content: string) =>
+        spawnSync('/bin/sh', ['-c', `printf '%s\\n' ${content} > "$1"\n${check}`, 'test', file])
+          .status;
+      assert.equal(run('"$$" 999999'), 0);
+      assert.equal(run('999999'), 122);
+      rmSync(file);
+      assert.equal(spawnSync('/bin/sh', ['-c', check, 'test', file]).status, 122);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+  it('reports enforcement only for the matching notify boundary', async () => {
+    const parsed = parseSettings({ nice: 7 });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const id = 'a'.repeat(32);
+    for (const [show, expected] of [
+      [`InvocationID=${id}\nType=notify\nNotifyAccess=main\n`, 'enforced'],
+      [`InvocationID=${id}\nType=simple\nNotifyAccess=main\n`, 'configured-only'],
+      [`InvocationID=${'b'.repeat(32)}\nType=notify\nNotifyAccess=main\n`, 'configured-only'],
+      ['', 'configured-only'],
+    ] as const) {
+      const exec: Exec = (request) =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: request.command === 'systemctl' ? show : '',
+          stderr:
+            request.command === 'systemd-run'
+              ? `Running as unit: boundary.service; invocation ID: ${id}\n`
+              : '',
+        });
+      const handle = await launchSystemdProcess({
+        exec,
+        unit: 'boundary',
+        user: 'root',
+        argv: ['/bin/true'],
+        settings: parsed.value,
+      });
+      assert.equal(handle.settings.nice?.status, expected);
+    }
+  });
+  it('reads settings once and snapshots argv before a later getter mutates it', async () => {
+    const parsed = parseSettings({ nice: 7 });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const argv = ['/bin/echo', 'original'];
+    let reads = 0;
+    let request: ExecRequest | undefined;
+    const exec: Exec = (value) => {
+      if (value.command === 'systemd-run') request = value;
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    await launchSystemdProcess({
+      exec,
+      unit: 'snapshot',
+      user: 'root',
+      argv,
+      get env() {
+        argv[1] = 'changed';
+        return {};
+      },
+      get settings() {
+        reads++;
+        return parsed.value;
+      },
+    });
+    assert.equal(reads, 1);
+    assert.equal(request?.args?.at(-1), 'original');
+  });
+  it('refuses malformed Unicode and oversized escaped command lines before transport', async () => {
+    let calls = 0;
+    const exec: Exec = () => {
+      calls++;
+      throw new Error('unexpected');
+    };
+    const base = { exec, unit: 'unicode', user: 'root', argv: ['/bin/true'] };
+    for (const change of [
+      { user: 'x\ud800' },
+      { argv: ['/bin/true', '\udfff'] },
+      { env: { X: '\ud800' } },
+      { workingDirectory: '/tmp/\ud800' },
+      { argv: ['/bin/true', '"'.repeat(600000)] },
+    ]) {
+      await assert.rejects(launchSystemdProcess({ ...base, ...change }), ProcessLaunchRefusedError);
+      assert.equal(calls, 0);
+    }
+  });
   it('snapshots mutable input before handing the request to the transport', async () => {
     const argv = ['/bin/echo', 'original'];
     const env = { KEY: 'original' };
     let request: ExecRequest | undefined;
     const exec: Exec = (value) => {
-      request = value;
+      if (value.command === 'systemd-run') request = value;
       argv[1] = 'changed';
       env.KEY = 'changed';
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
@@ -70,7 +178,9 @@ describe('systemd process launch', () => {
     assert.ok(args.some((arg) => arg.includes("--exec -- ';'")));
   });
   it('refuses values that cannot safely represent the payload', async () => {
+    let calls = 0;
     const exec: Exec = () => {
+      calls++;
       throw new Error('unexpected execution');
     };
     const base = { exec, unit: 'args', user: 'root', argv: ['/bin/true'] };
@@ -80,8 +190,10 @@ describe('systemd process launch', () => {
       { env: { A: 'bad\\' } },
       { workingDirectory: '/tmp/ ' },
       { workingDirectory: '/tmp/\\' },
-    ])
-      await assert.rejects(launchSystemdProcess({ ...base, ...change }));
+    ]) {
+      await assert.rejects(launchSystemdProcess({ ...base, ...change }), ProcessLaunchRefusedError);
+      assert.equal(calls, 0);
+    }
   });
   it('uses only read-only show and launch commands without signals', async () => {
     const calls: ExecRequest[] = [];
@@ -96,7 +208,7 @@ describe('systemd process launch', () => {
     await launchSystemdProcess({ exec, unit: 'guard', user: 'root', argv: ['/bin/true'] });
     assert.deepEqual(
       calls.map((call) => call.command),
-      ['systemd-run'],
+      ['systemd-run', 'systemctl'],
     );
     for (const call of calls) {
       assert.equal('signal' in call, false);
@@ -119,7 +231,11 @@ describe('systemd process launch', () => {
         { env: { KEY: bad } },
         { env: { [`KEY${bad}`]: 'value' } },
       ]) {
-        await assert.rejects(launchSystemdProcess({ ...base, ...change }));
+        await assert.rejects(
+          launchSystemdProcess({ ...base, ...change }),
+          ProcessLaunchRefusedError,
+        );
+        assert.equal(calls, 0);
       }
     }
     assert.equal(calls, 0);
@@ -231,7 +347,7 @@ describe('systemd process launch', () => {
         argv: ['sleep', '1'],
         settings: parsed.value,
       });
-      assert.equal(handle.settings.cpuWeight?.status, 'enforced');
+      assert.equal(handle.settings.cpuWeight?.status, 'configured-only');
       assert.ok(calls[0]?.args?.includes(`CPUWeight=${String(values.cpuWeight)}`));
       assert.ok(calls[0]?.args?.includes(`Nice=${String(values.nice)}`));
     }
@@ -244,12 +360,19 @@ describe('systemd process launch', () => {
     };
     const base = { exec, unit: 'valid', user: 'root', argv: ['/bin/true'] };
     for (const unit of ['-bad', 'a/b', 'a*b', 'a@b', '', 'a?b']) {
-      await assert.rejects(launchSystemdProcess({ ...base, unit }));
+      await assert.rejects(launchSystemdProcess({ ...base, unit }), ProcessLaunchRefusedError);
+      assert.equal(calls, 0);
     }
-    await assert.rejects(launchSystemdProcess({ ...base, user: '' }));
-    await assert.rejects(launchSystemdProcess({ ...base, argv: [] }));
-    await assert.rejects(launchSystemdProcess({ ...base, argv: ['relative/program'] }));
-    await assert.rejects(launchSystemdProcess({ ...base, settings: { nice: 1 } }));
+    await assert.rejects(launchSystemdProcess({ ...base, user: '' }), ProcessLaunchRefusedError);
+    await assert.rejects(launchSystemdProcess({ ...base, argv: [] }), ProcessLaunchRefusedError);
+    await assert.rejects(
+      launchSystemdProcess({ ...base, argv: ['relative/program'] }),
+      ProcessLaunchRefusedError,
+    );
+    await assert.rejects(
+      launchSystemdProcess({ ...base, settings: { nice: 1 } }),
+      ProcessLaunchRefusedError,
+    );
     assert.equal(calls, 0);
   });
   it('captures the invocation printed by systemd-run without passing signals', async () => {
@@ -354,7 +477,9 @@ describe('systemd process launch', () => {
           argv: ['/bin/true'],
           settings: settings.value,
         }),
+        ProcessLaunchRefusedError,
       );
+      assert.equal(calls.length, 0);
     }
     assert.equal(calls.length, 0);
   });

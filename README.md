@@ -58,19 +58,21 @@ Pass settings returned by `parseSettings`.
 
 The node needs cgroup v2, `/bin/sh`, and systemd 254 or later. The service
 verifies each requested value in its own process before running the program;
-a mismatch or unreadable value refuses launch. A memory limit rounded to a
-page boundary is refused. Successful requested settings are `enforced`.
+a mismatch or unreadable value prevents the program from running. A memory limit rounded to a
+page boundary fails verification. Settings are `enforced` only when a read after
+launch confirms the same invocation has `Type=notify` and `NotifyAccess=main`;
+otherwise they are `configured-only` because the readiness boundary is unconfirmed.
 The node's systemd configuration is trusted, like the LXD daemon's. Drop-ins,
 including name-prefix and `service.d` drop-ins, can add dependencies such as
 `Conflicts=`; choose a unit-name prefix that no drop-in targets.
-Control characters and trailing backslashes in launch data are refused, as is
+Control characters, ill-formed Unicode and trailing backslashes in launch data are refused, as is
 leading or trailing whitespace in the working directory. Environment keys must
-be portable names, and the executable cannot contain `=`. Environment entries
+be portable names, and the executable cannot contain `=`. Oversized escaped command lines are refused. Environment entries
 are passed in the unit command line after readiness, rather than in its
 Environment. Arguments and environment values are visible to node administrators
 and can appear in unit status, D-Bus and logs.
 
-Launch success means settings were verified and readiness was sent. Payload
+With the confirmed notify boundary, launch success means settings were verified and readiness was sent. A drop-in that changes the service type can make launch return before verification, so the report is configured-only. Payload
 execution can still fail afterwards; observation may report an exit such as 127,
 or unknown if the unit has already been collected.
 

@@ -29,7 +29,7 @@ export interface SystemdProcessHandle {
    * replacement can race systemd-run's own read; callers must serialize unit
    * lifecycle changes through launch to bind this identity to the launch. */
   readonly invocationId: string | null;
-  /** Settings verified in the main process before readiness. */
+  /** Enforcement requires confirmation of the matching invocation's readiness boundary. */
   readonly settings: Readonly<Record<string, SettingResult>>;
 }
 
@@ -42,7 +42,7 @@ export class ProcessLaunchRefusedError extends Error {}
 const hasControl = (value: string): boolean =>
   Array.from(value).some((character) => {
     const code = character.codePointAt(0) ?? 0;
-    return code < 32 || (code >= 127 && code <= 159);
+    return code < 32 || (code >= 127 && code <= 159) || (code >= 0xd800 && code <= 0xdfff);
   });
 
 // The main process verifies its own effective values before notifying readiness.
@@ -63,10 +63,11 @@ if [ "$memory" != - ] || [ "$cpu" != - ]; then
   while IFS= read -r line; do case "$line" in 0::*) cg=\${line#0::};; esac; done < /proc/self/cgroup
   [ -n "$cg" ] || { echo 'cgroup unreadable' >&2; exit 122; }
   member=no
-  while IFS= read -r pid; do [ "$pid" = "$$" ] && member=yes; done < "/sys/fs/cgroup$cg/cgroup.procs" || exit 122
+  while IFS= read -r pid; do if [ "$pid" = "$$" ]; then member=yes; break; fi; done < "/sys/fs/cgroup$cg/cgroup.procs" || exit 122
   [ "$member" = yes ] || { echo 'cgroup membership mismatch' >&2; exit 122; }
   if [ "$memory" != - ]; then
-    IFS= read -r actual < "/sys/fs/cgroup$cg/memory.max" && [ "$actual" = "$memory" ] || { echo 'memoryMax mismatch or unreadable' >&2; exit 122; }
+    IFS= read -r actual < "/sys/fs/cgroup$cg/memory.max" || { echo 'memoryMax unreadable' >&2; exit 122; }
+    [ "$actual" = "$memory" ] || { echo "memoryMax mismatch: $actual" >&2; exit 122; }
   fi
   if [ "$cpu" != - ]; then
     IFS= read -r actual < "/sys/fs/cgroup$cg/cpu.weight" && [ "$actual" = "$cpu" ] || { echo 'cpuWeight mismatch or unreadable' >&2; exit 123; }
@@ -75,9 +76,12 @@ fi
 exec /usr/bin/systemd-notify --ready --exec -- ';' "$@"
 `;
 
-/** Launch after verifying settings and sending readiness. Payload exec can fail afterwards.
+/** Launch a service whose verifier checks settings before running the payload.
+ * With a confirmed notify boundary, success follows verification and readiness;
+ * a changed service type can return sooner. Payload exec can fail afterwards.
  * The node's systemd configuration, including all drop-ins and dependencies, is trusted;
- * choose a unit-name prefix that no drop-in targets. */
+ * choose a unit-name prefix that no drop-in targets. Enforcement is reported only
+ * when a subsequent read confirms the same invocation uses notify/main. */
 export async function launchSystemdProcess(
   options: SystemdProcessOptions,
 ): Promise<SystemdProcessHandle> {
@@ -85,10 +89,10 @@ export async function launchSystemdProcess(
   const argv = Object.freeze([...options.argv]);
   const env = Object.freeze({ ...options.env });
   const workingDirectory = options.workingDirectory;
-  if (options.settings !== undefined && !isParsedSettings(options.settings))
+  const inputSettings = options.settings;
+  if (inputSettings !== undefined && !isParsedSettings(inputSettings))
     throw new ProcessLaunchRefusedError('expected parsed settings');
-  const settings =
-    options.settings === undefined ? undefined : Object.freeze({ ...options.settings });
+  const settings = inputSettings === undefined ? undefined : Object.freeze({ ...inputSettings });
   if (
     !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(unit) ||
     unit.length > 240 ||
@@ -162,25 +166,28 @@ export async function launchSystemdProcess(
       throw new ProcessLaunchRefusedError('invalid environment');
     assignments.push(`${key}=${value}`);
   }
-  const result = await exec({
-    command: 'systemd-run',
-    args: [
-      ...args,
-      '--',
-      '/bin/sh',
-      '-c',
-      verifyScript,
-      'container-pods-launch',
-      String(settings?.nice ?? '-'),
-      String(settings?.memoryMax ?? '-'),
-      String(settings?.cpuWeight ?? '-'),
-      '--',
-      '/usr/bin/env',
-      '--',
-      ...assignments,
-      ...argv,
-    ],
-  });
+  const commandArgs = [
+    ...args,
+    '--',
+    '/bin/sh',
+    '-c',
+    verifyScript,
+    'container-pods-launch',
+    String(settings?.nice ?? '-'),
+    String(settings?.memoryMax ?? '-'),
+    String(settings?.cpuWeight ?? '-'),
+    '--',
+    '/usr/bin/env',
+    '--',
+    ...assignments,
+    ...argv,
+  ];
+  // v255's LINE_MAX is 1 MiB. Four bytes per input byte plus quoting is a
+  // conservative bound for its escaped ExecStart serialization.
+  // https://github.com/systemd/systemd/blob/v255/src/basic/fileio.h#L13
+  if (commandArgs.reduce((size, arg) => size + 4 * Buffer.byteLength(arg) + 3, 10) >= 1024 * 1024)
+    throw new ProcessLaunchRefusedError('escaped ExecStart too long');
+  const result = await exec({ command: 'systemd-run', args: commandArgs });
   if (result.exitCode !== 0)
     throw new ProcessLaunchRefusedError(`systemd-run failed: ${result.stderr}`);
   // systemd 255 reads the unit's InvocationID after its start job completes.
@@ -192,9 +199,30 @@ export async function launchSystemdProcess(
     const match = /^Running as unit: ([^;]+); invocation ID: ([0-9a-f]{32})$/i.exec(line);
     return match && match[1] === name && match[2] ? [match[2].toLowerCase()] : [];
   });
+  const invocationId = ids.length === 1 ? (ids[0] ?? null) : null;
+  let confirmed = false;
+  try {
+    const show = await exec({
+      command: 'systemctl',
+      args: ['show', '--no-pager', '--property=InvocationID,Type,NotifyAccess', '--', name],
+    });
+    const fields = show.stdout.trim().split('\n');
+    confirmed =
+      show.exitCode === 0 &&
+      invocationId !== null &&
+      fields.length === 3 &&
+      fields.includes(`InvocationID=${invocationId}`) &&
+      fields.includes('Type=notify') &&
+      fields.includes('NotifyAccess=main');
+  } catch {
+    /* A failed read cannot confirm the boundary. */
+  }
+  if (!confirmed)
+    for (const key of Object.keys(outcomes))
+      outcomes[key] = { status: 'configured-only', reason: 'readiness boundary not confirmed' };
   return {
     unit: name,
-    invocationId: ids.length === 1 ? (ids[0] ?? null) : null,
+    invocationId,
     settings: outcomes,
   };
 }

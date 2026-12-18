@@ -98,7 +98,43 @@ it('refuses a rounded memory limit', async () => {
     command: 'journalctl',
     args: ['-u', `${unit}-rounded.service`, '--no-pager'],
   });
-  assert.match(journal.stdout, /memoryMax mismatch or unreadable/);
+  assert.match(journal.stdout, /memoryMax mismatch: 134221824/);
+});
+
+it('does not report enforcement when a drop-in changes the readiness boundary', async () => {
+  const name = `${dropUnit}-simple`;
+  const dir = `/etc/systemd/system/${name}.service.d`;
+  assert.equal((await exec({ command: 'mkdir', args: ['-p', dir] })).exitCode, 0);
+  try {
+    assert.equal(
+      (
+        await exec({
+          command: 'sh',
+          args: [
+            '-c',
+            'printf "[Service]\\nType=simple\\nNice=5\\n" > "$1/override.conf"',
+            'setup',
+            dir,
+          ],
+        })
+      ).exitCode,
+      0,
+    );
+    const parsed = parseSettings({ nice: 7 });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const handle = await launchSystemdProcess({
+      exec,
+      unit: name,
+      user: 'root',
+      argv: ['/usr/bin/touch', `${path}.simple`],
+      settings: parsed.value,
+    });
+    assert.equal(handle.settings.nice?.status, 'configured-only');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await assert.rejects(readFile(`${path}.simple`), { code: 'ENOENT' });
+  } finally {
+    await exec({ command: 'rm', args: ['-rf', dir] });
+  }
 });
 
 it('refuses a fresh unit with an inherited drop-in', async () => {
@@ -144,8 +180,67 @@ it('reports a missing payload after readiness or an unknown collected invocation
     await new Promise((resolve) => setTimeout(resolve, 100));
     observation = await observeSystemdProcess(exec, handle);
   }
-  if (observation.status === 'exited') assert.equal(observation.exitStatus, 127);
-  else assert.equal(observation.status, 'unknown');
+  if (observation.status === 'exited') {
+    assert.equal(observation.code, 1);
+    assert.equal(observation.exitStatus, 127);
+  } else {
+    let entry: { MESSAGE?: string; _SYSTEMD_INVOCATION_ID?: string } | undefined;
+    for (let i = 0; i < 100 && !entry; i++) {
+      const journal = await exec({
+        command: 'journalctl',
+        args: ['-u', `${unit}-missing.service`, '-o', 'json', '--no-pager'],
+      });
+      const entries = journal.stdout
+        .trim()
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as { MESSAGE?: string; _SYSTEMD_INVOCATION_ID?: string });
+      entry = entries.find((item) => item.MESSAGE?.includes('/no-such-container-pods-executable'));
+      if (!entry) await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    assert.match(entry?._SYSTEMD_INVOCATION_ID ?? '', /^[0-9a-f]{32}$/);
+    if (handle.invocationId) assert.equal(entry?._SYSTEMD_INVOCATION_ID, handle.invocationId);
+  }
+});
+
+it('finds a bare payload using the supplied PATH', async () => {
+  const dir = `${path}-bin`;
+  assert.equal((await exec({ command: 'mkdir', args: ['-p', dir] })).exitCode, 0);
+  try {
+    assert.equal(
+      (
+        await exec({
+          command: 'sh',
+          args: [
+            '-c',
+            'printf "#!/bin/sh\\n/usr/bin/touch %s\\n" "$2" > "$1/custom-payload"; chmod +x "$1/custom-payload"',
+            'setup',
+            dir,
+            `${path}.path`,
+          ],
+        })
+      ).exitCode,
+      0,
+    );
+    await launchSystemdProcess({
+      exec,
+      unit: `${unit}-path`,
+      user: 'root',
+      argv: ['custom-payload'],
+      env: { PATH: dir },
+    });
+    for (let i = 0; i < 100; i++) {
+      try {
+        await readFile(`${path}.path`);
+        break;
+      } catch {
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
+    await readFile(`${path}.path`);
+  } finally {
+    await exec({ command: 'rm', args: ['-rf', dir, `${path}.path`] });
+  }
 });
 
 it('preserves quoted arguments and environment values through a transient unit', async () => {
