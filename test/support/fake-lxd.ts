@@ -14,6 +14,11 @@ interface Instance {
 /** Models only commands exercised by the contract and rejects unexpected argv. */
 export class FakeLxd {
   private readonly ephemeral = new Set<string>();
+  private readonly deferredEphemeral = new Set<string>();
+  /** Simulate an ephemeral instance whose deletion has not completed. */
+  deferEphemeralRemoval(name: string): void {
+    this.deferredEphemeral.add(name);
+  }
   /** Arrange automatic deletion after a forced stop. */
   markEphemeral(name: string): void {
     if (!this.instances.has(name)) throw new Error('Instance not found');
@@ -153,6 +158,7 @@ export class FakeLxd {
         if (instance.status !== 'Stopped') return Promise.resolve(fail('running'));
         this.instances.delete(name);
         this.ephemeral.delete(name);
+        this.deferredEphemeral.delete(name);
         this.pinnedAddresses.delete(name);
         this.tunDevices.delete(name);
         this.runtimeMarkers.delete(name);
@@ -200,9 +206,14 @@ export class FakeLxd {
       )
         throw new Error('Missing stop timeout');
       instance.status = 'Stopped';
-      if (data.force && this.ephemeral.has(instance.name)) {
+      if (
+        data.force &&
+        this.ephemeral.has(instance.name) &&
+        !this.deferredEphemeral.has(instance.name)
+      ) {
         this.instances.delete(instance.name);
         this.ephemeral.delete(instance.name);
+        this.deferredEphemeral.delete(instance.name);
       }
       return Promise.resolve(ok());
     }
@@ -293,6 +304,7 @@ export class FakeLxd {
         if (!force && instance.status !== 'Stopped') return Promise.resolve(fail('running'));
         this.instances.delete(instance.name);
         this.ephemeral.delete(instance.name);
+        this.deferredEphemeral.delete(instance.name);
         this.runtimeMarkers.delete(instance.name);
         this.pinnedAddresses.delete(instance.name);
         this.tunDevices.delete(instance.name);

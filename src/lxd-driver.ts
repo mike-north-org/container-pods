@@ -66,6 +66,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
   function instancePath(name: string, state = false): string {
     return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(options.project)}`;
   }
+  async function getInstance(name: string): Promise<PodInfo | undefined> {
+    const result = await run({
+      command: 'lxc',
+      args: ['list', '--format', 'json', '--', `^${name}$`],
+    });
+    if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
+    const entries = parseInventory(result.stdout);
+    if (entries.length > 1 || entries.some((entry) => entry.name !== name))
+      throw new Error('Ambiguous LXD inventory');
+    return entries[0];
+  }
   return {
     /** Provider implemented by this driver. */
     kind: 'lxd',
@@ -114,15 +125,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Observe one instance, returning undefined only when absent. */
     async get(name: string): Promise<PodInfo | undefined> {
       validateInstanceName(name);
-      const result = await run({
-        command: 'lxc',
-        args: ['list', '--format', 'json', '--', `^${name}$`],
-      });
-      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      const entries = parseInventory(result.stdout);
-      if (entries.length > 1 || entries.some((entry) => entry.name !== name))
-        throw new Error('Ambiguous LXD inventory');
-      return entries[0];
+      return getInstance(name);
     },
     /** Read counters as reported by the node, omitting unavailable values. */
     async samples(name: string): Promise<PodSample> {
@@ -356,17 +359,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
           '{"action":"stop","force":true}',
           '--wait',
         ]);
-      const removal = await run({
-        command: 'lxc',
-        args: ['query', instancePath(name), '--request', 'DELETE', '--wait'],
-      });
-      // Only known ephemeral instances can disappear as a result of this stop.
-      if (
-        removal.exitCode !== 0 &&
-        !(stopped && state.ephemeral && /not found/i.test(removal.stderr))
-      ) {
-        throw new Error(`lxc failed: ${removal.stderr}`);
-      }
+      // An ephemeral instance may already have been deleted by the stop.
+      // An observation failure is not proof of absence and must propagate.
+      if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
+      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /** Force an instance to stop. */
     async forceStop(name: string): Promise<void> {

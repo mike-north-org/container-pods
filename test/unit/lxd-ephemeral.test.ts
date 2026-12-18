@@ -5,11 +5,58 @@ import type { Exec } from '../../src/exec.js';
 
 it('treats an ephemeral instance disappearing on forced stop as removed', async () => {
   const host = new FakeLxd();
-  const driver = createLxdDriver({ exec: host.exec, project: 'default', canStart: () => true });
+  let deletes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deletes += 1;
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
   await driver.launch('image-a', 'ctr-1');
   host.markEphemeral('ctr-1');
   await expect(driver.forceRemove('ctr-1')).resolves.toBeUndefined();
+  expect(deletes).toBe(0);
   expect(await driver.get('ctr-1')).toBeUndefined();
+});
+
+it('propagates storage not-found when an ephemeral instance remains after stop', async () => {
+  const host = new FakeLxd();
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE'))
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'Storage volume not found',
+      });
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  host.deferEphemeralRemoval('ctr-1');
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/Storage volume not found/);
+  expect((await driver.get('ctr-1'))?.status).toBe('stopped');
+});
+
+it('fails closed when absence cannot be confirmed after an ephemeral stop', async () => {
+  const host = new FakeLxd();
+  let deletes = 0;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deletes += 1;
+    if (request.args?.includes('list'))
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'inventory unavailable',
+      });
+    return host.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await driver.launch('image-a', 'ctr-1');
+  host.markEphemeral('ctr-1');
+  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/inventory unavailable/);
+  expect(deletes).toBe(0);
 });
 
 it('does not suppress not-found when no forced stop succeeded', async () => {
