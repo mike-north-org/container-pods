@@ -1,242 +1,213 @@
-/** Contracts for independent settings changes and their reported outcomes. */
+/** Settings contracts and parsers for independent changes and outcomes. */
 import { types } from 'node:util';
 
-/** Concrete values understood by a driver. Additional settings are driver-defined. */
+/** A concrete extension value; numeric values must be finite. */
+export type JsonScalar = string | number | boolean | null;
+/** Concrete settings; additional names represent scalar driver-defined values. */
 export interface Settings {
-  /** Relative CPU weight, expressed as a non-negative safe integer. */
+  /** Relative CPU weight as a non-negative safe integer. */
   readonly cpuWeight?: number;
-  /** Memory limit in bytes, expressed as a non-negative safe integer. */
+  /** Memory limit in bytes as a non-negative safe integer. */
   readonly memoryMax?: number;
-  /** Process nice value, expressed as a signed safe integer. */
+  /** Signed safe integer nice value. Provider ranges are driver responsibilities. */
   readonly nice?: number;
-  readonly [name: string]: unknown;
+  readonly [name: string]: JsonScalar | undefined;
 }
-
-/** A requested change; set requires a defined value, while clear and leave carry none. */
+/** Set carries a defined value; clear and leave carry none. */
 export type SettingRequest<T = unknown> =
-  // The non-nullish top type plus null excludes undefined even when T is unknown.
   // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type
   | { readonly action: 'set'; readonly value: T & (NonNullable<unknown> | null) }
   | { readonly action: 'clear'; readonly value?: never }
   | { readonly action: 'leave'; readonly value?: never };
-
-/** Outcome of one setting change, including an explanation when it is not enforced. */
+/** Outcome of an independent change. */
 export type SettingResult =
   | { readonly status: 'enforced' }
   | { readonly status: 'configured-only'; readonly reason: string }
   | { readonly status: 'unsupported'; readonly reason: string }
   | { readonly status: 'failed'; readonly error: string };
-
-/** Settings are applied independently; no atomicity is implied. */
+/** Built-ins and driver extensions occupy separate namespaces. */
 export interface ApplyRequest {
   readonly cpuWeight?: SettingRequest<number>;
   readonly memoryMax?: SettingRequest<number>;
   readonly nice?: SettingRequest<number>;
-  readonly [name: string]: SettingRequest;
+  readonly extensions?: Readonly<Record<string, SettingRequest<JsonScalar> | undefined>>;
 }
-
-/** Plain data with optional keys: one outcome per set or clear, none for leave. Use outcomeOf for own-key lookup. */
-export type ApplyResult = Readonly<Record<string, SettingResult | undefined>>;
-
-/** Only ordinary and null-prototype records are accepted at the boundary. */
-function isRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value))
-    return false;
-  const prototype: unknown = Object.getPrototypeOf(value);
-  return prototype === Object.prototype || prototype === null;
+/** Outcomes exist only for requested set and clear actions. */
+export interface ApplyResult {
+  readonly cpuWeight?: SettingResult;
+  readonly memoryMax?: SettingResult;
+  readonly nice?: SettingResult;
+  readonly extensions?: Readonly<Record<string, SettingResult | undefined>>;
 }
-
-/** Setting names must not collide with prototype-related object properties. */
-function snapshot(value: unknown, names = false): Map<string, unknown> | undefined {
-  if (!isRecord(value)) return undefined;
-  const keys = Reflect.ownKeys(value);
-  if (
-    keys.some(
-      (key) =>
-        typeof key !== 'string' ||
-        (names && ['__proto__', 'constructor', 'prototype'].includes(key)),
-    )
-  )
-    return undefined;
-  const entries = new Map<string, unknown>();
-  for (const key of keys as string[]) {
-    const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined;
-    entries.set(key, descriptor.value as unknown);
-  }
-  return entries;
-}
-
-/** Built-in domains are portable; provider-specific ranges belong to drivers. */
-function validValue(key: string, value: unknown): boolean {
-  if (key !== 'cpuWeight' && key !== 'memoryMax' && key !== 'nice') return true;
-  return typeof value === 'number' && Number.isSafeInteger(value) && (key === 'nice' || value >= 0);
-}
-
-/** Validate captured built-in domains without imposing provider ranges. */
-function validSettings(value: unknown): value is Settings {
-  const entries = snapshot(value, true);
-  if (!entries) return false;
-  if (
-    Object.getPrototypeOf(value) === Object.prototype &&
-    ['cpuWeight', 'memoryMax', 'nice'].some(
-      (key) => !entries.has(key) && Object.hasOwn(Object.prototype, key),
-    )
-  )
-    return false;
-  return [...entries].every(([key, entry]) => validValue(key, entry));
-}
-
-/** A parser either returns trusted data or describes the first rejected location. */
+declare const requestBrand: unique symbol;
+declare const resultBrand: unique symbol;
+/** Detached, frozen request returned by the parser. */
+export type ParsedApplyRequest = ApplyRequest & { readonly [requestBrand]: true };
+/** Detached, frozen result returned by the parser. */
+export type ParsedApplyResult = ApplyResult & { readonly [resultBrand]: true };
+/** Parser success or a description of the rejected data. */
 export type ParseResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
-/** Copy data descriptors without executing user code, preserving cycles and sharing. */
-function copyData(value: unknown, path: string, seen: WeakMap<object, object>): unknown {
-  if (typeof value === 'function' || typeof value === 'symbol')
-    throw new Error(`${path}: unsupported value`);
-  if (value === null || typeof value !== 'object') return value;
-  if (types.isProxy(value)) throw new Error(`${path}: proxy`);
-  const previous = seen.get(value);
-  if (previous) return previous;
-  const array = Array.isArray(value);
-  if (!array && !isRecord(value)) throw new Error(`${path}: expected plain data`);
-  const copy: object = array ? [] : (Object.create(null) as object);
-  if (array) Object.setPrototypeOf(copy, null);
-  seen.set(value, copy);
+/** Snapshot own data properties without invoking getters or proxy traps. */
+function snapshot(value: unknown): Map<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value))
+    return undefined;
+  const proto: unknown = Object.getPrototypeOf(value);
+  if (proto !== null && proto !== Object.prototype) return undefined;
+  const map = new Map<string, unknown>();
   for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string') throw new Error(`${path}: symbol key`);
+    if (typeof key !== 'string' || ['__proto__', 'constructor', 'prototype'].includes(key))
+      return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!descriptor || !Object.hasOwn(descriptor, 'value'))
-      throw new Error(`${path}.${key}: accessor`);
-    const child: unknown = copyData(descriptor.value as unknown, `${path}.${key}`, seen);
-    if (array && key === 'length') {
-      Object.defineProperty(copy, key, { value: child });
-      continue;
-    }
-    Object.defineProperty(copy, key, {
-      value: child,
-      enumerable: descriptor.enumerable === true,
-      writable: true,
-      configurable: true,
-    });
+    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined;
+    map.set(key, descriptor.value as unknown);
+  }
+  return map;
+}
+/** Build a detached frozen record using descriptors immune to inherited fields. */
+function frozen(entries: Map<string, unknown>): object {
+  const copy: object = Object.create(null) as object;
+  for (const [key, value] of entries) {
+    const descriptor: PropertyDescriptor = Object.create(null) as PropertyDescriptor;
+    descriptor.value = value;
+    descriptor.enumerable = true;
+    Object.defineProperty(copy, key, descriptor);
   }
   return Object.freeze(copy);
 }
-
-/** Parse detached frozen data before a driver or apply operation acts on it. */
-function parseData<T>(value: unknown, validate: (copy: unknown) => copy is T): ParseResult<T> {
-  try {
-    const copy = copyData(value, '$', new WeakMap());
-    return validate(copy)
-      ? { ok: true, value: copy }
-      : { ok: false, error: '$: invalid shape or value' };
-  } catch (error) {
-    return { ok: false, error: error instanceof Error ? error.message : '$: invalid data' };
-  }
+/** Recognize the finite scalar domain shared by extensions. */
+function scalar(value: unknown): value is JsonScalar {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'boolean' ||
+    (typeof value === 'number' && Number.isFinite(value))
+  );
 }
-
-/** Parse settings into detached frozen plain data; extension values must also be plain data. */
-export function parseSettings(value: unknown): ParseResult<Settings> {
-  return parseData(value, validSettings);
+/** Built-in domains exclude provider-specific limits. */
+function builtIn(key: string, value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value) && (key === 'nice' || value >= 0);
 }
-
-/** Check plain data such as parsed JSON; drivers must use parseSettings and act on its copy. */
-export function isSettings(value: unknown): value is Settings {
+/** Recognize the three reserved built-in names. */
+function known(key: string): boolean {
+  return key === 'nice' || key === 'memoryMax' || key === 'cpuWeight';
+}
+/** Validate a single action, without interpreting its value. */
+function requestEntry(value: unknown, check: (value: unknown) => boolean): object | undefined {
+  const entry = snapshot(value);
+  if (!entry) return undefined;
+  const action = entry.get('action');
   if (
-    isRecord(value) &&
-    Object.getPrototypeOf(value) === Object.prototype &&
-    ['cpuWeight', 'memoryMax', 'nice'].some(
-      (key) => !Object.hasOwn(value, key) && Object.hasOwn(Object.prototype, key),
-    )
+    action === 'set'
+      ? !entry.has('value') || !check(entry.get('value'))
+      : (action !== 'clear' && action !== 'leave') || entry.has('value')
   )
-    return false;
+    return undefined;
+  if ([...entry.keys()].some((key) => key !== 'action' && key !== 'value')) return undefined;
+  return frozen(entry);
+}
+/** Validate and detach a single outcome. */
+function resultEntry(value: unknown): object | undefined {
+  const entry = snapshot(value);
+  if (!entry) return undefined;
+  const status = entry.get('status');
+  const field =
+    status === 'failed'
+      ? 'error'
+      : status === 'unsupported' || status === 'configured-only'
+        ? 'reason'
+        : undefined;
+  if (status !== 'enforced' && !field) return undefined;
+  if (field && typeof entry.get(field) !== 'string') return undefined;
+  if ([...entry.keys()].some((key) => key !== 'status' && key !== field)) return undefined;
+  return frozen(entry);
+}
+/** Parse a concrete settings record; drivers must act on the returned copy. */
+export function parseSettings(value: unknown): ParseResult<Settings> {
+  const entries = snapshot(value);
+  if (
+    !entries ||
+    [...entries].some(([key, item]) => (known(key) ? !builtIn(key, item) : !scalar(item)))
+  )
+    return { ok: false, error: 'invalid settings record or value' };
+  return { ok: true, value: frozen(entries) as Settings };
+}
+/** Parse the bounded request or result structure without recursively copying extensions. */
+function parseApply(value: unknown, result: boolean): ParseResult<object> {
+  const entries = snapshot(value);
+  if (!entries) return { ok: false, error: 'invalid apply record' };
+  const output = new Map<string, unknown>();
+  for (const [key, item] of entries) {
+    if (key === 'extensions') {
+      const extensions = snapshot(item);
+      if (!extensions) return { ok: false, error: 'invalid extensions' };
+      const copied = new Map<string, unknown>();
+      for (const [name, extension] of extensions) {
+        const parsed = result ? resultEntry(extension) : requestEntry(extension, scalar);
+        if (!parsed) return { ok: false, error: `invalid extension ${name}` };
+        copied.set(name, parsed);
+      }
+      output.set(key, frozen(copied));
+    } else {
+      if (!known(key)) return { ok: false, error: `unknown setting ${key}` };
+      const parsed = result ? resultEntry(item) : requestEntry(item, (v) => builtIn(key, v));
+      if (!parsed) return { ok: false, error: `invalid setting ${key}` };
+      output.set(key, parsed);
+    }
+  }
+  return { ok: true, value: frozen(output) };
+}
+/** Parse a frozen request for drivers and future apply operations. */
+export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyRequest> {
+  return parseApply(value, false) as ParseResult<ParsedApplyRequest>;
+}
+/** Parse a frozen result before checking coverage or reading outcomes. */
+export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult> {
+  return parseApply(value, true) as ParseResult<ParsedApplyResult>;
+}
+/** Plain-data check; act on parseSettings output instead of the input. */
+export function isSettings(value: unknown): value is Settings {
   return parseSettings(value).ok;
 }
-
-/** Check a single plain-data action; parse the enclosing request before use. */
-export function isSettingRequest(value: unknown): value is SettingRequest {
-  const entries = snapshot(value);
-  return entries !== undefined && validRequest(entries);
-}
-
-/** Validate a captured request without consulting the source object again. */
-function validRequest(entries: Map<string, unknown>): boolean {
-  switch (entries.get('action')) {
-    case 'set':
-      return entries.has('value') && entries.get('value') !== undefined;
-    case 'clear':
-    case 'leave':
-      return !entries.has('value');
-    default:
-      return false;
-  }
-}
-
-/** Check plain data such as parsed JSON; apply operations must act on parseApplyRequest's copy. */
+/** Plain-data check; act on parseApplyRequest output instead of the input. */
 export function isApplyRequest(value: unknown): value is ApplyRequest {
   return parseApplyRequest(value).ok;
 }
-
-/** Parse a detached frozen request for drivers and future apply operations. */
-export function parseApplyRequest(value: unknown): ParseResult<ApplyRequest> {
-  return parseData(value, (copy): copy is ApplyRequest => captureRequest(copy) !== undefined);
+/** Check a plain-data action without interpreting its value. */
+export function isSettingRequest(value: unknown): value is SettingRequest {
+  return requestEntry(value, (v) => v !== undefined) !== undefined;
 }
-
-/** Capture and validate changes once for both validation and coverage. */
-function captureRequest(value: unknown): Map<string, Map<string, unknown>> | undefined {
-  const entries = snapshot(value, true);
-  if (!entries) return undefined;
-  const requests = new Map<string, Map<string, unknown>>();
-  for (const [key, entry] of entries) {
-    const request = snapshot(entry);
-    if (
-      !request ||
-      !validRequest(request) ||
-      (request.get('action') === 'set' && !validValue(key, request.get('value')))
-    )
-      return undefined;
-    requests.set(key, request);
-  }
-  return requests;
-}
-
-/** Check a plain-data outcome and its required own explanation. */
+/** Check a plain-data outcome. */
 export function isSettingResult(value: unknown): value is SettingResult {
-  const entries = snapshot(value);
-  if (!entries) return false;
-  switch (entries.get('status')) {
-    case 'enforced':
-      return true;
-    case 'configured-only':
-    case 'unsupported':
-      return typeof entries.get('reason') === 'string';
-    case 'failed':
-      return typeof entries.get('error') === 'string';
-    default:
-      return false;
-  }
+  return resultEntry(value) !== undefined;
 }
-
-/** Check plain data for exactly one valid outcome per change; use a parsed request for execution. */
+/** Compare exact requested changes in each namespace. */
 export function isApplyResultForRequest(
-  value: unknown,
-  request: ApplyRequest,
-): value is ApplyResult {
-  const requests = captureRequest(request);
-  const results = snapshot(value, true);
-  if (!requests || !results) return false;
-  const expected = [...requests].filter(([, entry]) => entry.get('action') !== 'leave');
+  result: ParsedApplyResult,
+  request: ParsedApplyRequest,
+): boolean {
+  const matches = (
+    requests: Readonly<Record<string, SettingRequest | undefined>>,
+    results: Readonly<Record<string, SettingResult | undefined>>,
+  ): boolean => {
+    const expected = Object.keys(requests).filter((key) => requests[key]?.action !== 'leave');
+    const actual = Object.keys(results);
+    return (
+      expected.length === actual.length && expected.every((key) => Object.hasOwn(results, key))
+    );
+  };
+  const req = new Map(Object.entries(request).filter(([key]) => key !== 'extensions'));
+  const res = new Map(Object.entries(result).filter(([key]) => key !== 'extensions'));
   return (
-    results.size === expected.length &&
-    expected.every(([key]) => results.has(key) && isSettingResult(results.get(key)))
+    matches(
+      frozen(req) as Record<string, SettingRequest>,
+      frozen(res) as Record<string, SettingResult>,
+    ) && matches(request.extensions ?? {}, result.extensions ?? {})
   );
 }
-
-/** Read an own data outcome, treating inherited and accessor properties as absent. */
-export function outcomeOf(result: ApplyResult, key: string): SettingResult | undefined {
-  const descriptor = Object.getOwnPropertyDescriptor(result, key);
-  return descriptor && Object.hasOwn(descriptor, 'value')
-    ? (descriptor.value as SettingResult | undefined)
-    : undefined;
+/** Read a built-in outcome from a parsed result; use its extensions map for extension outcomes. */
+export function outcomeOf(result: ParsedApplyResult, key: string): SettingResult | undefined {
+  if (!known(key)) return undefined;
+  return Object.getOwnPropertyDescriptor(result, key)?.value as SettingResult | undefined;
 }

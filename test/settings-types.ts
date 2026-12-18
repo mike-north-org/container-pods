@@ -1,8 +1,16 @@
 import type { ApplyResult, SettingRequest } from '../src/index.js';
 import type { ApplyRequest } from '../src/index.js';
+import { isApplyResultForRequest, outcomeOf } from '../src/index.js';
 
-// @ts-expect-error An extension entry cannot be undefined.
-export const invalidRequest: ApplyRequest = { custom: undefined };
+// @ts-expect-error Extensions belong in their own namespace.
+export const invalidRequest: ApplyRequest = { custom: { action: 'clear' } };
+
+declare const request: ApplyRequest;
+declare const rawResult: ApplyResult;
+// @ts-expect-error Coverage requires parsed values.
+isApplyResultForRequest(rawResult, request);
+// @ts-expect-error Lookup requires a parsed result.
+outcomeOf(rawResult, 'nice');
 
 const invalidClear = { action: 'clear' as const, value: 1 };
 // @ts-expect-error Clear cannot carry a value, including through a variable.

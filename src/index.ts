@@ -7,6 +7,9 @@ export type {
   ApplyRequest,
   ApplyResult,
   ParseResult,
+  JsonScalar,
+  ParsedApplyRequest,
+  ParsedApplyResult,
 } from './settings.js';
 export {
   isSettings,
@@ -17,4 +20,5 @@ export {
   outcomeOf,
   parseSettings,
   parseApplyRequest,
+  parseApplyResult,
 } from './settings.js';
