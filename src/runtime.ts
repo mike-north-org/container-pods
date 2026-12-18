@@ -46,7 +46,7 @@ export interface RuntimeReport {
 /** A stream supplied by the caller, including an operation to release it. */
 export interface CollectorConnection extends AsyncIterable<Uint8Array> {
   /** Release the transport and unblock any pending read. */
-  close(): void;
+  close(): void | Promise<void>;
 }
 
 /** Inputs required to connect and bound delivery. */
@@ -97,14 +97,20 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
   let drops = 0;
   let nodeReachable: boolean | null = null;
   const inFlight = new Set<Promise<void>>();
-  const closeConnection = (): void => {
+  let closing: Promise<void> = Promise.resolve();
+  const closeConnection = (): Promise<void> => {
     const current = connection;
     connection = undefined;
+    if (!current) return closing;
     try {
-      current?.close();
+      closing = Promise.resolve(current.close()).catch((error: unknown) => {
+        lastError = error;
+      });
     } catch (error) {
       lastError = error;
+      closing = Promise.resolve();
     }
+    return closing;
   };
   type Position = {
     timeline: string;
@@ -153,7 +159,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
           abort.signal,
         );
         if (stopped()) {
-          closeConnection();
+          await closeConnection();
           break;
         }
         connected = true;
@@ -228,7 +234,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
         if (!stopped()) lastError = error;
       } finally {
         connected = false;
-        closeConnection();
+        await closeConnection();
       }
       if (!stopped()) {
         try {
@@ -293,8 +299,8 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
       abort.abort();
       for (const waiter of pending) waiter.reject(new RuntimeStoppedError());
       pending.clear();
-      closeConnection();
-      stopping = Promise.all([running, ...inFlight]).then(() => {});
+      const closed = closeConnection();
+      stopping = Promise.all([running, closed, ...inFlight]).then(() => {});
       return stopping;
     },
   };

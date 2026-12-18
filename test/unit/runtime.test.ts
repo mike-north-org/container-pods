@@ -13,6 +13,49 @@ function reading(report: RuntimeReport): string | null | undefined {
 }
 
 describe('node runtime lifecycle', () => {
+  it('waits for an asynchronous close and records its failure', async () => {
+    const failure = new Error('close failed');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: (_request, signal) =>
+        Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await new Promise<void>((resolve) => {
+              signal.addEventListener(
+                'abort',
+                () => {
+                  resolve();
+                },
+                { once: true },
+              );
+            });
+            yield* [];
+          },
+          async close() {
+            await gate;
+            throw failure;
+          },
+        }),
+      delay: () => Promise.resolve(),
+    });
+    await vi.waitFor(() => {
+      expect(runtime.health().connected).toBe(true);
+    });
+    let stopped = false;
+    const stopping = runtime.stop().then(() => {
+      stopped = true;
+    });
+    await Promise.resolve();
+    expect(stopped).toBe(false);
+    release();
+    await stopping;
+    expect(runtime.health().lastError).toBe(failure);
+  });
   it('does not redeliver samples before a cold fallback cursor', async () => {
     const series = [
       { id: 'c', subject: 's', field: 'c', kind: 'counter', unit: 'count', scale: 1 },
