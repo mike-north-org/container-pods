@@ -11,7 +11,13 @@ export function payloadCgroup(
   if (parts.some((part) => part === '.' || part === '..')) return undefined;
   const identity = project === 'default' ? name : `${project}_${name}`;
   const expected = `lxc.payload.${identity}`;
-  const indexes = parts.flatMap((part, index) => (part === expected ? [index] : []));
+  const indexes = parts.flatMap((part, index) =>
+    part === expected ||
+    (part.startsWith(`${expected}-`) && /^[1-9][0-9]*$/.test(part.slice(expected.length + 1)))
+      ? [index]
+      : [],
+  );
   if (indexes.length !== 1) return undefined;
+  if (parts.length - (indexes[0] ?? 0) - 1 > 1) return undefined;
   return `/${parts.slice(0, (indexes[0] ?? 0) + 1).join('/')}`;
 }

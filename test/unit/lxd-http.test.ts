@@ -4,6 +4,25 @@ import { parseLxdHttpResponse, requestLxd, waitLxdOperation } from '../../src/lx
 import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 
+it('can read the project-scoped server environment from the pinned endpoint', async () => {
+  const calls: import('../../src/exec.js').ExecRequest[] = [];
+  const result = await requestLxd(
+    (request) => {
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{}}',
+      });
+    },
+    { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', '/tmp/lxd.socket'] },
+    '/1.0?project=p',
+  );
+  expect(result.status).toBe(200);
+  expect(calls[0]?.args).toContain('http://lxd/1.0?project=p');
+});
+
 it('reads the final HTTP headers and body', () => {
   expect(
     parseLxdHttpResponse(

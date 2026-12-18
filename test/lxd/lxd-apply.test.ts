@@ -5,8 +5,14 @@ import { createLocalExec } from '../../src/exec.js';
 import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 
+const exec = createLocalExec();
+const privileged = process.env.CONTAINER_PODS_LXD_PRIVILEGED === '1';
+const tls = process.env.CONTAINER_PODS_LXD_TLS === '1';
 const driver = createLxdDriver({
-  exec: createLocalExec(),
+  exec: (request) =>
+    privileged && request.command === 'sh'
+      ? exec({ ...request, command: 'sudo', args: ['-n', 'sh', ...(request.args ?? [])] })
+      : exec(request),
   project: 'default',
   canStart: () => true,
 });
@@ -14,7 +20,6 @@ const name = `ctp-apply-${randomBytes(4).toString('hex')}`;
 const profile = `${name}-profile`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
 let profileCreated = false;
-const exec = createLocalExec();
 
 /** Run project-scoped setup operations with aliases disabled. */
 async function lxc(args: string[]): Promise<string> {
@@ -133,13 +138,19 @@ describe('LXD memory apply', () => {
   });
 });
 
-describe('LXD CPU weight apply', () => {
+describe.skipIf(!privileged && !tls)('LXD CPU weight apply', () => {
   const cpuName = `${name}-cpu`;
   afterAll(async () => {
     if (await driver.get(cpuName)) await driver.forceRemove(cpuName);
   });
-  it('retains the exact weight after restart', async () => {
+  it.skipIf(tls)('enforces and retains the exact weight after restart', async () => {
     await driver.launch(image, cpuName);
+    await lxc([
+      'config',
+      'set',
+      cpuName,
+      'raw.lxc=lxc.cgroup2.cpu.weight = 700\nlxc.cgroup2 =\nlxc.cgroup2.cpu.weight = 800',
+    ]);
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
     expect((await driver.apply(cpuName, request.value)).cpuWeight?.status).toBe('enforced');
@@ -151,4 +162,19 @@ describe('LXD CPU weight apply', () => {
     expect(after.exitCode).toBe(0);
     expect(after.stdout.trim()).toBe('500');
   });
+  it.skipIf(!tls)(
+    'persists the weight across restart over TLS without claiming live enforcement',
+    async () => {
+      await driver.launch(image, cpuName);
+      const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+      if (!request.ok) throw new Error(request.error);
+      expect((await driver.apply(cpuName, request.value)).cpuWeight?.status).toBe(
+        'configured-only',
+      );
+      await driver.restart(cpuName);
+      const after = await driver.exec(cpuName, ['cat', '/sys/fs/cgroup/cpu.weight']);
+      expect(after.exitCode).toBe(0);
+      expect(after.stdout.trim()).toBe('500');
+    },
+  );
 });

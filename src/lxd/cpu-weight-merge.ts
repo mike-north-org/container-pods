@@ -3,15 +3,18 @@
 /** Replace every weight assignment with one assignment, or remove them on clear. */
 export function mergeCpuWeight(raw: string, weight: number | undefined): string {
   const lines = raw.match(/[^\n]*\n|[^\n]+$/g) ?? [];
+  const lastReset = lines.findLastIndex((line) =>
+    /^[ \t]*lxc\.cgroup2[ \t]*=[ \t]*(?:\r?\n)?$/.test(line),
+  );
   let replaced = false;
   const output: string[] = [];
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
     if (/^[ \t]*lxc\.cgroup2\.cpu\.weight[ \t]*=/.test(line)) {
-      if (!replaced && weight !== undefined) {
+      if (!replaced && weight !== undefined && index > lastReset) {
         const ending = line.endsWith('\r\n') ? '\r\n' : line.endsWith('\n') ? '\n' : '';
         output.push(`lxc.cgroup2.cpu.weight = ${String(weight)}${ending}`);
+        replaced = true;
       }
-      replaced = true;
     } else output.push(line);
   }
   let result = output.join('');

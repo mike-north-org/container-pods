@@ -2,18 +2,8 @@
 import type { Exec } from '../exec.js';
 import type { SettingRequest, SettingResult } from '../settings.js';
 import { mergeCpuWeight } from './cpu-weight-merge.js';
-import { payloadCgroup } from './cgroup-path.js';
-
-// Resolve the kernel-provided path without following links outside its cgroup.
-const liveScript = `set -eu
-root=/sys/fs/cgroup
-directory="$root$1"
-test "$(stat -f -c %T -- "$root")" = cgroup2fs
-test "$(cat -- "/proc/$3/cgroup")" = "0::$4"
-test "$(realpath -e -- "$directory")" = "$directory"
-test "$(realpath -e -- "$directory/cpu.weight")" = "$directory/cpu.weight"
-printf '%s' "$2" > "$directory/cpu.weight"
-cat -- "$directory/cpu.weight"`;
+import { liveCpuWeightScript } from './cpu-weight-live.js';
+import { pinnedExecScript } from './pinned-exec.js';
 
 /** Observe a running init process's unified hierarchy before touching its weight. */
 async function observeLive(
@@ -22,14 +12,14 @@ async function observeLive(
   weight: number,
   project: string,
   name: string,
+  query: (path: string) => Promise<unknown>,
+  endpoint: { socket: string; baseUrl: string },
 ): Promise<SettingResult> {
   try {
-    const stateResponse = await run({
-      command: 'lxc',
-      args: ['query', path.replace('?project=', '/state?project=')],
-    });
-    if (stateResponse.exitCode !== 0) throw new Error(stateResponse.stderr);
-    const state = JSON.parse(stateResponse.stdout) as { status?: unknown; pid?: unknown };
+    const state = (await query(path.replace('?project=', '/state?project='))) as {
+      status?: unknown;
+      pid?: unknown;
+    };
     if (
       state.status !== 'Running' ||
       typeof state.pid !== 'number' ||
@@ -37,21 +27,30 @@ async function observeLive(
       state.pid <= 1
     )
       throw new Error('Running instance PID unavailable');
-    const proc = await run({ command: 'cat', args: [`/proc/${String(state.pid)}/cgroup`] });
-    if (proc.exitCode !== 0) throw new Error(proc.stderr);
-    const lines = proc.stdout.trimEnd().split('\n');
-    if (lines.length !== 1 || !lines[0]?.startsWith('0::'))
-      throw new Error('Ambiguous cgroup membership');
-    const group = lines[0].slice(3);
-    const payload = payloadCgroup(group, project, name);
-    if (!payload) throw new Error('Invalid or foreign cgroup path');
+    const identity = project === 'default' ? name : `${project}_${name}`;
     const live = await run({
       command: 'sh',
-      args: ['-c', liveScript, 'cpu-weight', payload, String(weight), String(state.pid), group],
+      args: [
+        '-c',
+        liveCpuWeightScript,
+        'cpu-weight',
+        '/sys/fs/cgroup',
+        `lxc.payload.${identity}`,
+        String(weight),
+        '/proc/self/mountinfo',
+        '/proc',
+        String(state.pid),
+        endpoint.socket,
+        `${endpoint.baseUrl}${path.replace('?project=', '/state?project=')}`,
+      ],
     });
     if (live.exitCode !== 0) throw new Error(live.stderr);
-    if (live.stdout !== `${String(weight)}\n`)
-      throw new Error('CPU weight read-back mismatch or ambiguous');
+    const guest = await run({
+      command: 'sh',
+      args: ['-c', pinnedExecScript, 'cpu-weight-exec', endpoint.socket, project, name],
+    });
+    if (guest.exitCode !== 0 || guest.stdout !== `${String(weight)}\n`)
+      throw new Error('Instance CPU weight read-back mismatch or ambiguous');
     return { status: 'enforced' };
   } catch (error) {
     return {
@@ -69,17 +68,13 @@ export async function applyCpuWeight(
   request: Exclude<SettingRequest<number>, { action: 'leave' }>,
   readInstance: () => Promise<{ instance: unknown; etag: string }>,
   writeConfig: (etag: string, config: Record<string, string>) => Promise<'written' | 'conflict'>,
-  isLocalHost: () => Promise<boolean>,
+  localEndpoint: () => Promise<{ socket: string; baseUrl: string } | undefined>,
+  query: (path: string) => Promise<unknown>,
 ): Promise<SettingResult> {
   if (request.action === 'set' && (request.value < 1 || request.value > 10000))
     return { status: 'unsupported', reason: 'CPU weight must be between 1 and 10000' };
   const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
   try {
-    const query = async (url: string): Promise<unknown> => {
-      const response = await run({ command: 'lxc', args: ['query', url] });
-      if (response.exitCode !== 0) throw new Error(response.stderr);
-      return JSON.parse(response.stdout) as unknown;
-    };
     const record = (value: unknown): Record<string, unknown> => {
       if (typeof value !== 'object' || value === null || Array.isArray(value))
         throw new Error('Invalid LXD response');
@@ -117,14 +112,22 @@ export async function applyCpuWeight(
     }
     const old = config['raw.lxc'];
     if (old !== undefined && typeof old !== 'string') throw new Error('Invalid raw.lxc');
+    if (
+      /^[ \t]*lxc\.(?:include|hook(?:\.[^\s=]+)?|net\.[^\s=]+\.script\.[^\s=]+|init\.cmd|execute\.cmd|cgroup2\.cpu\.weight\.[^\s=]+)[ \t]*=/m.test(
+        old ?? '',
+      )
+    )
+      return { status: 'unsupported', reason: 'raw.lxc contains an opaque CPU weight directive' };
     const raw = mergeCpuWeight(old ?? '', request.action === 'set' ? request.value : undefined);
     const write = await writeConfig(initial.etag, { 'raw.lxc': raw });
     if (write === 'conflict')
       return { status: 'conflict', reason: 'Instance changed since it was read' };
     const updated = record(await query(path));
-    if ((record(updated['config'])['raw.lxc'] ?? '') !== raw)
+    const updatedConfig = record(updated['config']);
+    if (raw === '' ? Object.hasOwn(updatedConfig, 'raw.lxc') : updatedConfig['raw.lxc'] !== raw)
       return { status: 'failed', error: 'Persistent CPU weight read-back did not match' };
-    if (!(await isLocalHost()))
+    const endpoint = await localEndpoint();
+    if (!endpoint)
       return {
         status: 'configured-only',
         reason: 'The instance hosting node could not be verified locally',
@@ -135,6 +138,8 @@ export async function applyCpuWeight(
       request.action === 'set' ? request.value : 100,
       project,
       name,
+      query,
+      endpoint,
     );
   } catch (error) {
     return { status: 'failed', error: `Cannot configure CPU weight: ${String(error)}` };

@@ -118,7 +118,13 @@ jobs:
       - name: Show LXD version
         run: lxc version
       - run: npm run test:lxd
+      - name: Test CPU weight with host cgroup access
+        env:
+          CONTAINER_PODS_LXD_PRIVILEGED: '1'
+        run: npx vitest run --project lxd test/lxd/lxd-apply.test.ts -t 'LXD CPU weight apply'
       - name: Test conditional writes over a TLS remote
+        env:
+          CONTAINER_PODS_LXD_TLS: '1'
         run: |
           lxc config set core.https_address '127.0.0.1:8443'
           token=$(lxc --quiet config trust add --name conditional-write-ci)

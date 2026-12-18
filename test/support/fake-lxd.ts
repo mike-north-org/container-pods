@@ -1,5 +1,9 @@
 /** An isolated LXD command double for portable driver cases. */
 import type { Exec, ExecResult } from '../../src/exec.js';
+import { createLocalExec } from '../../src/exec.js';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ConformanceScenario } from '../../src/conformance.js';
 
 interface Instance {
@@ -39,7 +43,6 @@ export class FakeLxd {
   cpuWeightWriteRefusal: string | undefined;
   cgroupPath: string | undefined;
   private activeCgroup = '';
-  private activePayload = '';
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
   /** Refuse memory configuration writes when set. */
@@ -77,6 +80,63 @@ export class FakeLxd {
   private readonly pinnedAddresses = new Set<string>();
   private readonly runtimeMarkers = new Set<string>();
   private observation: ConformanceScenario | undefined;
+
+  /** Execute the host helper against an isolated representation of proc and cgroupfs. */
+  private async runWeightHelper(
+    script: string,
+    expected: string,
+    weight: string,
+  ): Promise<ExecResult> {
+    const root = await mkdtemp(join(tmpdir(), 'fake-lxd-weight-'));
+    try {
+      const hierarchy = join(root, 'cgroup');
+      const payloadName = this.activeCgroup.split('/')[1] ?? '';
+      const payload = join(hierarchy, payloadName);
+      const proc = join(root, 'proc');
+      const fds = join(root, 'fds');
+      const mountinfo = join(root, 'mountinfo');
+      const curl = join(root, 'curl');
+      await mkdir(payload, { recursive: true });
+      await mkdir(join(proc, '1234'), { recursive: true });
+      await mkdir(fds);
+      await symlink(join(proc, '1234'), join(fds, '3'));
+      await symlink(payload, join(fds, '4'));
+      await writeFile(join(proc, '1234', 'cgroup'), `0::${this.cgroupPath ?? this.activeCgroup}\n`);
+      await writeFile(join(payload, 'cpu.weight'), `${this.cpuWeight}\n`);
+      if (this.cpuWeightWriteRefusal) await chmod(join(payload, 'cpu.weight'), 0o444);
+      await writeFile(mountinfo, `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n`);
+      await writeFile(
+        curl,
+        '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1234}}\'\n',
+      );
+      await chmod(curl, 0o700);
+      const result = await createLocalExec()({
+        command: 'sh',
+        args: [
+          '-c',
+          script,
+          'cpu-weight',
+          hierarchy,
+          expected,
+          weight,
+          mountinfo,
+          proc,
+          '1234',
+          'socket',
+          'http://lxd/1.0/instances/pod/state?project=default',
+          fds,
+        ],
+        env: { PATH: `${root}:${process.env.PATH ?? ''}` },
+      });
+      if (result.exitCode === 0) {
+        this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
+        this.writes++;
+      }
+      return result;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
 
   /** Arrange fabricated observations or change the instance state. */
   readonly prepare = (scenario: ConformanceScenario, name: string): void => {
@@ -140,6 +200,18 @@ export class FakeLxd {
         );
       }
       const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
+      if (!match && !args.includes('PATCH')) {
+        return this.exec({
+          command: 'env',
+          args: ['LXC_ALIASES=1', 'lxc', 'query', `${url.pathname}${url.search}`],
+        }).then((response) =>
+          response.exitCode === 0
+            ? ok(
+                `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: JSON.parse(response.stdout) as unknown })}`,
+              )
+            : { ...response, exitCode: 22, stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}' },
+        );
+      }
       const instance = match ? this.instances.get(decodeURIComponent(match[1] ?? '')) : undefined;
       if (!instance)
         return Promise.resolve({
@@ -208,17 +280,14 @@ export class FakeLxd {
     }
     if (request.command === 'cat' && request.args?.join(' ') === '/proc/1234/cgroup')
       return Promise.resolve(ok(`0::${this.cgroupPath ?? this.activeCgroup}\n`));
-    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
-      if (this.cpuWeightWriteRefusal) return Promise.resolve(fail(this.cpuWeightWriteRefusal));
-      if (
-        request.args[3] !== this.activePayload ||
-        request.args[6] !== (this.cgroupPath ?? this.activeCgroup) ||
-        request.args[5] !== '1234'
-      )
-        return Promise.resolve(fail('cgroup changed'));
-      this.cpuWeight = request.args[4] ?? '';
-      this.writes++;
+    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight-exec')
       return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
+    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
+      return this.runWeightHelper(
+        request.args[1] ?? '',
+        request.args[4] ?? '',
+        request.args[5] ?? '',
+      );
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const prefix = [...request.args];
@@ -311,7 +380,7 @@ export class FakeLxd {
       if (!args[1].endsWith(suffix)) throw new Error('Unexpected project');
       args[1] = `${args[1].slice(0, -suffix.length)}?project=default`;
     }
-    if (args[0] === 'exec') {
+    if (args[0] === 'exec' && (args[1] === '--' || args[1] === '--env')) {
       const dash = args.indexOf('--');
       if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
       const name = args[dash + 1] as string;
@@ -322,7 +391,7 @@ export class FakeLxd {
       args.splice(0, args.length, 'list', args[4] as string, '--format', 'json');
     } else if (args[0] === 'stop' && args[1] === '--timeout' && args[3] === '--') {
       args.splice(0, args.length, 'stop', args[4] as string, '--timeout', args[2] as string);
-    } else if (args.includes('--')) {
+    } else if (args[0] !== 'exec' && args.includes('--')) {
       args.splice(args.indexOf('--'), 1);
     }
     const verb = args[0];
@@ -495,8 +564,7 @@ export class FakeLxd {
       if (!instance) return Promise.resolve(fail('not found'));
       const identity =
         this.project === 'default' ? instance.name : `${this.project}_${instance.name}`;
-      this.activePayload = `/lxc.payload.${identity}`;
-      this.activeCgroup = `${this.activePayload}/init.scope`;
+      this.activeCgroup = `/lxc.payload.${identity}/init.scope`;
       if (args.length === 2)
         return Promise.resolve(
           ok(
@@ -644,6 +712,8 @@ export class FakeLxd {
         if (probe?.[1])
           return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
       }
+      if (guest.join(' ') === 'cat /sys/fs/cgroup/cpu.weight')
+        return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
       if (guest.join(' ') === 'cat /sys/fs/cgroup/memory.max') {
         const instance = this.instances.get(args[1]);
         return Promise.resolve(

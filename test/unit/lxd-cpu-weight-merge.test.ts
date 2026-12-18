@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { mergeCpuWeight } from '../../src/lxd/cpu-weight-merge.js';
 
 describe('raw LXC CPU weight merge', () => {
+  it('places the canonical weight after a cgroup v2 reset', () => {
+    expect(
+      mergeCpuWeight(
+        'lxc.cgroup2.cpu.weight = 700\nlxc.cgroup2 =\nlxc.cgroup2.cpu.weight = 800',
+        500,
+      ),
+    ).toBe('lxc.cgroup2 =\nlxc.cgroup2.cpu.weight = 500');
+  });
   it('replaces duplicate settings without altering unrelated lines', () => {
     expect(
       mergeCpuWeight('one\r\nlxc.cgroup2.cpu.weight = 2\nthree\nlxc.cgroup2.cpu.weight=3', 500),

@@ -101,6 +101,9 @@ function validateImage(image: string): void {
   }
 }
 
+/** An HTTP rejection confirms the instance update was not accepted. */
+class InstanceUpdateRejected extends Error {}
+
 /** Dependencies required to run LXD commands. */
 export interface LxdDriverOptions {
   /** Runs commands on the node containing the instances. */
@@ -245,6 +248,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
           await verifyLxdIdentity(options.exec, remote, project);
           return remote;
         })());
+      const queryPinned = async (path: string): Promise<unknown> => {
+        const response = await requestLxd(options.exec, await getRemote(), path);
+        if (response.status !== 200) throw new Error(`LXD query HTTP ${String(response.status)}`);
+        const envelope: unknown = JSON.parse(response.body);
+        if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+          throw new Error('Invalid LXD response');
+        return envelope.metadata;
+      };
       let instanceRead: Promise<{ instance: unknown; etag: string }> | undefined;
       const readInstance = (): Promise<{ instance: unknown; etag: string }> =>
         (instanceRead ??= (async () => {
@@ -297,12 +308,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             try {
               const remote = await getRemote();
               const snapshot = await readInstance();
-              const server = await run({
-                command: 'lxc',
-                args: ['query', `/1.0?project=${encodeURIComponent(project)}`],
-              });
-              if (server.exitCode !== 0) return false;
-              const data: unknown = JSON.parse(server.stdout);
+              const data = await queryPinned(`/1.0?project=${encodeURIComponent(project)}`);
               if (
                 typeof data !== 'object' ||
                 data === null ||
@@ -310,7 +316,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
                 typeof data.environment !== 'object' ||
                 data.environment === null
               )
-                return false;
+                return undefined;
               const env = data.environment as Record<string, unknown>;
               const instance = snapshot.instance;
               const location =
@@ -320,16 +326,20 @@ export function createLxdDriver(options: LxdDriverOptions) {
                 typeof instance.location === 'string'
                   ? instance.location
                   : undefined;
-              return isLocalCgroupHost(
-                remote.curlArgs.includes('--unix-socket'),
+              const socketIndex = remote.curlArgs.indexOf('--unix-socket');
+              const socket = socketIndex < 0 ? undefined : remote.curlArgs[socketIndex + 1];
+              const local = isLocalCgroupHost(
+                Boolean(socket),
                 env['server_clustered'],
                 typeof env['server_name'] === 'string' ? env['server_name'] : undefined,
                 location,
               );
+              return local && socket ? { socket, baseUrl: remote.baseUrl } : undefined;
             } catch {
-              return false;
+              return undefined;
             }
           },
+          queryPinned,
         ).finally(signalCpuReady);
       } else signalCpuReady();
       if (request.nice && request.nice.action !== 'leave')
@@ -550,7 +560,47 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
-          combinedFailure = pendingCpu !== undefined;
+          combinedFailure = pendingCpu !== undefined && error instanceof InstanceUpdateRejected;
+          if (pendingCpu && !combinedFailure) {
+            const cpu = pendingCpu;
+            pendingCpu = undefined;
+            try {
+              const response = await requestLxd(
+                options.exec,
+                await getRemote(),
+                instancePath(name),
+              );
+              const envelope: unknown = JSON.parse(response.body);
+              if (
+                response.status !== 200 ||
+                typeof envelope !== 'object' ||
+                envelope === null ||
+                !('metadata' in envelope) ||
+                typeof envelope.metadata !== 'object' ||
+                envelope.metadata === null ||
+                !('config' in envelope.metadata) ||
+                typeof envelope.metadata.config !== 'object' ||
+                envelope.metadata.config === null
+              )
+                throw new Error('Cannot reconcile instance configuration', { cause: error });
+              const config = envelope.metadata.config as Record<string, unknown>;
+              const expectedConfig = {
+                ...cpu.config,
+                'limits.memory': memory.action === 'clear' ? '' : expected,
+              };
+              const matches = Object.entries(expectedConfig).every(([key, value]) =>
+                value === '' ? !Object.hasOwn(config, key) : config[key] === value,
+              );
+              if (!matches)
+                throw new Error('Instance configuration does not confirm the update', {
+                  cause: error,
+                });
+              delete result.memoryMax;
+              cpu.resolve('written');
+            } catch (reconcileError) {
+              cpu.reject(reconcileError);
+            }
+          }
         }
         if (pendingCpu) {
           const cpu = pendingCpu;

@@ -15,6 +15,10 @@ it('identifies the container payload root from init membership', () => {
     payloadCgroup('/lxc.payload.work_pod/lxc.payload.work_pod', 'work', 'pod'),
   ).toBeUndefined();
   expect(payloadCgroup('/lxc.payload.work_pod-extra/init.scope', 'work', 'pod')).toBeUndefined();
+  expect(payloadCgroup('/lxc.payload.work_pod-2/init.scope', 'work', 'pod')).toBe(
+    '/lxc.payload.work_pod-2',
+  );
+  expect(payloadCgroup('/lxc.payload.work_pod/workload/init.scope', 'work', 'pod')).toBeUndefined();
   expect(payloadCgroup('/lxc.payload.work_pod//init.scope', 'work', 'pod')).toBeUndefined();
   expect(payloadCgroup('lxc.payload.work_pod/init.scope', 'work', 'pod')).toBeUndefined();
   expect(payloadCgroup('/lxc.payload.work_pod/./init.scope', 'work', 'pod')).toBeUndefined();
