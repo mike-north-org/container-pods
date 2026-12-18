@@ -49,18 +49,53 @@ export type ParsedApplyResult = ApplyResult & { readonly [resultBrand]: true };
 export type ParseResult<T> =
   { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
 
+/** Identity establishes that helpers only inspect parser-owned immutable records. */
+const parsedRequests = new WeakSet<object>();
+const parsedResults = new WeakSet<object>();
+
 /** Snapshot own data properties without invoking getters or proxy traps. */
 function snapshot(value: unknown): Map<string, unknown> | undefined {
-  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value))
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    types.isProxy(value) ||
+    Array.isArray(value) ||
+    types.isDate(value) ||
+    types.isMap(value) ||
+    types.isSet(value) ||
+    types.isWeakMap(value) ||
+    types.isWeakSet(value) ||
+    types.isRegExp(value) ||
+    types.isTypedArray(value) ||
+    types.isArrayBuffer(value) ||
+    types.isSharedArrayBuffer(value) ||
+    types.isDataView(value) ||
+    types.isPromise(value) ||
+    types.isBoxedPrimitive(value) ||
+    types.isNativeError(value) ||
+    types.isArgumentsObject(value) ||
+    types.isGeneratorObject(value) ||
+    types.isModuleNamespaceObject(value) ||
+    types.isMapIterator(value) ||
+    types.isSetIterator(value) ||
+    types.isKeyObject(value) ||
+    types.isCryptoKey(value) ||
+    types.isExternal(value)
+  )
     return undefined;
   const proto: unknown = Object.getPrototypeOf(value);
   if (proto !== null && proto !== Object.prototype) return undefined;
   const map = new Map<string, unknown>();
   for (const key of Reflect.ownKeys(value)) {
-    if (typeof key !== 'string' || ['__proto__', 'constructor', 'prototype'].includes(key))
-      return undefined;
     const descriptor = Object.getOwnPropertyDescriptor(value, key);
-    if (!descriptor || !Object.hasOwn(descriptor, 'value')) return undefined;
+    if (!descriptor) return undefined;
+    if (!descriptor.enumerable) continue;
+    if (
+      typeof key !== 'string' ||
+      ['__proto__', 'constructor', 'prototype'].includes(key) ||
+      !Object.hasOwn(descriptor, 'value')
+    )
+      return undefined;
     map.set(key, descriptor.value as unknown);
   }
   return map;
@@ -160,33 +195,56 @@ function parseApply(value: unknown, result: boolean): ParseResult<object> {
 }
 /** Parse a frozen request for drivers and future apply operations. */
 export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyRequest> {
-  return parseApply(value, false) as ParseResult<ParsedApplyRequest>;
+  const parsed = parseApply(value, false) as ParseResult<ParsedApplyRequest>;
+  if (parsed.ok) parsedRequests.add(parsed.value);
+  return parsed;
 }
 /** Parse a frozen result before checking coverage or reading outcomes. */
 export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult> {
-  return parseApply(value, true) as ParseResult<ParsedApplyResult>;
+  const parsed = parseApply(value, true) as ParseResult<ParsedApplyResult>;
+  if (parsed.ok) parsedResults.add(parsed.value);
+  return parsed;
+}
+/** Inherited built-ins can make narrowing a raw record misleading. Avoid calling getters. */
+function safeBuiltins(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || types.isProxy(value)) return false;
+  for (const key of ['nice', 'memoryMax', 'cpuWeight']) {
+    if (Object.hasOwn(value, key)) continue;
+    let proto: object | null = Object.getPrototypeOf(value) as object | null;
+    while (proto !== null) {
+      const descriptor = Object.getOwnPropertyDescriptor(proto, key);
+      if (descriptor) {
+        if (!Object.hasOwn(descriptor, 'value') || descriptor.value !== undefined) return false;
+        break;
+      }
+      proto = Object.getPrototypeOf(proto) as object | null;
+    }
+  }
+  return true;
 }
 /** Plain-data check; act on parseSettings output instead of the input. */
 export function isSettings(value: unknown): value is Settings {
-  return parseSettings(value).ok;
+  return parseSettings(value).ok && safeBuiltins(value);
 }
 /** Plain-data check; act on parseApplyRequest output instead of the input. */
 export function isApplyRequest(value: unknown): value is ApplyRequest {
-  return parseApplyRequest(value).ok;
+  return parseApplyRequest(value).ok && safeBuiltins(value);
 }
 /** Check a plain-data action without interpreting its value. */
 export function isSettingRequest(value: unknown): value is SettingRequest {
-  return requestEntry(value, (v) => v !== undefined) !== undefined;
+  return requestEntry(value, (v) => v !== undefined) !== undefined && safeBuiltins(value);
 }
 /** Check a plain-data outcome. */
 export function isSettingResult(value: unknown): value is SettingResult {
-  return resultEntry(value) !== undefined;
+  return resultEntry(value) !== undefined && safeBuiltins(value);
 }
 /** Compare exact requested changes in each namespace. */
 export function isApplyResultForRequest(
   result: ParsedApplyResult,
   request: ParsedApplyRequest,
 ): boolean {
+  if (!parsedResults.has(result) || !parsedRequests.has(request))
+    throw new TypeError('Expected parsed result and request');
   const matches = (
     requests: Readonly<Record<string, SettingRequest | undefined>>,
     results: Readonly<Record<string, SettingResult | undefined>>,
@@ -208,6 +266,7 @@ export function isApplyResultForRequest(
 }
 /** Read a built-in outcome from a parsed result; use its extensions map for extension outcomes. */
 export function outcomeOf(result: ParsedApplyResult, key: string): SettingResult | undefined {
+  if (!parsedResults.has(result)) throw new TypeError('Expected parsed result');
   if (!known(key)) return undefined;
   return Object.getOwnPropertyDescriptor(result, key)?.value as SettingResult | undefined;
 }

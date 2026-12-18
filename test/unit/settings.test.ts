@@ -5,9 +5,104 @@ import {
   parseApplyResult,
   isApplyResultForRequest,
   outcomeOf,
+  isSettings,
+  isApplyRequest,
+  isSettingRequest,
+  isSettingResult,
 } from '../../src/index.js';
 
 describe('settings data', () => {
+  it('rejects exotic records at every boundary', () => {
+    const exotic: object[] = [
+      new Date(),
+      new Map(),
+      new Set(),
+      new WeakMap(),
+      new WeakSet(),
+      /x/,
+      new Uint8Array(1),
+      new ArrayBuffer(1),
+      new SharedArrayBuffer(1),
+      new DataView(new ArrayBuffer(1)),
+      Promise.resolve(),
+      Object(1) as object,
+    ];
+    for (const item of exotic) {
+      Object.setPrototypeOf(item, null);
+      expect(parseSettings(item).ok).toBe(false);
+      expect(parseApplyRequest({ extensions: item }).ok).toBe(false);
+      expect(parseApplyResult({ nice: item }).ok).toBe(false);
+    }
+    const date = new Date();
+    Object.setPrototypeOf(date, null);
+    Object.defineProperty(date, 'action', { value: 'clear', enumerable: true });
+    expect(parseSettings(date).ok).toBe(false);
+    expect(parseApplyRequest(date).ok).toBe(false);
+    expect(parseApplyResult(date).ok).toBe(false);
+    expect(parseApplyRequest({ extensions: date }).ok).toBe(false);
+    expect(parseApplyRequest({ nice: date }).ok).toBe(false);
+  });
+  it('ignores non-enumerable properties in every record', () => {
+    const input = Object.defineProperty({}, 'nice', { value: 2 });
+    const parsed = parseSettings(input);
+    if (!parsed.ok) throw new Error('parse failed');
+    expect(Object.keys(parsed.value)).toEqual([]);
+    expect(JSON.stringify(parsed.value)).toBe(JSON.stringify(input));
+    expect(
+      parseApplyRequest({ nice: Object.defineProperty({}, 'action', { value: 'clear' }) }).ok,
+    ).toBe(false);
+  });
+  it('rejects clones and proxies at parsed identity boundaries', () => {
+    const req = parseApplyRequest({});
+    const res = parseApplyResult({});
+    if (!req.ok || !res.ok) throw new Error('parse failed');
+    const proxy = new Proxy(res.value, {
+      getOwnPropertyDescriptor() {
+        throw new Error('trap');
+      },
+      ownKeys() {
+        throw new Error('trap');
+      },
+    });
+    expect(() => isApplyResultForRequest(res.value, { ...req.value })).toThrow(TypeError);
+    expect(() => isApplyResultForRequest(proxy, req.value)).toThrow(TypeError);
+    expect(() => outcomeOf(proxy, 'nice')).toThrow(TypeError);
+    expect(() => outcomeOf({ ...res.value }, 'nice')).toThrow(TypeError);
+  });
+  it('checks public guards on valid and invalid plain data', () => {
+    expect(isSettings({ nice: -1 })).toBe(true);
+    expect(isSettings({ nice: 0.5 })).toBe(false);
+    expect(isApplyRequest({ nice: { action: 'clear' } })).toBe(true);
+    expect(isApplyRequest({ nice: { action: 'set', value: -1.5 } })).toBe(false);
+    expect(isSettingRequest({ action: 'set', value: 0 })).toBe(true);
+    expect(isSettingRequest({ action: 'clear', value: 1 })).toBe(false);
+    expect(isSettingResult({ status: 'failed', error: 'x' })).toBe(true);
+    expect(isSettingResult({ status: 'failed' })).toBe(false);
+    Object.defineProperty(Object.prototype, 'memoryMax', { configurable: true, value: 'bad' });
+    let accepted: boolean[];
+    try {
+      accepted = [
+        isSettings({}),
+        isApplyRequest({}),
+        isSettingRequest({ action: 'clear' }),
+        isSettingResult({ status: 'enforced' }),
+      ];
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).memoryMax;
+    }
+    expect(accepted).toEqual([false, false, false, false]);
+  });
+  it('rejects missing and extra built-in outcomes', () => {
+    const req = parseApplyRequest({ nice: { action: 'clear' } });
+    const missing = parseApplyResult({});
+    const extra = parseApplyResult({
+      nice: { status: 'enforced' },
+      cpuWeight: { status: 'enforced' },
+    });
+    if (!req.ok || !missing.ok || !extra.ok) throw new Error('parse failed');
+    expect(isApplyResultForRequest(missing.value, req.value)).toBe(false);
+    expect(isApplyResultForRequest(extra.value, req.value)).toBe(false);
+  });
   it('enforces numeric domains and request and result shapes', () => {
     for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, Infinity, NaN]) {
       expect(parseSettings({ cpuWeight: value }).ok).toBe(false);
