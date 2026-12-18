@@ -15,7 +15,7 @@ export function templateExec(hook: (argv: readonly string[]) => Promise<ExecResu
     if (command.length === 1 && command[0] === '/bin/true') return ok();
     const marker = command
       .at(-1)
-      ?.match(/^echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/)?.[1];
+      ?.match(/echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/)?.[1];
     if (marker) return ok(`${marker}HOME=/root\0PATH=/usr/bin:/bin\0${marker}`);
     return hook(command);
   };

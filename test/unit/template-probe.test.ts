@@ -22,6 +22,18 @@ import {
   resolveGuestGroups,
 } from '../../src/template-probe.js';
 
+it('reports a missing probe helper instead of accepting a fallback', async () => {
+  const exec = async (_name: string, argv: readonly string[]) => {
+    expect(argv.at(-1)).toContain('[ -x /bin/cat ]');
+    expect(argv.at(-1)).toContain('[ -x /usr/bin/printenv ]');
+    return { exitCode: 127, signal: null, stdout: '', stderr: 'missing /bin/cat' };
+  };
+  const account = { name: 'dev', uid: 1, gid: 2, home: '/home/dev', shell: '/bin/sh', groups: [2] };
+  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
+    'missing /bin/cat',
+  );
+});
+
 it('names the environment reader when it is unavailable', async () => {
   const exec = async () => ({ exitCode: 127, signal: null, stdout: '', stderr: '' });
   await expect(readGuestEnvironment(exec, 'pod')).rejects.toThrow('/usr/bin/env');

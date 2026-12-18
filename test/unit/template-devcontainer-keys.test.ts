@@ -210,7 +210,7 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
       if (argv.includes('/usr/bin/id'))
         return { exitCode: 0, signal: null, stdout: '1235\n', stderr: '' };
       if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
-      const marker = argv.at(-1)?.match(/^echo -n ([a-zA-Z0-9-]+);/)?.[1];
+      const marker = argv.at(-1)?.match(/echo -n ([a-zA-Z0-9-]+);/)?.[1];
       if (!marker) throw new Error('unexpected preparation');
       return {
         exitCode: 0,

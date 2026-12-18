@@ -207,7 +207,7 @@ export async function probeGuestEnvironment(
     ['/bin/cat /proc/self/environ', '\0'],
     ['/usr/bin/printenv', '\n'],
   ] as const) {
-    const marked = `echo -n ${marker}; ${command}; echo -n ${marker}`;
+    const marked = `[ -x /bin/cat ] || { echo 'missing /bin/cat' >&2; exit 127; }; [ -x /usr/bin/printenv ] || { echo 'missing /usr/bin/printenv' >&2; exit 127; }; echo -n ${marker}; ${command}; echo -n ${marker}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     const timeout = new Promise<never>((_resolve, reject) => {

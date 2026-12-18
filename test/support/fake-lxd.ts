@@ -574,7 +574,7 @@ export class FakeLxd {
         if (guest.join(' ') === '/bin/true') return Promise.resolve(ok());
         const probe = guest
           .at(-1)
-          ?.match(/^echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/);
+          ?.match(/echo -n ([a-zA-Z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/);
         if (probe?.[1])
           return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
       }
