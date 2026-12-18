@@ -7,4 +7,10 @@ export type {
   ApplyRequest,
   ApplyResult,
 } from './settings.js';
-export { isSettings, isSettingRequest, isSettingResult } from './settings.js';
+export {
+  isSettings,
+  isSettingRequest,
+  isSettingResult,
+  isApplyRequest,
+  isApplyResultForRequest,
+} from './settings.js';

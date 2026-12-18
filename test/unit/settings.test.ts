@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { isSettingRequest, isSettingResult, isSettings } from '../../src/index.js';
+import {
+  isApplyRequest,
+  isApplyResultForRequest,
+  isSettingRequest,
+  isSettingResult,
+  isSettings,
+} from '../../src/index.js';
 import type { ApplyRequest, ApplyResult } from '../../src/index.js';
 
 describe('settings', () => {
@@ -34,16 +40,55 @@ describe('settings', () => {
     expect(isSettingResult({ status: 'unknown' })).toBe(false);
   });
 
-  it('represents independent requests and outcomes', () => {
+  it('requires exactly the outcomes requested', () => {
     const request: ApplyRequest = {
       cpuWeight: { action: 'set', value: 100 },
       nice: { action: 'clear' },
+      other: { action: 'leave' },
     };
     const result: ApplyResult = {
       cpuWeight: { status: 'enforced' },
       nice: { status: 'failed', error: 'unavailable' },
     };
-    expect(Object.values(request).every(isSettingRequest)).toBe(true);
-    expect(Object.values(result).every(isSettingResult)).toBe(true);
+    expect(isApplyResultForRequest(result, request)).toBe(true);
+    expect(isApplyResultForRequest({ cpuWeight: result.cpuWeight }, request)).toBe(false);
+    expect(isApplyResultForRequest({ ...result, other: { status: 'enforced' } }, request)).toBe(
+      false,
+    );
+    expect(isApplyResultForRequest({ ...result, extra: { status: 'enforced' } }, request)).toBe(
+      false,
+    );
+    expect(isApplyResultForRequest({ ...result, nice: { status: 'failed' } }, request)).toBe(false);
+  });
+
+  it('accepts only safe numeric domains for built-ins', () => {
+    for (const value of [-1, 0.5, Number.MAX_SAFE_INTEGER + 1, NaN, Infinity]) {
+      expect(isSettings({ memoryMax: value })).toBe(false);
+      expect(isSettings({ cpuWeight: value })).toBe(false);
+    }
+    expect(isSettings({ nice: -1 })).toBe(true);
+    expect(isSettings({ nice: 0.5 })).toBe(false);
+    expect(isSettings({ nice: Number.MIN_SAFE_INTEGER - 1 })).toBe(false);
+  });
+
+  it('validates records and own required fields', () => {
+    expect(isSettings(new Map())).toBe(false);
+    expect(isSettings(JSON.parse('{"__proto__": 1}'))).toBe(false);
+    expect(isSettings({ constructor: 1 })).toBe(false);
+    expect(isSettings({ prototype: 1 })).toBe(false);
+    expect(isSettings(Object.create(null))).toBe(true);
+    expect(isSettingRequest(Object.create({ action: 'clear' }))).toBe(false);
+    expect(isSettingResult(Object.create({ status: 'failed', error: 'x' }))).toBe(false);
+    expect(isSettingRequest({ action: 'set', value: undefined })).toBe(false);
+  });
+
+  it('validates complete requests including extension values', () => {
+    expect(isApplyRequest({ memoryMax: { action: 'set', value: 'text' } })).toBe(false);
+    expect(isApplyRequest({ cpuWeight: { action: 'set', value: -1 } })).toBe(false);
+    expect(
+      isApplyRequest({ custom: { action: 'set', value: 'text' }, nice: { action: 'clear' } }),
+    ).toBe(true);
+    expect(isApplyRequest({ custom: { action: 'set' } })).toBe(false);
+    expect(isApplyRequest(JSON.parse('{"__proto__":{"action":"clear"}}'))).toBe(false);
   });
 });
