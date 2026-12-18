@@ -1,4 +1,5 @@
 /** Failures specific to bare provider admission and unsupported operations. */
+import type { ExecResult } from '../exec.js';
 
 /** The selected interpreter is older than the node protocol's minimum Python version. */
 export class BarePythonVersionError extends Error {
@@ -39,15 +40,36 @@ export class BareJournalError extends Error {
   }
 }
 
-/** The node could not determine whether a guest crossed the exec boundary. */
+/**
+ * The node could not attribute a termination to the guest. If the child died
+ * by signal after recording an exec attempt, output is the evidence that a
+ * guest actually started. With silent output the signal could have arrived
+ * before or after exec, so the outcome remains indeterminate.
+ */
 export class BareAdmissionError extends Error {
-  /** Pod whose guest launch is indeterminate. */
+  /** Pod whose command outcome is indeterminate. */
   readonly pod: string;
+  /** Received stdout, decoded as UTF-8. */
+  readonly stdout: string;
+  /** Received stderr, decoded as UTF-8, with any complete admission trailer removed. */
+  readonly stderr: string;
+  /** Received stdout when the executor provided the original bytes. */
+  readonly stdoutBytes: Uint8Array | undefined;
+  /** Received stderr when the executor provided the original bytes, excluding the trailer. */
+  readonly stderrBytes: Uint8Array | undefined;
 
-  constructor(pod: string, options?: ErrorOptions) {
+  constructor(
+    pod: string,
+    options?: ErrorOptions &
+      Partial<Pick<ExecResult, 'stdout' | 'stderr' | 'stdoutBytes' | 'stderrBytes'>>,
+  ) {
     super(`Bare guest admission is indeterminate: ${pod}`, options);
     this.name = 'BareAdmissionError';
     this.pod = pod;
+    this.stdout = options?.stdout ?? '';
+    this.stderr = options?.stderr ?? '';
+    this.stdoutBytes = options?.stdoutBytes;
+    this.stderrBytes = options?.stderrBytes;
   }
 }
 

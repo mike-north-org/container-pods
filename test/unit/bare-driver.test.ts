@@ -221,7 +221,17 @@ it('closes admission before consulting a refusing restart fence', async () => {
         return Promise.resolve({ ...success, stdout: state });
       }
       if (call.args?.[5] === 'admit') {
-        return Promise.resolve({ ...success, exitCode: 1, stdout: 'stopped\n' });
+        const input = Buffer.from(call.stdin ?? '');
+        const { nonce } = JSON.parse(
+          input.subarray(4, 4 + input.readUInt32BE()).toString('utf8'),
+        ) as {
+          nonce: string;
+        };
+        return Promise.resolve({
+          ...success,
+          exitCode: 1,
+          stderr: '\ncontainer-pods-admission:' + nonce + ' stopped\t\n',
+        });
       }
       throw new Error('unexpected command');
     },

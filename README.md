@@ -148,9 +148,14 @@ names, paths, archive contents and argv. A concurrent process running as the
 same host user already has that user's access. Races with changes that process
 makes to the filesystem layout are outside the threat model. Keep managed
 paths free of mounts. The launcher has its own environment. It reads the guest
-environment from a private stdin frame and passes the remaining stdin bytes
-through to the guest. Omit the guest environment to use the minimal node
-environment.
+environment and a per-call nonce from a private stdin frame and passes the
+remaining stdin bytes through to the guest. Omit the guest environment to use
+the minimal node environment. The guest writes stdout and stderr directly to
+the executor. After observing termination, the supervisor writes a
+nonce-tagged line to stderr that the driver removes, preserving output on
+either side of that line. With a byte-capable executor such as
+`createLocalExec`, results include the original `stdoutBytes` and `stderrBytes`
+alongside the UTF-8 strings.
 
 Both drivers store exact absolute `nice` values from −20 to 19. macOS also
 supports the boolean `extensions.darwinBackground` setting
@@ -160,8 +165,10 @@ own internal Darwin background mark for `true`, or clears and verifies it for
 The OS describes effects on scheduling, I/O throttling and efficiency-core
 placement on Apple Silicon. Effective policy also depends on other kernel
 inputs. An unapplied setting prevents guest exec and raises `BareSettingError`.
-A signal at the exec boundary can leave the guest's launch indeterminate,
-reported as `BareAdmissionError`.
+A missing termination trailer raises `BareAdmissionError` with the output
+received. If the child recorded an exec attempt and died by signal, output
+establishes that the guest ran. A silent signal can arrive on either side of
+exec and also raises `BareAdmissionError`.
 See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html)
 and [XNU task policy](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c).
 
@@ -179,8 +186,9 @@ archive intact. A lost publication reply leaves the outcome unknown.
 
 Plain tar archives contain saved state and all workspace regular files, directories
 and symlinks as links, with permission bits and mtimes. Export writes POSIX PAX
-records with only `path`, `linkpath`, `size`, and `mtime` keys. Paths are UTF-8;
-times are POSIX decimal seconds, exported with nine fractional digits. Export
+records with only `path`, `linkpath`, `size`, and `mtime` keys. Names and link
+targets are UTF-8 in both plain headers and PAX records.
+Times are POSIX decimal seconds, exported with nine fractional digits. Export
 uses zero numeric ownership and empty owner names. Import accepts plain tar
 headers with optional per-member PAX metadata using only those keys.
 It restores ordinary permissions and creates symlinks after writing file data, so even links pointing

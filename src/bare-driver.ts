@@ -18,8 +18,13 @@ import { validateBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
 import { parseBareState, type BareState } from './bare/state.js';
-import type { Exec } from './exec.js';
-import { StartRefusedError, type PodDriver, type PodInfo } from './pod-driver.js';
+import type { Exec, ExecResult } from './exec.js';
+import {
+  StartRefusedError,
+  type GuestExecOptions,
+  type PodDriver,
+  type PodInfo,
+} from './pod-driver.js';
 import { isPodName } from './pod-name.js';
 import {
   isApplyResultForRequest,
@@ -88,6 +93,14 @@ export interface BareDriver extends PodDriver {
   forceStop(name: string): Promise<void>;
   /** Close admission, then attempt the fenced reopen. Existing processes continue. */
   restart(name: string): Promise<void>;
+  /**
+   * Run a guest with its output descriptors attached directly to the executor.
+   * An observed signal after an exec attempt is attributed to the guest only
+   * when it emitted output. A silent signal could have occurred on either side
+   * of exec. In that case, or without a termination receipt, throws
+   * {@link BareAdmissionError} with the output received.
+   */
+  exec(name: string, argv: readonly string[], settings?: GuestExecOptions): Promise<ExecResult>;
   /**
    * Archive saved state and workspace files, directories and symlinks, with
    * modes and mtimes. ACLs, xattrs and flags are excluded. Unsupported
@@ -240,7 +253,7 @@ function createBareDriver(
       ) {
         throw new TypeError('Invalid guest command');
       }
-      return runPrioritized(node, name, [command, ...args], settings);
+      return runPrioritized(node, root, name, [command, ...args], settings);
     },
     async setMetadata(name, entries) {
       validateInstanceName(name);

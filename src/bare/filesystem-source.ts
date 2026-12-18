@@ -326,6 +326,16 @@ def verify_archive_entries(path):
             raise ValueError('Unsupported archive entry: ' + current)
         pending.extend(os.path.join(current, child) for child in os.listdir(current))
 
+def validate_archive_names(member):
+    """Member names and link payloads must be representable as portable UTF-8."""
+    for name in (member.name, member.linkname):
+        try:
+            name.encode('utf-8', errors='strict')
+        except UnicodeError as error:
+            raise ValueError('Invalid bare archive name or link name: expected UTF-8') from error
+        if '\0' in name:
+            raise ValueError('Invalid bare archive name or link name: embedded NUL')
+
 def create_archive(stage):
     """Write a plain PAX tar with file metadata and symbolic link payloads."""
     import tarfile
@@ -334,8 +344,7 @@ def create_archive(stage):
     verify_archive_entries(workspace)
     def metadata(info):
         """Limit PAX metadata to the portable archive contract and exact mtimes."""
-        info.name.encode('utf-8')
-        info.linkname.encode('utf-8')
+        validate_archive_names(info)
         ns = os.lstat(os.path.join(pod, info.name)).st_mtime_ns
         sign = '-' if ns < 0 else ''
         seconds, fraction = divmod(abs(ns), 1000000000)
@@ -405,7 +414,7 @@ def validate_tar(stream):
             stream.seek(0)
             return
         try:
-            member = tarfile.TarInfo.frombuf(header, tarfile.ENCODING, 'surrogateescape')
+            member = tarfile.TarInfo.frombuf(header, 'utf-8', 'surrogateescape')
         except tarfile.HeaderError as error:
             raise ValueError('Invalid bare archive header') from error
         size = member.size
@@ -437,7 +446,7 @@ def open_verified_tar(source):
 
     with open(source, 'rb') as stream:
         validate_tar(stream)
-        with tarfile.open(fileobj=stream, mode='r:', errorlevel=2) as archive:
+        with tarfile.open(fileobj=stream, mode='r:', encoding='utf-8', errorlevel=2) as archive:
             yield archive
 
 def extract_archive(source, stage):
@@ -447,6 +456,7 @@ def extract_archive(source, stage):
     links = []
     with open_verified_tar(source) as archive:
         for member in archive:
+            validate_archive_names(member)
             parts = member_path(member.name)
             if member.name in members:
                 raise ValueError('Duplicate bare archive entry: ' + member.name)

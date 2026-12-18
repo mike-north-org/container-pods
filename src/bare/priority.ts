@@ -1,39 +1,49 @@
-/** Admit guests under the pod lock and isolate their environment and streams. */
+/** Admit guests under the pod lock and attribute termination without relaying guest output. */
+import { randomUUID } from 'node:crypto';
 import type { ExecResult } from '../exec.js';
 import type { GuestExecOptions } from '../pod-driver.js';
 import { bareEnvironment } from './command.js';
-import { BareAdmissionError, BareSettingError } from './error.js';
+import { BareAdmissionError, BareLockError, BareSettingError } from './error.js';
 import { podControl } from './filesystem-source.js';
-import type { bareNode } from './filesystem.js';
+import { bareControlError, type bareNode } from './filesystem.js';
+
+/** The leading newline belongs to the trailer, even when the guest left a partial line. */
+const trailerPrefix = '\ncontainer-pods-admission:';
 
 /**
  * Apply settings in the process that will become the guest. The supervising
  * process holds the pod lock until the close-on-exec pipe closes at exec or
- * child death. Only the supervisor can frame guest stdout. Guest stderr goes
- * directly to Exec.
+ * child death. Both guest output descriptors go directly to Exec. Only the
+ * supervisor writes the nonce-tagged trailer after observing the child exit.
  */
 const admission =
   podControl +
   String.raw`
 import errno
-import io
 import signal
 
 argv = operands
 
-def guest_environment():
+def control_frame():
     """Read the control frame from fd 0 without buffering any guest input."""
     def exact(size):
         chunks = []
         while size:
             chunk = os.read(0, min(size, 65536))
             if not chunk:
-                raise ValueError('Truncated bare guest environment')
+                raise ValueError('Truncated bare guest control frame')
             chunks.append(chunk)
             size -= len(chunk)
         return b''.join(chunks)
 
     return json.loads(exact(int.from_bytes(exact(4), 'big')))
+
+def emit_trailer(nonce, receipt, termination=''):
+    """Write a single bounded control record alongside the guest's stderr."""
+    # The whole line fits within POSIX's minimum PIPE_BUF, so a descendant's
+    # writes to the same pipe can precede or follow it without splitting it.
+    line = (${JSON.stringify(trailerPrefix)} + nonce + ' ' + receipt + '\t' + termination + '\n')
+    os.write(2, line.encode('ascii'))
 
 def configure_nice(target):
     """Set and verify an absolute priority in the process that will exec."""
@@ -90,29 +100,26 @@ def run_guest(channel, state, env):
     except BaseException:
         refuse(channel, ' failed')
 
-def admit():
-    """Acquire only after the supervisor starts and finish admission before releasing."""
-    env = guest_environment()
+def admit(env):
+    """Hold the pod lock until a refusal or the child's exec boundary."""
     acquire_lock()
+    pid = None
     can_release = True
     try:
         clean_stage()
         state = read_state(pod)
         if state['status'] != 'running':
-            print('stopped', flush=True)
-            sys.exit(1)
+            return 'stopped', None
         os.chdir(os.path.join(pod, 'workspace'))
+        # Python's pipe descriptors are non-inheritable across exec. The
+        # standard output and error descriptors are inherited as supplied.
         receipt, report = os.pipe()
-        output, guest_output = os.pipe()
         pid = os.fork()
         if pid == 0:
             # The child must never unwind the parent's lock cleanup, even if
             # descriptor setup or a priority probe fails unexpectedly.
             try:
                 os.close(receipt)
-                os.close(output)
-                os.dup2(guest_output, 1)
-                os.close(guest_output)
                 run_guest(report, state, env)
             finally:
                 os._exit(1)
@@ -120,71 +127,115 @@ def admit():
         can_release = False
         try:
             os.close(report)
-            os.close(guest_output)
             # EOF means the child crossed exec or died. In either case it can
             # make no further admission decision using the old state.
             with os.fdopen(receipt) as channel:
                 result = channel.read()
             can_release = True
-        except OSError as error:
-            raise LockError() from error
+        except OSError:
+            result = 'lock-error'
     finally:
         if can_release:
-            release_lock()
-    return result, output, pid
+            try:
+                release_lock()
+            except LockError:
+                if pid is None:
+                    raise
+                result = 'lock-error'
+    return result or 'indeterminate', pid
 
+frame = control_frame()
+nonce = frame['nonce']
 try:
-    result, output, pid = admit()
+    receipt, pid = admit(frame['env'])
 except (JournalError, LockError) as error:
-    report_control_error(error)
+    emit_trailer(nonce, 'journal-error' if isinstance(error, JournalError) else 'lock-error')
+    sys.exit(1)
 
-print(result or 'indeterminate', flush=True)
-captured = io.BytesIO()
-with os.fdopen(output, 'rb') as guest_stdout:
-    shutil.copyfileobj(guest_stdout, captured)
+if pid is None:
+    emit_trailer(nonce, receipt)
+    sys.exit(1)
 _, status = os.waitpid(pid, 0)
 if os.WIFSIGNALED(status):
-    termination = {'signal': signal.Signals(os.WTERMSIG(status)).name, 'exitCode': None}
+    termination = signal.Signals(os.WTERMSIG(status)).name
+elif os.WIFEXITED(status):
+    termination = str(os.WEXITSTATUS(status))
 else:
-    termination = {'signal': None, 'exitCode': os.WEXITSTATUS(status)}
-print(json.dumps(termination), flush=True)
-sys.stdout.buffer.write(captured.getvalue())
-sys.stdout.buffer.flush()
+    termination = ''
+emit_trailer(nonce, receipt, termination)
 `;
 
-/** Carry the lock through the guest exec and return its output and termination. */
+/**
+ * Return the observed guest termination with its original output. An exec
+ * attempt followed by a signal and no output leaves the handoff ambiguous.
+ */
 export async function runPrioritized(
   node: ReturnType<typeof bareNode>,
+  root: string,
   name: string,
   argv: readonly [string, ...string[]],
   settings?: GuestExecOptions,
 ): Promise<ExecResult> {
-  const env = Buffer.from(JSON.stringify(settings?.env ?? bareEnvironment));
+  const nonce = randomUUID();
+  const frame = Buffer.from(JSON.stringify({ env: settings?.env ?? bareEnvironment, nonce }));
   const length = Buffer.alloc(4);
-  length.writeUInt32BE(env.length);
-  const input = Buffer.concat([length, env, Buffer.from(settings?.stdin ?? '')]);
-  const result = await node(admission, 'admit', name, argv, input);
-  const end = result.stdout.indexOf('\n');
-  const receipt = result.stdout.slice(0, end);
+  length.writeUInt32BE(frame.length);
+  const input = Buffer.concat([length, frame, Buffer.from(settings?.stdin ?? '')]);
+  const result = await node(admission, 'admit', name, argv, input).catch((cause: unknown) => {
+    if (cause instanceof BareLockError) throw new BareAdmissionError(name, { cause });
+    throw cause;
+  });
+  const trailer = readTrailer(result, nonce);
+  if (!trailer) throw new BareAdmissionError(name, result);
+  const { receipt, termination, output } = trailer;
+  const controlError = bareControlError(root, name, receipt);
+  if (controlError) {
+    if (termination !== '') throw new BareAdmissionError(name, { ...output, cause: controlError });
+    throw controlError;
+  }
   if (receipt === 'nice' || receipt === 'darwinBackground') throw new BareSettingError(receipt);
   if (receipt === 'stopped') throw new Error(`Bare pod is not running: ${name}`);
-  const statusEnd = result.stdout.indexOf('\n', end + 1);
-  if (end < 0 || receipt === 'indeterminate' || statusEnd < 0) {
-    throw new BareAdmissionError(name);
+  if (receipt === 'exec failed') throw new Error(`Could not start bare guest command: ${name}`);
+  if (receipt === 'exec' && termination !== '') {
+    const exitCode = Number(termination);
+    if (exitCode >= 0 && exitCode <= 255) return { ...output, exitCode, signal: null };
+    if (
+      termination.startsWith('SIG') &&
+      ((output.stdoutBytes?.length ?? output.stdout.length) > 0 ||
+        (output.stderrBytes?.length ?? output.stderr.length) > 0)
+    ) {
+      return { ...output, exitCode: null, signal: termination as NodeJS.Signals };
+    }
   }
-  if (receipt !== 'exec') throw new Error(`Could not start bare guest command: ${name}`);
-  let status: { exitCode: number | null; signal: NodeJS.Signals | null };
-  try {
-    const parsed: unknown = JSON.parse(result.stdout.slice(end + 1, statusEnd));
-    if (typeof parsed !== 'object' || parsed === null) throw new Error();
-    status = parsed as typeof status;
-    if (!(
-      (Number.isInteger(status.exitCode) && status.signal === null) ||
-      (status.exitCode === null && typeof status.signal === 'string')
-    ))
-      throw new Error();
-  } catch {
-    throw new BareAdmissionError(name);
+  throw new BareAdmissionError(name, output);
+}
+
+/** Excise only the complete nonce-tagged line, before decoding stderr when bytes are available. */
+function readTrailer(result: ExecResult, nonce: string) {
+  const bytes = result.stderrBytes;
+  const raw = bytes && Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const stderr = raw ?? result.stderr;
+  const prefix = trailerPrefix + nonce + ' ';
+  const start = stderr.indexOf(prefix);
+  if (start < 0) return;
+  const body = start + prefix.length;
+  const end = stderr.indexOf('\n', body);
+  if (end < 0) return;
+  const match = /^([a-zA-Z -]+)\t(\d{1,3}|SIG[A-Z0-9]+)?$/.exec(stderr.slice(body, end).toString());
+  const receipt = match?.[1];
+  if (!receipt) return;
+  const termination = match[2] ?? '';
+  if (raw) {
+    const stderrBytes = Buffer.concat([raw.subarray(0, start), raw.subarray(end + 1)]);
+    return {
+      receipt,
+      termination,
+      output: { ...result, stderr: stderrBytes.toString('utf8'), stderrBytes },
+    };
   }
-  return { ...result, ...status, stdout: result.stdout.slice(statusEnd + 1) };
+  return {
+    receipt,
+    termination,
+    output: { ...result, stderr: result.stderr.slice(0, start) + result.stderr.slice(end + 1) },
+  };
 }

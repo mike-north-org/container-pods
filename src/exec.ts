@@ -1,3 +1,4 @@
+/** Define node command execution and collect local child-process results. */
 import { spawn } from 'node:child_process';
 import { constants } from 'node:os';
 
@@ -30,6 +31,8 @@ export interface ExecRequest {
    * written. When left out, standard input is closed at once.
    */
   readonly stdin?: string | Uint8Array | undefined;
+  /** Request original output bytes alongside the UTF-8 strings from executors that support byte capture. */
+  readonly captureOutputBytes?: boolean | undefined;
   /**
    * Aborting sends `killSignal` to the child (or to its process group, see
    * `killProcessGroup`). The promise then rejects with the signal's reason
@@ -66,6 +69,10 @@ export interface ExecResult {
   readonly stdout: string;
   /** Everything written to standard error, decoded as UTF-8. */
   readonly stderr: string;
+  /** Original stdout when the executor supports byte capture and it was requested. */
+  readonly stdoutBytes?: Uint8Array | undefined;
+  /** Original stderr when the executor supports byte capture and it was requested. */
+  readonly stderrBytes?: Uint8Array | undefined;
 }
 
 /**
@@ -98,7 +105,7 @@ export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 export function createLocalExec(): Exec {
   return (request) =>
     new Promise<ExecResult>((resolve, reject) => {
-      const { signal } = request;
+      const { captureOutputBytes, signal } = request;
       const killSignal = request.killSignal ?? 'SIGTERM';
       if (!Object.hasOwn(constants.signals, killSignal)) {
         reject(new TypeError(`Unknown killSignal: ${killSignal}`));
@@ -186,11 +193,14 @@ export function createLocalExec(): Exec {
             reject(signal.reason);
             return;
           }
+          const stdoutBytes = Buffer.concat(stdout);
+          const stderrBytes = Buffer.concat(stderr);
           resolve({
             exitCode,
             signal: exitSignal,
-            stdout: Buffer.concat(stdout).toString('utf8'),
-            stderr: Buffer.concat(stderr).toString('utf8'),
+            stdout: stdoutBytes.toString('utf8'),
+            stderr: stderrBytes.toString('utf8'),
+            ...(captureOutputBytes === true ? { stdoutBytes, stderrBytes } : {}),
           });
         });
       });

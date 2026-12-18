@@ -1,4 +1,5 @@
 /** Verify node filesystem boundaries and process settings against the node interpreter. */
+import { createHash } from 'node:crypto';
 import {
   chmod,
   link,
@@ -36,22 +37,22 @@ function barrier() {
 
 /** Build a literal ustar header so fixture paths bypass the tar writer's normalization. */
 function tarEntry(
-  name: string,
+  name: string | Buffer,
   type: '0' | '1' | '2' | '5' | '6' | 'x',
-  link = '',
+  link: string | Buffer = '',
   data = 'X',
 ): Buffer {
   const hasData = type === '0' || type === 'x';
   const entry = Buffer.alloc(hasData ? 1024 : 512);
-  entry.write(name);
-  entry.write('0000644\0', 100);
+  Buffer.from(name).copy(entry);
+  entry.write(type === '5' ? '0000755\0' : '0000644\0', 100);
   entry.write('0000000\0', 108);
   entry.write('0000000\0', 116);
   entry.write((hasData ? Buffer.byteLength(data) : 0).toString(8).padStart(11, '0') + '\0', 124);
   entry.write('00000000000\0', 136);
   entry.fill(32, 148, 156);
   entry.write(type, 156);
-  entry.write(link, 157);
+  Buffer.from(link).copy(entry, 157);
   entry.write('ustar\x0000', 257);
   const checksum = entry.subarray(0, 512).reduce((total, byte) => total + byte, 0);
   entry.write(checksum.toString(8).padStart(6, '0') + '\0 ', 148);
@@ -359,6 +360,27 @@ export function runBareIntegration(
       }
     });
 
+    it.each([
+      { field: 'name', member: tarEntry(Buffer.from('workspace/\xff', 'latin1'), '0') },
+      { field: 'symlink target', member: tarEntry('workspace/link', '2', Buffer.from([0xff])) },
+    ])(
+      'refuses invalid UTF-8 in a plain tar header $field before publication',
+      async ({ member }) => {
+        const archive = join(directory, 'invalid-name.tar');
+        await writeFile(
+          archive,
+          Buffer.concat([
+            tarEntry('workspace', '5'),
+            tarEntry('state.json', '0', '', '{"status":"stopped","metadata":{}}'),
+            member,
+            Buffer.alloc(1024),
+          ]),
+        );
+        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+        expect(await readdir(root)).toEqual([]);
+      },
+    );
+
     it('allows a retry after the stage owner marker cannot be written', async () => {
       const failing = create({
         python,
@@ -387,9 +409,114 @@ export function runBareIntegration(
           '-c',
           `import os, signal; os.write(${String(fd)}, b'guest'); os.kill(os.getpid(), signal.SIGTERM)`,
         ]);
-        expect(result.signal).toBe('SIGTERM');
+        expect(result).toMatchObject({ signal: 'SIGTERM', exitCode: null });
         expect(fd === 1 ? result.stdout : result.stderr).toBe('guest');
       }
+    });
+
+    it('streams 64 MiB without retaining it in the supervisor', async () => {
+      await driver.launch(image, 'work');
+      const rss = join(root, 'work', 'workspace', 'peak-rss');
+      const observed = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              '_, status = os.waitpid(pid, 0)',
+              [
+                '_, status = os.waitpid(pid, 0)',
+                'import resource',
+                `with open(${JSON.stringify(rss)}, 'w') as measurement:`,
+                '    print(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss, file=measurement)',
+              ].join('\n'),
+            ),
+          ),
+      });
+      const result = await observed.exec('work', [
+        python,
+        '-c',
+        'import sys\nfor _ in range(64):\n    sys.stdout.buffer.write(b"abc\\x00" * 262144)',
+      ]);
+      const digest = createHash('sha256');
+      const chunk = Buffer.from('abc\0'.repeat(262144));
+      for (let i = 0; i < 64; i++) digest.update(chunk);
+      expect(result).toMatchObject({ exitCode: 0, stderr: '' });
+      expect(result.stdoutBytes?.length).toBe(64 * 1024 * 1024);
+      expect(
+        createHash('sha256')
+          .update(result.stdoutBytes ?? '')
+          .digest('hex'),
+      ).toBe(digest.digest('hex'));
+      const nativePeak = Number(await readFile(rss, 'utf8'));
+      const peakBytes = platform === 'darwin' ? nativePeak : nativePeak * 1024;
+      expect(peakBytes).toBeLessThan(48 * 1024 * 1024);
+    });
+
+    it('keeps binary output, including a guest line resembling the trailer', async () => {
+      await driver.launch(image, 'work');
+      const stdout = Buffer.from([0, 255, 127, 10, 13, 0, 128]);
+      const stderr = Buffer.concat([
+        Buffer.from([255, 0, 13]),
+        Buffer.from('\ncontainer-pods-admission:00000000-0000-0000-0000-000000000000 exec\t13\n'),
+        Buffer.from([0, 128, 10]),
+      ]);
+      const result = await driver.exec('work', [
+        python,
+        '-c',
+        `import os; os.write(1, bytes.fromhex('${stdout.toString('hex')}')); os.write(2, bytes.fromhex('${stderr.toString('hex')}')); raise SystemExit(42)`,
+      ]);
+      expect(result).toMatchObject({
+        exitCode: 42,
+        signal: null,
+        stdoutBytes: stdout,
+        stderrBytes: stderr,
+      });
+      expect(result.stdout).toBe(stdout.toString('utf8'));
+      expect(result.stderr).toBe(stderr.toString('utf8'));
+    });
+
+    it('keeps stderr written by a descendant after the trailer', async () => {
+      await driver.launch(image, 'work');
+      const observed = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              '\nemit_trailer(nonce, receipt, termination)',
+              "\nemit_trailer(nonce, receipt, termination)\nwrite_exclusive('trailer-written', b'')",
+            ),
+          ),
+      });
+      const result = await observed.exec('work', [
+        python,
+        '-c',
+        String.raw`
+import os
+import time
+
+if os.fork() == 0:
+    for _ in range(500):
+        if os.path.exists('trailer-written'):
+            os.write(2, b'\xa9\r\nlast')
+            break
+        time.sleep(.01)
+    os._exit(0)
+
+os.write(2, b'first\xc3')
+raise SystemExit(42)
+`,
+      ]);
+      expect(result).toMatchObject({
+        exitCode: 42,
+        stderr: 'firsté\r\nlast',
+        stderrBytes: Buffer.from('firsté\r\nlast'),
+      });
     });
 
     it('does not attribute supervisor death after collecting the guest exit to the guest', async () => {
@@ -410,8 +537,14 @@ export function runBareIntegration(
           ),
       });
       await expect(
-        interrupted.exec('work', ['/bin/sh', '-c', 'echo guest; exit 42']),
-      ).rejects.toMatchObject({ name: 'BareAdmissionError' });
+        interrupted.exec('work', ['/bin/sh', '-c', 'printf guest; printf diagnostic >&2; exit 42']),
+      ).rejects.toMatchObject({
+        name: 'BareAdmissionError',
+        stdout: 'guest',
+        stderr: 'diagnostic',
+        stdoutBytes: Buffer.from('guest'),
+        stderrBytes: Buffer.from('diagnostic'),
+      });
     });
 
     it('round trips a file with a one microsecond mtime', async () => {
@@ -526,8 +659,17 @@ export function runBareIntegration(
         root,
         startFence: () => true,
         exec: (request) => {
-          expect(request.args?.join(' ')).not.toContain(secret);
-          expect(Object.values(request.env ?? {})).not.toContain(secret);
+          const input = Buffer.from(request.stdin ?? '');
+          const frame: unknown = JSON.parse(
+            input.subarray(4, 4 + input.readUInt32BE()).toString('utf8'),
+          );
+          expect(frame).toMatchObject({ env: { TOKEN: secret } });
+          const { nonce } = frame as { nonce: string };
+          expect(nonce).toMatch(/^[\da-f-]{36}$/);
+          for (const privateValue of [secret, nonce]) {
+            expect(request.args?.join(' ')).not.toContain(privateValue);
+            expect(Object.values(request.env ?? {}).join(' ')).not.toContain(privateValue);
+          }
           return exec(request);
         },
       });
@@ -550,32 +692,26 @@ export function runBareIntegration(
 
     it('reports child death at the handoff as indeterminate', async () => {
       await driver.launch(image, 'work');
-      let streams: { stdout: string; stderr: string } | undefined;
       const interrupted = create({
         python,
         root,
         startFence: () => true,
-        exec: async (request) => {
-          const result = await exec(
-            request.args?.[5] === 'admit'
-              ? injectBareSource(
-                  request,
-                  "        os.write(channel, b'exec')",
-                  '        os.kill(os.getpid(), signal.SIGKILL)',
-                )
-              : request,
-          );
-          if (request.args?.[5] === 'admit') streams = result;
-          return result;
-        },
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              '        exec_guest(env)',
+              '        os.kill(os.getpid(), signal.SIGKILL)\n        exec_guest(env)',
+            ),
+          ),
       });
       await expect(
         interrupted.exec('work', ['/usr/bin/touch', 'unexpected']),
       ).rejects.toMatchObject({
         name: 'BareAdmissionError',
+        stdout: '',
+        stderr: '',
       });
-      expect(streams?.stdout).toMatch(/^indeterminate\n/);
-      expect(streams?.stderr).toBe('');
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
       await driver.forceStop('work');
     });

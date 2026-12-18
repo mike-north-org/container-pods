@@ -11,6 +11,14 @@ export function bareLockPath(root: string, name: string): string {
   return posix.join(root, `.container-pods-${name}.lock`);
 }
 
+/** Map trusted node control receipts to the artifacts whose ownership needs attention. */
+export function bareControlError(root: string, name: string, receipt: string) {
+  if (receipt === 'lock-error') return new BareLockError(bareLockPath(root, name));
+  if (receipt === 'journal-error') {
+    return new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));
+  }
+}
+
 /** Bind the per-pod helper protocol to one node, including uncertain lock outcomes. */
 export function bareNode(exec: Exec, python: string, root: string, platform: 'macos' | 'linux') {
   return async (
@@ -24,16 +32,19 @@ export function bareNode(exec: Exec, python: string, root: string, platform: 'ma
     const args = [operation, root, name, holder, platform, ...operands];
     if (operation === 'list') return runBareCommand(exec, python, source, args);
     const lock = bareLockPath(root, name);
-    const result = await runBarePython(exec, python, source, args, { stdin }).catch(
-      (cause: unknown) => {
-        // The node may still be running the helper after the executor rejects.
-        if (cause instanceof BarePythonVersionError) throw cause;
-        throw new BareLockError(lock, { cause });
-      },
-    );
-    if (result.exitCode === 1 && result.stdout === 'lock-error\n') throw new BareLockError(lock);
-    if (result.exitCode === 1 && result.stdout === 'journal-error\n') {
-      throw new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));
+    const result = await runBarePython(exec, python, source, args, {
+      stdin,
+      ...(operation === 'admit' ? { captureOutputBytes: true } : {}),
+    }).catch((cause: unknown) => {
+      // The node may still be running the helper after the executor rejects.
+      if (cause instanceof BarePythonVersionError) throw cause;
+      throw new BareLockError(lock, { cause });
+    });
+    // Admission's stdout is entirely guest-owned. Only management uses it for receipts.
+    if (operation === 'admit') return result;
+    if (result.exitCode === 1 && result.stdout.endsWith('\n')) {
+      const error = bareControlError(root, name, result.stdout.slice(0, -1));
+      if (error) throw error;
     }
     return result;
   };

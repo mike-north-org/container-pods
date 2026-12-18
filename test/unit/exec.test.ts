@@ -44,6 +44,25 @@ describe('createLocalExec', () => {
     expect(result).toEqual({ exitCode: 0, signal: null, stdout: 'out', stderr: 'err' });
   });
 
+  it('returns the original stream bytes on request alongside the UTF-8 strings', async () => {
+    const stdoutBytes = Buffer.from([0, 255, 127]);
+    const stderrBytes = Buffer.from([13, 10, 128]);
+    const result = await exec({
+      ...script(
+        'process.stdout.write(Buffer.from([0, 255, 127])); process.stderr.write(Buffer.from([13, 10, 128]));',
+      ),
+      captureOutputBytes: true,
+    });
+    expect(result).toEqual({
+      exitCode: 0,
+      signal: null,
+      stdout: stdoutBytes.toString('utf8'),
+      stderr: stderrBytes.toString('utf8'),
+      stdoutBytes,
+      stderrBytes,
+    });
+  });
+
   it('resolves, not rejects, on a non-zero exit code', async () => {
     const result = await exec(script('process.stderr.write("nope"); process.exit(3);'));
     expect(result.exitCode).toBe(3);

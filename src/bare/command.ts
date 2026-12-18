@@ -22,7 +22,7 @@ export async function runBarePython(
   python: string,
   source: string,
   operands: readonly string[],
-  options?: Pick<ExecRequest, 'cwd' | 'stdin'>,
+  options?: Pick<ExecRequest, 'cwd' | 'stdin' | 'captureOutputBytes'>,
 ): Promise<ExecResult> {
   const result = await exec({
     ...options,

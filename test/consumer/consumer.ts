@@ -1,6 +1,8 @@
 import type {
   ApplyRequest,
   ApplyResult,
+  ExecRequest,
+  ExecResult,
   PodDriver,
   ParsedApplyRequest,
   ParsedApplyResult,
@@ -59,6 +61,10 @@ export type BareRequiredPython = Assert<
   Equal<Pick<BareDriverOptions, 'python'>, { readonly python: string }>
 >;
 export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'node'>, never>>;
+export type ExecByteCapture = Assert<Equal<ExecRequest['captureOutputBytes'], boolean | undefined>>;
+export type ExecStdoutBytes = Assert<Equal<ExecResult['stdoutBytes'], Uint8Array | undefined>>;
+export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array | undefined>>;
+export type BareAdmissionStderr = Assert<Equal<BareAdmissionError['stderr'], string>>;
 export const bareErrors = [
   BareAdmissionError,
   BareJournalError,
