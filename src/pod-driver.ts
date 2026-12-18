@@ -1,5 +1,6 @@
 /** Provider-neutral operations for observing and managing a pod's place on a node. */
 import type { ExecResult } from './exec.js';
+import type { ParsedApplyRequest, ParsedApplyResult } from './settings.js';
 
 /** The caller's start fence refused an operation that could start a pod. */
 export class StartRefusedError extends Error {
@@ -50,6 +51,14 @@ export interface GuestExecOptions {
 
 /** Common lifecycle and observation mechanisms; callers serialize lifecycle changes. */
 export interface PodDriver {
+  /**
+   * Apply independent requested settings exactly, without rescaling or rounding.
+   * Enforced means observed in effect; configured-only means stored but not
+   * observed in effect. Unsupported means no exact expression was written;
+   * failed reports a rejected or failed write. Leave actions have no outcome.
+   * Only parser-owned requests are accepted and results are parser-owned.
+   */
+  apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */
   readonly kind: string;
   /** Create and start a pod's place from an image. */

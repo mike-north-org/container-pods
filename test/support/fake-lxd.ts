@@ -13,6 +13,12 @@ interface Instance {
 
 /** Models only commands exercised by the contract and rejects unexpected argv. */
 export class FakeLxd {
+  /** Override effective guest memory independently of stored configuration. */
+  memoryObservation: string | undefined;
+  /** Refuse memory configuration writes when set. */
+  memoryRefusal: string | undefined;
+  /** Count configuration writes for unsupported-setting assertions. */
+  memoryWrites = 0;
   private readonly ephemeral = new Set<string>();
   private readonly deferredEphemeral = new Set<string>();
   /** Simulate an ephemeral instance whose deletion has not completed. */
@@ -137,6 +143,27 @@ export class FakeLxd {
     }
     if (verb === 'query' && typeof args[1] === 'string') {
       const instancePath = /^\/1\.0\/instances\/([^/]+)\?project=default$/.exec(args[1]);
+      if (
+        instancePath &&
+        args[2] === '--request' &&
+        args[3] === 'PATCH' &&
+        args[4] === '--data' &&
+        args[6] === '--wait' &&
+        args.length === 7
+      ) {
+        const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
+        if (!instance) return Promise.resolve(fail('not found'));
+        this.memoryWrites++;
+        if (this.memoryRefusal) return Promise.resolve(fail(this.memoryRefusal));
+        const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
+        if (Object.keys(data.config).join() !== 'limits.memory')
+          throw new Error('Unexpected configuration');
+        const value = data.config['limits.memory'];
+        if (value === '') delete instance.config['limits.memory'];
+        else if (typeof value === 'string') instance.config['limits.memory'] = value;
+        else throw new Error('Invalid memory value');
+        return Promise.resolve(ok());
+      }
       if (instancePath && args.length === 2) {
         const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
         if (!instance) return Promise.resolve(fail('not found'));
@@ -264,6 +291,12 @@ export class FakeLxd {
         env[pair.slice(0, index)] = pair.slice(index + 1);
       }
       const guest = args.slice(delimiter + 1);
+      if (guest.join(' ') === 'cat /sys/fs/cgroup/memory.max') {
+        const instance = this.instances.get(args[1]);
+        return Promise.resolve(
+          ok(`${this.memoryObservation ?? instance?.config['limits.memory'] ?? 'max'}\n`),
+        );
+      }
       if (guest.join(' ') === 'id -u') return Promise.resolve(ok('0\n'));
       if (guest.join(' ') === 'touch /run/container-pods-marker') {
         this.runtimeMarkers.add(args[1]);

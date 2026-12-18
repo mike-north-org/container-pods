@@ -7,6 +7,13 @@ import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
+import {
+  isApplyResultForRequest,
+  parseApplyResult,
+  type ParsedApplyRequest,
+  type ParsedApplyResult,
+  type SettingResult,
+} from './settings.js';
 export { StartRefusedError } from './pod-driver.js';
 
 // Staging beside the destination makes replacement atomic on the same filesystem.
@@ -78,6 +85,90 @@ export function createLxdDriver(options: LxdDriverOptions) {
     return entries[0];
   }
   return {
+    /** Apply exact settings independently and report observed enforcement. */
+    async apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
+      validateInstanceName(name);
+      const empty = parseApplyResult({});
+      if (!empty.ok) throw new Error(empty.error);
+      // The coverage helper validates parser ownership before inspecting the request.
+      isApplyResultForRequest(empty.value, request);
+      const result: {
+        memoryMax?: SettingResult;
+        cpuWeight?: SettingResult;
+        nice?: SettingResult;
+        extensions?: Record<string, SettingResult>;
+      } = {};
+      if (request.cpuWeight && request.cpuWeight.action !== 'leave')
+        result.cpuWeight = {
+          status: 'unsupported',
+          reason: 'LXD CPU priority uses a 0–10 scale, not cgroup weight; rescaling is forbidden',
+        };
+      if (request.nice && request.nice.action !== 'leave')
+        result.nice = {
+          status: 'unsupported',
+          reason: 'Nice is a per-process attribute, not an instance setting',
+        };
+      for (const [key, value] of Object.entries(request.extensions ?? {})) {
+        if (value && value.action !== 'leave') {
+          result.extensions ??= Object.create(null) as Record<string, SettingResult>;
+          result.extensions[key] = {
+            status: 'unsupported',
+            reason: 'LXD driver defines no extensions',
+          };
+        }
+      }
+      const memory = request.memoryMax;
+      if (memory && memory.action !== 'leave') {
+        const expected = memory.action === 'clear' ? 'max' : String(memory.value);
+        try {
+          await command([
+            'query',
+            instancePath(name),
+            '--request',
+            'PATCH',
+            '--data',
+            JSON.stringify({
+              config: { 'limits.memory': memory.action === 'clear' ? '' : expected },
+            }),
+            '--wait',
+          ]);
+        } catch (error) {
+          result.memoryMax = { status: 'failed', error: String(error) };
+        }
+        if (!result.memoryMax) {
+          try {
+            const instance = await getInstance(name);
+            if (instance?.status !== 'running') {
+              result.memoryMax = {
+                status: 'configured-only',
+                reason: `Instance state: ${instance?.status ?? 'unavailable'}`,
+              };
+            } else {
+              const observed = await this.exec(name, ['cat', '/sys/fs/cgroup/memory.max']);
+              const value = observed.stdout.trim();
+              result.memoryMax =
+                observed.exitCode === 0 && value === expected
+                  ? { status: 'enforced' }
+                  : {
+                      status: 'configured-only',
+                      reason:
+                        observed.exitCode === 0
+                          ? `Observed memory.max: ${value}`
+                          : `Cannot read memory.max: ${observed.stderr}`,
+                    };
+            }
+          } catch (error) {
+            result.memoryMax = {
+              status: 'configured-only',
+              reason: `Cannot observe memory.max: ${String(error)}`,
+            };
+          }
+        }
+      }
+      const parsed = parseApplyResult(result);
+      if (!parsed.ok) throw new Error(parsed.error);
+      return parsed.value;
+    },
     /** Provider implemented by this driver. */
     kind: 'lxd',
     /** Configurable LXD mechanisms; availability on a node is not probed. */

@@ -29,6 +29,7 @@ describe('LXD driver conformance', () => {
       async () => {
         const host = new FakeLxd();
         let commands = 0;
+        let applyCommands = 0;
         let directory: string | undefined;
         let archiveFailure:
           | {
@@ -39,7 +40,10 @@ describe('LXD driver conformance', () => {
               failureReached: () => Promise<boolean>;
             }
           | undefined;
-        let exec: Exec = host.exec;
+        let exec: Exec = (request) => {
+          applyCommands += 1;
+          return host.exec(request);
+        };
         if (testCase.id === 'C26') {
           directory = await mkdtemp(join(tmpdir(), 'container-pods-test-'));
           const root = directory;
@@ -80,6 +84,7 @@ describe('LXD driver conformance', () => {
             image: 'image-a',
             timeoutSeconds: 30,
             prepare: host.prepare,
+            unsupportedApply: { key: 'unknown', writes: () => applyCommands },
             forceStopAttempts: () => host.forceStopAttempts,
             isInjectedStopFailure: (error) =>
               error instanceof Error && error.message.includes('stop timed out'),

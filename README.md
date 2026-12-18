@@ -77,6 +77,14 @@ and use `conformanceSkipReason` to explain unsupported cases.
 
 ## Settings data
 
+`driver.apply(name, request)` accepts a parsed request and applies each setting
+independently, without rounding or rescaling. Each set or clear has an outcome:
+`enforced` means observed in effect, `configured-only` means stored but not
+observed in effect, `failed` reports a write error, and `unsupported` means
+the driver cannot express the setting exactly and did not write it. Leave and
+omitted settings have no outcome. LXD supports memory limits; CPU weight,
+instance nice, and extensions are unsupported.
+
 Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
 data boundary. Each returns either an error or a detached, frozen value;
 drivers and apply operations must act on that returned value. Extension
