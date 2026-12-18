@@ -100,7 +100,8 @@ export function parseInventory(output: string): PodInfo[] {
         (typeof configured !== 'string' || (configured !== '' && !validInterfaceName(configured)))
       )
         throw new Error('Invalid NIC interface');
-      const iface = configured || metadata[`volatile.${key}.name`] || key;
+      const iface = configured || metadata[`volatile.${key}.name`];
+      if (iface === undefined || iface === '') continue;
       if (!validInterfaceName(iface)) throw new Error('Invalid NIC interface');
       const addresses = byInterface.get(iface);
       if (addresses) ipv4Entries.push([key, addresses]);

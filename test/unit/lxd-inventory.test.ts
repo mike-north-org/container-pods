@@ -23,7 +23,10 @@ describe('LXD inventory', () => {
       lan0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
       eth0: { addresses: [{ family: 'inet', address: '203.0.113.8', scope: 'global' }] },
     };
-    const expanded_devices = { uplink: { type: 'nic', name: 'lan0' }, eth0: { type: 'nic' } };
+    const expanded_devices = {
+      uplink: { type: 'nic', name: 'lan0' },
+      eth0: { type: 'nic', name: 'eth0' },
+    };
     expect(
       (
         await driver(JSON.stringify([{ ...entry, expanded_devices, state: { network } }])).get(
@@ -102,7 +105,9 @@ describe('LXD inventory', () => {
     expect(
       (
         await driver(
-          JSON.stringify([{ ...entry, expanded_devices: { eth0: { type: 'nic' } }, state }]),
+          JSON.stringify([
+            { ...entry, expanded_devices: { eth0: { type: 'nic', name: 'eth0' } }, state },
+          ]),
         ).get('ctr-1')
       )?.ipv4ByDevice,
     ).toEqual({ eth0: ['203.0.113.7'] });
@@ -123,6 +128,18 @@ describe('LXD inventory', () => {
     expect((await driver(JSON.stringify([instance])).get('ctr-1'))?.ipv4ByDevice).toEqual({
       uplink: ['203.0.113.7'],
     });
+  });
+
+  it('lists a stopped instance whose device key has no assigned interface', async () => {
+    const instance = {
+      ...entry,
+      status: 'Stopped',
+      expanded_devices: { 'development-uplink': { type: 'nic' } },
+    };
+    const observed = await driver(JSON.stringify([instance])).list();
+    expect(observed[0]?.name).toBe('ctr-1');
+    expect(observed[0]?.ipv4ByDevice).toBeUndefined();
+    expect((await driver(JSON.stringify([instance])).get('ctr-1'))?.name).toBe('ctr-1');
   });
 
   it.each([false, 0, 'bad name', 'bad/name', 'bad:name', 'x'.repeat(16)])(
