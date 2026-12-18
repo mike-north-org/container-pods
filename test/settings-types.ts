@@ -1,4 +1,8 @@
 import type { ApplyResult, SettingRequest } from '../src/index.js';
+import type { ApplyRequest } from '../src/index.js';
+
+// @ts-expect-error An extension entry cannot be undefined.
+export const invalidRequest: ApplyRequest = { custom: undefined };
 
 const invalidClear = { action: 'clear' as const, value: 1 };
 // @ts-expect-error Clear cannot carry a value, including through a variable.

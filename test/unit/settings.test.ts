@@ -5,6 +5,7 @@ import {
   isSettingRequest,
   isSettingResult,
   isSettings,
+  outcomeOf,
 } from '../../src/index.js';
 import type { ApplyRequest, ApplyResult } from '../../src/index.js';
 
@@ -90,5 +91,78 @@ describe('settings', () => {
     ).toBe(true);
     expect(isApplyRequest({ custom: { action: 'set' } })).toBe(false);
     expect(isApplyRequest(JSON.parse('{"__proto__":{"action":"clear"}}'))).toBe(false);
+  });
+
+  it('rejects arrays and accessors without invoking them', () => {
+    const array: unknown[] = [];
+    Object.setPrototypeOf(array, null);
+    expect(isSettings(array)).toBe(false);
+    Object.defineProperty(array, 'action', { value: 'clear' });
+    Object.defineProperty(array, 'status', { value: 'enforced' });
+    expect(isSettingRequest(array)).toBe(false);
+    expect(isSettingResult(array)).toBe(false);
+    let calls = 0;
+    const getter = () => {
+      calls++;
+      return 'set';
+    };
+    expect(
+      isSettings({
+        get custom() {
+          return getter();
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isSettingRequest({
+        get action() {
+          return getter();
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isSettingResult({
+        get status() {
+          return getter();
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isApplyRequest({
+        memoryMax: {
+          get action() {
+            return getter();
+          },
+          value: 'bad',
+        },
+      }),
+    ).toBe(false);
+    expect(
+      isApplyResultForRequest(
+        {},
+        {
+          custom: {
+            get action() {
+              return getter() as 'leave';
+            },
+          },
+        },
+      ),
+    ).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it('uses own keys for coverage and lookups', () => {
+    expect(isApplyRequest({ custom: undefined })).toBe(false);
+    expect(
+      isApplyResultForRequest({ wrong: { status: 'enforced' } }, { right: { action: 'clear' } }),
+    ).toBe(false);
+    expect(outcomeOf({}, 'toString')).toBeUndefined();
+    Object.defineProperty(Object.prototype, 'memoryMax', { configurable: true, value: 'bad' });
+    try {
+      expect(isSettings({})).toBe(false);
+    } finally {
+      delete (Object.prototype as Record<string, unknown>).memoryMax;
+    }
   });
 });

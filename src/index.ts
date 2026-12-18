@@ -13,4 +13,5 @@ export {
   isSettingResult,
   isApplyRequest,
   isApplyResultForRequest,
+  outcomeOf,
 } from './settings.js';
