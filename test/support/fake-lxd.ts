@@ -44,6 +44,8 @@ export class FakeLxd {
   cpuWeightReadback: string | undefined;
   cpuWeightWriteRefusal: string | undefined;
   cgroupPath: string | undefined;
+  /** Instance-visible init membership, relative to its cgroup namespace root. */
+  guestCgroup = '0::/init.scope';
   private activeCgroup = '';
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
@@ -88,6 +90,8 @@ export class FakeLxd {
     script: string,
     expected: string,
     weight: string,
+    project: string,
+    name: string,
   ): Promise<ExecResult> {
     const root = await mkdtemp(join(tmpdir(), 'fake-lxd-weight-'));
     try {
@@ -98,6 +102,8 @@ export class FakeLxd {
       const fds = join(root, 'fds');
       const mountinfo = join(root, 'mountinfo');
       const curl = join(root, 'curl');
+      const lxc = join(root, 'lxc');
+      const guestFile = join(root, 'guest-cgroup');
       await mkdir(payload, { recursive: true });
       await mkdir(join(proc, '1234'), { recursive: true });
       await mkdir(fds);
@@ -112,6 +118,12 @@ export class FakeLxd {
         '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1234}}\'\n',
       );
       await chmod(curl, 0o700);
+      await writeFile(guestFile, `${this.guestCgroup}\n`);
+      await writeFile(
+        lxc,
+        '#!/bin/sh\nset -eu\ntest "$LXD_SOCKET" = socket\ntest "$#" -eq 9\ntest "$1" = --force-local\ntest "$2" = --project\ntest "$3" = "$FAKE_PROJECT"\ntest "$4" = exec\ntest "$5" = --force-noninteractive\ntest "$6" = "local:$FAKE_NAME"\ntest "$7" = --\ntest "$8" = cat\ntest "$9" = /proc/1/cgroup\ncat "$FAKE_GUEST_CGROUP"\n',
+      );
+      await chmod(lxc, 0o700);
       const result = await createLocalExec()({
         command: 'sh',
         args: [
@@ -127,8 +139,15 @@ export class FakeLxd {
           'socket',
           'http://lxd/1.0/instances/pod/state?project=default',
           fds,
+          project,
+          name,
         ],
-        env: { PATH: `${root}:${process.env.PATH ?? ''}` },
+        env: {
+          PATH: `${root}:${process.env.PATH ?? ''}`,
+          FAKE_GUEST_CGROUP: guestFile,
+          FAKE_PROJECT: project,
+          FAKE_NAME: name,
+        },
       });
       if (result.exitCode === 0) {
         this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
@@ -290,6 +309,8 @@ export class FakeLxd {
         request.args[1] ?? '',
         request.args[4] ?? '',
         request.args[5] ?? '',
+        request.args[12] ?? '',
+        request.args[13] ?? '',
       );
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');

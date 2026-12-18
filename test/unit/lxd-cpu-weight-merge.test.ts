@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { mergeCpuWeight } from '../../src/lxd/cpu-weight-merge.js';
 
 describe('raw LXC CPU weight merge', () => {
+  it('preserves mixed separators and places the weight after a quoted reset', () => {
+    expect(
+      mergeCpuWeight(
+        'lxc.cgroup2.cpu.weight = 1\n# boundary\rlxc.cgroup2 = ""\nlxc.cgroup2.cpu.weight = 2',
+        500,
+      ),
+    ).toBe('# boundary\rlxc.cgroup2 = ""\nlxc.cgroup2.cpu.weight = 500');
+  });
   it.each(['""', "''"])('places the weight after the quoted reset %s', (value) => {
     const reset = `lxc.cgroup2 = ${value}`;
     expect(

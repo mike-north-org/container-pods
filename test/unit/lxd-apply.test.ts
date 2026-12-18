@@ -24,6 +24,55 @@ function httpResponse(metadata: unknown) {
 }
 
 describe('LXD apply', () => {
+  it('does not write the conventional shared parent after a boot-time layout key is removed', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.cpuWeight = '777';
+    fake.cgroupPath = '/lxc.payload.apply-test_pod/child';
+    fake.guestCgroup = '0::/';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    expect(fake.cpuWeight).toBe('777');
+  });
+  it('preserves a comment containing a Unicode line separator without inventing a layout directive', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const raw = '# comment\u2028lxc.cgroup.dir.container = shared';
+    await fake.exec({
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'apply-test',
+        'config',
+        'set',
+        'pod',
+        `raw.lxc=${raw}`,
+      ],
+    });
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
+    const result = await fake.exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=apply-test'],
+    });
+    expect(
+      (JSON.parse(result.stdout) as { config: Record<string, string> }).config['raw.lxc'],
+    ).toBe(`${raw}\nlxc.cgroup2.cpu.weight = 500`);
+  });
   it('reconciles a lost CPU-only fallback reply without issuing a stale memory write', async () => {
     const fake = new FakeLxd('apply-test');
     fake.memoryRefusal = 'memory denied';

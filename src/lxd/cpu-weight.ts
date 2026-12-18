@@ -1,7 +1,7 @@
 /** Apply an exact CPU weight through LXD configuration and host cgroup observation. */
 import type { Exec } from '../exec.js';
 import type { SettingRequest, SettingResult } from '../settings.js';
-import { mergeCpuWeight } from './cpu-weight-merge.js';
+import { mergeCpuWeight, splitLxcLines } from './cpu-weight-merge.js';
 import { liveCpuWeightScript } from './cpu-weight-live.js';
 import { pinnedExecScript } from './pinned-exec.js';
 
@@ -42,6 +42,9 @@ async function observeLive(
         String(state.pid),
         endpoint.socket,
         `${endpoint.baseUrl}${path.replace('?project=', '/state?project=')}`,
+        '/proc/self/fd',
+        project,
+        name,
       ],
     });
     if (live.exitCode !== 0) throw new Error(live.stderr);
@@ -115,11 +118,15 @@ export async function applyCpuWeight(
     const effectiveRaw = expanded['raw.lxc'];
     if (effectiveRaw !== undefined && typeof effectiveRaw !== 'string')
       throw new Error('Invalid expanded raw.lxc');
-    const layout = /^[ \t]*lxc\.cgroup2?\.(?:dir(?:\.[^\s=]+)?|relative)[ \t]*=/m;
-    const explicitLayout = layout.test(old ?? '') || layout.test(effectiveRaw ?? '');
+    const layout = /^[ \t]*lxc\.cgroup2?\.(?:dir(?:\.[^\s=]+)?|relative)[ \t]*=/;
+    const explicitLayout = [old ?? '', effectiveRaw ?? ''].some((raw) =>
+      splitLxcLines(raw).some((line) => layout.test(line)),
+    );
     if (
-      /^[ \t]*lxc\.(?:include|hook(?:\.[^\s=]+)?|net\.[^\s=]+\.script\.[^\s=]+|init\.cmd|execute\.cmd|cgroup2\.cpu\.weight\.[^\s=]+)[ \t]*=/m.test(
-        old ?? '',
+      splitLxcLines(old ?? '').some((line) =>
+        /^[ \t]*lxc\.(?:include|hook(?:\.[^\s=]+)?|net\.[^\s=]+\.script\.[^\s=]+|init\.cmd|execute\.cmd|cgroup2\.cpu\.weight\.[^\s=]+)[ \t]*=/.test(
+          line,
+        ),
       )
     )
       return { status: 'unsupported', reason: 'raw.lxc contains an opaque CPU weight directive' };
