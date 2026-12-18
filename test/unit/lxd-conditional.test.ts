@@ -7,8 +7,10 @@ import { FakeLxd } from '../support/fake-lxd.js';
 
 it('does not overwrite a concurrent change in the fake backend', async () => {
   const fake = new FakeLxd('project-a');
+  let attempts = 0;
   const exec: Exec = async (request) => {
     if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      attempts++;
       const changed = await fake.exec({
         command: 'env',
         args: [
@@ -29,11 +31,24 @@ it('does not overwrite a concurrent change in the fake backend', async () => {
   };
   const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
   await driver.create('image', 'pod');
-  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 100 },
+    nice: { action: 'leave' },
+    extensions: { example: { action: 'clear' }, skip: { action: 'leave' } },
+  });
   if (!parsed.ok) throw new Error(parsed.error);
-  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('conflict');
+  const result = await driver.apply('pod', parsed.value);
+  expect(result.memoryMax?.status).toBe('conflict');
+  expect(result.cpuWeight?.status).toBe('unsupported');
+  expect(result.nice).toBeUndefined();
+  expect(result.extensions?.['example']?.status).toBe('unsupported');
+  expect(result.extensions?.['skip']).toBeUndefined();
+  expect(Object.isFrozen(result)).toBe(true);
+  expect(Object.isFrozen(result.memoryMax)).toBe(true);
   expect((await driver.get('pod'))?.metadata['limits.memory']).toBe('536870912');
   expect(fake.memoryWrites).toBe(0);
+  expect(attempts).toBe(1);
 });
 
 it('refuses to overwrite an instance changed after the read', async () => {
