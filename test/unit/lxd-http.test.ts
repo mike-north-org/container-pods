@@ -49,6 +49,10 @@ it('sends the read version in a conditional PATCH through Exec', async () => {
   expect(calls[0]?.args).toContain('If-Match: "version"');
   expect(calls[0]?.args).toContain('--noproxy');
   expect(calls[0]?.args).toContain('*');
+  expect(calls[0]?.args).toContain('--connect-timeout');
+  expect(calls[0]?.args).toContain('10');
+  expect(calls[0]?.args).toContain('--max-time');
+  expect(calls[0]?.args).toContain('60');
   expect(calls[0]?.args).toContain('http://lxd/1.0/instances/a?project=p');
   expect(calls[0]?.stdin).toBe('{"config":{"limits.memory":"1"}}');
 });
@@ -88,7 +92,26 @@ it('waits for an asynchronous operation in the same project', async () => {
     'p',
     '{"type":"async","operation":"/1.0/operations/abc"}',
   );
-  expect(calls[0]?.args).toContain('http://lxd/1.0/operations/abc/wait?project=p');
+  expect(calls[0]?.args).toContain('http://lxd/1.0/operations/abc/wait?project=p&timeout=45');
+});
+
+it('disables ambient proxies for HTTPS requests', async () => {
+  let args: readonly string[] = [];
+  await requestLxd(
+    (request) => {
+      args = request.args ?? [];
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{}',
+        stderr: '',
+      });
+    },
+    { baseUrl: 'https://example.test', curlArgs: [] },
+    '/1.0/instances/a?project=p',
+  );
+  expect(args).toContain('--noproxy');
+  expect(args).toContain('*');
 });
 
 it('reports an operation failure', async () => {

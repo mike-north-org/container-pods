@@ -190,6 +190,10 @@ After clear, LXD reports configured-only because its state API cannot distinguis
 an unlimited cgroup from an unreadable one. An enforced result describes the
 instance's own observed limit; ancestor cgroups can impose a lower ceiling.
 LXD may also adjust the runtime swap limit when memory changes.
+Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
+transfer timeout; asynchronous operation waits ask the server for at most 45 seconds.
+An uncertain write is not retried and may already have committed.
+
 The LXD instance write is conditional on the version read. Conflicts are reported
 without retrying. Consumers may serialize per container as defence in depth;
 the conditional write does not depend on serialization. The instance ETag does

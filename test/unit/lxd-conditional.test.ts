@@ -154,3 +154,23 @@ it('reports a non-conflict write failure as failed', async () => {
     ).memoryMax?.status,
   ).toBe('failed');
 });
+
+it('reports a potentially committed write when its response is lost', async () => {
+  const fake = new FakeLxd('p');
+  const exec: Exec = async (request) => {
+    if (request.args?.includes('PATCH')) {
+      await fake.exec(request);
+      throw new Error('connection lost');
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!request.ok) throw new Error(request.error);
+  const result = await driver.apply('pod', request.value);
+  expect(result.memoryMax?.status).toBe('failed');
+  if (result.memoryMax?.status === 'failed')
+    expect(result.memoryMax.error).toContain('may have been committed');
+  expect(fake.memoryWrites).toBe(1);
+});

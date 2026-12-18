@@ -159,14 +159,25 @@ export function createLxdDriver(options: LxdDriverOptions) {
     etag: string,
     config: Readonly<Record<string, string>>,
   ): Promise<'written' | 'conflict'> {
-    const response = await requestLxd(options.exec, remote, instancePath(name), {
-      etag,
-      body: JSON.stringify({ config }),
-    });
+    let response;
+    try {
+      response = await requestLxd(options.exec, remote, instancePath(name), {
+        etag,
+        body: JSON.stringify({ config }),
+      });
+    } catch (error) {
+      throw new Error(`Instance write may have been committed: ${String(error)}`, { cause: error });
+    }
     if (response.status === 412) return 'conflict';
     if (response.status < 200 || response.status >= 300)
-      throw new Error(`Instance write HTTP ${String(response.status)}: ${response.body}`);
-    await waitLxdOperation(options.exec, remote, project, response.body);
+      throw new Error(
+        `Instance write may have been committed; HTTP ${String(response.status)}: ${response.body}`,
+      );
+    try {
+      await waitLxdOperation(options.exec, remote, project, response.body);
+    } catch (error) {
+      throw new Error(`Instance write may have been committed: ${String(error)}`, { cause: error });
+    }
     return 'written';
   }
   async function getInstance(name: string): Promise<PodInfo | undefined> {

@@ -51,8 +51,13 @@ export async function requestLxd(
       '--include',
       '--fail-with-body',
       '--suppress-connect-headers',
-      // LXD's Unix transport connects directly regardless of proxy environment.
-      ...(remote.curlArgs.includes('--unix-socket') ? ['--noproxy', '*'] : []),
+      // Bound each transport attempt and prevent curl's proxy environment from changing routing.
+      '--connect-timeout',
+      '10',
+      '--max-time',
+      '60',
+      '--noproxy',
+      '*',
       ...remote.curlArgs,
       ...(patch
         ? [
@@ -94,7 +99,7 @@ export async function waitLxdOperation(
   const waited = await requestLxd(
     exec,
     remote,
-    `${response.operation}/wait?project=${encodeURIComponent(project)}`,
+    `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`,
   );
   if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
   const data: unknown = JSON.parse(waited.body);
