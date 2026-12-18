@@ -4,9 +4,10 @@
  * Readings carry the caller's clock; deltas compare two chosen readings and
  * omits reset or unmatched CPU counters. All node access uses the supplied Exec;
  * a guest-bound Exec observes guest procfs, which can be virtualized. The caller's
- * clock is sampled after the final source read.
+ * clock is sampled after the final source read. A rejected Exec leaves only its
+ * source unknown; malformed readable data still raises ReaderFormatError.
  */
-import type { Exec } from './exec.js';
+import type { Exec, ExecRequest, ExecResult } from './exec.js';
 
 /** A structurally invalid observation. */
 export class ReaderFormatError extends Error {}
@@ -27,6 +28,14 @@ export interface NodeReading {
   readonly unknowns: readonly string[];
 }
 const names = ['MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'] as const;
+/** A failed command launch leaves this source unknown without affecting other reads. */
+async function observe(exec: Exec, request: ExecRequest): Promise<ExecResult | undefined> {
+  try {
+    return await exec(request);
+  } catch {
+    return undefined;
+  }
+}
 function integer(value: string | undefined, source: string): bigint {
   if (value === undefined || !/^\d+$/.test(value)) throw new ReaderFormatError(`Invalid ${source}`);
   return BigInt(value);
@@ -124,16 +133,16 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
 }
 /** Read Linux sources separately, then sample the caller's clock after the last read. */
 export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
-  const stat = await exec({ command: 'cat', args: ['--', '/proc/stat'] });
-  const mem = await exec({ command: 'cat', args: ['--', '/proc/meminfo'] });
+  const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });
+  const mem = await observe(exec, { command: 'cat', args: ['--', '/proc/meminfo'] });
   const at = options.clock();
   const complete = (stdout: string, ok: boolean): string =>
     ok ? stdout : stdout.slice(0, stdout.lastIndexOf('\n') + 1);
-  const cpu = parseProcStat(complete(stat.stdout, stat.exitCode === 0));
-  const memory = parseMeminfo(complete(mem.stdout, mem.exitCode === 0));
+  const cpu = parseProcStat(complete(stat?.stdout ?? '', stat?.exitCode === 0));
+  const memory = parseMeminfo(complete(mem?.stdout ?? '', mem?.exitCode === 0));
   const unknowns = [
-    ...(stat.exitCode === 0 ? [] : ['/proc/stat']),
-    ...(mem.exitCode === 0 ? [] : ['/proc/meminfo']),
+    ...(stat?.exitCode === 0 ? [] : ['/proc/stat']),
+    ...(mem?.exitCode === 0 ? [] : ['/proc/meminfo']),
     ...(cpu.some((row) => row.name === 'cpu') ? [] : ['cpu']),
     ...names.filter((name) => memory[name] === undefined),
   ];
@@ -184,17 +193,21 @@ export async function readContainerMarkers(exec: Exec): Promise<{
   const cgroups: string[] = [];
   for (const path of ['/.dockerenv', '/run/.containerenv', '/proc/1/environ', '/proc/1/cgroup']) {
     if (path === '/.dockerenv' || path === '/run/.containerenv') {
-      const parent = path === '/.dockerenv' ? '/' : '/run';
+      const parent = path === '/.dockerenv' ? '/' : '/run/';
       const name = path === '/.dockerenv' ? '.dockerenv' : '.containerenv';
-      const result = await exec({
+      const result = await observe(exec, {
         command: 'find',
         args: [parent, '-mindepth', '1', '-maxdepth', '1', '-name', name, '-print'],
       });
-      if (result.exitCode === 0 && result.stdout === `${path}\n`) markers.push(path);
-      else if (result.exitCode !== 0 || result.stdout !== '') unknowns.push(path);
+      if (result?.exitCode === 0 && result.stdout === `${path}\n`) markers.push(path);
+      else if (result?.exitCode !== 0 || result.stdout !== '') unknowns.push(path);
       continue;
     }
-    const result = await exec({ command: 'cat', args: ['--', path] });
+    const result = await observe(exec, { command: 'cat', args: ['--', path] });
+    if (result === undefined) {
+      unknowns.push(path);
+      continue;
+    }
     if (result.exitCode !== 0) unknowns.push(path);
     if (path === '/proc/1/environ') {
       const entries = result.stdout.split('\0');

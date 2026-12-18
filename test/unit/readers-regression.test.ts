@@ -108,7 +108,7 @@ it('separates marker probes and splits environment only on NUL', async () => {
       isProc
         ? ['--', path]
         : [
-            path === '/.dockerenv' ? '/' : '/run',
+            path === '/.dockerenv' ? '/' : '/run/',
             '-mindepth',
             '1',
             '-maxdepth',
@@ -167,5 +167,86 @@ it.each([
       cgroups: [],
       unknowns,
     });
+  },
+);
+
+it('observes a marker beneath a symlinked parent', async () => {
+  const exec: Exec = (req) =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout: req.command === 'find' && req.args?.[0] === '/run/' ? '/run/.containerenv\n' : '',
+    });
+  expect(await readContainerMarkers(exec)).toEqual({
+    markers: ['/run/.containerenv'],
+    unknowns: [],
+    cgroups: [],
+  });
+});
+
+it.each(['/proc/stat', '/proc/meminfo'])(
+  'continues node reads after %s rejects',
+  async (failed) => {
+    const calls: string[] = [];
+    const exec: Exec = (req) => {
+      const path = req.args?.[1] ?? '';
+      calls.push(path);
+      if (path === failed) return Promise.reject(new Error('launch'));
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: path === '/proc/stat' ? 'cpu 1 2 3 4\n' : 'MemTotal: 4 kB\n',
+      });
+    };
+    const result = await readNode(exec, {
+      clock: () => {
+        expect(calls).toEqual(['/proc/stat', '/proc/meminfo']);
+        return 42;
+      },
+    });
+    expect(result.unknowns).toContain(failed);
+    expect(result.at).toBe(42);
+    if (failed === '/proc/stat') expect(result.memory.MemTotal).toBe(4096n);
+    else expect(result.cpu[0]?.ticks).toEqual([1n, 2n, 3n, 4n]);
+  },
+);
+
+it.each(['/.dockerenv', '/run/.containerenv', '/proc/1/environ', '/proc/1/cgroup'])(
+  'continues marker probes after %s rejects',
+  async (failed) => {
+    const calls: string[] = [];
+    const exec: Exec = (req) => {
+      const path =
+        req.command === 'find'
+          ? req.args?.[0] === '/'
+            ? '/.dockerenv'
+            : '/run/.containerenv'
+          : (req.args?.[1] ?? '');
+      calls.push(path);
+      if (path === failed) return Promise.reject(new Error('launch'));
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout:
+          path === '/proc/1/environ'
+            ? 'container=lxc\0'
+            : path === '/proc/1/cgroup'
+              ? '0::/example\n'
+              : '',
+      });
+    };
+    const result = await readContainerMarkers(exec);
+    expect(calls).toEqual([
+      '/.dockerenv',
+      '/run/.containerenv',
+      '/proc/1/environ',
+      '/proc/1/cgroup',
+    ]);
+    expect(result.unknowns).toEqual([failed]);
+    if (failed !== '/proc/1/environ') expect(result.markers).toContain('container=lxc');
+    if (failed !== '/proc/1/cgroup') expect(result.cgroups).toEqual(['0::/example']);
   },
 );
