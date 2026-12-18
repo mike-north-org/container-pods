@@ -1,6 +1,8 @@
 /** HTTP framing retains the response ETag and distinguishes a rejected precondition. */
 import { expect, it } from 'vitest';
 import { parseLxdHttpResponse, requestLxd, waitLxdOperation } from '../../src/lxd/http.js';
+import { createServer } from 'node:http';
+import { createLocalExec } from '../../src/exec.js';
 
 it('reads the final HTTP headers and body', () => {
   expect(
@@ -41,6 +43,43 @@ it('reports a curl transfer timeout as a transport failure', async () => {
       '/1.0/instances/a?project=p',
     ),
   ).rejects.toThrow('transport failed');
+});
+
+it('bounds a response that stalls after its headers', async () => {
+  const server = createServer((_request, response) => {
+    response.writeHead(200, { 'Content-Type': 'application/json' });
+    response.write('{');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test server address');
+    const local = createLocalExec();
+    await expect(
+      requestLxd(
+        (request) => {
+          const args = [...(request.args ?? [])];
+          const index = args.indexOf('--max-time');
+          expect(args[index + 1]).toBe('60');
+          args[index + 1] = '0.2';
+          return local({ ...request, args });
+        },
+        { baseUrl: `http://127.0.0.1:${String(address.port)}`, curlArgs: [] },
+        '/1.0/instances/a?project=p',
+      ),
+    ).rejects.toThrow('transport failed');
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
 });
 
 it('sends the read version in a conditional PATCH through Exec', async () => {
