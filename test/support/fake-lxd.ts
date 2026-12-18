@@ -13,6 +13,12 @@ interface Instance {
 
 /** Models only commands exercised by the contract and rejects unexpected argv. */
 export class FakeLxd {
+  private readonly ephemeral = new Set<string>();
+  /** Arrange automatic deletion after a forced stop. */
+  markEphemeral(name: string): void {
+    if (!this.instances.has(name)) throw new Error('Instance not found');
+    this.ephemeral.add(name);
+  }
   /** Number of explicit forced stop requests observed. */
   forceStopAttempts = 0;
   private readonly instances = new Map<string, Instance>();
@@ -191,6 +197,7 @@ export class FakeLxd {
       )
         throw new Error('Missing stop timeout');
       instance.status = 'Stopped';
+      if (data.force && this.ephemeral.has(instance.name)) this.instances.delete(instance.name);
       return Promise.resolve(ok());
     }
     if (verb === 'config' && args[1] === 'set' && args.length >= 4) {

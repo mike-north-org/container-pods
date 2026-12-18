@@ -343,7 +343,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
         typeof state.status !== 'string'
       )
         throw new Error('Invalid LXD instance state');
-      if (state.status !== 'Stopped')
+      const stopped = state.status !== 'Stopped';
+      if (stopped)
         await command([
           'query',
           instancePath(name, true),
@@ -353,7 +354,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
           '{"action":"stop","force":true}',
           '--wait',
         ]);
-      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
+      const removal = await run({
+        command: 'lxc',
+        args: ['query', instancePath(name), '--request', 'DELETE', '--wait'],
+      });
+      // LXD deletes ephemeral instances during a successful forced stop.
+      if (removal.exitCode !== 0 && !(stopped && /not found/i.test(removal.stderr))) {
+        throw new Error(`lxc failed: ${removal.stderr}`);
+      }
     },
     /** Force an instance to stop. */
     async forceStop(name: string): Promise<void> {
