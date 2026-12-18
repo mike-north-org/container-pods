@@ -5,6 +5,29 @@ import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
+it('refuses both writes when client and HTTP connections reach different daemons', async () => {
+  const fake = new FakeLxd('p');
+  const exec: Exec = async (request) => {
+    const result = await fake.exec(request);
+    if (request.command === 'curl' && request.args?.at(-1)?.includes('/1.0?'))
+      return {
+        ...result,
+        stdout: result.stdout.replace('"server_name":"node"', '"server_name":"other"'),
+      };
+    return result;
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const before = fake.writes;
+  const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!request.ok) throw new Error(request.error);
+  expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('failed');
+  await expect(driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' })).rejects.toThrow(
+    'identity mismatch',
+  );
+  expect(fake.writes).toBe(before);
+});
+
 it('does not resolve a new client connection for apply observations', async () => {
   const fake = new FakeLxd('p');
   let clientQueries = 0;

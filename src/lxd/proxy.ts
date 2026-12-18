@@ -5,7 +5,8 @@ import { BlockList, isIP } from 'node:net';
 export function lxdUsesHttpsProxy(address: string, proxy: string, noProxy: string): boolean {
   if (!proxy) return false;
   const host = new URL(address).hostname.replace(/^\[|\]$/g, '').toLowerCase();
-  if (host === 'localhost' || host === '::1' || /^127\./.test(host)) return false;
+  if (host === 'localhost' || host === '::1' || (isIP(host) === 4 && /^127\./.test(host)))
+    return false;
   if (noProxy === '*') return false;
   const family = isIP(host);
   for (const entry of noProxy.split(',')) {
