@@ -5,6 +5,30 @@ import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
+it('refuses both write paths on an old server without writing', async () => {
+  const fake = new FakeLxd('p');
+  const exec: Exec = (request) =>
+    request.command === 'curl' && request.args?.at(-1)?.includes('/1.0?')
+      ? Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout:
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.17","server_clustered":false}}}',
+        })
+      : fake.exec(request);
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const before = fake.writes;
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('unsupported');
+  await expect(driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' })).rejects.toThrow(
+    'Unsupported LXD server version',
+  );
+  expect(fake.writes).toBe(before);
+});
+
 it('does not overwrite a concurrent change in the fake backend', async () => {
   const fake = new FakeLxd('project-a');
   let attempts = 0;
@@ -63,6 +87,10 @@ it('refuses to overwrite an instance changed after the read', async () => {
     if (args.includes('remote') && args.includes('list'))
       return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
     if (request.command === 'curl') {
+      if (args.at(-1)?.includes('/1.0?'))
+        return ok(
+          'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
+        );
       if (args.includes('PATCH')) {
         expect(args).toContain('If-Match: "version-1"');
         value = 'concurrent';

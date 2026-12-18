@@ -10,6 +10,7 @@ import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
+import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -274,6 +275,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             'location' in instance && typeof instance.location === 'string'
               ? instance.location
               : undefined;
+          await requireConditionalInstanceWrites(options.exec, remote, project, location);
           if (instance.type !== 'container')
             result.memoryMax = {
               status: 'unsupported',
@@ -317,10 +319,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
             }
           }
         } catch (error) {
-          result.memoryMax = {
-            status: 'failed',
-            error: `Cannot inspect instance: ${String(error)}`,
-          };
+          result.memoryMax =
+            error instanceof UnsupportedLxdVersionError
+              ? { status: 'unsupported', reason: error.message }
+              : { status: 'failed', error: `Cannot inspect instance: ${String(error)}` };
         }
         if (!result.memoryMax) {
           try {
@@ -600,6 +602,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (typeof data !== 'object' || data === null || Array.isArray(data))
         throw new Error('Invalid LXD instance');
       const record = data as Record<string, unknown>;
+      const location = typeof record['location'] === 'string' ? record['location'] : undefined;
+      await requireConditionalInstanceWrites(options.exec, remote, project, location);
       if (typeof record['description'] !== 'string')
         throw new Error('Invalid instance description');
       const local = record['devices'];

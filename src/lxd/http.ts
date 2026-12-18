@@ -37,7 +37,10 @@ export async function requestLxd(
   path: string,
   patch?: { readonly etag: string; readonly body: string },
 ): Promise<LxdHttpResponse> {
-  if (!path.startsWith('/1.0/') || !new URL(path, 'http://lxd').searchParams.has('project'))
+  if (
+    !(path.startsWith('/1.0/') || path.startsWith('/1.0?')) ||
+    !new URL(path, 'http://lxd').searchParams.has('project')
+  )
     throw new Error('Invalid project-scoped LXD path');
   // Reject wildcard and weak validators: neither identifies the exact version read.
   // LXD emits a quoted hash: https://github.com/canonical/lxd/blob/main/lxd/response/response.go#L224-L231

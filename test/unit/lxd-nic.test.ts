@@ -3,6 +3,20 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+/** Supply the serving daemon version to instance-focused fixtures. */
+function withServerVersion(exec: Exec): Exec {
+  return (request) =>
+    request.command === 'curl' && request.args?.at(-1)?.includes('/1.0?')
+      ? Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout:
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
+        })
+      : exec(request);
+}
+
 it('refuses to report success when expanded NIC configuration differs after the write', async () => {
   let writes = 0;
   const exec: Exec = (request) => {
@@ -28,10 +42,13 @@ it('refuses to report success when expanded NIC configuration differs after the 
     );
   };
   await expect(
-    createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
-      device: 'uplink',
-      address: '203.0.113.7',
-    }),
+    createLxdDriver({ exec: withServerVersion(exec), project: 'p', canStart: () => true }).pinIPv4(
+      'pod',
+      {
+        device: 'uplink',
+        address: '203.0.113.7',
+      },
+    ),
   ).rejects.toThrow('may have been committed');
   expect(writes).toBe(1);
 });
@@ -62,7 +79,11 @@ it('pins an inherited NIC named constructor', async () => {
         }),
     );
   };
-  await createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+  await createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'p',
+    canStart: () => true,
+  }).pinIPv4('pod', {
     device: 'constructor',
     address: '203.0.113.7',
   });
@@ -102,7 +123,11 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
         }),
     );
   };
-  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'project-a',
+    canStart: () => true,
+  });
   await driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' });
   const patch = calls.find((call) => call.args?.includes('PATCH'));
   expect(patch?.args).toContain('If-Match: "v1"');
@@ -142,7 +167,11 @@ it('reports a version conflict without retrying the NIC write', async () => {
         }),
     );
   };
-  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'project-a',
+    canStart: () => true,
+  });
   await expect(
     driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' }),
   ).rejects.toBeInstanceOf(LxdConflictError);
@@ -177,10 +206,13 @@ it('reports that a NIC write may have committed when the operation fails', async
     );
   };
   await expect(
-    createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
-      device: 'uplink',
-      address: '203.0.113.7',
-    }),
+    createLxdDriver({ exec: withServerVersion(exec), project: 'p', canStart: () => true }).pinIPv4(
+      'pod',
+      {
+        device: 'uplink',
+        address: '203.0.113.7',
+      },
+    ),
   ).rejects.toThrow('may have been committed');
   expect(writes).toBe(1);
 });
@@ -216,7 +248,11 @@ it('preserves local NIC fields without copying inherited fields into an existing
         }),
     );
   };
-  await createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+  await createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'p',
+    canStart: () => true,
+  }).pinIPv4('pod', {
     device: 'uplink',
     address: '203.0.113.7',
   });

@@ -91,6 +91,12 @@ export class FakeLxd {
       const args = request.args ?? [];
       const url = new URL(args[args.length - 1] ?? '');
       if (url.searchParams.get('project') !== this.project) throw new Error('Unexpected project');
+      if (url.pathname === '/1.0')
+        return Promise.resolve(
+          ok(
+            'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"environment":{"server_version":"5.21.11","server_clustered":false}}}',
+          ),
+        );
       const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
       const instance = match ? this.instances.get(decodeURIComponent(match[1] ?? '')) : undefined;
       if (!instance)
