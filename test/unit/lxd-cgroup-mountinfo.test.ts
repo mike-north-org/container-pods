@@ -1,0 +1,31 @@
+/** The instance mount view must identify a unique cgroup namespace root. */
+import { expect, it } from 'vitest';
+import { createLocalExec } from '../../src/exec.js';
+import { cgroupMountAwk } from '../../src/lxd/cgroup-mountinfo.js';
+
+it.each([
+  ['1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 0],
+  [
+    '1 0 0:1 / /sys/fs/cgroup rw shared:4 - cgroup2 cgroup rw\n2 0 0:2 / /unrelated\\040space rw - tmpfs tmpfs rw\n',
+    0,
+  ],
+  ['1 0 0:1 /other /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1],
+  ['1 0 0:1 / /sys/fs/cgroup rw - tmpfs tmpfs rw\n', 1],
+  [
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 0 0:2 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+    1,
+  ],
+  ['1 0 0:1 / /sys/fs/cgroup rw cgroup2 cgroup rw\n', 1],
+  [
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 1 0:2 / /sys/fs/cgroup/cpu.weight rw - tmpfs tmpfs rw\n',
+    1,
+  ],
+  ['', 1],
+])('verifies the cgroup mount in %s', async (mountinfo, status) => {
+  const result = await createLocalExec()({
+    command: 'awk',
+    args: [cgroupMountAwk],
+    stdin: mountinfo,
+  });
+  expect(result.exitCode).toBe(status);
+});

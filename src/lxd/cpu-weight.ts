@@ -2,16 +2,13 @@
 import type { Exec } from '../exec.js';
 import type { SettingRequest, SettingResult } from '../settings.js';
 import { mergeCpuWeight, splitLxcLines } from './cpu-weight-merge.js';
-import { liveCpuWeightScript } from './cpu-weight-live.js';
-import { pinnedExecScript } from './pinned-exec.js';
+import { namespacePreflightScript } from './namespace-preflight.js';
 
 /** Observe a running init process's unified hierarchy before touching its weight. */
 async function observeLive(
   run: Exec,
   path: string,
   weight: number,
-  project: string,
-  name: string,
   query: (path: string) => Promise<unknown>,
   endpoint: { socket: string; baseUrl: string },
 ): Promise<SettingResult> {
@@ -27,33 +24,21 @@ async function observeLive(
       state.pid <= 1
     )
       throw new Error('Running instance PID unavailable');
-    const identity = project === 'default' ? name : `${project}_${name}`;
     const live = await run({
       command: 'sh',
       args: [
         '-c',
-        liveCpuWeightScript,
+        namespacePreflightScript,
         'cpu-weight',
-        '/sys/fs/cgroup',
-        `lxc.payload.${identity}`,
-        String(weight),
-        '/proc/self/mountinfo',
         '/proc',
         String(state.pid),
         endpoint.socket,
         `${endpoint.baseUrl}${path.replace('?project=', '/state?project=')}`,
         '/proc/self/fd',
-        project,
-        name,
+        String(weight),
       ],
     });
     if (live.exitCode !== 0) throw new Error(live.stderr);
-    const guest = await run({
-      command: 'sh',
-      args: ['-c', pinnedExecScript, 'cpu-weight-exec', endpoint.socket, project, name],
-    });
-    if (guest.exitCode !== 0 || guest.stdout !== `${String(weight)}\n`)
-      throw new Error('Instance CPU weight read-back mismatch or ambiguous');
     return { status: 'enforced' };
   } catch (error) {
     return {
@@ -153,8 +138,6 @@ export async function applyCpuWeight(
       run,
       path,
       request.action === 'set' ? request.value : 100,
-      project,
-      name,
       query,
       endpoint,
     );

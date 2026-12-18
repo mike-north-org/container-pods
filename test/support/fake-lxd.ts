@@ -41,12 +41,7 @@ export class FakeLxd {
   cpuWeight = '100';
   /** Count attempts to invoke the host-side CPU weight helper. */
   cpuWeightWriteAttempts = 0;
-  cpuWeightReadback: string | undefined;
   cpuWeightWriteRefusal: string | undefined;
-  cgroupPath: string | undefined;
-  /** Instance-visible init membership, relative to its cgroup namespace root. */
-  guestCgroup = '0::/init.scope';
-  private activeCgroup = '';
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
   /** Refuse memory configuration writes when set. */
@@ -86,73 +81,37 @@ export class FakeLxd {
   private observation: ConformanceScenario | undefined;
 
   /** Execute the host helper against an isolated representation of proc and cgroupfs. */
-  private async runWeightHelper(
-    script: string,
-    expected: string,
-    weight: string,
-    project: string,
-    name: string,
-  ): Promise<ExecResult> {
+  private async runWeightHelper(script: string, weight: string): Promise<ExecResult> {
     const root = await mkdtemp(join(tmpdir(), 'fake-lxd-weight-'));
     try {
-      const hierarchy = join(root, 'cgroup');
-      const payloadName = this.activeCgroup.split('/')[1] ?? '';
-      const payload = join(hierarchy, payloadName);
       const proc = join(root, 'proc');
+      const init = join(proc, '1234');
+      const payload = join(init, 'root', 'sys', 'fs', 'cgroup');
       const fds = join(root, 'fds');
-      const mountinfo = join(root, 'mountinfo');
-      const curl = join(root, 'curl');
-      const lxc = join(root, 'lxc');
-      const guestFile = join(root, 'guest-cgroup');
       await mkdir(payload, { recursive: true });
-      await mkdir(join(proc, '1234'), { recursive: true });
       await mkdir(fds);
-      await symlink(join(proc, '1234'), join(fds, '3'));
-      await symlink(payload, join(fds, '4'));
-      await writeFile(join(proc, '1234', 'cgroup'), `0::${this.cgroupPath ?? this.activeCgroup}\n`);
-      await writeFile(join(payload, 'cpu.weight'), `${this.cpuWeight}\n`);
-      if (this.cpuWeightWriteRefusal) await chmod(join(payload, 'cpu.weight'), 0o444);
-      await writeFile(mountinfo, `1 0 0:1 / ${hierarchy} rw - cgroup2 cgroup rw\n`);
+      await symlink(init, join(fds, '3'));
+      await symlink(join(payload, 'cpu.weight'), join(fds, '4'));
+      // Regular files retain trailing bytes on short writes, unlike cgroup controls.
+      const initial =
+        this.cpuWeight.length > weight.length ? '1'.repeat(weight.length) : this.cpuWeight;
+      await writeFile(join(payload, 'cpu.weight'), `${initial}\n`);
+      await writeFile(join(init, 'mountinfo'), '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n');
+      const curl = join(root, 'curl');
       await writeFile(
         curl,
-        '#!/bin/sh\nprintf \'%s\\n\' \'{"metadata":{"status":"Running","pid":1234}}\'\n',
+        `#!/bin/sh\nprintf '%s\n' '{"metadata":{"status":"Running","pid":1234}}'\n`,
       );
       await chmod(curl, 0o700);
-      await writeFile(guestFile, `${this.guestCgroup}\n`);
-      await writeFile(
-        lxc,
-        '#!/bin/sh\nset -eu\ntest "$LXD_SOCKET" = socket\ntest "$#" -eq 9\ntest "$1" = --force-local\ntest "$2" = --project\ntest "$3" = "$FAKE_PROJECT"\ntest "$4" = exec\ntest "$5" = --force-noninteractive\ntest "$6" = "local:$FAKE_NAME"\ntest "$7" = --\ntest "$8" = cat\ntest "$9" = /proc/1/cgroup\ncat "$FAKE_GUEST_CGROUP"\n',
-      );
-      await chmod(lxc, 0o700);
+      if (this.cpuWeightWriteRefusal)
+        return { exitCode: 1, signal: null, stdout: '', stderr: this.cpuWeightWriteRefusal };
       const result = await createLocalExec()({
         command: 'sh',
-        args: [
-          '-c',
-          script,
-          'cpu-weight',
-          hierarchy,
-          expected,
-          weight,
-          mountinfo,
-          proc,
-          '1234',
-          'socket',
-          'http://lxd/1.0/instances/pod/state?project=default',
-          fds,
-          project,
-          name,
-        ],
-        env: {
-          PATH: `${root}:${process.env.PATH ?? ''}`,
-          FAKE_GUEST_CGROUP: guestFile,
-          FAKE_PROJECT: project,
-          FAKE_NAME: name,
-        },
+        args: ['-c', script, 'cpu-weight', proc, '1234', 'socket', 'http://lxd/state', fds, weight],
+        env: { PATH: `${root}:${process.env.PATH ?? ''}` },
       });
-      if (result.exitCode === 0) {
-        this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
-        this.writes++;
-      }
+      this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
+      if (result.exitCode === 0) this.writes++;
       return result;
     } finally {
       await rm(root, { recursive: true, force: true });
@@ -299,19 +258,9 @@ export class FakeLxd {
         ok(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify({ metadata })}`),
       );
     }
-    if (request.command === 'cat' && request.args?.join(' ') === '/proc/1234/cgroup')
-      return Promise.resolve(ok(`0::${this.cgroupPath ?? this.activeCgroup}\n`));
-    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight-exec')
-      return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
     if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
       this.cpuWeightWriteAttempts++;
-      return this.runWeightHelper(
-        request.args[1] ?? '',
-        request.args[4] ?? '',
-        request.args[5] ?? '',
-        request.args[12] ?? '',
-        request.args[13] ?? '',
-      );
+      return this.runWeightHelper(request.args[1] ?? '', request.args[8] ?? '');
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const prefix = [...request.args];
@@ -586,9 +535,6 @@ export class FakeLxd {
       if (!match) throw new Error('Unexpected query');
       const instance = this.instances.get(decodeURIComponent(match[1] as string));
       if (!instance) return Promise.resolve(fail('not found'));
-      const identity =
-        this.project === 'default' ? instance.name : `${this.project}_${instance.name}`;
-      this.activeCgroup = `/lxc.payload.${identity}/init.scope`;
       if (args.length === 2)
         return Promise.resolve(
           ok(
@@ -737,7 +683,7 @@ export class FakeLxd {
           return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
       }
       if (guest.join(' ') === 'cat /sys/fs/cgroup/cpu.weight')
-        return Promise.resolve(ok(`${this.cpuWeightReadback ?? this.cpuWeight}\n`));
+        return Promise.resolve(ok(`${this.cpuWeight}\n`));
       if (guest.join(' ') === 'cat /sys/fs/cgroup/memory.max') {
         const instance = this.instances.get(args[1]);
         return Promise.resolve(
