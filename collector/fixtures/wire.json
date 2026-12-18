@@ -1,0 +1,2218 @@
+{
+  "valid": [
+    {
+      "name": "cold opening, replay boundary, live tick and shutdown",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000101e80703111301070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false],
+          "values": ["100", "50"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["17", "-10"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ]
+    },
+    {
+      "name": "warm opening starts with a tick",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300205010104070000000105e8070303010105010000000501070100000000",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "2",
+          "newest": "5",
+          "opening": "warm"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "5",
+          "elapsed": "1000",
+          "values": ["3", "-1"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "5"
+        },
+        {
+          "kind": "end",
+          "reason": "timeline-changed"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "empty warm replay",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300204010105010000000401070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "2",
+          "newest": "4",
+          "opening": "warm"
+        },
+        {
+          "kind": "replay-end",
+          "seq": "4"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold resume after eviction",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000005080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "9",
+          "newest": "10",
+          "opening": "cold"
+        },
+        {
+          "kind": "gap",
+          "first": "5",
+          "last": "8"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "9",
+          "wall": "1796860809000",
+          "boot": "9000",
+          "breaks": [false, false],
+          "values": ["300", "100"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "10",
+          "elapsed": "1000",
+          "values": ["1", "0"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "10"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "eviction during replay",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300008000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640104070000000101e80703190401070100000001",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "8",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false],
+          "values": ["100", "50"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["25", "2"]
+        },
+        {
+          "kind": "end",
+          "reason": "evicted"
+        }
+      ]
+    },
+    {
+      "name": "maximum widths, four discontinuities, two-byte bitmaps and new baseline",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3000050001025b03000001d8065b7b226964223a227265736574222c227375626a656374223a22626f78222c226669656c64223a227265736574222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a227265706c61636564222c227375626a656374223a22626f78222c226669656c64223a227265706c61636564222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226c617465222c227375626a656374223a22626f78222c226669656c64223a226c617465222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a227377696e67222c227375626a656374223a22626f78222c226669656c64223a227377696e67222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a2266756c6c2d636f756e746572222c227375626a656374223a22626f78222c226669656c64223a2266756c6c2d636f756e746572222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a2266756c6c2d6761756765222c227375626a656374223a22626f78222c226669656c64223a2266756c6c2d6761756765222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a22756e75736564222c227375626a656374223a22626f78222c226669656c64223a22756e75736564222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226c6173742d6c6f772d62797465222c227375626a656374223a22626f78222c226669656c64223a226c6173742d6c6f772d62797465222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a227365636f6e642d62797465222c227375626a656374223a22626f78222c226669656c64223a227365636f6e642d62797465222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d5d01031d000000010080d8ffe9a53400bb000000f40364ffffffffffffffffff0100000701041e0000000101e807bb00190100ffffffffffffffffff01feffffffffffffffff010101032f0000000102d0e7ffe9a534d00fbb0001000566ffffffffffffffffff01ffffffffffffffffff01feffffffffffffffff01080103300000000103b8efffe9a534b817bb000200058407ffffffffffffffffff01ffffffffffffffffff01feffffffffffffffff01080103320000000104a0f7ffe9a534a01fbf01040105840700ffffffffffffffffff01ffffffffffffffffff01feffffffffffffffff01080a010332000000010588ffffe9a5348827bf01080005840700feffffffffffffffff01ffffffffffffffffff01feffffffffffffffff01080a010501000000050104170000000106e807bf01010203ffffffffffffffffff010001010101070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "5",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "reset",
+              "subject": "box",
+              "field": "reset",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "replaced",
+              "subject": "box",
+              "field": "replaced",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "late",
+              "subject": "box",
+              "field": "late",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "swing",
+              "subject": "box",
+              "field": "swing",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "full-counter",
+              "subject": "box",
+              "field": "full-counter",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "full-gauge",
+              "subject": "box",
+              "field": "full-gauge",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "unused",
+              "subject": "box",
+              "field": "unused",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "last-low-byte",
+              "subject": "box",
+              "field": "last-low-byte",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "second-byte",
+              "subject": "box",
+              "field": "second-byte",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false, false, false, false, false, false, false, false],
+          "values": ["500", "100", null, "-9223372036854775808", "0", "0", null, "7", null]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": [
+            "25",
+            "1",
+            null,
+            "0",
+            "18446744073709551615",
+            "9223372036854775807",
+            null,
+            "1",
+            null
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "2",
+          "wall": "1796860802000",
+          "boot": "2000",
+          "breaks": [true, false, false, false, false, false, false, false, false],
+          "values": [
+            "5",
+            "102",
+            null,
+            "-9223372036854775808",
+            "18446744073709551615",
+            "9223372036854775807",
+            null,
+            "8",
+            null
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "3",
+          "wall": "1796860803000",
+          "boot": "3000",
+          "breaks": [false, true, false, false, false, false, false, false, false],
+          "values": [
+            "5",
+            "900",
+            null,
+            "-9223372036854775808",
+            "18446744073709551615",
+            "9223372036854775807",
+            null,
+            "8",
+            null
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "4",
+          "wall": "1796860804000",
+          "boot": "4000",
+          "breaks": [false, false, true, false, false, false, false, false, true],
+          "values": [
+            "5",
+            "900",
+            "0",
+            "-9223372036854775808",
+            "18446744073709551615",
+            "9223372036854775807",
+            null,
+            "8",
+            "10"
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "5",
+          "wall": "1796860805000",
+          "boot": "5000",
+          "breaks": [false, false, false, true, false, false, false, false, false],
+          "values": [
+            "5",
+            "900",
+            "0",
+            "9223372036854775807",
+            "18446744073709551615",
+            "9223372036854775807",
+            null,
+            "8",
+            "10"
+          ]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "5"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "6",
+          "elapsed": "1000",
+          "values": ["1", "2", "3", "-9223372036854775808", "0", "-1", null, "1", "1"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "samples": [
+        {
+          "seq": "5",
+          "values": [
+            {
+              "raw": "5",
+              "value": 5.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "900",
+              "value": 900.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "0",
+              "value": 0.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "9223372036854775807",
+              "value": 9.223372036854776e18,
+              "intervalEligible": false
+            },
+            {
+              "raw": "18446744073709551615",
+              "value": 1.8446744073709552e19,
+              "intervalEligible": true
+            },
+            {
+              "raw": "9223372036854775807",
+              "value": 9.223372036854776e18,
+              "intervalEligible": true
+            },
+            {
+              "raw": null,
+              "value": null,
+              "intervalEligible": false
+            },
+            {
+              "raw": "8",
+              "value": 8.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "10",
+              "value": 10.0,
+              "intervalEligible": true
+            }
+          ]
+        },
+        {
+          "seq": "6",
+          "values": [
+            {
+              "raw": "6",
+              "value": 6.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "902",
+              "value": 902.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "3",
+              "value": 3.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "-1",
+              "value": -1.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "18446744073709551615",
+              "value": 1.8446744073709552e19,
+              "intervalEligible": true
+            },
+            {
+              "raw": "9223372036854775806",
+              "value": 9.223372036854776e18,
+              "intervalEligible": true
+            },
+            {
+              "raw": null,
+              "value": null,
+              "intervalEligible": false
+            },
+            {
+              "raw": "9",
+              "value": 9.0,
+              "intervalEligible": true
+            },
+            {
+              "raw": "11",
+              "value": 11.0,
+              "intervalEligible": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "schema change at the next checkpoint",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000102c000000002bd015b7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a22696f3a3235333a30222c227375626a656374223a22626f78222c226669656c64223a22696f3a3235333a30222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d5d01030e0000000201e8dfffe9a534e80703026e2a0104070000000202e80703010201070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false],
+          "values": ["100", "50"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "schema",
+          "revision": "2",
+          "series": [
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "io:253:0",
+              "subject": "box",
+              "field": "io:253:0",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "2",
+          "seq": "1",
+          "wall": "1796860801000",
+          "boot": "1000",
+          "breaks": [false, true],
+          "values": ["55", "42"]
+        },
+        {
+          "kind": "tick",
+          "revision": "2",
+          "seq": "2",
+          "elapsed": "1000",
+          "values": ["-1", "2"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ]
+    },
+    {
+      "name": "shutdown before the first cold checkpoint",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3000000001070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ]
+    },
+    {
+      "name": "cold fallback for a different timeline",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000101e80703111301070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false],
+          "values": ["100", "50"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["17", "-10"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e7374616c652e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm resume starts with a checkpoint",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "9",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["300", "100"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a01010310000000010a90a680eaa534904e0300ad02c8010105010000000a01070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "9",
+          "newest": "10",
+          "opening": "warm"
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "10",
+          "wall": "1796860810000",
+          "boot": "10000",
+          "breaks": [false, false],
+          "values": ["301", "100"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "10"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2239222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold rewind after schema change with a retained cursor",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "1",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["117", "40"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300003000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640104070000000101e8070311130102c000000002bd015b7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a22696f3a3235333a30222c227375626a656374223a22626f78222c226669656c64223a22696f3a3235333a30222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d5d01030e0000000202d0e7ffe9a534d00f03026e2a0104070000000203e8070301020105010000000301070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "3",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false, false],
+          "values": ["100", "50"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["17", "-10"]
+        },
+        {
+          "kind": "schema",
+          "revision": "2",
+          "series": [
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "io:253:0",
+              "subject": "box",
+              "field": "io:253:0",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "2",
+          "seq": "2",
+          "wall": "1796860802000",
+          "boot": "2000",
+          "breaks": [false, true],
+          "values": ["55", "42"]
+        },
+        {
+          "kind": "tick",
+          "revision": "2",
+          "seq": "3",
+          "elapsed": "1000",
+          "values": ["-1", "2"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "3"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2231222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold opening with a one-sequence gap",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "7",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["295", "90"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000008080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "9",
+          "newest": "10",
+          "opening": "cold"
+        },
+        {
+          "kind": "gap",
+          "first": "8",
+          "last": "8"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "9",
+          "wall": "1796860809000",
+          "boot": "9000",
+          "breaks": [false, false],
+          "values": ["300", "100"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "10",
+          "elapsed": "1000",
+          "values": ["1", "0"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "10"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2237222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold opening without a gap while holding another timeline",
+      "position": {
+        "timeline": "boot.stale.0",
+        "seq": "4",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "9",
+          "newest": "10",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "9",
+          "wall": "1796860809000",
+          "boot": "9000",
+          "breaks": [false, false],
+          "values": ["300", "100"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "10",
+          "elapsed": "1000",
+          "values": ["1", "0"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "10"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e7374616c652e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold opening without a gap at oldest 9 and cursor 8",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "8",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["299", "99"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "9",
+          "newest": "10",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "io",
+              "subject": "box",
+              "field": "io",
+              "kind": "counter",
+              "unit": "bytes",
+              "scale": 1
+            },
+            {
+              "id": "mémoire",
+              "subject": "box",
+              "field": "mémoire",
+              "kind": "gauge",
+              "unit": "bytes",
+              "scale": 1
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "9",
+          "wall": "1796860809000",
+          "boot": "9000",
+          "breaks": [false, false],
+          "values": ["300", "100"]
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "10",
+          "elapsed": "1000",
+          "values": ["1", "0"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "10"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2238222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "leading U+FEFF in a host string is preserved",
+      "position": null,
+      "hex": "01011900000008efbbbf6e6f6465610c626f6f742e65706f63682e3000000001070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "﻿nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ]
+    },
+    {
+      "name": "load 1.25 at scale 100 and a negative tick difference",
+      "position": null,
+      "hex": "01014a000000056e6f6465614041617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d00000001025d000000015b5b7b226964223a226c6f6164222c227375626a656374223a226d616368696e65222c226669656c64223a226c6f6164222c226b696e64223a226761756765222c22756e6974223a226c6f6164222c227363616c65223a3130307d5d01030d000000010080d8ffe9a534000100fa01010501000000000104060000000101e807013101070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "load",
+              "subject": "machine",
+              "field": "load",
+              "kind": "gauge",
+              "unit": "load",
+              "scale": 100
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false],
+          "values": ["125"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["-25"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "samples": [
+        {
+          "seq": "0",
+          "values": [
+            {
+              "raw": "125",
+              "value": 1.25,
+              "intervalEligible": false
+            }
+          ]
+        },
+        {
+          "seq": "1",
+          "values": [
+            {
+              "raw": "100",
+              "value": 1,
+              "intervalEligible": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "counter absolute and tick at scale 8",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3000000001026200000001605b7b226964223a227573616765222c227375626a656374223a226d616368696e65222c226669656c64223a227573616765222c226b696e64223a22636f756e746572222c22756e6974223a227365636f6e6473222c227363616c65223a387d5d01030c000000010080d8ffe9a5340001000a010501000000000104060000000101e807010301070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "usage",
+              "subject": "machine",
+              "field": "usage",
+              "kind": "counter",
+              "unit": "seconds",
+              "scale": 8
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false],
+          "values": ["10"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "tick",
+          "revision": "1",
+          "seq": "1",
+          "elapsed": "1000",
+          "values": ["3"]
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "samples": [
+        {
+          "seq": "0",
+          "values": [
+            {
+              "raw": "10",
+              "value": 1.25,
+              "intervalEligible": false
+            }
+          ]
+        },
+        {
+          "seq": "1",
+          "values": [
+            {
+              "raw": "13",
+              "value": 1.625,
+              "intervalEligible": true
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "name": "wide counter absolute at scale 3 rounds before division",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3000000001026200000001605b7b226964223a227573616765222c227375626a656374223a226d616368696e65222c226669656c64223a227573616765222c226b696e64223a22636f756e746572222c22756e6974223a227365636f6e6473222c227363616c65223a337d5d010313000000010080d8ffe9a53400010081808080808080100105010000000001070100000002",
+      "decoded": [
+        {
+          "kind": "hello",
+          "host": "nodea",
+          "timeline": "boot.epoch.0",
+          "oldest": "0",
+          "newest": "0",
+          "opening": "cold"
+        },
+        {
+          "kind": "schema",
+          "revision": "1",
+          "series": [
+            {
+              "id": "usage",
+              "subject": "machine",
+              "field": "usage",
+              "kind": "counter",
+              "unit": "seconds",
+              "scale": 3
+            }
+          ]
+        },
+        {
+          "kind": "checkpoint",
+          "revision": "1",
+          "seq": "0",
+          "wall": "1796860800000",
+          "boot": "0",
+          "breaks": [false],
+          "values": ["9007199254740993"]
+        },
+        {
+          "kind": "replay-end",
+          "seq": "0"
+        },
+        {
+          "kind": "end",
+          "reason": "shutdown"
+        }
+      ],
+      "samples": [
+        {
+          "seq": "0",
+          "values": [
+            {
+              "raw": "9007199254740993",
+              "value": 3002399751580330.5,
+              "intervalEligible": false
+            }
+          ]
+        }
+      ]
+    }
+  ],
+  "invalid": [
+    {
+      "name": "timeline change end before hello",
+      "position": null,
+      "hex": "01070100000000",
+      "error": "hello order"
+    },
+    {
+      "name": "unknown version",
+      "position": null,
+      "hex": "020116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a534000300646401050100000000",
+      "error": "unknown version"
+    },
+    {
+      "name": "unknown kind",
+      "position": null,
+      "hex": "01ff16000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a534000300646401050100000000",
+      "error": "unknown kind"
+    },
+    {
+      "name": "oversized payload",
+      "position": null,
+      "hex": "010101000100",
+      "error": "oversized payload"
+    },
+    {
+      "name": "truncated header",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104",
+      "error": "truncated frame"
+    },
+    {
+      "name": "truncated frame body",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000",
+      "error": "truncated frame"
+    },
+    {
+      "name": "varint above u64",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640105010000000001040f0000000101e80701ffffffffffffffffff02",
+      "error": "u64 overflow"
+    },
+    {
+      "name": "unknown termination reason",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640105010000000001070100000003",
+      "error": "unknown end reason"
+    },
+    {
+      "name": "tick before cold schema",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000104040000000100e807",
+      "error": "opening or schema order"
+    },
+    {
+      "name": "schema interrupted by replay-end",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01050100000000",
+      "error": "opening or schema order"
+    },
+    {
+      "name": "skipped sequence",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000102e807030100",
+      "error": "sample sequence"
+    },
+    {
+      "name": "duplicate sequence",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000100e807030100",
+      "error": "sample sequence"
+    },
+    {
+      "name": "wrong replay cursor",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a534000300646401050100000001",
+      "error": "replay cursor"
+    },
+    {
+      "name": "live gap",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000106020000000508",
+      "error": "gap order"
+    },
+    {
+      "name": "gap checkpoint skips oldest",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000005080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d010310000000010a90a680eaa534904e0300ac02c801",
+      "error": "sample sequence",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "tick at wrong schema revision",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000201e807030100",
+      "error": "sample revision"
+    },
+    {
+      "name": "frame after end",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640107010000000101050100000000",
+      "error": "frame after end"
+    },
+    {
+      "name": "warm tick cannot skip reader cursor",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300206010104070000000106e807030301",
+      "error": "sample sequence",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "tick cannot restore an absent value",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030c000000010080d8ffe9a534000100640104070000000101e807030102",
+      "error": "tick requires baseline"
+    },
+    {
+      "name": "counter reset requires a break",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640105010000000001030e0000000101e8dfffe9a534e80703001464",
+      "error": "checkpoint requires break for discontinuity"
+    },
+    {
+      "name": "restored value requires a break",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030c000000010080d8ffe9a5340001006401030e0000000101e8dfffe9a534e80703006464",
+      "error": "checkpoint requires break for new value"
+    },
+    {
+      "name": "gauge delta overflow requires a break",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d010316000000010080d8ffe9a53400030064ffffffffffffffffff010103170000000101e8dfffe9a534e807030064feffffffffffffffff01",
+      "error": "checkpoint requires break for discontinuity"
+    },
+    {
+      "name": "tick cannot overflow the absolute counter",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d010316000000010080d8ffe9a534000300ffffffffffffffffff01000104070000000101e807030100",
+      "error": "tick overflow"
+    },
+    {
+      "name": "EOF before the cold opening",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30000000",
+      "error": "incomplete stream"
+    },
+    {
+      "name": "unsolicited gap",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000005080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "gap order"
+    },
+    {
+      "name": "gap for a different timeline",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000005080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "gap order",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e7374616c652e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "gap starts after the first missing seq",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000006080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "gap range",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "gap ends before the last missing seq",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000005070102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "gap range",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "evicted request omits the gap",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "opening or schema order",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "unknown hello opening",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000020102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000101e80703111301070100000002",
+      "error": "unknown opening",
+      "requestHex": "6e756c6c0a"
+    },
+    {
+      "name": "warm opening lacks the reader baseline",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300205010104070000000105e8070303010105010000000501070100000000",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm opening with cursor just outside retained range",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "8",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["299", "99"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a010102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2238222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "cold opening sends a checkpoint before schema",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30000000010309000000010080d8ffe9a53400010501000000000104070000000101e80703111301070100000002",
+      "error": "opening or schema order",
+      "requestHex": "6e756c6c0a"
+    },
+    {
+      "name": "gap at oldest 9 and cursor 8",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "seq": "8",
+        "revision": "1",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["299", "99"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e30090a0001060200000009080102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d0103100000000109a89e80eaa534a8460300ac02c801010407000000010ae8070301000105010000000a01070100000002",
+      "error": "gap order",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2238222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "nonzero checkpoint presence padding",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340083006464010501000000000104070000000101e80703111301070100000002",
+      "error": "nonzero bitmap padding",
+      "requestHex": "6e756c6c0a"
+    },
+    {
+      "name": "nonzero checkpoint break padding",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003806464010501000000000104070000000101e80703111301070100000002",
+      "error": "nonzero bitmap padding",
+      "requestHex": "6e756c6c0a"
+    },
+    {
+      "name": "nonzero tick presence padding",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000104070000000101e80783111301070100000002",
+      "error": "nonzero bitmap padding",
+      "requestHex": "6e756c6c0a"
+    },
+    {
+      "name": "warm cursor is above the newest retained sequence",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3002030101070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm hello timeline differs from the held timeline",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e6f746865722e300204010105010000000401070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm request timeline differs from the held timeline",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300204010105010000000401070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e6f746865722e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm request sequence differs from the held sequence",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300204010105010000000401070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2233222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "warm request revision differs from the held revision",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300204010105010000000401070100000002",
+      "error": "invalid warm position",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2232227d0a"
+    },
+    {
+      "name": "replay-end equals the newest but is ahead of the last applied sequence",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300001000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a53400030064640105010000000101070100000002",
+      "error": "replay cursor"
+    },
+    {
+      "name": "replay-end equals the last applied sequence but is below the newest",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300205010105010000000401070100000002",
+      "error": "replay cursor",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "replay sample is above the newest",
+      "position": {
+        "timeline": "boot.epoch.0",
+        "revision": "1",
+        "seq": "4",
+        "series": [
+          {
+            "id": "io",
+            "subject": "box",
+            "field": "io",
+            "kind": "counter",
+            "unit": "bytes",
+            "scale": 1
+          },
+          {
+            "id": "mémoire",
+            "subject": "box",
+            "field": "mémoire",
+            "kind": "gauge",
+            "unit": "bytes",
+            "scale": 1
+          }
+        ],
+        "values": ["200", "55"]
+      },
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300204010104070000000105e80703030101070100000002",
+      "error": "sample past replay boundary",
+      "requestHex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a"
+    },
+    {
+      "name": "invalid UTF-8 in a host string",
+      "position": null,
+      "hex": "0101160000000577ff6e64790c626f6f742e65706f63682e3000000001070100000002",
+      "error": "invalid frame UTF-8"
+    },
+    {
+      "name": "end between a replay schema and checkpoint",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01070100000002",
+      "error": "opening or schema order"
+    },
+    {
+      "name": "end between a live schema and checkpoint",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e300000000102b400000001b1015b7b226964223a22696f222c227375626a656374223a22626f78222c226669656c64223a22696f222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d5d01030d000000010080d8ffe9a5340003006464010501000000000102c000000002bd015b7b226964223a226dc3a96d6f697265222c227375626a656374223a22626f78222c226669656c64223a226dc3a96d6f697265222c226b696e64223a226761756765222c22756e6974223a226279746573222c227363616c65223a317d2c7b226964223a22696f3a3235333a30222c227375626a656374223a22626f78222c226669656c64223a22696f3a3235333a30222c226b696e64223a22636f756e746572222c22756e6974223a226279746573222c227363616c65223a317d5d01070100000002",
+      "error": "opening or schema order"
+    },
+    {
+      "name": "empty retained range in hello",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742e65706f63682e3001000001070100000002",
+      "error": "retained range"
+    },
+    {
+      "name": "65-byte hello timeline",
+      "position": null,
+      "hex": "01014b000000056e6f6465614141617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d6100000001070100000002",
+      "error": "invalid hello timeline"
+    },
+    {
+      "name": "slash in hello timeline",
+      "position": null,
+      "hex": "010116000000056e6f6465610c626f6f742f65706f63682e3000000001070100000002",
+      "error": "invalid hello timeline"
+    },
+    {
+      "name": "non-ASCII byte in hello timeline",
+      "position": null,
+      "hex": "010118000000056e6f6465610e626f6f742ec3a9706f7175652e3000000001070100000002",
+      "error": "invalid hello timeline"
+    },
+    {
+      "name": "empty hello timeline",
+      "position": null,
+      "hex": "01010a000000056e6f6465610000000001070100000002",
+      "error": "invalid hello timeline"
+    },
+    {
+      "name": "fractional schema scale",
+      "position": null,
+      "hex": "01014a000000056e6f6465614041617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d00000001025d000000015b5b7b226964223a226c6f6164222c227375626a656374223a226d616368696e65222c226669656c64223a226c6f6164222c226b696e64223a226761756765222c22756e6974223a226c6f6164222c227363616c65223a312e357d5d01030d000000010080d8ffe9a534000100fa01010501000000000104060000000101e807013101070100000002",
+      "error": "invalid schema"
+    },
+    {
+      "name": "zero schema scale",
+      "position": null,
+      "hex": "01014a000000056e6f6465614041617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d00000001025b00000001595b7b226964223a226c6f6164222c227375626a656374223a226d616368696e65222c226669656c64223a226c6f6164222c226b696e64223a226761756765222c22756e6974223a226c6f6164222c227363616c65223a307d5d01030d000000010080d8ffe9a534000100fa01010501000000000104060000000101e807013101070100000002",
+      "error": "invalid schema"
+    }
+  ],
+  "requests": {
+    "valid": [
+      {
+        "name": "cold request",
+        "hex": "6e756c6c0a",
+        "decoded": null
+      },
+      {
+        "name": "cursor request",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "decoded": {
+          "timeline": "boot.epoch.0",
+          "seq": "4",
+          "revision": "1"
+        }
+      },
+      {
+        "name": "only bytes through the first LF are consumed",
+        "hex": "6e756c6c0aff",
+        "decoded": null
+      },
+      {
+        "name": "64-byte ASCII timeline and maximum u64 cursor fields (143 bytes)",
+        "hex": "7b2274696d656c696e65223a2241617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d222c22736571223a223138343436373434303733373039353531363135222c227265766973696f6e223a223138343436373434303733373039353531363135227d0a",
+        "decoded": {
+          "timeline": "Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-Aaz09._-",
+          "seq": "18446744073709551615",
+          "revision": "18446744073709551615"
+        }
+      }
+    ],
+    "invalid": [
+      {
+        "name": "257 bytes including LF",
+        "hex": "7b2274696d656c696e65223a22616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "oversized request line"
+      },
+      {
+        "name": "256 bytes without LF",
+        "hex": "7b2274696d656c696e65223a22616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c22736571223a2234222c227265766973696f6e223a2231227d",
+        "error": "oversized request line"
+      },
+      {
+        "name": "EOF before LF",
+        "hex": "6e756c6c",
+        "error": "unterminated request line"
+      },
+      {
+        "name": "CRLF terminator",
+        "hex": "6e756c6c0d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "UTF-8 BOM",
+        "hex": "efbbbf6e756c6c0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "invalid UTF-8",
+        "hex": "7b2274696d656c696e65223a22ff222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request UTF-8"
+      },
+      {
+        "name": "empty line",
+        "hex": "0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "empty object instead of null",
+        "hex": "7b7d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "keys out of order",
+        "hex": "7b22736571223a2234222c2274696d656c696e65223a22626f6f742e65706f63682e30222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "space outside strings",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c2022736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "missing revision key",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "duplicate seq key",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "numeric seq instead of string",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a342c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "numeric revision instead of string",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a317d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "noncanonical decimal seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a223034222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "negative seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a222d31222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "overflowing seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a223138343436373434303733373039353531363136222c227265766973696f6e223a2231227d0a",
+        "error": "request u64 overflow"
+      },
+      {
+        "name": "overflowing revision",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a223138343436373434303733373039353531363136227d0a",
+        "error": "request u64 overflow"
+      },
+      {
+        "name": "empty timeline",
+        "hex": "7b2274696d656c696e65223a22222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request timeline"
+      },
+      {
+        "name": "unpaired surrogate in timeline",
+        "hex": "7b2274696d656c696e65223a225c7564383030222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "invalid JSON escape",
+        "hex": "7b2274696d656c696e65223a225c783030222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "256 bytes including LF with an overlong timeline",
+        "hex": "7b2274696d656c696e65223a226161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161616161222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request timeline"
+      },
+      {
+        "name": "65-byte request timeline",
+        "hex": "7b2274696d656c696e65223a2241617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d41617a30392e5f2d61222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request timeline"
+      },
+      {
+        "name": "slash in request timeline",
+        "hex": "7b2274696d656c696e65223a22626f6f742f65706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request timeline"
+      },
+      {
+        "name": "non-ASCII byte in request timeline",
+        "hex": "7b2274696d656c696e65223a22626f6f742ec3a9706f7175652e30222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "invalid request timeline"
+      },
+      {
+        "name": "JSON escape in timeline",
+        "hex": "7b2274696d656c696e65223a22626f6f745c753030326565706f63682e30222c22736571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "JSON escape in key",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c225c75303037336571223a2234222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "JSON escape in quoted seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a225c7530303334222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "JSON escape in quoted revision",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a225c7530303331227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "fractional seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a22342e30222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "exponent notation in revision",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a2234222c227265766973696f6e223a22316530227d0a",
+        "error": "malformed request"
+      },
+      {
+        "name": "plus sign in seq",
+        "hex": "7b2274696d656c696e65223a22626f6f742e65706f63682e30222c22736571223a222b34222c227265766973696f6e223a2231227d0a",
+        "error": "malformed request"
+      }
+    ]
+  }
+}
