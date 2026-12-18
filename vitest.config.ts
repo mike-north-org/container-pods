@@ -11,6 +11,15 @@ export default defineConfig({
         },
       },
       {
+        // Requires a systemd system manager and passwordless sudo.
+        test: {
+          name: 'systemd',
+          include: ['test/systemd/**/*.test.ts'],
+          environment: 'node',
+          testTimeout: 30_000,
+        },
+      },
+      {
         // Needs a working `lxc` client talking to a local LXD daemon.
         // Run with `npm run test:lxd`; CI runs it in its own job.
         test: {

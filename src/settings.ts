@@ -52,6 +52,12 @@ export type ParseResult<T> =
 /** Identity establishes that helpers only inspect parser-owned immutable records. */
 const parsedRequests = new WeakSet<object>();
 const parsedResults = new WeakSet<object>();
+const parsedSettings = new WeakSet<object>();
+
+/** Identify parser-owned settings without inspecting caller-controlled properties. */
+export function isParsedSettings(value: unknown): value is Settings {
+  return typeof value === 'object' && value !== null && parsedSettings.has(value);
+}
 
 /** Snapshot own data properties without invoking getters or proxy traps. */
 function snapshot(value: unknown): Map<string, unknown> | undefined {
@@ -171,7 +177,9 @@ export function parseSettings(value: unknown): ParseResult<Settings> {
     [...entries].some(([key, item]) => (known(key) ? !builtIn(key, item) : !scalar(item)))
   )
     return { ok: false, error: 'invalid settings record or value' };
-  return { ok: true, value: frozen(entries) as Settings };
+  const result = frozen(entries) as Settings;
+  parsedSettings.add(result);
+  return { ok: true, value: result };
 }
 /** Parse the bounded request or result structure without recursively copying extensions. */
 function parseApply(value: unknown, result: boolean): ParseResult<object> {

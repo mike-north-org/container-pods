@@ -8,6 +8,7 @@ it('publishes the portable conformance entrypoint', async () => {
   expect(manifest).toMatchObject({
     exports: {
       './conformance': { types: './dist/conformance.d.ts', default: './dist/conformance.js' },
+      './process': { types: './dist/process.d.ts', default: './dist/process.js' },
     },
   });
 });

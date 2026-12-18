@@ -7,8 +7,17 @@ import {
   isApplyResultForRequest,
   outcomeOf,
 } from '../../src/index.js';
+import { isParsedSettings } from '../../src/settings.js';
 
 describe('settings data', () => {
+  it('recognizes only the exact settings snapshot returned by the parser', () => {
+    const parsed = parseSettings({ nice: 1 });
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(isParsedSettings(parsed.value)).toBe(true);
+    expect(isParsedSettings({ ...parsed.value })).toBe(false);
+    expect(isParsedSettings(new Proxy(parsed.value, {}))).toBe(false);
+    expect(isParsedSettings(null)).toBe(false);
+  });
   it('exposes parsers rather than raw-object type guards', () => {
     for (const key of ['isSettings', 'isSettingRequest', 'isApplyRequest', 'isSettingResult']) {
       expect(Object.hasOwn(api, key)).toBe(false);
