@@ -41,7 +41,8 @@ async function observeLive(
         String(weight),
       ],
     });
-    if (live.exitCode !== 0) throw new Error(live.stderr);
+    if (live.exitCode !== 0)
+      throw new Error(live.stderr.trim() || `Live helper exited ${String(live.exitCode)}`);
     return { status: 'enforced' };
   } catch (error) {
     return {

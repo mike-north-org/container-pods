@@ -93,6 +93,7 @@ export class FakeLxd {
       await mkdir(fds);
       await symlink(init, join(fds, '3'));
       await symlink(join(payload, 'cpu.weight'), join(fds, '4'));
+      await symlink(join(payload, 'cpu.weight'), join(fds, '5'));
       // Regular files retain trailing bytes on short writes, unlike cgroup controls.
       const initial =
         this.cpuWeight.length > weight.length ? '1'.repeat(weight.length) : this.cpuWeight;
@@ -104,12 +105,23 @@ export class FakeLxd {
         `#!/bin/sh\nprintf '%s\n' '{"metadata":{"status":"Running","pid":1234}}'\n`,
       );
       await chmod(curl, 0o700);
+      const nsenter = join(root, 'nsenter');
+      await writeFile(
+        nsenter,
+        '#!/bin/sh\nshift 3\nexec /bin/sh -c "$3" "$4" "$5" "$FIX_MOUNT" "$FIX_WEIGHT" "$FIX_FDS"\n',
+      );
+      await chmod(nsenter, 0o700);
       if (this.cpuWeightWriteRefusal)
         return { exitCode: 1, signal: null, stdout: '', stderr: this.cpuWeightWriteRefusal };
       const result = await createLocalExec()({
         command: 'sh',
         args: ['-c', script, 'cpu-weight', proc, '1234', 'socket', 'http://lxd/state', fds, weight],
-        env: { PATH: `${root}:${process.env.PATH ?? ''}` },
+        env: {
+          PATH: `${root}:${process.env.PATH ?? ''}`,
+          FIX_MOUNT: join(init, 'mountinfo'),
+          FIX_WEIGHT: join(payload, 'cpu.weight'),
+          FIX_FDS: fds,
+        },
       });
       this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
       if (result.exitCode === 0) this.writes++;

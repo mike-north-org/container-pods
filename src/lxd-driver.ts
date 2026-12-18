@@ -398,7 +398,6 @@ export function createLxdDriver(options: LxdDriverOptions) {
             'location' in instance && typeof instance.location === 'string'
               ? instance.location
               : undefined;
-          await requireConditionalInstanceWrites(options.exec, remote, project, location);
           if (instance.type !== 'container')
             result.memoryMax = {
               status: 'unsupported',

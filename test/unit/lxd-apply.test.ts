@@ -24,6 +24,28 @@ function httpResponse(metadata: unknown) {
 }
 
 describe('LXD apply', () => {
+  it('checks the server version once for a memory apply', async () => {
+    const fake = new FakeLxd('apply-test');
+    let serverReads = 0;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        if (
+          request.command === 'curl' &&
+          request.args?.some((arg) => arg.endsWith('/1.0?project=apply-test'))
+        )
+          serverReads++;
+        return fake.exec(request);
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('enforced');
+    // Identity comparison, version check, and architecture observation each read the server.
+    expect(serverReads).toBe(3);
+  });
   it('preserves a comment containing a Unicode line separator without inventing a layout directive', async () => {
     const fake = new FakeLxd('apply-test');
     const driver = createLxdDriver({
