@@ -100,6 +100,53 @@ Process start time is in clock ticks since boot. A guest-bound `Exec` sees the
 guest's procfs view, which may be virtualized (for example by LXCFS). Guest CPU
 ticks overlap user and nice ticks and must not be counted twice when summing.
 
+## Node runtime
+
+`createNodeRuntime` composes a caller-supplied driver with a collector
+connection. The connector receives the request bytes and an `AbortSignal` and
+returns an async iterable of bytes with a `close()` method. It is responsible
+for transmitting the request and releasing its transport when closed. The
+caller supplies the queue capacity and an abortable reconnect delay; the
+runtime does not open sockets or choose a schedule.
+
+`next()` receives reports with the collector subject, timeline, sequence,
+replay status, completeness and readings. Raw values are decimal strings;
+missing values are null. Report time is the checkpoint wall anchor advanced by
+the elapsed boot milliseconds carried by ticks. `health()` reports observed
+connection state, the last error and the number of reports dropped when the
+queue was full. `observeReachability` records a caller-supplied probe; until
+one succeeds, reachability is unknown. `withDriver` executes only a requested
+operation and reports failures in its result and health. `stop()` aborts the
+connection and delay, ends pending reads and waits for driver operations. The
+connector and delay must cooperate with the supplied signal for stop to finish.
+
+The embedding process can connect a driver and transport it already owns:
+
+```ts
+import { createNodeRuntime } from 'container-pods';
+
+// connectCollector sends the supplied request and returns an async byte stream
+// with close(); waitBeforeReconnect resolves when its signal is aborted.
+const runtime = createNodeRuntime({
+  driver,
+  connect: connectCollector,
+  delay: waitBeforeReconnect,
+  capacity: reportCapacity,
+});
+
+const inventory = await runtime.withDriver((lxd) => lxd.list());
+if (!inventory.ok) console.error(inventory.error);
+const report = await runtime.next();
+console.log(report.subject, report.timeline, report.seq, report.values);
+await runtime.stop();
+```
+
+The example's `driver`, `connectCollector`, `waitBeforeReconnect`, and
+`reportCapacity` are supplied by the embedding process. The connector and delay
+must settle after abort; the runtime cannot force an arbitrary caller promise
+to finish. `next()` rejects with `RuntimeStoppedError` after stop. Reports can
+be lost when the queue fills, so consult `health().drops` when consuming them.
+
 ## LXD driver
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied

@@ -14,7 +14,15 @@ export {
 } from './readers.js';
 export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
+export { createNodeRuntime, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
+export type {
+  CollectorConnection,
+  NodeRuntimeOptions,
+  RuntimeHealth,
+  RuntimeReport,
+  RuntimeValue,
+} from './runtime.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
 export {
   createBareMacosDriver,
