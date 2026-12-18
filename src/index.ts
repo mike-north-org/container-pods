@@ -23,6 +23,7 @@ export {
 export type { BareDriver, BareDriverOptions } from './bare-driver.js';
 export {
   BareLockError,
+  BarePythonVersionError,
   BareSettingError,
   BareStorageError,
   BareUnsupportedError,

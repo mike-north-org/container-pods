@@ -7,8 +7,12 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
-import { bareEnvironment, runBareCommand } from './bare/command.js';
-import { BareLockError, BareStorageError, BareUnsupportedError } from './bare/error.js';
+import {
+  BareLockError,
+  BarePythonVersionError,
+  BareStorageError,
+  BareUnsupportedError,
+} from './bare/error.js';
 import { bareFilesystem, bareLockPath } from './bare/filesystem.js';
 import { validateBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
@@ -31,8 +35,8 @@ import {
 export interface BareDriverOptions {
   /** Executes on the selected host with the supplied argv and explicit environment. */
   readonly exec: Exec;
-  /** Absolute path of the node-side Node.js executable. */
-  readonly node: string;
+  /** Absolute path of the node's Python 3.12 or later interpreter. */
+  readonly python: string;
   /** Existing, caller-owned absolute directory. Commands run in `<root>/<name>/workspace`. */
   readonly root: string;
   /** Authorizes creating or reopening running admission for a name. */
@@ -132,18 +136,13 @@ function info(name: string, state: BareState): PodInfo {
 /** Build the host-independent driver around the selected command semantics. */
 function createBareDriver(
   platform: 'macos' | 'linux',
-  { exec, node, root: suppliedRoot, startFence }: BareDriverOptions,
+  { exec, python, root: suppliedRoot, startFence }: BareDriverOptions,
 ): BareDriver {
   const root = nodePath(suppliedRoot);
-  const fs = bareFilesystem(exec, nodePath(node), root);
+  const interpreter = nodePath(python);
+  const fs = bareFilesystem(exec, interpreter, root);
   const place = (name: string) => posix.join(root, name);
   const workspace = (name: string) => posix.join(place(name), 'workspace');
-  const checked = (command: string, args: readonly string[]) =>
-    runBareCommand(exec, { command, args, env: bareEnvironment });
-  const tar = platform === 'macos' ? '/usr/bin/tar' : '/usr/bin/bsdtar';
-  // Exclude host-specific metadata, including filesystem flags that could
-  // prevent cleanup. Keep tar's default path and symlink safety checks.
-  const tarMetadata = ['--no-mac-metadata', '--no-fflags', '--no-xattrs', '--no-acls'];
 
   const fence = async (name: string): Promise<void> => {
     if (!(await startFence(name))) throw new StartRefusedError(name);
@@ -234,7 +233,7 @@ function createBareDriver(
       if (!force && state.status === 'running') {
         throw new Error(`Cannot remove running bare pod: ${name}`);
       }
-      await fs('remove', name, [place(name)]);
+      await fs('remove', name);
     });
   };
 
@@ -316,7 +315,7 @@ function createBareDriver(
         if (state.status !== 'running') throw new Error(`Bare pod is not running: ${name}`);
         return runPrioritized(
           exec,
-          platform,
+          interpreter,
           state,
           workspace(name),
           bareLockPath(root, name),
@@ -348,17 +347,9 @@ function createBareDriver(
       validateInstanceName(name);
       return locked(name, async () => {
         await requireState(name);
-        // Physical disk blocks in the workspace only. du does not dereference
-        // symlinks and an incomplete traversal does not produce a sample.
-        const result = await exec({
-          command: '/usr/bin/du',
-          args: ['-Pskx', '--', workspace(name)],
-          env: bareEnvironment,
-        });
-        const bytes = Number(/^(\d+)\t/.exec(result.stdout)?.[1]) * 1024;
-        return result.exitCode === 0 && Number.isSafeInteger(bytes)
-          ? { diskBytes: { workspace: bytes } }
-          : {};
+        const encoded = await fs('sample', name);
+        const bytes = Number(/^(\d+)\n$/.exec(encoded)?.[1]);
+        return Number.isSafeInteger(bytes) ? { diskBytes: { workspace: bytes } } : {};
       });
     },
     capabilities() {
@@ -378,19 +369,7 @@ function createBareDriver(
         const stage = stagedPath(await fs('plan-archive', name, [target]));
         await stageAndPublish(name, async () => {
           await fs('stage-archive', name, [stage]);
-          await checked(tar, [
-            '-c',
-            '--format',
-            'pax',
-            ...tarMetadata,
-            '-f',
-            stage,
-            '-C',
-            place(name),
-            '--',
-            'workspace',
-            'state.json',
-          ]);
+          await fs('create-archive', name, [stage]);
           await fs('publish-archive', name, [stage, target]);
         });
       });
@@ -403,16 +382,7 @@ function createBareDriver(
         const stage = stagedPath(await fs('plan-pod', name));
         await stageAndPublish(name, async () => {
           await fs('stage-pod', name, [stage]);
-          await checked(tar, [
-            '-xp',
-            '--no-same-owner',
-            '--keep-old-files',
-            ...tarMetadata,
-            '-f',
-            source,
-            '-C',
-            stage,
-          ]);
+          await fs('extract-archive', name, [stage, source]);
           const state = parseBareState(await fs('read-stage', name, [stage]), platform);
           if (state.status === 'running') await fence(name);
           await fs('publish-pod', name, [stage]);
@@ -453,7 +423,7 @@ async function applySettings(
       await update(key, action.action === 'set' ? action.value : undefined);
       return { status: 'configured-only', reason: 'Stored for later command admission' };
     } catch (error) {
-      if (error instanceof BareLockError) throw error;
+      if (error instanceof BareLockError || error instanceof BarePythonVersionError) throw error;
       return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
     }
   }

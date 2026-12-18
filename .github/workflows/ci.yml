@@ -138,8 +138,14 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
       - run: npm ci
       - run: npm run test:bare-macos
+        env:
+          BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
 
   bare-linux:
     name: Bare Linux
@@ -153,7 +159,11 @@ jobs:
         with:
           node-version-file: .nvmrc
           cache: npm
-      - run: sudo apt-get update
-      - run: sudo apt-get install -y libarchive-tools
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: '3.12'
       - run: npm ci
       - run: npm run test:bare-linux
+        env:
+          BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}

@@ -120,10 +120,9 @@ the NIC device name from the caller, and inventory reports IPv4 by device.
 
 ## Bare macOS and Linux drivers
 
-`createBareMacosDriver({ exec, node, root, startFence })` and
-`createBareLinuxDriver({ exec, node, root, startFence })` manage directories on
-the node. Pass the absolute path to its Node.js executable as `node`. Use an
-existing, dedicated, caller-owned absolute `root` and an absolute image
+`createBareMacosDriver({ exec, python, root, startFence })` and
+`createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
+the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
 directory. The driver copies the image into `<root>/<name>/workspace`,
 preserving modes and copying symlinks as links. Admission state, settings and
 metadata live beside the workspace in `<root>/<name>/state.json`.
@@ -155,10 +154,9 @@ own internal Darwin background mark for `true`, or clears and verifies it for
 `false`. An externally imposed mark can still keep a guest backgrounded.
 The OS describes effects on scheduling, I/O throttling and efficiency-core
 placement on Apple Silicon. Effective policy also depends on other kernel
-inputs. See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html),
-[XNU priority handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c)
+inputs. An unapplied setting prevents guest exec and raises `BareSettingError`.
+See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html)
 and [XNU task policy](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c).
-An unapplied setting prevents guest exec and raises `BareSettingError`.
 
 Create, launch and import stage in a named sibling directory under `root`.
 They publish via [macOS exclusive rename](https://keith.github.io/xcode-man-pages/rename.2.html)
@@ -171,20 +169,34 @@ it for cleanup under the pod lock on the next operation. A confirmed export
 failure before publication leaves the old archive intact. If the publication
 reply is lost, the caller cannot tell whether the archive was replaced.
 
-Archives contain saved state and all workspace regular files, directories
-and symlinks as links, with modes and mtimes. ACLs, xattrs and filesystem flags
-are excluded. Export refuses sockets, FIFOs and devices before publication.
+Plain tar archives contain saved state and all workspace regular files, directories
+and symlinks as links, with permission bits and mtimes. Import restores ordinary
+permissions and creates symlinks after writing file data, so even links pointing
+outside the workspace are preserved without writing through them. ACLs, xattrs
+and filesystem flags are excluded. Sockets, FIFOs and devices are refused before
+publication.
 Keep the workspace stable during export. Admission can stay open and existing
 guest processes can still write. Import takes the configured `root` as storage
 and consults the fence before publishing running admission.
 
-| Methods                                                                        | Node dependencies                                                                                                                                                                                                                                                                                                                                             |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Inventory, lifecycle, metadata, settings writes, samples, exec, export, import | Caller-selected absolute `node` path for [Node.js 22.14 or later](https://nodejs.org/download/release/v22.14.0/docs/api/cli.html), with an explicit management environment                                                                                                                                                                                    |
-| Create, launch, import and exec                                                | System [`/usr/bin/python3`](https://docs.python.org/3/using/cmdline.html), for native exclusive rename and guest admission                                                                                                                                                                                                                                    |
-| Exec with stored nice                                                          | `/usr/bin/renice` and `/bin/ps`. macOS BSD [renice(8)](https://keith.github.io/xcode-man-pages/renice.8.html) and [ps(1)](https://keith.github.io/xcode-man-pages/ps.1.html), or Linux util-linux [renice(1)](https://manpages.ubuntu.com/manpages/noble/man1/renice.1.html) and procps-ng [ps(1)](https://manpages.ubuntu.com/manpages/noble/man1/ps.1.html) |
-| Samples                                                                        | `/usr/bin/du` for workspace disk use where measurable. See [macOS du(1)](https://keith.github.io/xcode-man-pages/du.1.html) and [Linux du(1)](https://man7.org/linux/man-pages/man1/du.1.html)                                                                                                                                                                |
-| Export and import                                                              | [BSD tar](https://manpages.debian.org/trixie/libarchive-tools/bsdtar.1.en.html) at `/usr/bin/tar` on macOS and `/usr/bin/bsdtar` on Linux (Ubuntu package `libarchive-tools`)                                                                                                                                                                                 |
+The only node-side runtime requirement beyond the POSIX base system is Python
+3.12 or later, with the standard library. Pass its absolute path as `python`.
+Every management invocation uses `-I -S -B` and a fixed minimal environment.
+An older interpreter raises `BarePythonVersionError` with the path and detected
+version before a write. See the [Python command-line options](https://docs.python.org/3/using/cmdline.html).
+
+Python manages state, locks, staging and cleanup, and samples allocated workspace
+blocks without following symlinks. It writes plain tar and applies the `data`
+filter to archive data on extraction. See [tarfile extraction filters](https://docs.python.org/3/library/tarfile.html#extraction-filters).
+
+Guest admission sets and reads back absolute nice with `os.setpriority` and
+`os.getpriority`, and hands off with `os.execve`. Native exclusive rename and the
+macOS background mark use `ctypes` with the host's libc. See
+[`os.setpriority`](https://docs.python.org/3/library/os.html#os.setpriority),
+[`renameat2(2)`](https://man7.org/linux/man-pages/man2/rename.2.html),
+[`renamex_np(2)`](https://keith.github.io/xcode-man-pages/rename.2.html),
+[`setpriority(2)`](https://keith.github.io/xcode-man-pages/getpriority.2.html),
+and [XNU's `PRIO_DARWIN_PROCESS` handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c).
 
 ## Conformance suite
 
@@ -324,8 +336,8 @@ npm ci
 npm run check      # typecheck, lint, format check, unit tests
 npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
-npm run test:bare-macos
-npm run test:bare-linux
+BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-macos
+BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-linux
 ```
 
 The LXD tests create and delete instances, projects, pools, networks and

@@ -9,9 +9,18 @@ it('passes the request to the caller executor and returns successful output', as
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: 'ok', stderr: '' });
     },
-    { command: 'example', args: ['--', '/tmp/a b'] },
+    '/test/python',
+    'pass',
+    ['--', '/tmp/a b'],
   );
-  expect(calls).toEqual([{ command: 'example', args: ['--', '/tmp/a b'] }]);
+  expect(calls).toEqual([
+    {
+      command: '/test/python',
+      args: ['-I', '-S', '-B', '-c', expect.stringMatching(/exec\("pass"\)$/), '--', '/tmp/a b'],
+      env: { LC_ALL: 'C', PATH: '/usr/bin:/bin' },
+      stdin: undefined,
+    },
+  ]);
   expect(result.stdout).toBe('ok');
 });
 
@@ -25,7 +34,9 @@ it('rejects a failed or signalled node operation', async () => {
           stdout: '',
           stderr: 'failed',
         }),
-      { command: 'example' },
+      '/test/python',
+      'pass',
+      [],
     ),
   ).rejects.toThrow('failed');
   await expect(
@@ -37,7 +48,9 @@ it('rejects a failed or signalled node operation', async () => {
           stdout: '',
           stderr: '',
         }),
-      { command: 'example' },
+      '/test/python',
+      'pass',
+      [],
     ),
   ).rejects.toThrow();
 });

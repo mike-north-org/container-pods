@@ -6,7 +6,7 @@ import { BareStorageError, BareUnsupportedError } from '../../src/bare/error.js'
 import { parseApplyRequest } from '../../src/settings.js';
 
 const success = { exitCode: 0, signal: null, stdout: '', stderr: '' };
-const node = '/test/bin/node';
+const python = '/test/bin/python';
 
 /** Return a parsed request so these tests exercise the public apply boundary. */
 function request(input: unknown) {
@@ -26,7 +26,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
         await expect(driver.create('/tmp/image', name)).rejects.toThrow();
         expect(calls).toEqual([]);
       },
@@ -37,7 +37,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
+      const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
       await expect(driver.create('/tmp/image', '../escape')).rejects.toThrow();
       await expect(driver.pause('pod')).rejects.toBeInstanceOf(BareUnsupportedError);
       await expect(driver.resume('pod')).rejects.toBeInstanceOf(BareUnsupportedError);
@@ -48,8 +48,10 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
       const exec: Exec = () => {
         throw new Error('unexpected command');
       };
-      expect(() => create({ exec, node, root: 'relative', startFence: () => true })).toThrow();
-      expect(() => create({ exec, node: 'node', root: '/pods', startFence: () => true })).toThrow();
+      expect(() => create({ exec, python, root: 'relative', startFence: () => true })).toThrow();
+      expect(() =>
+        create({ exec, python: 'python', root: '/pods', startFence: () => true }),
+      ).toThrow();
     });
 
     it('refuses launch at the fence before issuing any command', async () => {
@@ -58,7 +60,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => false });
+      const driver = create({ exec, python, root: '/tmp/pods', startFence: () => false });
       await expect(driver.launch('/tmp/image', 'pod')).rejects.toBeInstanceOf(StartRefusedError);
       expect(calls).toEqual([]);
     });
@@ -69,7 +71,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
+      const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
       await expect(driver.import('/tmp/pod.tar', 'pod', '/tmp/other')).rejects.toBeInstanceOf(
         BareStorageError,
       );
@@ -84,7 +86,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
         await expect(driver.create(image, 'pod')).rejects.toThrow();
         expect(calls).toEqual([]);
       },
@@ -98,7 +100,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
         await expect(driver.export('pod', archive)).rejects.toThrow();
         await expect(driver.import(archive, 'pod', '/tmp/pods')).rejects.toThrow();
         expect(calls).toEqual([]);
@@ -111,7 +113,7 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
   const exec: Exec = () => {
     throw new Error('unexpected command');
   };
-  const driver = createBareMacosDriver({ exec, node, root: '/pods', startFence: () => true });
+  const driver = createBareMacosDriver({ exec, python, root: '/pods', startFence: () => true });
   const result = await driver.apply(
     'work',
     request({
@@ -133,7 +135,7 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
     'unsupported',
     'unsupported',
   ]);
-  const linux = createBareLinuxDriver({ exec, node, root: '/pods', startFence: () => true });
+  const linux = createBareLinuxDriver({ exec, python, root: '/pods', startFence: () => true });
   expect(
     (await linux.apply('work', request({ extensions: { darwinBackground: { action: 'clear' } } })))
       .extensions?.darwinBackground?.status,
@@ -145,7 +147,7 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
 it('never removes a running workspace without force', async () => {
   const calls: ExecRequest[] = [];
   const driver = createBareLinuxDriver({
-    node,
+    python,
     root: '/pods',
     startFence: () => true,
     exec: (call) => {
@@ -157,35 +159,62 @@ it('never removes a running workspace without force', async () => {
     },
   });
   await expect(driver.remove('work')).rejects.toThrow(/running/);
-  expect(calls.map((call) => call.args?.[3])).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
+  expect(calls.map((call) => call.args?.[5])).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
 });
 
 it('checks the start fence before any node command', async () => {
   const exec: Exec = () => {
     throw new Error('unexpected command');
   };
-  const driver = createBareMacosDriver({ exec, node, root: '/pods', startFence: () => false });
+  const driver = createBareMacosDriver({ exec, python, root: '/pods', startFence: () => false });
   await expect(driver.start('work')).rejects.toBeInstanceOf(StartRefusedError);
   await expect(driver.pendingOperations('work')).resolves.toBe(false);
+});
+
+it('releases the lock if the guest request fails before the supervisor is invoked', async () => {
+  const operations: (string | undefined)[] = [];
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => true,
+    exec: (call) => {
+      const operation = call.args?.[5];
+      operations.push(operation);
+      return Promise.resolve({
+        ...success,
+        stdout: operation === 'read' ? JSON.stringify('{"status":"running","metadata":{}}') : '',
+      });
+    },
+  });
+  await expect(
+    driver.exec('work', ['/bin/true'], {
+      env: {
+        get VALUE(): string {
+          throw new Error('environment unavailable');
+        },
+      },
+    }),
+  ).rejects.toThrow('environment unavailable');
+  expect(operations).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
 });
 
 it('closes admission before consulting a refusing restart fence', async () => {
   let state = '{"status":"running","metadata":{}}';
   const driver = createBareLinuxDriver({
-    node,
+    python,
     root: '/pods',
     startFence: () => {
       expect(state).toContain('"status":"stopped"');
       return false;
     },
     exec: (call) => {
-      if (['lock', 'clean-stage', 'unlock'].includes(call.args?.[3] ?? '')) {
+      if (['lock', 'clean-stage', 'unlock'].includes(call.args?.[5] ?? '')) {
         return Promise.resolve(success);
       }
-      if (call.args?.[3] === 'read') {
+      if (call.args?.[5] === 'read') {
         return Promise.resolve({ ...success, stdout: JSON.stringify(state) });
       }
-      if (call.args?.[3] === 'write' && typeof call.stdin === 'string') {
+      if (call.args?.[5] === 'write' && typeof call.stdin === 'string') {
         state = call.stdin;
         return Promise.resolve(success);
       }
@@ -205,15 +234,19 @@ it.each([
     calls: ['plan-pod', 'stage-pod', 'copy', 'write', 'publish-pod'],
     method: 'create',
   },
-  { failure: 'tar', calls: ['plan-pod', 'stage-pod', 'tar'], method: 'import' },
   {
-    failure: 'tar',
-    calls: ['read', 'plan-archive', 'stage-archive', 'tar'],
+    failure: 'extract-archive',
+    calls: ['plan-pod', 'stage-pod', 'extract-archive'],
+    method: 'import',
+  },
+  {
+    failure: 'create-archive',
+    calls: ['read', 'plan-archive', 'stage-archive', 'create-archive'],
     method: 'export',
   },
   {
     failure: 'publish-archive',
-    calls: ['read', 'plan-archive', 'stage-archive', 'tar', 'publish-archive'],
+    calls: ['read', 'plan-archive', 'stage-archive', 'create-archive', 'publish-archive'],
     method: 'export',
   },
 ] as const)(
@@ -222,10 +255,13 @@ it.each([
     const operations: string[] = [];
     const stage = method === 'export' ? '/backups/.container-pods-export-temp' : '/pods/.work-temp';
     const exec: Exec = (call) => {
-      const operation = call.command === node ? call.args?.[3] : 'tar';
+      expect(call.command).toBe(python);
+      expect(call.args?.slice(0, 4)).toEqual(['-I', '-S', '-B', '-c']);
+      expect(call.env).toEqual({ LC_ALL: 'C', PATH: '/usr/bin:/bin' });
+      const operation = call.args?.[5];
       if (!operation) throw new Error('unexpected command');
       operations.push(operation);
-      if (operation.startsWith('stage-')) expect(call.args?.slice(6)).toEqual([stage]);
+      if (operation.startsWith('stage-')) expect(call.args.slice(8)).toEqual([stage]);
       if (operation === failure)
         return Promise.resolve({ ...success, exitCode: 1, stderr: 'injected' });
       const stdout =
@@ -234,7 +270,7 @@ it.each([
           : JSON.stringify(stage);
       return Promise.resolve({ ...success, stdout });
     };
-    const driver = createBareLinuxDriver({ exec, node, root: '/pods', startFence: () => true });
+    const driver = createBareLinuxDriver({ exec, python, root: '/pods', startFence: () => true });
     const archive = '/backups/work.tar';
     const action = {
       create: () => driver.create('/image', 'work'),

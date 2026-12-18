@@ -3,6 +3,7 @@ import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'vitest';
+import { bareTestPython } from './bare-python.js';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { conformanceSkipReason, podDriverConformance } from '../../src/conformance.js';
 import type { ConformanceFeature } from '../../src/conformance.js';
@@ -39,9 +40,8 @@ export function runBareConformance(
           const driver = create({
             exec: async (request) => {
               commands++;
-              if (testCase.id === 'C26' && request.command.endsWith('tar')) {
-                const fileFlag = request.args?.indexOf('-f') ?? -1;
-                const destination = fileFlag < 0 ? undefined : request.args?.[fileFlag + 1];
+              if (testCase.id === 'C26' && request.args?.[5] === 'create-archive') {
+                const destination = request.args[8];
                 if (!destination || destination === path) throw new Error('Missing archive stage');
                 await writeFile(destination, 'partial archive');
                 failureReached = true;
@@ -54,7 +54,7 @@ export function runBareConformance(
               }
               return exec(request);
             },
-            node: process.execPath,
+            python: bareTestPython(),
             root,
             startFence: () => true,
           });
@@ -64,7 +64,7 @@ export function runBareConformance(
           }
           let fencedCalls = 0;
           const fenced = create({
-            node: process.execPath,
+            python: bareTestPython(),
             exec: (request) => {
               fencedCalls++;
               return exec(request);

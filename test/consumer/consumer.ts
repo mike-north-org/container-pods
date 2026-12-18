@@ -9,6 +9,7 @@ import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
 import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
 import {
   bareMacosBackground,
+  BarePythonVersionError,
   BareSettingError,
   BareStorageError,
   BareUnsupportedError,
@@ -51,8 +52,17 @@ export type BareLinuxOptions = Assert<
 export type BareMacosResult = Assert<Equal<ReturnType<typeof createBareMacosDriver>, BareDriver>>;
 export type BareLinuxResult = Assert<Equal<ReturnType<typeof createBareLinuxDriver>, BareDriver>>;
 export const bareSetting: 'darwinBackground' = bareMacosBackground;
-export type BareNodeExecutable = Assert<Equal<BareDriverOptions['node'], string>>;
-export const bareErrors = [BareSettingError, BareStorageError, BareUnsupportedError];
+export type BareNodeExecutable = Assert<Equal<BareDriverOptions['python'], string>>;
+export type BareRequiredPython = Assert<
+  Equal<Pick<BareDriverOptions, 'python'>, { readonly python: string }>
+>;
+export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'node'>, never>>;
+export const bareErrors = [
+  BarePythonVersionError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+];
 export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
 export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
