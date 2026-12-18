@@ -435,6 +435,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
                   'limits.memory'
                 ];
                 if (
+                  (envelope.metadata.expanded_config as Record<string, unknown>)[
+                    'limits.memory.enforce'
+                  ] === 'soft'
+                )
+                  throw new Error('Post-write memory enforcement is soft');
+                if (
                   memory.action === 'clear'
                     ? effective !== undefined && effective !== ''
                     : effective !== expected

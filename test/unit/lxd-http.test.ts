@@ -82,6 +82,37 @@ it('bounds a response that stalls after its headers', async () => {
   }
 });
 
+it('sends the configured authority to an ingress', async () => {
+  let authority = '';
+  const server = createServer((request, response) => {
+    authority = request.headers.host ?? '';
+    response.end('{}');
+  });
+  await new Promise<void>((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(0, '127.0.0.1', resolve);
+  });
+  try {
+    const address = server.address();
+    if (!address || typeof address === 'string') throw new Error('Missing test server address');
+    const expected = `127.0.0.1:${String(address.port)}`;
+    await requestLxd(
+      createLocalExec(),
+      { baseUrl: `http://${expected}`, curlArgs: [] },
+      '/1.0/instances/a?project=p',
+    );
+    expect(authority).toBe(expected);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>((resolve, reject) => {
+      server.close((error) => {
+        if (error) reject(error);
+        else resolve();
+      });
+    });
+  }
+});
+
 it('sends the read version in a conditional PATCH through Exec', async () => {
   const calls: import('../../src/exec.js').ExecRequest[] = [];
   const result = await requestLxd(

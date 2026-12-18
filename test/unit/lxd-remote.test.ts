@@ -64,6 +64,25 @@ it('refuses an unexpanded LXD_CONF path', async () => {
   await expect(resolveLxdRemote(exec)).rejects.toThrow('LXD_CONF');
 });
 
+it.each(['unix://', 'unix:///tmp/lxd.socket'])(
+  'refuses LXD_CONF expansion for %s',
+  async (addr) => {
+    const exec: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout:
+          request.command === 'printenv'
+            ? '$HOME/lxc\n'
+            : request.args?.includes('get-default')
+              ? 'local\n'
+              : JSON.stringify({ local: { Addr: addr } }),
+      });
+    await expect(resolveRemote(exec)).rejects.toThrow('LXD_CONF');
+  },
+);
+
 it.each([
   ['proxy:3128', '', true],
   ['proxy:3128', '192.0.2.1', false],

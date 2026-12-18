@@ -361,3 +361,34 @@ it('fails a clear when the post-write expanded configuration has a memory limit'
   const result = await driver.apply('pod', request.value);
   expect(result.memoryMax?.status).toBe('failed');
 });
+
+it('fails when memory enforcement becomes soft after the write', async () => {
+  const fake = new FakeLxd('p');
+  let written = false;
+  const exec: Exec = async (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) written = true;
+    const response = await fake.exec(request);
+    if (
+      written &&
+      request.command === 'curl' &&
+      !request.args?.includes('PATCH') &&
+      request.args?.at(-1)?.includes('/instances/pod?')
+    )
+      return {
+        ...response,
+        stdout:
+          'HTTP/1.1 200 OK\r\n\r\n' +
+          JSON.stringify({
+            metadata: {
+              expanded_config: { 'limits.memory': '268435456', 'limits.memory.enforce': 'soft' },
+            },
+          }),
+      };
+    return response;
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('failed');
+});
