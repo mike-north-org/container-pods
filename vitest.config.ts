@@ -31,6 +31,14 @@ export default defineConfig({
           fileParallelism: false,
         },
       },
+      ...['macos', 'linux'].map((platform) => ({
+        test: {
+          name: `bare-${platform}`,
+          include: [`test/bare/${platform}-conformance.test.ts`],
+          environment: 'node',
+          testTimeout: 30_000,
+        },
+      })),
     ],
   },
 });

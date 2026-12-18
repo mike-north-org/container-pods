@@ -1,7 +1,7 @@
 {
   "name": "container-pods",
   "version": "0.0.0-development",
-  "description": "Provision and run development workspaces (pods) on nodes: LXD containers first, bare hosts later. Mechanism and observation only.",
+  "description": "Provision and run development workspaces (pods) in LXD containers and on bare hosts. Mechanism and observation only.",
   "license": "MIT",
   "type": "module",
   "exports": {
@@ -61,6 +61,8 @@
     "test": "vitest run --project unit",
     "test:lxd": "vitest run --project lxd",
     "test:systemd": "vitest run --project systemd",
+    "test:bare-macos": "vitest run --project bare-macos",
+    "test:bare-linux": "vitest run --project bare-linux",
     "check": "npm run typecheck && npm run lint && npm run format:check && npm test"
   },
   "devDependencies": {

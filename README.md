@@ -13,8 +13,7 @@ given, and reports capacity, use and health. It makes no decisions and has
 no policy defaults: the program that embeds it decides what to run where,
 and how much of the machine each pod may use.
 
-> **Status:** early. The first runtime will be LXD. The public API is not
-> stable yet.
+> **Status:** early. The public API is not stable yet.
 
 ## Install
 
@@ -118,6 +117,37 @@ import takes a caller-selected storage pool.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
+
+## Bare macOS and Linux drivers
+
+`createBareMacosDriver({ exec, root, startFence })` and
+`createBareLinuxDriver({ exec, root, startFence })` manage directories on the
+node. Use an existing, dedicated, caller-owned absolute `root` and an absolute
+image directory. The driver copies the image into `<root>/<name>/workspace`,
+preserving modes and copying symlinks as links. Admission state, settings and
+metadata live beside the workspace in `<root>/<name>/state.json`.
+
+A bare pod provides **no isolation or resource limits**. Commands run with
+the host user's normal access and the workspace as their working directory.
+Start opens admission through the fence. Stop and force-stop close admission
+without signalling or waiting for existing processes. Restart closes admission
+before attempting the fenced start. Pause and resume are unsupported. Callers
+serialize operations per name, including command admission against lifecycle
+changes, and keep managed paths free of mounts and external layout changes.
+
+Both drivers store exact absolute `nice` values from −20 to 19. macOS also
+supports the boolean `extensions.background` setting (`bareMacosBackground`),
+which requests or removes Darwin background scheduling and I/O throttling.
+Settings are applied before each command. An unapplied value prevents the
+command from running and raises `BareSettingError`. Samples report workspace
+disk use where measurable.
+
+The node needs Node.js 22.14 or later and the native `ps`, `du` and `renice`
+utilities. macOS background settings use the system `taskpolicy` and Perl.
+Archives use system tar on macOS and `bsdtar` from `libarchive-tools`
+on Ubuntu. Export publishes by rename to an absolute archive path outside the
+managed entries. Import takes the configured `root` as storage, restores saved
+state and consults the fence before publishing running admission.
 
 ## Conformance suite
 
@@ -249,6 +279,8 @@ npm ci
 npm run check      # typecheck, lint, format check, unit tests
 npm run build
 npm run test:lxd   # needs a local LXD daemon and the lxc client
+npm run test:bare-macos
+npm run test:bare-linux
 ```
 
 The LXD tests create and delete instances, projects, pools, networks and
@@ -257,7 +289,9 @@ as a CI runner or a throwaway VM, never one that holds other work.
 
 CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24
 and 26, and the LXD tests on GitHub-hosted Ubuntu runners against the
-LXD LTS and latest stable channels.
+LXD LTS and latest stable channels. Bare integration runs on macOS and Ubuntu
+in separate jobs. Run the bare tests as a user without permission to lower its
+nice value, with the ability to raise it and, on macOS, set Darwin task policy.
 
 ## Releasing
 
