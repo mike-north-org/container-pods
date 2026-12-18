@@ -569,7 +569,9 @@ export class FakeLxd {
       if (guest.at(-1) === '/etc/group') return Promise.resolve(ok('root:x:0:root\n'));
       if (guest.includes('/usr/bin/setpriv')) {
         const setpriv = guest.indexOf('/usr/bin/setpriv');
-        guest = guest.slice(guest.indexOf('sh', setpriv) + 2);
+        const switchEnd = guest.indexOf('--', setpriv);
+        guest = guest.slice(guest.indexOf('--', switchEnd + 1) + 1);
+        while (guest[0]?.includes('=')) guest.shift();
         if (guest.join(' ') === '/bin/true') return Promise.resolve(ok());
         const probe = guest
           .at(-1)

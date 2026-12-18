@@ -279,12 +279,19 @@ inherited variable is not supported.
 
 Lifecycle commands run as `remoteUser`, defaulting to root. The guest must be
 able to resolve that account and initialize its supplementary groups. Hook
-execution requires `/usr/bin/env`, `/usr/bin/setpriv`, `/usr/bin/cat`,
+execution requires GNU coreutils 8.28 or newer (`/usr/bin/env` with `--chdir`),
+`/usr/bin/setpriv`, `/usr/bin/cat`,
 `/bin/sh`, and `/bin/true` in the guest. The environment probe uses
 the selected user's shell, `/bin/cat` and, as a fallback, `/usr/bin/printenv`;
 `/usr/bin/hostname` is used if the guest environment has no hostname.
-The shell's `exec` may run an executable text file without a shebang through
-`/bin/sh`; a container runtime using direct exec would reject it.
+GNU `env` uses `execvp`, which may run an executable text file without a shebang
+through `/bin/sh`; a container runtime using direct exec would reject it. An
+array command whose executable contains `=` is refused because `env` would
+interpret it as an assignment.
+`containerEnv` applies to the whole container, including root setup processes;
+probed environment and `remoteEnv` are applied only after switching users.
+GNU introduced `--chdir` in [coreutils 8.28](https://www.mail-archive.com/coreutils-announce@gnu.org/msg00076.html);
+the default Ubuntu 24.04 CI image provides [coreutils 9.4](https://packages.ubuntu.com/noble/coreutils).
 Hook environment values layer the container environment, the user's shell probe,
 and `remoteEnv`, in that order. `userEnvProbe` accepts `none`,
 `interactiveShell`, `loginShell`, and `loginInteractiveShell`; the default is

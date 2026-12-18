@@ -11,7 +11,9 @@ export function templateExec(hook: (argv: readonly string[]) => Promise<ExecResu
     if (argv.at(-1) === '/etc/group') return ok('root:x:0:root\n');
     const offset = argv.indexOf('/usr/bin/setpriv');
     if (offset < 0) throw new Error('Unexpected guest command');
-    const command = argv.slice(argv.indexOf('sh', offset) + 2);
+    const switchEnd = argv.indexOf('--', offset);
+    const command = argv.slice(argv.indexOf('--', switchEnd + 1) + 1);
+    while (command[0]?.includes('=')) command.shift();
     if (command.length === 1 && command[0] === '/bin/true') return ok();
     const marker = command
       .at(-1)

@@ -69,7 +69,7 @@ it('launches a template with a read-only bind and a hook', async () => {
   }
 }, 180000);
 
-it('executes an argv path containing equals and a script without a shebang', async () => {
+it('preserves argv and executes a script without a shebang', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'ctp-argv-'));
   const name = `ctp-template-${randomBytes(8).toString('hex')}`;
   const driver = createLxdDriver({
@@ -80,7 +80,7 @@ it('executes an argv path containing equals and a script without a shebang', asy
   try {
     await chmod(directory, 0o755);
     await writeFile(
-      join(directory, 'report=ready'),
+      join(directory, 'report'),
       '#!/bin/sh\nfor arg do printf "%s" "$arg" | base64 -w0; printf "\\n"; done\n',
       {
         mode: 0o755,
@@ -91,7 +91,7 @@ it('executes an argv path containing equals and a script without a shebang', asy
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         mounts: [{ type: 'bind', source: directory, target: '/mnt/argv', readonly: true }],
-        onCreateCommand: ['/mnt/argv/report=ready', '', '-n', 'with space', 'line one\nline two'],
+        onCreateCommand: ['/mnt/argv/report', '', '-n', 'with space', 'line one\nline two'],
         updateContentCommand: ['/mnt/argv/no-shebang'],
       }),
     );
@@ -150,10 +150,14 @@ it('runs hooks with the remote user groups and probed shell environment', async 
   });
   try {
     await chmod(directory, 0o755);
+    const debugPrefix = `/tmp/ctp-debug-${randomBytes(8).toString('hex')}`;
     const home = join(directory, 'home');
     await mkdir(home, { mode: 0o777 });
     await chmod(home, 0o777);
-    await writeFile(join(home, '.profile'), 'export TEMPLATE_PROBED=from_profile\n');
+    await writeFile(
+      join(home, '.profile'),
+      `export TEMPLATE_PROBED=from_profile\nexport LD_DEBUG=files\nexport LD_DEBUG_OUTPUT=${debugPrefix}-probe\n`,
+    );
     await writeFile(
       join(directory, 'passwd'),
       'root:x:0:0:root:/root:/bin/bash\nfirst:x:1234:1237:First:/home/first:/bin/sh\ndev:x:1234:1235:Dev:/home/dev:/bin/sh\n',
@@ -166,7 +170,7 @@ it('runs hooks with the remote user groups and probed shell environment', async 
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         remoteUser: 'dev',
-        remoteEnv: { LD_PRELOAD: '/nonexistent/container-pods-test.so' },
+        remoteEnv: { LD_DEBUG: 'files', LD_DEBUG_OUTPUT: `${debugPrefix}-remote` },
         mounts: [
           {
             type: 'bind',
@@ -178,7 +182,7 @@ it('runs hooks with the remote user groups and probed shell environment', async 
           { type: 'bind', source: home, target: '/home/dev' },
         ],
         onCreateCommand:
-          'id -u; id -g; awk \'/^Groups:/ { for (i=2; i<=NF; i++) printf "%s%s", i==2 ? "" : " ", $i; print "" }\' /proc/self/status; printf "%s\\n" "$TEMPLATE_PROBED" "$HOME" "$LD_PRELOAD"; pwd',
+          'id -u; id -g; awk \'/^Groups:/ { for (i=2; i<=NF; i++) printf "%s%s", i==2 ? "" : " ", $i; print "" }\' /proc/self/status; printf "%s\\n" "$TEMPLATE_PROBED" "$HOME" "$LD_DEBUG_OUTPUT"; pwd',
       }),
     );
     if (!template.ok) throw new Error(template.error);
@@ -189,11 +193,25 @@ it('runs hooks with the remote user groups and probed shell environment', async 
     const lines = hook.stdout.trim().split(/\r?\n/);
     expect(lines[0]).toBe('1234');
     expect(lines[1]).toBe('1235');
-    expect(lines[2]?.split(/\s+/).sort()).toEqual(['1236']);
+    expect(lines[2]?.split(/\s+/).sort()).toEqual(['1235', '1236']);
     expect(lines[3]).toBe('from_profile');
     expect(lines[4]).toBe('/home/dev');
-    expect(lines[5]).toBe('/nonexistent/container-pods-test.so');
+    expect(lines[5]).toBe(`${debugPrefix}-remote`);
     expect(lines[6]).toBe('/home/dev');
+    for (const suffix of ['probe', 'remote']) {
+      const check = await driver.exec(name, [
+        '/bin/sh',
+        '-c',
+        `set -- ${debugPrefix}-${suffix}.*; [ -f "$1" ] || exit 1; for file do stat -c %u "$file"; done`,
+      ]);
+      expect(check.exitCode).toBe(0);
+      expect(
+        check.stdout
+          .trim()
+          .split(/\s+/)
+          .every((uid) => uid === '1234'),
+      ).toBe(true);
+    }
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);

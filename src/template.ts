@@ -189,6 +189,8 @@ function mountObject(value: unknown): Record<string, unknown> {
 }
 
 function command(value: unknown, nested = false): TemplateCommand {
+  if (Array.isArray(value) && typeof value[0] === 'string' && value[0].includes('='))
+    throw new TypeError('argv[0] contains = and would be parsed as an environment assignment');
   if (typeof value === 'string' && (nested || value.length > 0) && !value.includes('\0'))
     return value;
   if (

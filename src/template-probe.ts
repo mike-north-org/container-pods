@@ -63,12 +63,20 @@ export function resolveGuestFiles(passwd: string, group: string, selector: strin
   const selected = account.unlisted
     ? []
     : groups.filter((entry) => entry.members.includes(account.name)).map((entry) => entry.gid);
-  const ids = account.unlisted ? [] : selected;
-  const userCollision = accounts.find((entry) => entry.name === String(account.uid));
-  if (userCollision) throw new Error(`Ambiguous numeric user entry ${userCollision.name}`);
+  // Docker exec includes the primary group alongside membership-derived groups.
+  // https://github.com/moby/moby/blob/master/daemon/oci_linux.go#L169-L196
+  const ids = [...new Set([account.gid, ...selected])];
+  const userCollision = passwd
+    .split('\n')
+    .map((line) => line.split(':')[0])
+    .find((name) => name === String(account.uid));
+  if (userCollision) throw new Error(`Ambiguous numeric user entry ${userCollision}`);
   for (const id of [account.gid, ...ids]) {
-    const collision = groups.find((entry) => entry.name === String(id));
-    if (collision) throw new Error(`Ambiguous numeric group entry ${collision.name}`);
+    const collision = group
+      .split('\n')
+      .map((line) => line.split(':')[0])
+      .find((name) => name === String(id));
+    if (collision) throw new Error(`Ambiguous numeric group entry ${collision}`);
   }
   return { ...account, groups: ids };
 }
@@ -215,7 +223,7 @@ export async function prepareGuest(
     environment: mergeGuestEnvironment({ TERM: 'xterm', ...baseline }, probed, remote),
     implicitHome:
       !Object.hasOwn(configured, 'HOME') &&
-      !Object.hasOwn(probed, 'HOME') &&
+      (!Object.hasOwn(probed, 'HOME') || probed.HOME === baseline.HOME) &&
       !Object.hasOwn(remote, 'HOME'),
   };
 }
@@ -245,14 +253,22 @@ export async function probeGuestEnvironment(
   if (mode === 'none') return {};
   if (!/^[a-zA-Z0-9-]+$/.test(marker)) throw new Error('Invalid probe marker');
   const shellName = account.shell.split('/').at(-1) ?? '';
-  if (!['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh'].includes(shellName))
+  const powershell = /^pwsh(-preview)?$/.test(shellName);
+  if (!powershell && !['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh'].includes(shellName))
     throw new Error(`Unsupported probe shell: ${account.shell}`);
-  const args = [mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic'];
+  // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L802-L819
+  const args = powershell
+    ? mode === 'loginInteractiveShell' || mode === 'loginShell'
+      ? ['-Login', '-Command']
+      : ['-Command']
+    : [mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic'];
   for (const [command, separator] of [
     ['/bin/cat /proc/self/environ', '\0'],
     ['/usr/bin/printenv', '\n'],
   ] as const) {
-    const marked = `[ -x /bin/cat ] || { echo 'missing /bin/cat' >&2; exit 127; }; [ -x /usr/bin/printenv ] || { echo 'missing /usr/bin/printenv' >&2; exit 127; }; echo -n ${marker}; ${command}; echo -n ${marker}`;
+    const marked = powershell
+      ? `if (!(Test-Path -LiteralPath '/bin/cat' -PathType Leaf)) { [Console]::Error.WriteLine('missing /bin/cat'); exit 127 }; if (!(Test-Path -LiteralPath '/usr/bin/printenv' -PathType Leaf)) { [Console]::Error.WriteLine('missing /usr/bin/printenv'); exit 127 }; echo -n ${marker}; ${command}; echo -n ${marker}`
+      : `[ -x /bin/cat ] || { echo 'missing /bin/cat' >&2; exit 127; }; [ -x /usr/bin/printenv ] || { echo 'missing /usr/bin/printenv' >&2; exit 127; }; echo -n ${marker}; ${command}; echo -n ${marker}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
     const timeout = new Promise<never>((_resolve, reject) => {
@@ -307,12 +323,9 @@ export function guestCommand(
     '--',
     '/usr/bin/env',
     '-i',
+    `--chdir=${account.home}`,
+    '--',
     ...Object.entries(environment ?? {}).map(([key, value]) => `${key}=${value}`),
-    '/bin/sh',
-    '-c',
-    'cd -- "$1" || exit 126; shift; exec "$@"',
-    'sh',
-    account.home,
     ...argv,
   ];
 }
@@ -359,6 +372,13 @@ export async function resolveGuestAccount(
 ): Promise<GuestAccount> {
   const read = async (path: string): Promise<string> => {
     const result = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/cat', path]);
+    if (
+      result.exitCode === 1 &&
+      result.signal === null &&
+      result.stderr.includes(path) &&
+      result.stderr.includes('No such file or directory')
+    )
+      return '';
     if (result.exitCode !== 0 || result.signal !== null)
       throw new Error(
         `Cannot read ${path} with /usr/bin/cat: ${result.stderr || 'command failed'}`,
@@ -378,12 +398,25 @@ export function parseProbeOutput(
   const end = start < 0 ? -1 : output.lastIndexOf(marker);
   if (start < 0 || end <= start + marker.length) throw new Error('Invalid shell probe output');
   const env: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const entry of output.slice(start + marker.length, end).split(separator)) {
+  const payload = output.slice(start + marker.length, end);
+  if (separator === '\0' && !payload.endsWith('\0')) throw new Error('Invalid shell probe output');
+  // The CLI's printenv fallback splits lines at their first equals sign.
+  // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L849-L864
+  if (separator === '\n') {
+    for (const entry of payload.split('\n')) {
+      const equals = entry.indexOf('=');
+      if (equals !== -1) env[entry.slice(0, equals)] = entry.slice(equals + 1);
+    }
+    if (Object.keys(env).length === 0) throw new Error('Invalid shell probe output');
+    delete env.PWD;
+    return env;
+  }
+  for (const entry of payload.split(separator)) {
     if (!entry) continue;
     const equals = entry.indexOf('=');
     if (
       equals <= 0 ||
-      !/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry.slice(0, equals)) ||
+      !/^(?:[A-Za-z_][A-Za-z0-9_]*|BASH_FUNC_[^\0=]+%%)$/.test(entry.slice(0, equals)) ||
       entry.slice(0, equals).includes(marker)
     )
       throw new Error('Invalid shell probe output');

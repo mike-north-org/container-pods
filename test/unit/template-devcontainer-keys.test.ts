@@ -93,7 +93,7 @@ it('re-resolves user credentials for each lifecycle command', async () => {
   expect(hooks[1]).toContain('2222');
   expect(hooks[0]).toContain('HOME=/home/dev');
   expect(hooks[1]).toContain('HOME=/home/next');
-  expect(hooks[1]).toContain('/home/next');
+  expect(hooks[1]).toContain('--chdir=/home/next');
 });
 
 it.each([
@@ -375,6 +375,12 @@ it('names an invalid lifecycle key in its refusal', () => {
   const parsed = parseTemplate('{"image":"image","updateContentCommand":[1]}');
   expect(parsed.ok).toBe(false);
   if (!parsed.ok) expect(parsed.error).toContain('updateContentCommand');
+});
+
+it('refuses an argv executable containing an equals sign', () => {
+  const result = parseTemplate('{"image":"image","onCreateCommand":["/opt/report=ready"]}');
+  expect(result.ok).toBe(false);
+  if (!result.ok) expect(result.error).toMatch(/onCreateCommand.*=.*assignment/i);
 });
 
 it.each([[[]], [{}]])(

@@ -39,17 +39,48 @@ it('assigns an unlisted numeric user home slash and group zero', () => {
     uid: 2002,
     gid: 0,
     home: '/',
-    groups: [],
+    groups: [0],
   });
 });
 
-it('does not add a primary group to supplementary groups without explicit membership', () => {
+it('rejects a NUL frame with an unterminated final record', () => {
+  expect(() => parseProbeOutput('MARKA=one\0B=twoMARK', 'MARK')).toThrow('probe');
+});
+
+it('accepts a bash exported function name', () => {
+  expect(parseProbeOutput('MARKBASH_FUNC_f%%=() { :; }\0MARK', 'MARK')).toEqual({
+    'BASH_FUNC_f%%': '() { :; }',
+  });
+});
+
+it('matches the reference newline fallback by splitting at the first equals', () => {
+  expect(parseProbeOutput('MARKA=one\nnoise\nB=x=y\nMARK', 'MARK', '\n')).toEqual({
+    A: 'one',
+    B: 'x=y',
+  });
+});
+
+it('tolerates absent account files for an unlisted numeric user', async () => {
+  const exec = async (_name: string, argv: readonly string[]) => ({
+    exitCode: 1,
+    signal: null,
+    stdout: '',
+    stderr: `cat: ${argv.at(-1) ?? ''}: No such file or directory`,
+  });
+  expect(await resolveGuestAccount(exec, 'pod', '2002')).toMatchObject({
+    uid: 2002,
+    gid: 0,
+    home: '/',
+  });
+});
+
+it('includes the selected primary group in supplementary groups', () => {
   const account = resolveGuestFiles(
     'dev:x:1234:1235::/home/dev:/bin/sh\n',
     'primary:x:1235:\nextra:x:1236:dev\n',
     'dev',
   );
-  expect(account.groups).toEqual([1236]);
+  expect(account.groups).toEqual([1235, 1236]);
 });
 
 it('follows account-file parsing for whitespace, omitted fields, and invalid group IDs', () => {
@@ -58,7 +89,7 @@ it('follows account-file parsing for whitespace, omitted fields, and invalid gro
     'valid:x:1236:  dev\nout-of-range:x:2147483648:dev\n',
     'dev',
   );
-  expect(account).toMatchObject({ uid: 1234, gid: 1235, home: '/', groups: [1236] });
+  expect(account).toMatchObject({ uid: 1234, gid: 1235, home: '/', groups: [1235, 1236] });
 });
 
 it('refuses decimal account or group names that would change setpriv credentials', () => {
@@ -67,6 +98,15 @@ it('refuses decimal account or group names that would change setpriv credentials
   ).toThrow('1234');
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '10:x:50:\n', 'dev'),
+  ).toThrow('10');
+});
+
+it('rejects colliding numeric names even on malformed account rows', () => {
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n1234:x: 999:10::/:/bin/sh\n', '', 'dev'),
+  ).toThrow('1234');
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '10:x: 50:\n', 'dev'),
   ).toThrow('10');
 });
 
@@ -140,7 +180,7 @@ it('passes the selected account group list explicitly to credential switching', 
 
 it('applies the hook environment only after the credential switch', () => {
   const account = { name: 'root', uid: 0, gid: 0, home: '/root', shell: '/bin/sh', groups: [0] };
-  expect(guestCommand(account, ['/opt/report=ready'], { VALUE: 'a=b' })).toEqual([
+  expect(guestCommand(account, ['/opt/report'], { VALUE: 'a=b' })).toEqual([
     '/usr/bin/env',
     '-i',
     '/usr/bin/setpriv',
@@ -153,13 +193,10 @@ it('applies the hook environment only after the credential switch', () => {
     '--',
     '/usr/bin/env',
     '-i',
+    '--chdir=/root',
+    '--',
     'VALUE=a=b',
-    '/bin/sh',
-    '-c',
-    'cd -- "$1" || exit 126; shift; exec "$@"',
-    'sh',
-    '/root',
-    '/opt/report=ready',
+    '/opt/report',
   ]);
 });
 
@@ -169,6 +206,17 @@ it('keeps loader variables out of the environment used to start setpriv', () => 
   const switchIndex = command.indexOf('/usr/bin/setpriv');
   expect(command.slice(0, switchIndex)).toEqual(['/usr/bin/env', '-i']);
   expect(command.indexOf('LD_PRELOAD=/tmp/untrusted.so')).toBeGreaterThan(switchIndex);
+});
+
+it('passes a flag-like executable after env options and assignments', () => {
+  const account = { name: 'dev', uid: 1, gid: 2, home: '/home/dev', shell: '/bin/sh', groups: [2] };
+  expect(guestCommand(account, ['-c', 'argument'], { PATH: '/opt/bin' }).slice(-5)).toEqual([
+    '--chdir=/home/dev',
+    '--',
+    'PATH=/opt/bin',
+    '-c',
+    'argument',
+  ]);
 });
 
 it('preserves the configured terminal over the client terminal', async () => {
@@ -279,6 +327,23 @@ it('keeps a login shell PATH without reintroducing the container PATH', async ()
     configured,
   );
   expect(prepared.environment.PATH).toBe('/opt/login/bin:/usr/bin:/bin');
+});
+
+it('keeps seeded HOME implicit when the probe returns it unchanged', async () => {
+  const exec = async (_name: string, argv: readonly string[]) => {
+    if (argv.at(-1) === '/etc/passwd')
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
+        stderr: '',
+      };
+    if (argv.at(-1) === '/etc/group') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    if (argv.at(-1) === '/bin/true') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    return { exitCode: 0, signal: null, stdout: 'MARKHOME=/home/dev\0MARK', stderr: '' };
+  };
+  const prepared = await prepareGuest(exec, 'pod', 'dev', 'loginShell', {}, {}, 'MARK');
+  expect(prepared.implicitHome).toBe(true);
 });
 
 it('preserves explicitly configured user environment variables', async () => {
@@ -606,7 +671,7 @@ it('stops preparation before probing if credentials cannot be set', async () => 
         stdout: 'dev:x:1001:1002::/home/dev:/bin/sh\n',
         stderr: '',
       };
-    if (calls === 2) return { exitCode: 0, signal: null, stdout: '1002\n', stderr: '' };
+    if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1002:dev\n', stderr: '' };
     return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
   };
   await expect(prepareGuest(exec, 'pod', 'dev', 'loginShell', {}, {}, 'MARK')).rejects.toThrow(
@@ -769,11 +834,8 @@ it('selects uid, primary gid and supplementary groups before running a command i
     '--',
     '/usr/bin/env',
     '-i',
-    '/bin/sh',
-    '-c',
-    'cd -- "$1" || exit 126; shift; exec "$@"',
-    'sh',
-    '/home/dev',
+    '--chdir=/home/dev',
+    '--',
     'id',
     '-G',
   ]);
@@ -823,9 +885,11 @@ it('rejects trace text fused into the first probe key', () => {
   expect(() => parseProbeOutput('MARK\n+ echo MARKA=one\0B=two\0MARK', 'MARK')).toThrow('probe');
 });
 
-it('refuses to send POSIX probe syntax to PowerShell', async () => {
-  const exec = async () => {
-    throw new Error('must not run');
+it('uses PowerShell login arguments and PowerShell helper checks', async () => {
+  let command: readonly string[] = [];
+  const exec = async (_name: string, argv: readonly string[]) => {
+    command = argv;
+    return { exitCode: 0, signal: null, stdout: 'MARKA=one\0MARK', stderr: '' };
   };
   const account = {
     name: 'dev',
@@ -835,9 +899,13 @@ it('refuses to send POSIX probe syntax to PowerShell', async () => {
     shell: '/usr/bin/pwsh',
     groups: [2],
   };
-  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
-    'pwsh',
-  );
+  expect(await probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).toEqual({
+    A: 'one',
+  });
+  expect(command).toContain('-Login');
+  expect(command).toContain('-Command');
+  expect(command.at(-1)).toContain('Test-Path');
+  expect(command.at(-1)).not.toContain('[ -x');
 });
 
 it('extracts null-separated environment entries between probe markers', () => {
