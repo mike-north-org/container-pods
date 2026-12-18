@@ -30,7 +30,11 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
     const executablePath = executable.stdout.trim();
     const resolved = await exec({ command: 'readlink', args: ['-f', executablePath] });
     if (resolved.exitCode !== 0) throw new Error('Cannot resolve lxc executable');
-    return executablePath === '/snap/bin/lxc' || resolved.stdout.trim() === '/usr/bin/snap';
+    const path = resolved.stdout.trim();
+    if (executablePath === '/snap/bin/lxc' || path === '/usr/bin/snap') return true;
+    if (executablePath !== '/usr/bin/lxc' && path !== '/usr/bin/lxc')
+      throw new Error('Unsupported LXD client launcher');
+    return false;
   }
   const name = (await lxc(['remote', 'get-default'])).trim();
   const list: unknown = JSON.parse(await lxc(['remote', 'list', '--format', 'json']));

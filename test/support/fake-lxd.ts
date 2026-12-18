@@ -6,6 +6,7 @@ interface Instance {
   name: string;
   type: 'container';
   status: string;
+  description: string;
   config: Record<string, string>;
   devices: Record<string, unknown>;
   expanded_devices: Record<string, { type: string; name?: string }>;
@@ -143,6 +144,7 @@ export class FakeLxd {
         const data = JSON.parse(String(request.stdin)) as {
           config?: Record<string, string>;
           devices?: Record<string, unknown>;
+          description?: string;
         };
         this.writes++;
         if (data.config) {
@@ -162,10 +164,11 @@ export class FakeLxd {
           instance.devices = data.devices;
           if (Object.hasOwn(data.devices, 'eth0')) this.pinnedAddresses.add(instance.name);
         }
+        instance.description = data.description ?? '';
         return Promise.resolve(ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}'));
       }
       const metadata = {
-        description: 'existing description',
+        description: instance.description,
         devices: instance.devices,
         expanded_devices: { ...instance.expanded_devices, ...instance.devices },
         status: instance.status,
@@ -320,6 +323,7 @@ export class FakeLxd {
         name,
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
+        description: 'existing description',
         config: { 'volatile.uuid': String(this.nextId++) },
         devices: {},
         expanded_devices: { eth0: { type: 'nic', name: 'eth0' } },
