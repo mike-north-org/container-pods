@@ -213,11 +213,9 @@ describe('LXD lifecycle boundaries', () => {
       });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
-    await driver.pinIPv4('ctr-1', { device: 'lan0', address: '203.0.113.5' });
     await driver.addTunDevice('ctr-1');
     expect(await driver.listDevices('ctr-1')).toEqual(['eth0', 'tun']);
-    expect(calls.slice(1).map((call) => call.args?.slice(4))).toEqual([
-      ['config', 'device', 'override', '--', 'ctr-1', 'lan0', 'ipv4.address=203.0.113.5'],
+    expect(calls.map((call) => call.args?.slice(4))).toEqual([
       [
         'config',
         'device',

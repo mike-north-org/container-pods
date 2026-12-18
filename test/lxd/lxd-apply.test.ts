@@ -68,4 +68,29 @@ describe('LXD memory apply', () => {
     if (!clear.ok) throw new Error(clear.error);
     expect((await driver.apply(name, clear.value)).memoryMax?.status).toBe('unsupported');
   });
+  it('preserves a concurrent config edit and reports a conflict', async () => {
+    const concurrentName = `${name}-race`;
+    const intercept = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: async (request) => {
+        if (request.command === 'curl' && request.args?.includes('PATCH'))
+          await lxc(['config', 'set', concurrentName, 'limits.memory=536870912']);
+        return exec(request);
+      },
+    });
+    try {
+      await driver.create(image, concurrentName);
+      const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+      if (!parsed.ok) throw new Error(parsed.error);
+      expect((await intercept.apply(concurrentName, parsed.value)).memoryMax?.status).toBe(
+        'conflict',
+      );
+      expect((await lxc(['config', 'get', concurrentName, 'limits.memory'])).trim()).toBe(
+        '536870912',
+      );
+    } finally {
+      if (await driver.get(concurrentName)) await driver.forceRemove(concurrentName);
+    }
+  });
 });

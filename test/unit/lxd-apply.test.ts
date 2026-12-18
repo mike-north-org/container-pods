@@ -55,6 +55,7 @@ describe('LXD apply', () => {
   });
   it('uses hosting member resources for enforcement observation', async () => {
     const fake = new FakeLxd('apply-test');
+    fake.instanceLocation = 'member-b';
     const reads: string[] = [];
     const driver = createLxdDriver({
       project: 'apply-test',
@@ -82,12 +83,7 @@ describe('LXD apply', () => {
             stderr: '',
             stdout: '{"memory":{"total":134217728}}',
           };
-        const response = await fake.exec(request);
-        if (path === '/1.0/instances/pod?project=apply-test' && !args.includes('--request')) {
-          const data = JSON.parse(response.stdout) as Record<string, unknown>;
-          return { ...response, stdout: JSON.stringify({ ...data, location: 'member-b' }) };
-        }
-        return response;
+        return fake.exec(request);
       },
     });
     await driver.launch('image', 'pod');
@@ -149,6 +145,7 @@ describe('LXD apply', () => {
 
   it('uses the hosting member architecture before writing', async () => {
     const fake = new FakeLxd('apply-test');
+    fake.instanceLocation = 'member-b';
     const driver = createLxdDriver({
       project: 'apply-test',
       canStart: () => true,
@@ -172,12 +169,7 @@ describe('LXD apply', () => {
             }),
             stderr: '',
           };
-        const result = await fake.exec(request);
-        if (args.includes('/1.0/instances/pod?project=apply-test') && !args.includes('--request')) {
-          const data = JSON.parse(result.stdout) as Record<string, unknown>;
-          return { ...result, stdout: JSON.stringify({ ...data, location: 'member-b' }) };
-        }
-        return result;
+        return fake.exec(request);
       },
     });
     await driver.launch('image', 'pod');
@@ -214,6 +206,7 @@ describe('LXD apply', () => {
   it('uses project-scoped exact patches and supports a detached method', async () => {
     const fake = new FakeLxd('apply-test');
     const writes: (readonly string[])[] = [];
+    const bodies: unknown[] = [];
     let commands = 0;
     const driver = createLxdDriver({
       project: 'apply-test',
@@ -222,6 +215,8 @@ describe('LXD apply', () => {
         commands++;
         if (request.args?.includes('PATCH') || request.args?.includes('set'))
           writes.push(request.args);
+        if (request.args?.includes('PATCH'))
+          bodies.push(JSON.parse(String(request.stdin)) as unknown);
         return fake.exec(request);
       },
     });
@@ -236,30 +231,15 @@ describe('LXD apply', () => {
       );
       expect(isApplyResultForRequest(result, request.value)).toBe(true);
     }
-    expect(writes).toEqual([
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '/1.0/instances/pod?project=apply-test',
-        '--request',
-        'PATCH',
-        '--data',
-        '{"config":{"limits.memory":"268435456"}}',
-        '--wait',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '/1.0/instances/pod?project=apply-test',
-        '--request',
-        'PATCH',
-        '--data',
-        '{"config":{"limits.memory":""}}',
-        '--wait',
-      ],
+    expect(bodies).toEqual([
+      { config: { 'limits.memory': '268435456' } },
+      { config: { 'limits.memory': '' } },
     ]);
+    expect(writes).toHaveLength(2);
+    for (const args of writes) {
+      expect(args).toContain('http://lxd/1.0/instances/pod?project=apply-test');
+      expect(args.some((arg) => arg.startsWith('If-Match: '))).toBe(true);
+    }
     const before = writes.length;
     const beforeCommands = commands;
     const unsupported = parseApplyRequest({
@@ -318,24 +298,10 @@ describe('LXD apply', () => {
     ['container', 'soft'],
   ])('refuses %s with %s memory enforcement before writing', async (type, enforce) => {
     const fake = new FakeLxd('apply-test');
+    fake.instanceType = type;
+    fake.memoryEnforcement = enforce;
     const driver = createLxdDriver({
-      exec: async (request) => {
-        const result = await fake.exec(request);
-        if (
-          request.args?.includes('/1.0/instances/pod?project=apply-test') &&
-          !request.args.includes('--request')
-        ) {
-          return {
-            ...result,
-            stdout: JSON.stringify({
-              type,
-              expanded_config: { 'limits.memory.enforce': enforce },
-              profiles: [],
-            }),
-          };
-        }
-        return result;
-      },
+      exec: fake.exec,
       project: 'apply-test',
       canStart: () => true,
     });

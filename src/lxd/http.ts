@@ -1,0 +1,121 @@
+/** Decode curl's included HTTP headers without confusing them with the body. */
+import type { Exec } from '../exec.js';
+import type { LxdRemote } from './remote.js';
+
+/** A complete HTTP response and its optional instance version. */
+export interface LxdHttpResponse {
+  readonly status: number;
+  readonly etag: string | undefined;
+  readonly body: string;
+}
+
+/** Parse final headers, skipping informational responses and rejecting transport failures. */
+export function parseLxdHttpResponse(output: string, exitCode: number | null): LxdHttpResponse {
+  if (exitCode !== 0 && exitCode !== 22) throw new Error('curl transport failed');
+  let remaining = output;
+  for (;;) {
+    const end = remaining.indexOf('\r\n\r\n');
+    if (end < 0) throw new Error('Invalid HTTP response');
+    const lines = remaining.slice(0, end).split('\r\n');
+    const match = /^HTTP\/\S+ ([1-5][0-9]{2})(?: |$)/.exec(lines.shift() ?? '');
+    if (!match) throw new Error('Invalid HTTP status');
+    const status = Number(match[1]);
+    remaining = remaining.slice(end + 4);
+    if (status >= 100 && status < 200) continue;
+    const tags = lines.filter((line) => /^etag:/i.test(line));
+    if (tags.length > 1) throw new Error('Ambiguous ETag');
+    const etag = tags[0]?.slice(5).trim();
+    if ((exitCode === 22) !== status >= 400) throw new Error('Inconsistent HTTP result');
+    return { status, etag, body: remaining };
+  }
+}
+
+/** Send a project-scoped request using a previously resolved remote. */
+export async function requestLxd(
+  exec: Exec,
+  remote: LxdRemote,
+  path: string,
+  patch?: { readonly etag: string; readonly body: string },
+): Promise<LxdHttpResponse> {
+  if (!path.startsWith('/1.0/') || !new URL(path, 'http://lxd').searchParams.has('project'))
+    throw new Error('Invalid project-scoped LXD path');
+  // Reject wildcard and weak validators: neither identifies the exact version read.
+  // LXD emits a quoted hash: https://github.com/canonical/lxd/blob/main/lxd/response/response.go#L224-L231
+  if (patch && !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(patch.etag)) throw new Error('Invalid ETag');
+  const result = await exec({
+    command: 'curl',
+    args: [
+      '-q',
+      '--silent',
+      '--show-error',
+      '--include',
+      '--fail-with-body',
+      '--suppress-connect-headers',
+      // LXD's Unix transport connects directly regardless of proxy environment.
+      ...(remote.curlArgs.includes('--unix-socket') ? ['--noproxy', '*'] : []),
+      ...remote.curlArgs,
+      ...(patch
+        ? [
+            '--request',
+            'PATCH',
+            '--header',
+            `If-Match: ${patch.etag}`,
+            '--header',
+            'Content-Type: application/json',
+            '--data-binary',
+            '@-',
+          ]
+        : []),
+      `${remote.baseUrl}${path}`,
+    ],
+    ...(patch ? { stdin: patch.body } : {}),
+  });
+  return parseLxdHttpResponse(result.stdout, result.exitCode);
+}
+
+/** Wait for the server's operation rather than treating acceptance as success. */
+export async function waitLxdOperation(
+  exec: Exec,
+  remote: LxdRemote,
+  project: string,
+  body: string,
+): Promise<void> {
+  const response: unknown = JSON.parse(body);
+  if (typeof response !== 'object' || response === null || !('type' in response))
+    throw new Error('Invalid LXD response');
+  if (response.type === 'sync') return;
+  if (
+    response.type !== 'async' ||
+    !('operation' in response) ||
+    typeof response.operation !== 'string' ||
+    !/^\/1\.0\/operations\/[A-Za-z0-9-]+$/.test(response.operation)
+  )
+    throw new Error('Invalid LXD operation');
+  const waited = await requestLxd(
+    exec,
+    remote,
+    `${response.operation}/wait?project=${encodeURIComponent(project)}`,
+  );
+  if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
+  const data: unknown = JSON.parse(waited.body);
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    !('metadata' in data) ||
+    typeof data.metadata !== 'object' ||
+    data.metadata === null ||
+    !('status_code' in data.metadata) ||
+    data.metadata.status_code !== 200
+  ) {
+    const error =
+      typeof data === 'object' &&
+      data !== null &&
+      'metadata' in data &&
+      typeof data.metadata === 'object' &&
+      data.metadata !== null &&
+      'err' in data.metadata
+        ? String(data.metadata.err)
+        : 'Invalid operation result';
+    throw new Error(error);
+  }
+}

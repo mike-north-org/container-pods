@@ -8,6 +8,8 @@ import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
+import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
+import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -17,6 +19,14 @@ import {
   type SettingResult,
 } from './settings.js';
 export { StartRefusedError } from './pod-driver.js';
+
+/** An instance changed after it was read, so the conditional write was refused. */
+export class LxdConflictError extends Error {
+  constructor() {
+    super('LXD instance changed since it was read');
+    this.name = 'LxdConflictError';
+  }
+}
 
 // Staging beside the destination makes replacement atomic on the same filesystem.
 const exportScript = `set -eu
@@ -137,6 +147,28 @@ export function createLxdDriver(options: LxdDriverOptions) {
   function instancePath(name: string, state = false): string {
     return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(project)}`;
   }
+  /**
+   * Write an instance's settings together against the version used to decide them.
+   * LXD holds its instance operation lock across the ETag check and update:
+   * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
+   * https://github.com/canonical/lxd/blob/main/lxd/instance_patch.go
+   */
+  async function patchInstanceConfig(
+    remote: LxdRemote,
+    name: string,
+    etag: string,
+    config: Readonly<Record<string, string>>,
+  ): Promise<'written' | 'conflict'> {
+    const response = await requestLxd(options.exec, remote, instancePath(name), {
+      etag,
+      body: JSON.stringify({ config }),
+    });
+    if (response.status === 412) return 'conflict';
+    if (response.status < 200 || response.status >= 300)
+      throw new Error(`Instance write HTTP ${String(response.status)}: ${response.body}`);
+    await waitLxdOperation(options.exec, remote, project, response.body);
+    return 'written';
+  }
   async function getInstance(name: string): Promise<PodInfo | undefined> {
     const result = await run({
       command: 'lxc',
@@ -153,7 +185,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
     prepare(profile: ParsedNodeProfile) {
       return prepareLxd(run, project, profile);
     },
-    /** Apply exact settings independently and report observed enforcement. */
+    /**
+     * Apply exact settings conditionally on the instance version read and report
+     * observed enforcement. Conflicts are reported and never retried. Consumers
+     * may serialize per container as defence in depth, but correctness does not
+     * rely on serialization. The instance ETag does not cover profile edits
+     * between a profile read and the instance write.
+     */
     // The method deliberately has no receiver and can be passed independently.
     // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
     async apply(this: void, name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
@@ -193,10 +231,18 @@ export function createLxdDriver(options: LxdDriverOptions) {
         let location: string | undefined;
         let target = '';
         let before: unknown;
+        let remote: LxdRemote | undefined;
+        let etag = '';
         try {
-          const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
-          if (response.exitCode !== 0) throw new Error(response.stderr);
-          const instance: unknown = JSON.parse(response.stdout);
+          remote = await resolveLxdRemote(options.exec);
+          const response = await requestLxd(options.exec, remote, instancePath(name));
+          if (response.status !== 200 || !response.etag)
+            throw new Error('Instance read lacks ETag');
+          etag = response.etag;
+          const envelope: unknown = JSON.parse(response.body);
+          if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+            throw new Error('Invalid instance response');
+          const instance: unknown = envelope.metadata;
           if (
             typeof instance !== 'object' ||
             instance === null ||
@@ -334,18 +380,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
           }
         }
         try {
-          if (!result.memoryMax)
-            await command([
-              'query',
-              instancePath(name),
-              '--request',
-              'PATCH',
-              '--data',
-              JSON.stringify({
-                config: { 'limits.memory': memory.action === 'clear' ? '' : expected },
-              }),
-              '--wait',
-            ]);
+          if (!result.memoryMax) {
+            if (!remote) throw new Error('Remote unavailable');
+            const outcome = await patchInstanceConfig(remote, name, etag, {
+              'limits.memory': memory.action === 'clear' ? '' : expected,
+            });
+            if (outcome === 'conflict')
+              result.memoryMax = {
+                status: 'conflict',
+                reason: 'Instance changed since it was read',
+              };
+          }
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
         }
@@ -481,7 +526,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return hasPendingOperation(result.stdout, name, project);
     },
-    /** Override the caller-selected NIC's IPv4 address. */
+    /** Override the selected NIC's IPv4 address; reject concurrent changes with LxdConflictError. */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
       if (
@@ -492,9 +537,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
       )
         throw new TypeError('Invalid NIC or IPv4 address');
       const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
-      const result = await run({ command: 'lxc', args: ['query', path] });
-      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      const data: unknown = JSON.parse(result.stdout);
+      const remote = await resolveLxdRemote(options.exec);
+      const result = await requestLxd(options.exec, remote, path);
+      if (result.status !== 200 || !result.etag) throw new Error('Instance read lacks ETag');
+      const envelope: unknown = JSON.parse(result.body);
+      if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
+        throw new Error('Invalid LXD response');
+      const data: unknown = envelope.metadata;
       if (typeof data !== 'object' || data === null || Array.isArray(data))
         throw new Error('Invalid LXD instance');
       const record = data as Record<string, unknown>;
@@ -517,16 +566,25 @@ export function createLxdDriver(options: LxdDriverOptions) {
         (device as Record<string, unknown>)['type'] !== 'nic'
       )
         throw new Error('Selected device is not a NIC');
-      const action = Object.hasOwn(local, settings.device) ? 'set' : 'override';
-      await command([
-        'config',
-        'device',
-        action,
-        '--',
-        name,
-        settings.device,
-        `ipv4.address=${settings.address}`,
-      ]);
+      const ownDevice: unknown = (local as Record<string, unknown>)[settings.device];
+      if (
+        ownDevice !== undefined &&
+        (typeof ownDevice !== 'object' || ownDevice === null || Array.isArray(ownDevice))
+      )
+        throw new Error('Invalid local LXD device');
+      const response = await requestLxd(options.exec, remote, path, {
+        etag: result.etag,
+        body: JSON.stringify({
+          devices: {
+            ...local,
+            [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
+          },
+        }),
+      });
+      if (response.status === 412) throw new LxdConflictError();
+      if (response.status < 200 || response.status >= 300)
+        throw new Error(`Instance write HTTP ${String(response.status)}`);
+      await waitLxdOperation(options.exec, remote, project, response.body);
     },
     /** Read the configured address on a selected LXD NIC. */
     async getPinnedIPv4(name: string, device: string): Promise<string> {

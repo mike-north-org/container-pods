@@ -130,6 +130,14 @@ describe('settings data', () => {
     expect(parseApplyRequest({ extensions: { custom: undefined } }).ok).toBe(false);
     expect(parseApplyResult({ nice: { status: 'failed' } }).ok).toBe(false);
     expect(parseApplyResult({ nice: { status: 'unsupported', reason: 'x' } }).ok).toBe(true);
+    expect(parseApplyResult({ memoryMax: { status: 'conflict', reason: 'changed' } }).ok).toBe(
+      true,
+    );
+    expect(parseApplyResult({ memoryMax: { status: 'conflict' } }).ok).toBe(false);
+    expect(parseApplyResult({ memoryMax: { status: 'conflict', reason: 1 } }).ok).toBe(false);
+    expect(
+      parseApplyResult({ memoryMax: { status: 'conflict', reason: 'x', error: 'x' } }).ok,
+    ).toBe(false);
     expect(
       parseApplyRequest(JSON.parse('{"extensions":{"__proto__":{"action":"clear"}}}')).ok,
     ).toBe(false);

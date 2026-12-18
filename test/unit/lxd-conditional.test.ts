@@ -1,0 +1,156 @@
+/** Conditional instance writes must retain the version returned by the server. */
+import { expect, it } from 'vitest';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { parseApplyRequest } from '../../src/settings.js';
+import type { Exec, ExecRequest } from '../../src/exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
+
+it('does not overwrite a concurrent change in the fake backend', async () => {
+  const fake = new FakeLxd('project-a');
+  const exec: Exec = async (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      const changed = await fake.exec({
+        command: 'env',
+        args: [
+          'LXC_ALIASES=1',
+          'lxc',
+          '--project',
+          'project-a',
+          'config',
+          'set',
+          '--',
+          'pod',
+          'limits.memory=536870912',
+        ],
+      });
+      expect(changed.exitCode).toBe(0);
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('conflict');
+  expect((await driver.get('pod'))?.metadata['limits.memory']).toBe('536870912');
+  expect(fake.memoryWrites).toBe(0);
+});
+
+it('refuses to overwrite an instance changed after the read', async () => {
+  const calls: ExecRequest[] = [];
+  let value = 'before';
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote') && args.includes('list'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (request.command === 'curl') {
+      if (args.includes('PATCH')) {
+        expect(args).toContain('If-Match: "version-1"');
+        value = 'concurrent';
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
+          stderr: '',
+        });
+      }
+      return ok(
+        'HTTP/1.1 200 OK\r\nETag: "version-1"\r\n\r\n' +
+          JSON.stringify({ metadata: { type: 'container', expanded_config: {}, profiles: [] } }),
+      );
+    }
+    if (args.includes('/1.0?project=project-a'))
+      return ok(
+        JSON.stringify({ environment: { server_clustered: false, kernel_architecture: 'x86_64' } }),
+      );
+    if (args.includes('/1.0/instances/pod/state?project=project-a')) return ok('{}');
+    throw new Error(`Unexpected command ${request.command}`);
+  };
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
+    'pod',
+    parsed.value,
+  );
+  expect(result.memoryMax?.status).toBe('conflict');
+  expect(value).toBe('concurrent');
+  expect(calls.some((call) => call.command === 'env' && call.args?.includes('--request'))).toBe(
+    false,
+  );
+});
+
+it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', async (scenario) => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(
+        JSON.stringify(
+          scenario === 'unknown'
+            ? {}
+            : {
+                local:
+                  scenario === 'oidc'
+                    ? { Addr: 'https://example.test', AuthType: 'oidc' }
+                    : { Addr: 'unix:///tmp/lxd.socket' },
+              },
+        ),
+      );
+    if (request.command === 'curl') return Promise.reject(new Error('curl unavailable'));
+    throw new Error('Unexpected command');
+  };
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  const outcome = await createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
+    'pod',
+    parsed.value,
+  );
+  expect(outcome.memoryMax?.status).toBe('failed');
+  expect(calls.some((call) => call.args?.includes('PATCH'))).toBe(false);
+});
+
+it('reports a non-conflict write failure as failed', async () => {
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH'))
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: 'HTTP/1.1 403 Forbidden\r\n\r\n{}',
+        stderr: '',
+      });
+    if (request.command === 'curl')
+      return ok(
+        'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
+          JSON.stringify({ metadata: { type: 'container', expanded_config: {}, profiles: [] } }),
+      );
+    if (args.includes('/1.0?project=project-a'))
+      return ok(
+        JSON.stringify({ environment: { server_clustered: false, kernel_architecture: 'x86_64' } }),
+      );
+    return ok('{}');
+  };
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
+        'pod',
+        parsed.value,
+      )
+    ).memoryMax?.status,
+  ).toBe('failed');
+});

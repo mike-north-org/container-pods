@@ -1,38 +1,102 @@
+/** Pinning preserves the selected NIC's observed configuration conditionally. */
 import { expect, it } from 'vitest';
-import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
-it.each([
-  ['inherited', false, 'override'],
-  ['local', true, 'set'],
-])('pins an %s NIC using %s ownership', async (_label, local, action) => {
+it.each([false, true])('conditionally pins a NIC with local ownership %s', async (local) => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    const query = request.args?.includes('query');
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) return ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}');
     const nic = { type: 'nic', name: 'lan0' };
-    return Promise.resolve({
-      exitCode: 0,
-      signal: null,
-      stdout: query
-        ? JSON.stringify({
-            devices: local ? { uplink: nic } : {},
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+        JSON.stringify({
+          metadata: {
+            devices: { other: { type: 'disk', path: '/data' }, ...(local ? { uplink: nic } : {}) },
             expanded_devices: { uplink: nic },
-          })
-        : '',
-      stderr: '',
-    });
+          },
+        }),
+    );
   };
   const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
   await driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' });
-  expect(calls[0]?.args).toContain('/1.0/instances/ctr-1?project=project-a');
-  expect(calls[1]?.args?.slice(4)).toEqual([
-    'config',
-    'device',
-    action,
-    '--',
-    'ctr-1',
-    'uplink',
-    'ipv4.address=203.0.113.7',
-  ]);
+  const patch = calls.find((call) => call.args?.includes('PATCH'));
+  expect(patch?.args).toContain('If-Match: "v1"');
+  expect(JSON.parse(String(patch?.stdin))).toEqual({
+    devices: {
+      other: { type: 'disk', path: '/data' },
+      uplink: { type: 'nic', name: 'lan0', 'ipv4.address': '203.0.113.7' },
+    },
+  });
+});
+
+it('reports a version conflict without retrying the NIC write', async () => {
+  let writes = 0;
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) {
+      writes++;
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
+        stderr: '',
+      });
+    }
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+        JSON.stringify({
+          metadata: { devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
+        }),
+    );
+  };
+  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  await expect(
+    driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' }),
+  ).rejects.toBeInstanceOf(LxdConflictError);
+  expect(writes).toBe(1);
+});
+
+it('preserves local NIC fields without copying inherited fields into an existing override', async () => {
+  let body = '';
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) {
+      body = String(request.stdin);
+      return ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}');
+    }
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+        JSON.stringify({
+          metadata: {
+            devices: { uplink: { type: 'nic', mtu: '1400' } },
+            expanded_devices: { uplink: { type: 'nic', mtu: '1400', parent: 'inherited' } },
+          },
+        }),
+    );
+  };
+  await createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+    device: 'uplink',
+    address: '203.0.113.7',
+  });
+  expect(JSON.parse(body)).toEqual({
+    devices: { uplink: { type: 'nic', mtu: '1400', 'ipv4.address': '203.0.113.7' } },
+  });
 });

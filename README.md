@@ -178,7 +178,8 @@ not replay it.
 `driver.apply(name, request)` accepts a parsed request and applies each setting
 independently, without rounding or rescaling. Each set or clear has an outcome:
 `enforced` means observed in effect, `configured-only` means stored but not
-observed in effect, `failed` reports a write error, and `unsupported` means
+observed in effect, `conflict` means the instance changed before the write,
+`failed` reports a write error, and `unsupported` means
 the driver cannot express the setting exactly and did not write it. Leave and
 omitted settings have no outcome. LXD supports memory limits; CPU weight,
 instance nice, and extensions are unsupported. Memory limits apply to containers
@@ -189,10 +190,12 @@ After clear, LXD reports configured-only because its state API cannot distinguis
 an unlimited cgroup from an unreadable one. An enforced result describes the
 instance's own observed limit; ancestor cgroups can impose a lower ceiling.
 LXD may also adjust the runtime swap limit when memory changes.
-Preflight reads and the write are not conditional on one another. Callers must
-serialize instance configuration and profile changes with `apply`, alongside
-lifecycle operations for that instance. A `failed` result can also mean a
-preflight read failed before any write.
+The LXD instance write is conditional on the version read. Conflicts are reported
+without retrying. Consumers may serialize per container as defence in depth;
+the conditional write does not depend on serialization. The instance ETag does
+not cover profile edits between a profile read and the instance write. Continue
+to serialize lifecycle operations. A `failed` result can also mean a preflight
+read failed before any write.
 
 LXD's state API can substitute system MemTotal for an unreadable limit, while
 its resources total can include kernel-reserved memory. An enforced set must
