@@ -6,6 +6,53 @@ import { FakeLxd } from '../support/fake-lxd.js';
 import type { ParsedApplyRequest } from '../../src/settings.js';
 
 describe('LXD apply', () => {
+  it('does not enforce a changed observation equal to the member total', async () => {
+    const fake = new FakeLxd('apply-test');
+    let reads = 0;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const result = await fake.exec(request);
+        if (request.args?.includes('/1.0/instances/pod/state?project=apply-test') && reads++ === 0)
+          return { ...result, stdout: '{"status":"Running","memory":{"total":134217728}}' };
+        return result;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 8589934592 } });
+    if (!request.ok) throw new Error(request.error);
+    const result = await driver.apply('pod', request.value);
+    expect(fake.memoryWrites).toBe(1);
+    expect(reads).toBe(2);
+    expect(result.memoryMax?.status).toBe('configured-only');
+  });
+
+  it('does not enforce when only the pre-write observation fails', async () => {
+    const fake = new FakeLxd('apply-test');
+    let reads = 0;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) => {
+        if (request.args?.includes('/1.0/instances/pod/state?project=apply-test') && reads++ === 0)
+          return Promise.resolve({
+            exitCode: 1,
+            signal: null,
+            stdout: '{"status":"Running","memory":{"total":1}}',
+            stderr: 'unavailable',
+          });
+        return fake.exec(request);
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    const result = await driver.apply('pod', request.value);
+    expect(fake.memoryWrites).toBe(1);
+    expect(reads).toBe(2);
+    expect(result.memoryMax?.status).toBe('configured-only');
+  });
   it('uses hosting member resources for enforcement observation', async () => {
     const fake = new FakeLxd('apply-test');
     const reads: string[] = [];

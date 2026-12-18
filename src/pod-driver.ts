@@ -55,7 +55,8 @@ export interface PodDriver {
    * Apply independent requested settings exactly, without rescaling or rounding.
    * Enforced means observed in effect; configured-only means stored but not
    * observed in effect. Unsupported means no exact expression was written;
-   * failed reports a rejected or failed write. Leave actions have no outcome.
+   * failed reports a preflight read failure or a rejected or failed write.
+   * Leave actions have no outcome.
    * Only parser-owned requests are accepted and results are parser-owned.
    * LXD memory limits require container instances and page alignment: 4096
    * bytes on x86_64 and s390x, 65536 bytes on other or unknown architectures.
