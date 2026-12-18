@@ -56,14 +56,35 @@ describe('systemd process launch', () => {
     if (!parsed.ok) throw new Error(parsed.error);
     const id = 'a'.repeat(32);
     for (const [show, expected] of [
-      [`InvocationID=${id}\nStatusText=container-pods verified ${id}\n`, 'enforced'],
-      [`InvocationID=${id}\nStatusText=\n`, 'configured-only'],
-      [`InvocationID=${id}\nStatusText=changed\n`, 'configured-only'],
       [
-        `InvocationID=${'b'.repeat(32)}\nStatusText=container-pods verified ${id}\n`,
+        `InvocationID=${id}\nType=notify\nNotifyAccess=main\nStatusText=container-pods verified ${id}\n`,
+        'enforced',
+      ],
+      [
+        `InvocationID=${id}\nType=simple\nNotifyAccess=main\nStatusText=container-pods verified ${id}\n`,
         'configured-only',
       ],
-      [`InvocationID=${id}\nStatusText=container-pods verified ${id} extra\n`, 'configured-only'],
+      [
+        `InvocationID=${id}\nType=notify\nNotifyAccess=all\nStatusText=container-pods verified ${id}\n`,
+        'configured-only',
+      ],
+      [
+        `InvocationID=${id}\nType=notify\nNotifyAccess=main\nStatusText=container-pods verified ${id} \n`,
+        'configured-only',
+      ],
+      [`InvocationID=${id}\nType=notify\nNotifyAccess=main\nStatusText=\n`, 'configured-only'],
+      [
+        `InvocationID=${id}\nType=notify\nNotifyAccess=main\nStatusText=changed\n`,
+        'configured-only',
+      ],
+      [
+        `InvocationID=${'b'.repeat(32)}\nType=notify\nNotifyAccess=main\nStatusText=container-pods verified ${id}\n`,
+        'configured-only',
+      ],
+      [
+        `InvocationID=${id}\nType=notify\nNotifyAccess=main\nStatusText=container-pods verified ${id} extra\n`,
+        'configured-only',
+      ],
       ['', 'configured-only'],
     ] as const) {
       const exec: Exec = (request) =>

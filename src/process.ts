@@ -202,6 +202,7 @@ export async function launchSystemdProcess(
   });
   const invocationId = ids.length === 1 ? (ids[0] ?? null) : null;
   // The verifier's status is an acknowledgement tied to its service invocation.
+  // Readiness must gate the start job; a status alone does not establish that.
   // A later payload status update or collection makes confirmation unavailable.
   // systemd supplies INVOCATION_ID to service processes:
   // https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html
@@ -209,14 +210,23 @@ export async function launchSystemdProcess(
   try {
     const show = await exec({
       command: 'systemctl',
-      args: ['show', '--no-pager', '--property=InvocationID,StatusText', '--', name],
+      args: [
+        'show',
+        '--no-pager',
+        '--property=InvocationID,Type,NotifyAccess,StatusText',
+        '--',
+        name,
+      ],
     });
-    const fields = show.stdout.trim().split('\n');
+    const fields = show.stdout.split('\n');
+    if (fields.at(-1) === '') fields.pop();
     confirmed =
       show.exitCode === 0 &&
       invocationId !== null &&
-      fields.length === 2 &&
+      fields.length === 4 &&
       fields.includes(`InvocationID=${invocationId}`) &&
+      fields.includes('Type=notify') &&
+      fields.includes('NotifyAccess=main') &&
       fields.includes(`StatusText=container-pods verified ${invocationId}`);
   } catch {
     /* A failed read cannot confirm the boundary. */
@@ -264,7 +274,9 @@ export async function observeSystemdProcess(
     });
     if (result.exitCode !== 0) return unknown('unit unavailable');
     const fields = new Map<string, string>();
-    for (const line of result.stdout.trim().split('\n')) {
+    const lines = result.stdout.split('\n');
+    if (lines.at(-1) === '') lines.pop();
+    for (const line of lines) {
       const index = line.indexOf('=');
       if (index < 1 || fields.has(line.slice(0, index))) return unknown('invalid response');
       fields.set(line.slice(0, index), line.slice(index + 1));
