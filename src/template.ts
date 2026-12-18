@@ -1,6 +1,11 @@
 /** Parse the supported devcontainer subset into an explicit LXD launch plan. */
 import { parseTree, type Node, type ParseError } from 'jsonc-parser';
-import { parseApplyRequest, type ParsedApplyRequest, type ParseResult } from './settings.js';
+import {
+  isApplyResultForRequest,
+  parseApplyRequest,
+  type ParsedApplyRequest,
+  type ParseResult,
+} from './settings.js';
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
 
@@ -10,10 +15,10 @@ export interface TemplateMount {
   readonly target: string;
   readonly readonly?: boolean;
 }
-/** A shell command, argv, or named commands in JSON property order. */
+/** A shell command, argv, or named commands run in parallel within a stage. */
 export type TemplateCommand =
   string | readonly string[] | Readonly<Record<string, string | readonly string[]>>;
-/** Validated template and the top-level keys outside this implementation's scope. */
+/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. */
 export interface ParsedTemplate {
   readonly image: string;
   readonly containerEnv?: Readonly<Record<string, string>>;
@@ -47,6 +52,37 @@ function object(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new TypeError('Expected object');
   return value as Record<string, unknown>;
+}
+
+/** Supported fields must not retain unresolved devcontainer variables. */
+function rejectSubstitutions(value: unknown): void {
+  if (typeof value === 'string' && value.includes('${'))
+    throw new TypeError('Unsupported substitution');
+  if (Array.isArray(value)) for (const entry of value) rejectSubstitutions(entry);
+  else if (typeof value === 'object' && value !== null)
+    for (const [key, entry] of Object.entries(value)) {
+      rejectSubstitutions(key);
+      rejectSubstitutions(entry);
+    }
+}
+
+/** Normalize the standard bind string into the same fields as an object mount. */
+function mountObject(value: unknown): Record<string, unknown> {
+  if (typeof value !== 'string') return object(value);
+  const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
+  for (const field of value.split(',')) {
+    const separator = field.indexOf('=');
+    const key = separator < 0 ? field : field.slice(0, separator);
+    if (!key || Object.hasOwn(result, key)) throw new TypeError('Invalid bind mount');
+    result[key] =
+      separator < 0 && key === 'readonly'
+        ? true
+        : separator < 0
+          ? undefined
+          : field.slice(separator + 1);
+  }
+  if (result.type !== 'bind') throw new TypeError('Expected bind mount');
+  return result;
 }
 
 function command(value: unknown, nested = false): TemplateCommand {
@@ -88,8 +124,37 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       'features',
       'service',
       'runServices',
+      'workspaceMount',
+      'workspaceFolder',
+      'updateContentCommand',
+      'initializeCommand',
+      'runArgs',
+      'containerUser',
+      'remoteUser',
+      'overrideCommand',
+      'forwardPorts',
+      'appPort',
+      'privileged',
+      'capAdd',
+      'securityOpt',
+      'init',
+      'remoteEnv',
+      'userEnvProbe',
+      'waitFor',
+      'overrideFeatureInstallOrder',
+      'hostRequirements',
+      'secrets',
     ])
       if (Object.hasOwn(input, key)) throw new TypeError(`Unsupported template key: ${key}`);
+    for (const key of [
+      'image',
+      'containerEnv',
+      'mounts',
+      'onCreateCommand',
+      'postCreateCommand',
+      'postStartCommand',
+    ])
+      if (Object.hasOwn(input, key)) rejectSubstitutions(input[key]);
     if (
       typeof input.image !== 'string' ||
       !input.image ||
@@ -113,9 +178,12 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       if (!Array.isArray(input.mounts)) throw new TypeError('Invalid mounts');
       output.mounts = Object.freeze(
         input.mounts.map((entry: unknown) => {
-          const mount = object(entry);
+          const mount = mountObject(entry);
           if (
-            Object.keys(mount).some((key) => !['source', 'target', 'readonly'].includes(key)) ||
+            Object.keys(mount).some(
+              (key) => !['type', 'source', 'target', 'readonly'].includes(key),
+            ) ||
+            (Object.hasOwn(mount, 'type') && mount.type !== 'bind') ||
             typeof mount.source !== 'string' ||
             !mount.source.startsWith('/') ||
             typeof mount.target !== 'string' ||
@@ -124,7 +192,11 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
             (Object.hasOwn(mount, 'readonly') && typeof mount.readonly !== 'boolean')
           )
             throw new TypeError('Invalid bind mount');
-          return Object.freeze(mount);
+          return Object.freeze({
+            source: mount.source,
+            target: mount.target,
+            ...(Object.hasOwn(mount, 'readonly') ? { readonly: mount.readonly } : {}),
+          });
         }),
       );
     }
@@ -134,6 +206,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       const customizations = object(input.customizations);
       if (Object.hasOwn(customizations, 'container-pods')) {
         const ours = object(customizations['container-pods']);
+        rejectSubstitutions(ours);
         if (Object.keys(ours).some((key) => key !== 'settings'))
           throw new TypeError('Unknown container-pods customization');
         if (Object.hasOwn(ours, 'settings')) {
@@ -163,40 +236,53 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
 
 /** Operations needed to materialize a template on an LXD instance. */
 export interface TemplateDriver {
-  launch(image: string, name: string): Promise<void>;
+  create(image: string, name: string): Promise<void>;
+  start(name: string): Promise<void>;
   addDiskDevice(name: string, device: string, mount: TemplateMount): Promise<void>;
-  setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
-  exec(
-    name: string,
-    argv: readonly string[],
-    settings?: { readonly env?: Readonly<Record<string, string>> },
-  ): Promise<ExecResult>;
+  exec(name: string, argv: readonly string[]): Promise<ExecResult>;
 }
 /** Each entry records an attempted step, including a command's exit status. */
 export type TemplateStep =
   | {
-      readonly kind: 'launch' | 'mount' | 'environment' | 'apply';
+      readonly kind: 'create' | 'start' | 'mount' | 'environment' | 'apply';
       readonly status: 'ok' | 'failed';
       readonly error?: string;
+      readonly device?: string;
+      readonly applyResult?: ParsedApplyResult;
     }
   | {
       readonly kind: 'hook';
       readonly hook: string;
+      readonly member?: string;
       readonly command: readonly string[];
       readonly exitCode: number | null;
       readonly signal: NodeJS.Signals | null;
       readonly stdout: string;
       readonly stderr: string;
     }
-  | { readonly kind: 'hook'; readonly hook: string; readonly error: string };
+  | {
+      readonly kind: 'hook';
+      readonly hook: string;
+      readonly member?: string;
+      readonly error: string;
+    };
 /** The completed prefix of a template launch; an instance is never removed on failure. */
 export interface TemplateLaunchResult {
   readonly steps: readonly TemplateStep[];
   readonly applyResult?: ParsedApplyResult;
 }
 
-/** Materialize a parsed template in order, stopping on the first failed operation. */
+/**
+ * Create and configure a stopped instance before the fenced start and hooks.
+ * Nothing runs inside the instance until mounts, environment and settings are
+ * in place. Failed, unsupported or missing settings stop before start;
+ * configured-only means stored without observed enforcement and can continue.
+ * Named hook members run concurrently, and a failed member stops later stages.
+ * The caller owns cleanup after any failure. postStartCommand runs only here,
+ * not on subsequent ordinary starts.
+ */
 export async function launchTemplate(
   driver: TemplateDriver,
   template: ParsedTemplate,
@@ -210,71 +296,100 @@ export async function launchTemplate(
     ...(applyResult === undefined ? {} : { applyResult }),
   });
   const run = async (
-    kind: 'launch' | 'mount' | 'environment' | 'apply',
+    kind: 'create' | 'start' | 'mount' | 'environment' | 'apply',
     operation: () => Promise<void>,
+    device?: string,
   ): Promise<boolean> => {
     try {
       await operation();
-      steps.push({ kind, status: 'ok' });
+      steps.push({
+        kind,
+        status: 'ok',
+        ...(device ? { device } : {}),
+        ...(kind === 'apply' && applyResult ? { applyResult } : {}),
+      });
       return true;
     } catch (error) {
       steps.push({
         kind,
+        ...(device ? { device } : {}),
+        ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
         error: error instanceof Error ? error.message : String(error),
       });
       return false;
     }
   };
-  if (!(await run('launch', () => driver.launch(template.image, name)))) return result();
+  if (!(await run('create', () => driver.create(template.image, name)))) return result();
   for (const [index, mount] of (template.mounts ?? []).entries())
     if (
-      !(await run('mount', () =>
-        driver.addDiskDevice(name, `template-mount-${String(index)}`, mount),
+      !(await run(
+        'mount',
+        () => driver.addDiskDevice(name, `template-mount-${String(index)}`, mount),
+        `template-mount-${String(index)}`,
       ))
     )
       return result();
   if (template.containerEnv) {
-    const entries = Object.fromEntries(
-      Object.entries(template.containerEnv).map(([key, value]) => [`environment.${key}`, value]),
-    );
-    if (!(await run('environment', () => driver.setMetadata(name, entries)))) return result();
+    if (!(await run('environment', () => driver.setEnvironment(name, template.containerEnv ?? {}))))
+      return result();
   }
   if (template.settings) {
     const settings = template.settings;
     if (
       !(await run('apply', async () => {
         applyResult = await driver.apply(name, settings);
+        if (!isApplyResultForRequest(applyResult, settings))
+          throw new Error('Incomplete apply result');
+        const values = [
+          applyResult.memoryMax,
+          applyResult.cpuWeight,
+          applyResult.nice,
+          ...Object.values(applyResult.extensions ?? {}),
+        ];
+        if (
+          values.some(
+            (outcome) => outcome?.status === 'failed' || outcome?.status === 'unsupported',
+          )
+        )
+          throw new Error('Settings were not applied');
       }))
     )
       return result();
   }
+  if (!(await run('start', () => driver.start(name)))) return result();
   for (const hook of ['onCreateCommand', 'postCreateCommand', 'postStartCommand'] as const) {
     const value = template[hook];
     if (value === undefined) continue;
-    const commands: (string | readonly string[])[] =
+    const commands: [string | undefined, string | readonly string[]][] =
       typeof value === 'string' || Array.isArray(value)
-        ? [value as string | readonly string[]]
-        : Object.values(value);
-    for (const item of commands) {
-      const argv = typeof item === 'string' ? ['sh', '-c', item] : item;
-      try {
-        const execution = await driver.exec(
-          name,
-          argv,
-          template.containerEnv ? { env: template.containerEnv } : {},
-        );
-        steps.push({ kind: 'hook', hook, command: argv, ...execution });
-        if (execution.exitCode !== 0) return result();
-      } catch (error) {
-        steps.push({
-          kind: 'hook',
-          hook,
-          error: error instanceof Error ? error.message : String(error),
-        });
-        return result();
-      }
-    }
+        ? [[undefined, value as string | readonly string[]]]
+        : Object.entries(value);
+    const outcomes = await Promise.all(
+      commands.map(async ([member, item]): Promise<TemplateStep> => {
+        const argv = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
+        try {
+          const execution = await driver.exec(name, argv);
+          return {
+            kind: 'hook',
+            hook,
+            ...(member === undefined ? {} : { member }),
+            command: argv,
+            ...execution,
+          };
+        } catch (error) {
+          return {
+            kind: 'hook',
+            hook,
+            ...(member === undefined ? {} : { member }),
+            error: error instanceof Error ? error.message : String(error),
+          };
+        }
+      }),
+    );
+    steps.push(...outcomes);
+    if (outcomes.some((outcome) => !('exitCode' in outcome) || outcome.exitCode !== 0))
+      return result();
   }
   return result();
 }

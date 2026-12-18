@@ -14,9 +14,6 @@ it('launches through the fake LXD and stops after a failing guest hook', async (
       image: 'images:alpine',
       containerEnv: { SAMPLE: 'value' },
       mounts: [{ source: '/srv/data', target: '/data', readonly: true }],
-      customizations: {
-        'container-pods': { settings: { cpuWeight: { action: 'set', value: 100 } } },
-      },
       onCreateCommand: ['cat'],
       postCreateCommand: 'exit 7',
       postStartCommand: 'exit 9',
@@ -25,15 +22,14 @@ it('launches through the fake LXD and stops after a failing guest hook', async (
   if (!template.ok) throw new Error(template.error);
   const result = await launchTemplate(driver, template.value, 'example');
   expect(result.steps.map((step) => step.kind)).toEqual([
-    'launch',
+    'create',
     'mount',
     'environment',
-    'apply',
+    'start',
     'hook',
     'hook',
   ]);
   expect(result.steps.at(-1)).toMatchObject({ hook: 'postCreateCommand', exitCode: 7 });
-  expect(result.applyResult?.cpuWeight?.status).toBe('unsupported');
   expect((await driver.get('example'))?.metadata['environment.SAMPLE']).toBe('value');
   expect(fake.templateDisks).toEqual([
     {
@@ -85,15 +81,19 @@ it('runs mounts, environment, settings and hooks in order', async () => {
   });
   if (!applied.ok) throw new Error(applied.error);
   const driver = {
-    launch: vi.fn(() => {
-      events.push('launch');
+    create: vi.fn(() => {
+      events.push('create');
+      return Promise.resolve();
+    }),
+    start: vi.fn(() => {
+      events.push('start');
       return Promise.resolve();
     }),
     addDiskDevice: vi.fn(() => {
       events.push('mount');
       return Promise.resolve();
     }),
-    setMetadata: vi.fn(() => {
+    setEnvironment: vi.fn(() => {
       events.push('env');
       return Promise.resolve();
     }),
@@ -122,18 +122,17 @@ it('runs mounts, environment, settings and hooks in order', async () => {
   if (!template.ok) throw new Error(template.error);
   const result = await launchTemplate(driver, template.value, 'example');
   expect(events).toEqual([
-    'launch',
+    'create',
     'mount',
     'env',
     'apply',
-    'sh -c echo first',
+    'start',
+    '/bin/sh -c echo first',
     'echo second',
     'echo third',
   ]);
-  expect(driver.setMetadata).toHaveBeenCalledWith('example', { 'environment.A': 'value' });
-  expect(driver.exec).toHaveBeenCalledWith('example', ['sh', '-c', 'echo first'], {
-    env: { A: 'value' },
-  });
+  expect(driver.setEnvironment).toHaveBeenCalledWith('example', { A: 'value' });
+  expect(driver.exec).toHaveBeenCalledWith('example', ['/bin/sh', '-c', 'echo first']);
   expect(driver.addDiskDevice).toHaveBeenCalledWith('example', 'template-mount-0', {
     source: '/srv/data',
     target: '/data',
@@ -153,16 +152,17 @@ it('records a refused start without executing any later operation', async () => 
   const template = parseTemplate('{"image":"x","onCreateCommand":"echo no"}');
   if (!template.ok) throw new Error(template.error);
   const result = await launchTemplate(driver, template.value, 'example');
-  expect(result.steps).toHaveLength(1);
-  expect(result.steps[0]).toMatchObject({ kind: 'launch', status: 'failed' });
-  expect(fake.writes).toBe(0);
+  expect(result.steps).toHaveLength(2);
+  expect(result.steps[1]).toMatchObject({ kind: 'start', status: 'failed' });
+  expect((await driver.get('example'))?.status).toBe('stopped');
 });
 
 it('stops on a nonzero hook without removing the instance', async () => {
   const driver = {
-    launch: vi.fn(() => Promise.resolve()),
+    create: vi.fn(() => Promise.resolve()),
+    start: vi.fn(() => Promise.resolve()),
     addDiskDevice: vi.fn(() => Promise.resolve()),
-    setMetadata: vi.fn(() => Promise.resolve()),
+    setEnvironment: vi.fn(() => Promise.resolve()),
     apply: vi.fn(),
     exec: vi.fn(() => Promise.resolve({ exitCode: 7, signal: null, stdout: '', stderr: 'failed' })),
   };

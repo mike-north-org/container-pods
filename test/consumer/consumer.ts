@@ -6,11 +6,29 @@ import type {
   ParsedApplyResult,
 } from 'container-pods';
 import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
+import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
+import type {
+  ParsedNodeProfile,
+  ParsedTemplate,
+  PrepareOutcome,
+  TemplateLaunchResult,
+} from 'container-pods';
 import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
 
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type PrepareArgument = Assert<
+  Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
+>;
+export type TemplateArgument = Assert<Equal<Parameters<typeof launchTemplate>[1], ParsedTemplate>>;
+export type PrepareReturn = Assert<
+  Equal<ReturnType<ReturnType<typeof createLxdDriver>['prepare']>, Promise<PrepareOutcome[]>>
+>;
+export type TemplateReturn = Assert<
+  Equal<ReturnType<typeof launchTemplate>, Promise<TemplateLaunchResult>>
+>;
+export const parsers = [parseNodeProfile, parseTemplate];
 export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
 export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];

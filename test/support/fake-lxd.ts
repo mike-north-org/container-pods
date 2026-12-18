@@ -261,9 +261,16 @@ export class FakeLxd {
       ) {
         const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
         if (!instance) return Promise.resolve(fail('not found'));
+        const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
+        if (Object.keys(data.config).every((key) => key.startsWith('environment.'))) {
+          for (const [key, value] of Object.entries(data.config)) {
+            if (typeof value !== 'string') throw new Error('Invalid environment');
+            instance.config[key] = value;
+          }
+          return Promise.resolve(ok());
+        }
         this.memoryWrites++;
         if (this.memoryRefusal) return Promise.resolve(fail(this.memoryRefusal));
-        const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
         if (Object.keys(data.config).join() !== 'limits.memory')
           throw new Error('Unexpected configuration');
         const value = data.config['limits.memory'];
@@ -452,7 +459,8 @@ export class FakeLxd {
         return Promise.resolve(this.tunDevices.has(args[1]) ? ok() : fail('missing device'));
       if (guest.join(' ') === 'cat')
         return Promise.resolve(ok(typeof request.stdin === 'string' ? request.stdin : ''));
-      if (guest.join(' ') === 'sh -c exit 7') return Promise.resolve({ ...ok(), exitCode: 7 });
+      if (guest.join(' ') === 'sh -c exit 7' || guest.join(' ') === '/bin/sh -c exit 7')
+        return Promise.resolve({ ...ok(), exitCode: 7 });
       if (guest.join(' ') === 'sh -c printf %s "$EXAMPLE_LABEL"')
         return Promise.resolve(ok(env['EXAMPLE_LABEL'] ?? ''));
       throw new Error('Unexpected guest command');

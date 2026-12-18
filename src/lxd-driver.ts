@@ -586,6 +586,28 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.split('\n').filter((line) => line.length > 0);
     },
+    /** Persist literal guest environment values through the project-scoped API. */
+    async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
+      validateInstanceName(name);
+      if (
+        Object.entries(entries).some(
+          ([key, value]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || value.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid environment');
+      const config = Object.fromEntries(
+        Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
+      );
+      await command([
+        'query',
+        instancePath(name),
+        '--request',
+        'PATCH',
+        '--data',
+        JSON.stringify({ config }),
+        '--wait',
+      ]);
+    },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);

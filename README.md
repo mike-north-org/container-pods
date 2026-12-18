@@ -107,17 +107,24 @@ and normalized `none` values are rejected because they cannot match literally.
 
 `parseTemplate` accepts devcontainer JSONC with an LXD `image`, `containerEnv`,
 bind `mounts`, lifecycle commands and `customizations.container-pods.settings`.
-Unsupported build, feature and compose keys are errors; other unrecognized
-top-level keys are returned in `ignoredKeys`. Other consumers' customizations
-are left to those consumers. Mounts use absolute node `source` and guest
-`target` paths and an optional boolean `readonly`.
+A template means exactly what `launchTemplate` does: recognized unsupported
+workspace effects and unresolved substitutions are errors, and unrelated
+unrecognized top-level keys are returned in `ignoredKeys`. Other consumers'
+customizations are left to those consumers. Bind mounts accept standard strings
+or objects with absolute node `source` and guest `target` paths and an optional
+boolean `readonly`.
 
-`launchTemplate(driver, template, name)` launches through the driver's start
-fence, adds mounts and environment, applies settings, then executes the three
-lifecycle hooks in order. String commands run through `sh -c`; argv commands
-run directly. Named command objects execute in property order. The result
-records attempted steps and hook exits, including the apply result. A failure
-stops the sequence and leaves any created instance for the caller to manage.
+`launchTemplate(driver, template, name)` creates a stopped instance, adds
+mounts and environment, applies settings, then starts through the driver's
+fence and executes lifecycle stages in order. Nothing runs in the instance
+before configuration. Failed, unsupported or missing apply outcomes stop before
+start. A configured-only outcome continues: on a stopped instance settings are
+stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
+commands run directly. Named commands within a stage run in parallel; any
+failure stops later stages. The result records attempted steps, named hook
+exits and the apply result. A failure leaves the instance for the caller.
+`postStartCommand` runs only during this invocation; ordinary driver starts do
+not replay it.
 
 ## Settings data
 

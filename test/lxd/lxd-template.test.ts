@@ -25,14 +25,26 @@ it('launches a template with a read-only bind and a hook', async () => {
     const template = parseTemplate(
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
-        mounts: [{ source: directory, target: '/mnt/example', readonly: true }],
+        mounts: [{ type: 'bind', source: directory, target: '/mnt/example', readonly: true }],
+        containerEnv: { TEMPLATE_VALUE: '-' },
         onCreateCommand: ['cat', '/mnt/example/marker'],
       }),
     );
     if (!template.ok) throw new Error(template.error);
     const result = await launchTemplate(driver, template.value, name);
-    expect(result.steps.map((step) => step.kind)).toEqual(['launch', 'mount', 'hook']);
+    expect(result.steps.map((step) => step.kind)).toEqual([
+      'create',
+      'mount',
+      'environment',
+      'start',
+      'hook',
+    ]);
     expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0, stdout: 'example' });
+    const write = await driver.exec(name, ['/bin/sh', '-c', 'echo denied > /mnt/example/marker']);
+    expect(write.exitCode).not.toBe(0);
+    const env = await driver.exec(name, ['/bin/sh', '-c', 'printf %s "$TEMPLATE_VALUE"']);
+    expect(env.exitCode).toBe(0);
+    expect(env.stdout).toBe('-');
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);
