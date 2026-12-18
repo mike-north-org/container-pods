@@ -1,4 +1,5 @@
 /** Contracts for independent settings changes and their reported outcomes. */
+import { types } from 'node:util';
 
 /** Concrete values understood by a driver. Additional settings are driver-defined. */
 export interface Settings {
@@ -39,7 +40,8 @@ export type ApplyResult = Readonly<Record<string, SettingResult | undefined>>;
 
 /** Only ordinary and null-prototype records are accepted at the boundary. */
 function isRecord(value: unknown): value is Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+  if (typeof value !== 'object' || value === null || types.isProxy(value) || Array.isArray(value))
+    return false;
   const prototype: unknown = Object.getPrototypeOf(value);
   return prototype === Object.prototype || prototype === null;
 }
@@ -71,8 +73,8 @@ function validValue(key: string, value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value) && (key === 'nice' || value >= 0);
 }
 
-/** Validate built-in domains without imposing provider ranges; drivers report unsupported or failed values. */
-export function isSettings(value: unknown): value is Settings {
+/** Validate captured built-in domains without imposing provider ranges. */
+function validSettings(value: unknown): value is Settings {
   const entries = snapshot(value, true);
   if (!entries) return false;
   if (
@@ -85,7 +87,74 @@ export function isSettings(value: unknown): value is Settings {
   return [...entries].every(([key, entry]) => validValue(key, entry));
 }
 
-/** Validate a single action without interpreting driver-defined values. */
+/** A parser either returns trusted data or describes the first rejected location. */
+export type ParseResult<T> =
+  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+
+/** Copy data descriptors without executing user code, preserving cycles and sharing. */
+function copyData(value: unknown, path: string, seen: WeakMap<object, object>): unknown {
+  if (typeof value === 'function' || typeof value === 'symbol')
+    throw new Error(`${path}: unsupported value`);
+  if (value === null || typeof value !== 'object') return value;
+  if (types.isProxy(value)) throw new Error(`${path}: proxy`);
+  const previous = seen.get(value);
+  if (previous) return previous;
+  const array = Array.isArray(value);
+  if (!array && !isRecord(value)) throw new Error(`${path}: expected plain data`);
+  const copy: object = array ? [] : (Object.create(null) as object);
+  if (array) Object.setPrototypeOf(copy, null);
+  seen.set(value, copy);
+  for (const key of Reflect.ownKeys(value)) {
+    if (typeof key !== 'string') throw new Error(`${path}: symbol key`);
+    const descriptor = Object.getOwnPropertyDescriptor(value, key);
+    if (!descriptor || !Object.hasOwn(descriptor, 'value'))
+      throw new Error(`${path}.${key}: accessor`);
+    const child: unknown = copyData(descriptor.value as unknown, `${path}.${key}`, seen);
+    if (array && key === 'length') {
+      Object.defineProperty(copy, key, { value: child });
+      continue;
+    }
+    Object.defineProperty(copy, key, {
+      value: child,
+      enumerable: descriptor.enumerable === true,
+      writable: true,
+      configurable: true,
+    });
+  }
+  return Object.freeze(copy);
+}
+
+/** Parse detached frozen data before a driver or apply operation acts on it. */
+function parseData<T>(value: unknown, validate: (copy: unknown) => copy is T): ParseResult<T> {
+  try {
+    const copy = copyData(value, '$', new WeakMap());
+    return validate(copy)
+      ? { ok: true, value: copy }
+      : { ok: false, error: '$: invalid shape or value' };
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : '$: invalid data' };
+  }
+}
+
+/** Parse settings into detached frozen plain data; extension values must also be plain data. */
+export function parseSettings(value: unknown): ParseResult<Settings> {
+  return parseData(value, validSettings);
+}
+
+/** Check plain data such as parsed JSON; drivers must use parseSettings and act on its copy. */
+export function isSettings(value: unknown): value is Settings {
+  if (
+    isRecord(value) &&
+    Object.getPrototypeOf(value) === Object.prototype &&
+    ['cpuWeight', 'memoryMax', 'nice'].some(
+      (key) => !Object.hasOwn(value, key) && Object.hasOwn(Object.prototype, key),
+    )
+  )
+    return false;
+  return parseSettings(value).ok;
+}
+
+/** Check a single plain-data action; parse the enclosing request before use. */
 export function isSettingRequest(value: unknown): value is SettingRequest {
   const entries = snapshot(value);
   return entries !== undefined && validRequest(entries);
@@ -104,9 +173,14 @@ function validRequest(entries: Map<string, unknown>): boolean {
   }
 }
 
-/** Validate all requested actions and built-in values; extensions remain driver-defined. */
+/** Check plain data such as parsed JSON; apply operations must act on parseApplyRequest's copy. */
 export function isApplyRequest(value: unknown): value is ApplyRequest {
-  return captureRequest(value) !== undefined;
+  return parseApplyRequest(value).ok;
+}
+
+/** Parse a detached frozen request for drivers and future apply operations. */
+export function parseApplyRequest(value: unknown): ParseResult<ApplyRequest> {
+  return parseData(value, (copy): copy is ApplyRequest => captureRequest(copy) !== undefined);
 }
 
 /** Capture and validate changes once for both validation and coverage. */
@@ -127,7 +201,7 @@ function captureRequest(value: unknown): Map<string, Map<string, unknown>> | und
   return requests;
 }
 
-/** Validate a single outcome and its required own explanation. */
+/** Check a plain-data outcome and its required own explanation. */
 export function isSettingResult(value: unknown): value is SettingResult {
   const entries = snapshot(value);
   if (!entries) return false;
@@ -144,7 +218,7 @@ export function isSettingResult(value: unknown): value is SettingResult {
   }
 }
 
-/** Check that a result contains exactly one valid outcome for every requested change. */
+/** Check plain data for exactly one valid outcome per change; use a parsed request for execution. */
 export function isApplyResultForRequest(
   value: unknown,
   request: ApplyRequest,

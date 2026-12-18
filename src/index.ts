@@ -6,6 +6,7 @@ export type {
   SettingResult,
   ApplyRequest,
   ApplyResult,
+  ParseResult,
 } from './settings.js';
 export {
   isSettings,
@@ -14,4 +15,6 @@ export {
   isApplyRequest,
   isApplyResultForRequest,
   outcomeOf,
+  parseSettings,
+  parseApplyRequest,
 } from './settings.js';

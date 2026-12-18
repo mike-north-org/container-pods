@@ -6,10 +6,65 @@ import {
   isSettingResult,
   isSettings,
   outcomeOf,
+  parseSettings,
+  parseApplyRequest,
 } from '../../src/index.js';
 import type { ApplyRequest, ApplyResult } from '../../src/index.js';
 
 describe('settings', () => {
+  it('parses detached deeply frozen data for settings and requests', () => {
+    const nested = { inner: { count: 1 } };
+    const settings = parseSettings({ custom: nested });
+    const request = parseApplyRequest({ custom: { action: 'set', value: nested } });
+    expect(settings.ok).toBe(true);
+    expect(request.ok).toBe(true);
+    if (!settings.ok || !request.ok) throw new Error('expected parsed data');
+    nested.inner.count = 2;
+    const copy = settings.value.custom as typeof nested;
+    const action = request.value.custom;
+    expect(copy.inner.count).toBe(1);
+    expect(action?.action === 'set' && (action.value as typeof nested).inner.count).toBe(1);
+    expect(Object.getPrototypeOf(settings.value)).toBe(null);
+    expect(Object.getPrototypeOf(copy.inner)).toBe(null);
+    expect(Object.isFrozen(copy.inner)).toBe(true);
+    expect(Object.isFrozen(request.value)).toBe(true);
+    expect(Object.isFrozen(action)).toBe(true);
+  });
+
+  it('rejects proxies and accessors without invoking traps or getters', () => {
+    let calls = 0;
+    const proxy = new Proxy(
+      {},
+      {
+        ownKeys() {
+          calls++;
+          throw new Error('trap');
+        },
+      },
+    );
+    const accessor = {
+      get nested() {
+        calls++;
+        throw new Error('getter');
+      },
+    };
+    expect(parseSettings({ custom: proxy }).ok).toBe(false);
+    expect(parseApplyRequest({ custom: { action: 'set', value: accessor } }).ok).toBe(false);
+    expect(calls).toBe(0);
+  });
+
+  it('copies arrays and preserves cyclic data without retaining input references', () => {
+    const list: unknown[] = [{ n: 1 }];
+    list.push(list);
+    const parsed = parseSettings({ custom: list });
+    expect(parsed.ok).toBe(true);
+    if (!parsed.ok) throw new Error('expected parsed data');
+    const copy = parsed.value.custom as unknown[];
+    expect(copy[1]).toBe(copy);
+    expect(copy[0]).not.toBe(list[0]);
+    expect(Object.getPrototypeOf(copy)).toBe(null);
+    expect(Object.isFrozen(copy)).toBe(true);
+  });
   it('validates known concrete values while allowing extensions', () => {
     expect(isSettings({ cpuWeight: 100, memoryMax: 1024, nice: -2, custom: 'value' })).toBe(true);
     expect(isSettings({})).toBe(true);
