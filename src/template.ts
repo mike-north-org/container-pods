@@ -96,7 +96,7 @@ function mountObject(value: unknown): Record<string, unknown> {
   fields.push(field);
   for (const field of fields) {
     const separator = field.indexOf('=');
-    const original = separator < 0 ? field : field.slice(0, separator);
+    const original = (separator < 0 ? field : field.slice(0, separator)).toLowerCase();
     const key =
       (
         { src: 'source', dst: 'target', destination: 'target', ro: 'readonly' } as Record<
@@ -111,7 +111,7 @@ function mountObject(value: unknown): Record<string, unknown> {
         result[key] = true;
       else if (['0', 'f', 'F', 'false', 'FALSE', 'False'].includes(entry)) result[key] = false;
       else throw new TypeError('Invalid readonly value');
-    } else result[key] = entry;
+    } else result[key] = key === 'type' ? entry?.toLowerCase() : entry;
   }
   if (result.type !== 'bind') throw new TypeError('Expected bind mount');
   return result;

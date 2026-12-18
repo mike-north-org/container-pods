@@ -103,8 +103,10 @@ items from being attempted. Callers must serialize preparation with other
 changes to the same resources; reads and creates are separate requests.
 Networks and profiles use the driver's project; projects and pools are global.
 When a project feature would redirect a scoped resource to the default project,
-preparation fails that item without writing. Explicit empty or `auto` bridge
-addresses are rejected because LXD generates their values.
+preparation fails that item without writing. Preparation's result must not
+misreport what exists: read-back establishes the result and `created-mismatch`
+identifies rewritten keys. Pre-write refusal of known generated values is
+best-effort and does not attempt to enumerate every LXD rewrite.
 
 ## Container templates
 

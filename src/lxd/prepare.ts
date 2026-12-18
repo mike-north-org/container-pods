@@ -49,7 +49,12 @@ function isEnabled(value: unknown): boolean {
   return typeof value === 'string' && ['1', 'true', 'yes', 'on'].includes(value.toLowerCase());
 }
 
-/** Report every created object; existing resources are never modified. Created and present require a ready read-back matching every listed key. Callers serialize concurrent resource changes. */
+/**
+ * Results reflect what exists: read-back, not the pre-write refusal list,
+ * determines success and reports rewritten keys as created-mismatch. The
+ * pre-write checks refuse known rewrites on a best-effort basis. Existing
+ * resources are never modified; callers serialize concurrent changes.
+ */
 export async function prepareLxd(
   exec: Exec,
   project: string,
@@ -77,8 +82,9 @@ export async function prepareLxd(
       let alsoCreated: readonly ImplicitResource[] | undefined;
       let acknowledged = false;
       try {
-        // Bridge defaults replace empty addresses with auto and then generate subnets.
+        // These known generated values are refused before writes; read-back remains authoritative.
         // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/network/driver_bridge.go#L94-L165
+        // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/network/driver_ovn.go#L2098-L2159
         if (
           collection.kind === 'networks' &&
           'type' in item &&
@@ -89,9 +95,19 @@ export async function prepareLxd(
           ) ||
             item.config['fan.underlay_subnet'] === 'auto' ||
             (item.config['bridge.mode'] === 'fan' &&
-              (item.config['fan.underlay_subnet'] === '' || item.config['ipv4.nat'] === '')))
+              (item.config['fan.underlay_subnet'] === '' || item.config['ipv4.nat'] === '')) ||
+            (item.config['bridge.mode'] !== 'fan' &&
+              item.config['ipv4.nat'] === '' &&
+              ['', 'auto'].includes(item.config['ipv4.address'] ?? '')))
         )
           throw new Error('Bridge configuration includes empty or auto values LXD would generate');
+        if (
+          collection.kind === 'networks' &&
+          'type' in item &&
+          item.type === 'ovn' &&
+          item.config['ipv4.address'] === 'auto'
+        )
+          throw new Error('OVN auto address would be generated');
         if (collection.kind === 'networks' || collection.kind === 'profiles') {
           const feature =
             collection.kind === 'networks' ? 'features.networks' : 'features.profiles';

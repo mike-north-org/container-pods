@@ -3,6 +3,27 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it.each([
+  ['bridge', { 'ipv4.nat': '' }],
+  ['ovn', { 'ipv4.address': 'auto' }],
+])('refuses known generated %s values before any request', async (type, config) => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '{}', stderr: '' });
+  };
+  const parsed = parseNodeProfile({ networks: [{ name: 'net', type, config }] });
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(
+    (
+      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
+        parsed.value,
+      )
+    )[0]?.status,
+  ).toBe('failed');
+  expect(calls).toHaveLength(0);
+});
+
 it('rejects an explicit empty fan NAT value that LXD fills', async () => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {

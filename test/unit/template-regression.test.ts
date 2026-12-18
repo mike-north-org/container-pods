@@ -2,6 +2,30 @@
 import { expect, it } from 'vitest';
 import { parseTemplate } from '../../src/template.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { launchTemplate } from '../../src/template.js';
+import type { ExecRequest } from '../../src/exec.js';
+
+it('preserves quoted comma paths in device arguments with mixed-case mount keys', async () => {
+  const calls: ExecRequest[] = [];
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    },
+  });
+  const parsed = parseTemplate(
+    JSON.stringify({ image: 'image', mounts: ['"SRC=/srv/A,B",DST=/Guest,TyPe=BIND,RO=false'] }),
+  );
+  expect(parsed.ok).toBe(true);
+  if (!parsed.ok) return;
+  await launchTemplate(driver, parsed.value, 'pod');
+  const mount = calls.find((call) => call.args?.includes('disk'));
+  expect(mount?.args).toContain('source=/srv/A,B');
+  expect(mount?.args).toContain('path=/Guest');
+  expect(mount?.args).toContain('readonly=false');
+});
 
 it('rejects an empty environment value before any driver command', async () => {
   let calls = 0;

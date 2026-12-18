@@ -22,6 +22,7 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
   });
   const resources = [
     { path: '/1.0/profiles', name: profile, scope: project },
+    { path: '/1.0/profiles', name: profile, scope: 'default' },
     { path: '/1.0/networks', name: network, scope: 'default' },
     { path: '/1.0/storage-pools', name: pool },
     { path: '/1.0/projects', name: project },
@@ -57,6 +58,7 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     });
   };
   try {
+    expect(await list('/1.0/profiles', 'default')).not.toContain(profile);
     const first = parseNodeProfile({
       projects: [
         { name: project, config: { 'features.networks': 'false', 'features.profiles': 'true' } },
@@ -95,6 +97,8 @@ it('prepares isolated resources, repeats and detects conflict', async () => {
     });
     if (!second.ok) throw new Error(second.error);
     expect((await scoped.prepare(second.value)).map((item) => item.status)).toEqual(['created']);
+    expect(await list('/1.0/profiles', project)).toContain(profile);
+    expect(await list('/1.0/profiles', 'default')).not.toContain(profile);
     expect((await global.prepare(first.value)).map((item) => item.status)).toEqual([
       'present',
       'present',
