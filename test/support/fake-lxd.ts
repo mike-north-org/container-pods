@@ -97,6 +97,37 @@ export class FakeLxd {
     if (args[0] === 'query' && args[1]) {
       const url = new URL(args[1], 'http://lxd.invalid');
       const collection = url.pathname;
+      if (collection === `/1.0/projects/${this.project}`)
+        return Promise.resolve(
+          ok(
+            JSON.stringify({
+              name: this.project,
+              config: { 'features.networks': 'true', 'features.profiles': 'true' },
+            }),
+          ),
+        );
+      const match = /^\/1\.0\/(projects|storage-pools|networks|profiles)\/([^/]+)$/.exec(
+        collection,
+      );
+      if (match) {
+        const kind = match[1];
+        const scoped = kind === 'networks' || kind === 'profiles';
+        const key = `/1.0/${kind ?? ''}:${scoped ? this.project : ''}`;
+        const item = this.nodeResources.get(key)?.find((entry) => entry.name === match[2]);
+        if (item)
+          return Promise.resolve(
+            ok(
+              JSON.stringify({
+                ...item,
+                ...(kind === 'networks'
+                  ? { managed: true, status: 'Created' }
+                  : kind === 'storage-pools'
+                    ? { status: 'Created' }
+                    : {}),
+              }),
+            ),
+          );
+      }
       if (
         ['/1.0/projects', '/1.0/storage-pools', '/1.0/networks', '/1.0/profiles'].includes(
           collection,

@@ -91,12 +91,17 @@ and use `conformanceSkipReason` to explain unsupported cases.
 
 `parseNodeProfile` snapshots the projects, storage pools, networks and LXD
 profiles supplied by the caller. Pass its successful result to
-`driver.prepare`. Each resource is created if absent, reported present if all
-listed keys match, or reported as a conflict with differing keys. Errors are
-reported per resource and do not prevent later items from being attempted.
-Existing resources are never updated. Callers must serialize preparation with
-other changes to the same resources; the read and create are separate requests.
+`driver.prepare`. Every object it creates is reported, including the default
+profile LXD implicitly creates with a project. Existing objects are never
+modified. An item is `created` or `present` only after a read-back shows a ready
+object of the requested kind, in the requested project, matching every listed
+key; otherwise it reports a conflict or failure. Errors do not prevent later
+items from being attempted. Callers must serialize preparation with other
+changes to the same resources; reads and creates are separate requests.
 Networks and profiles use the driver's project; projects and pools are global.
+When a project feature would redirect a scoped resource to the default project,
+preparation fails that item without writing. Auto-generated network addresses
+and normalized `none` values are rejected because they cannot match literally.
 
 ## Container templates
 

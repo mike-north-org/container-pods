@@ -26,10 +26,22 @@ it('prepares each resource kind through the fake LXD and repeats without writes'
 
 it('creates absent resources, compares listed keys, and continues after failures', async () => {
   const calls: ExecRequest[] = [];
+  const created: Record<string, unknown>[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
     const path = request.args?.[3] ?? '';
     const post = request.args?.includes('POST');
+    if (post) {
+      const args = request.args ?? [];
+      created.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
+    }
+    if (path === '/1.0/projects/scope')
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify({ config: { 'features.profiles': 'true' } }),
+        stderr: '',
+      });
     if (path.startsWith('/1.0/storage-pools') && !post)
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
     const existing = path.startsWith('/1.0/projects')
@@ -38,10 +50,14 @@ it('creates absent resources, compares listed keys, and continues after failures
           { name: 'different', config: { wanted: 'no' } },
         ]
       : [];
+    const match = /\/(same|different|new|dev)(?:\?|$)/.exec(path);
+    const read = match
+      ? [...existing, ...created].find((item) => item.name === match[1])
+      : undefined;
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: JSON.stringify(existing),
+      stdout: JSON.stringify(read ?? existing),
       stderr: '',
     });
   };
@@ -90,7 +106,9 @@ it('is repeatable and reports a changed listed key without writing', async () =>
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: JSON.stringify(resources),
+      stdout: JSON.stringify(
+        request.args?.[3]?.includes('/projects/work') ? resources[0] : resources,
+      ),
       stderr: '',
     });
   };

@@ -24,7 +24,7 @@ export type {
   NodeLxdProfile,
   NodeConfig,
 } from './node-profile.js';
-export type { PrepareOutcome } from './lxd/prepare.js';
+export type { PrepareKind, PrepareOutcome, ImplicitResource } from './lxd/prepare.js';
 export { parseTemplate, launchTemplate } from './template.js';
 export type {
   ParsedTemplate,
