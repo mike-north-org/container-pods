@@ -653,6 +653,31 @@ export function createLxdDriver(options: LxdDriverOptions) {
         throw new Error(`Instance write may have been committed; HTTP ${String(response.status)}`);
       try {
         await waitLxdOperation(options.exec, remote, project, response.body);
+        const observed = await requestLxd(options.exec, remote, path);
+        if (observed.status !== 200) throw new Error('Post-write instance read failed');
+        const envelope: unknown = JSON.parse(observed.body);
+        if (
+          typeof envelope !== 'object' ||
+          envelope === null ||
+          !('metadata' in envelope) ||
+          typeof envelope.metadata !== 'object' ||
+          envelope.metadata === null ||
+          !('expanded_devices' in envelope.metadata) ||
+          typeof envelope.metadata.expanded_devices !== 'object' ||
+          envelope.metadata.expanded_devices === null ||
+          !Object.hasOwn(envelope.metadata.expanded_devices, settings.device)
+        )
+          throw new Error('Post-write NIC unavailable');
+        const device: unknown = (envelope.metadata.expanded_devices as Record<string, unknown>)[
+          settings.device
+        ];
+        if (
+          typeof device !== 'object' ||
+          device === null ||
+          !('ipv4.address' in device) ||
+          device['ipv4.address'] !== settings.address
+        )
+          throw new Error('Post-write NIC address differs');
       } catch (error) {
         throw new Error(`Instance write may have been committed: ${String(error)}`, {
           cause: error,

@@ -3,6 +3,39 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it('refuses to report success when expanded NIC configuration differs after the write', async () => {
+  let writes = 0;
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) {
+      writes++;
+      return ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}');
+    }
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
+        JSON.stringify({
+          metadata: {
+            description: '',
+            devices: {},
+            expanded_devices: { uplink: { type: 'nic', 'ipv4.address': '192.0.2.4' } },
+          },
+        }),
+    );
+  };
+  await expect(
+    createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+      device: 'uplink',
+      address: '203.0.113.7',
+    }),
+  ).rejects.toThrow('may have been committed');
+  expect(writes).toBe(1);
+});
+
 it('pins an inherited NIC named constructor', async () => {
   let body = '';
   const exec: Exec = (request) => {
@@ -22,7 +55,9 @@ it('pins an inherited NIC named constructor', async () => {
           metadata: {
             description: '',
             devices: {},
-            expanded_devices: { constructor: { type: 'nic' } },
+            expanded_devices: {
+              constructor: { type: 'nic', ...(body ? { 'ipv4.address': '203.0.113.7' } : {}) },
+            },
           },
         }),
     );
@@ -55,7 +90,14 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
           metadata: {
             description: 'existing description',
             devices: { other: { type: 'disk', path: '/data' }, ...(local ? { uplink: nic } : {}) },
-            expanded_devices: { uplink: nic },
+            expanded_devices: {
+              uplink: {
+                ...nic,
+                ...(calls.some((call) => call.args?.includes('PATCH'))
+                  ? { 'ipv4.address': '203.0.113.7' }
+                  : {}),
+              },
+            },
           },
         }),
     );
@@ -162,7 +204,14 @@ it('preserves local NIC fields without copying inherited fields into an existing
           metadata: {
             description: '',
             devices: { uplink: { type: 'nic', mtu: '1400' } },
-            expanded_devices: { uplink: { type: 'nic', mtu: '1400', parent: 'inherited' } },
+            expanded_devices: {
+              uplink: {
+                type: 'nic',
+                mtu: '1400',
+                parent: 'inherited',
+                ...(body ? { 'ipv4.address': '203.0.113.7' } : {}),
+              },
+            },
           },
         }),
     );
