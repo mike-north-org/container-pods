@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  check:
+    name: Check (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['22.14.0', 22, 24, 26]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm test
+      - run: npm run build
+      - name: Check package contents
+        run: npm pack --dry-run
+
+  lxd:
+    name: LXD (${{ matrix.lxd }})
+    # GitHub-hosted Linux runners are VMs, so LXD containers run directly
+    # on them without nesting.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        lxd: ['5.21/stable', 'latest/stable']
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Set up LXD
+        env:
+          LXD_CHANNEL: ${{ matrix.lxd }}
+        run: |
+          # Start clean: refreshing a preinstalled LXD to an older track
+          # would leave a database the daemon refuses to open.
+          if snap list lxd >/dev/null 2>&1; then
+            sudo snap remove --purge lxd
+          fi
+          sudo snap install lxd --channel="$LXD_CHANNEL"
+          sudo lxd waitready --timeout=300
+          # The runner user is in the adm group, so it can use the socket
+          # without a new login session.
+          sudo snap set lxd daemon.group=adm
+          sudo snap restart lxd
+          sudo lxd waitready --timeout=300
+          sudo lxd init --auto
+          # Docker on hosted runners drops forwarded traffic; let the LXD
+          # bridge through.
+          if sudo iptables -L DOCKER-USER >/dev/null 2>&1; then
+            sudo iptables -I DOCKER-USER -i lxdbr0 -j ACCEPT
+            sudo iptables -I DOCKER-USER -o lxdbr0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+          fi
+      - name: Show LXD version
+        run: lxc version
+      - run: npm run test:lxd
