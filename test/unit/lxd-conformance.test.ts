@@ -21,6 +21,7 @@ describe('LXD driver conformance', () => {
     'ipv4',
     'pause',
     'runtime-tmpfs',
+    'fenced-restart-resume',
   ];
   for (const testCase of podDriverConformance) {
     const reason = conformanceSkipReason(testCase, features);

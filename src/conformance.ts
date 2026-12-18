@@ -5,7 +5,14 @@ import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
 export type ConformanceFeature =
-  'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs';
+  | 'identity'
+  | 'counters'
+  | 'tun'
+  | 'root-exec'
+  | 'ipv4'
+  | 'pause'
+  | 'runtime-tmpfs'
+  | 'fenced-restart-resume';
 
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
@@ -175,6 +182,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C6',
+    requires: ['pause'],
     title: 'pause and resume preserve the running place',
     async run(c) {
       await c.driver.launch(c.image, c.name);
@@ -299,6 +307,17 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       const before = commandCount();
       await assert.rejects(() => driver.launch(c.image, c.name), StartRefusedError);
       await assert.rejects(() => driver.start(c.name), StartRefusedError);
+      assert.equal(commandCount(), before);
+    },
+  },
+  {
+    id: 'C29',
+    requires: ['fenced-restart-resume'],
+    title: 'restart and resume fences refuse before executing commands',
+    async run(c) {
+      if (!c.fenced) throw new Error('Backend cannot prepare a fenced driver');
+      const { driver, commandCount } = c.fenced;
+      const before = commandCount();
       await assert.rejects(() => driver.restart(c.name), StartRefusedError);
       await assert.rejects(() => driver.resume(c.name), StartRefusedError);
       assert.equal(commandCount(), before);
@@ -401,7 +420,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C22',
-    requires: ['root-exec', 'runtime-tmpfs'],
+    requires: ['root-exec', 'runtime-tmpfs', 'pause'],
     title: 'pause and resume preserve guest runtime files',
     async run(c) {
       await c.driver.launch(c.image, c.name);
