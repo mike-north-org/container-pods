@@ -47,6 +47,10 @@ export async function requestLxd(
   if (patch && !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(patch.etag)) throw new Error('Invalid ETag');
   const result = await exec({
     command: 'curl',
+    // Bound wrappers as well as curl, including descendants holding output pipes.
+    signal: AbortSignal.timeout(60000),
+    killSignal: 'SIGKILL',
+    killProcessGroup: true,
     args: [
       '-q',
       '--silent',

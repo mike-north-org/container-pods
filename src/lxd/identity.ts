@@ -48,6 +48,7 @@ export async function verifyLxdIdentity(
     args: ['LXC_ALIASES=1', 'lxc', 'query', path],
     signal: AbortSignal.timeout(60000),
     killSignal: 'SIGKILL',
+    killProcessGroup: true,
   });
   if (client.exitCode !== 0) throw new Error('Cannot inspect LXD client identity');
   const server = await requestLxd(exec, remote, path);

@@ -131,6 +131,9 @@ it('sends the read version in a conditional PATCH through Exec', async () => {
   );
   expect(result.status).toBe(412);
   expect(calls[0]?.command).toBe('curl');
+  expect(calls[0]?.signal).toBeInstanceOf(AbortSignal);
+  expect(calls[0]?.killSignal).toBe('SIGKILL');
+  expect(calls[0]?.killProcessGroup).toBe(true);
   expect(calls[0]?.args?.[0]).toBe('-q');
   expect(calls[0]?.args).toContain('If-Match: "version"');
   expect(calls[0]?.args).toContain('--noproxy');

@@ -4,6 +4,35 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { createLocalExec } from '../../src/exec.js';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
+it('ends a stalled identity wrapper and its child at the deadline', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'lxd-deadline-'));
+  const path = join(dir, 'wrapper.sh');
+  await writeFile(path, '#!/bin/sh\nsleep 2 &\nwait\n');
+  const timeout = AbortSignal.timeout.bind(AbortSignal);
+  const spy = vi.spyOn(AbortSignal, 'timeout').mockImplementation(() => timeout(200));
+  try {
+    const fake = new FakeLxd('p');
+    const local = createLocalExec();
+    const exec: Exec = (request) =>
+      request.command === 'env' && request.args?.includes('query')
+        ? local({ ...request, command: '/bin/sh', args: [path] })
+        : fake.exec(request);
+    const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+    const started = Date.now();
+    await expect(
+      driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' }),
+    ).rejects.toThrow();
+    expect(Date.now() - started).toBeLessThan(1200);
+  } finally {
+    spy.mockRestore();
+    await rm(dir, { recursive: true, force: true });
+  }
+});
 
 it('bounds a stalled identity query before a write', async () => {
   vi.useFakeTimers();
