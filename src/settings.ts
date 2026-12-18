@@ -53,37 +53,6 @@ export type ParseResult<T> =
 const parsedRequests = new WeakSet<object>();
 const parsedResults = new WeakSet<object>();
 
-/** Native brand operations recognize WebAssembly values even after prototype changes. */
-const wasmChecks: ((value: object) => unknown)[] = [
-  (value) => WebAssembly.Module.exports(value),
-  ...[
-    WebAssembly.Instance.prototype,
-    WebAssembly.Memory.prototype,
-    WebAssembly.Table.prototype,
-    WebAssembly.Global.prototype,
-  ].map((prototype, index) => {
-    const key = ['exports', 'buffer', 'length', 'value'][index];
-    if (!key) throw new Error('Missing WebAssembly brand operation');
-    // The getter is deliberately invoked with its candidate receiver via Reflect.apply.
-    // eslint-disable-next-line @typescript-eslint/unbound-method
-    const getter = Object.getOwnPropertyDescriptor(prototype, key)?.get;
-    if (!getter) throw new Error('Missing WebAssembly brand operation');
-    return (value: object): unknown => Reflect.apply(getter, value, []);
-  }),
-];
-
-/** Test native brands without consulting properties on the candidate. */
-function isWasm(value: object): boolean {
-  return wasmChecks.some((check) => {
-    try {
-      check(value);
-      return true;
-    } catch {
-      return false;
-    }
-  });
-}
-
 /** Snapshot own data properties without invoking getters or proxy traps. */
 function snapshot(value: unknown): Map<string, unknown> | undefined {
   if (
@@ -111,8 +80,7 @@ function snapshot(value: unknown): Map<string, unknown> | undefined {
     types.isSetIterator(value) ||
     types.isKeyObject(value) ||
     types.isCryptoKey(value) ||
-    types.isExternal(value) ||
-    isWasm(value)
+    types.isExternal(value)
   )
     return undefined;
   const proto: unknown = Object.getPrototypeOf(value);
@@ -190,7 +158,12 @@ function resultEntry(value: unknown): object | undefined {
   if ([...entry.keys()].some((key) => key !== 'status' && key !== field)) return undefined;
   return frozen(entry);
 }
-/** Parse a concrete settings record; drivers must act on the returned copy. */
+/**
+ * Parse concrete settings; drivers must act on the returned copy.
+ * Records must have Object.prototype or null as prototype. Only enumerable own
+ * data properties are read; enumerable accessors are rejected. Node-detectable exotic types
+ * are rejected. Other native objects are read only for the enumerable data they expose.
+ */
 export function parseSettings(value: unknown): ParseResult<Settings> {
   const entries = snapshot(value);
   if (
@@ -225,13 +198,13 @@ function parseApply(value: unknown, result: boolean): ParseResult<object> {
   }
   return { ok: true, value: frozen(output) };
 }
-/** Parse a frozen request for drivers and future apply operations. */
+/** Parse a frozen request under the same record rules as {@link parseSettings}. */
 export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyRequest> {
   const parsed = parseApply(value, false) as ParseResult<ParsedApplyRequest>;
   if (parsed.ok) parsedRequests.add(parsed.value);
   return parsed;
 }
-/** Parse a frozen result before checking coverage or reading outcomes. */
+/** Parse a frozen result under the same record rules as {@link parseSettings}. */
 export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult> {
   const parsed = parseApply(value, true) as ParseResult<ParsedApplyResult>;
   if (parsed.ok) parsedResults.add(parsed.value);

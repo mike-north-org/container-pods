@@ -28,22 +28,6 @@ describe('settings data', () => {
     if (!request.ok) throw new Error('parse failed');
     expect(request.value.nice).toBeUndefined();
   });
-  it('rejects prototype-stripped WebAssembly objects as records', () => {
-    const module = new WebAssembly.Module(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0]));
-    const objects = [
-      module,
-      new WebAssembly.Instance(module),
-      new WebAssembly.Memory({ initial: 1 }),
-      new WebAssembly.Table({ initial: 1, element: 'anyfunc' }),
-      new WebAssembly.Global({ value: 'i32' }, 0),
-    ];
-    for (const object of objects) {
-      Object.setPrototypeOf(object, null);
-      Object.defineProperty(object, 'action', { value: 'clear', enumerable: true });
-      expect(parseApplyRequest({ nice: object }).ok).toBe(false);
-      expect(parseSettings(object).ok).toBe(false);
-    }
-  });
   it('rejects exotic records at every boundary', () => {
     const exotic: object[] = [
       new Date(),
