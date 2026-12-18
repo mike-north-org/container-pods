@@ -25,6 +25,144 @@ const privilegedImport =
   /(?:from\s*|import\s*(?:\(\s*)?|require\s*\(\s*)['"](?:node:)?(?:net|child_process|fs)(?:\/[^'"]*)?['"]/u;
 
 describe('node runtime lifecycle', () => {
+  it('releases queued reports and the delivered baseline after stop', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'runtime-release-'));
+    try {
+      writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+      for (const name of ['runtime', 'wire']) {
+        const source = readFileSync(new URL(`../../src/${name}.ts`, import.meta.url), 'utf8');
+        const output = ts.transpileModule(source, {
+          compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        });
+        writeFileSync(join(directory, `${name}.js`), output.outputText);
+      }
+      const fixture = JSON.parse(
+        readFileSync(new URL('../../collector/fixtures/wire.json', import.meta.url), 'utf8'),
+      ) as { valid: { hex: string }[] };
+      const first = fixture.valid[0];
+      assert(first);
+      const runtimeUrl = pathToFileURL(join(directory, 'runtime.js')).href;
+      const script = `
+        import { createNodeRuntime } from ${JSON.stringify(runtimeUrl)};
+        const bytes = Buffer.from(${JSON.stringify(first.hex)}, 'hex');
+        const entries = [];
+        const original = Array.prototype.push;
+        Array.prototype.push = function (...items) {
+          for (const item of items) if (item && item.report && item.position) {
+            original.call(entries, new WeakRef(item), new WeakRef(item.position));
+          }
+          return original.apply(this, items);
+        };
+        const runtime = createNodeRuntime({
+          driver: {}, capacity: 2,
+          connect: () => Promise.resolve({ async *[Symbol.asyncIterator]() { yield bytes; }, close() {} }),
+          delay: signal => new Promise(resolve => signal.addEventListener('abort', resolve, { once: true })),
+        });
+        while (entries.length < 4) await new Promise(resolve => setImmediate(resolve));
+        Array.prototype.push = original;
+        await runtime.next();
+        await runtime.stop();
+        for (let i = 0; i < 20; i++) { await new Promise(resolve => setImmediate(resolve)); global.gc(); }
+        if (entries.some(reference => reference.deref() !== undefined)) throw new Error('retained report entry');
+      `;
+      expect(() =>
+        execFileSync(process.execPath, ['--expose-gc', '--input-type=module', '-e', script], {
+          encoding: 'utf8',
+          timeout: 10000,
+        }),
+      ).not.toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
+  it('waits for event callbacks before retrying a failed decoder', async () => {
+    const fixture = JSON.parse(
+      readFileSync(new URL('../../collector/fixtures/wire.json', import.meta.url), 'utf8'),
+    ) as { valid: { hex: string }[] };
+    const first = fixture.valid[0];
+    assert(first);
+    const source = Buffer.from(first.hex, 'hex');
+    const helloLength = 6 + source.readUInt32LE(2);
+    const bytes = Buffer.concat([source.subarray(0, helloLength), Buffer.from([2, 1, 0, 0, 0, 0])]);
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let observed!: () => void;
+    const seen = new Promise<void>((resolve) => {
+      observed = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () => {
+        calls++;
+        return Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        });
+      },
+      delay: () => Promise.resolve(),
+      onEvent: () => {
+        observed();
+        return gate;
+      },
+    });
+    await seen;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const attempts = calls;
+    await runtime.stop();
+    release();
+    expect(attempts).toBe(1);
+    expect(runtime.health().lastError).toMatchObject({ message: 'unknown version' });
+  });
+  it('bounds asynchronous event callbacks and lets stop interrupt their wait', async () => {
+    const bytes = encodeStream(
+      [
+        { kind: 'hello', host: 'n', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+        { kind: 'end', reason: 'shutdown' },
+      ],
+      { request: null, position: null },
+    );
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let observed!: () => void;
+    const eventSeen = new Promise<void>((resolve) => {
+      observed = resolve;
+    });
+    const runtime = createNodeRuntime({
+      driver: {},
+      capacity: 1,
+      connect: () => {
+        calls++;
+        return Promise.resolve({
+          async *[Symbol.asyncIterator]() {
+            await Promise.resolve();
+            yield bytes;
+          },
+          close() {},
+        });
+      },
+      delay: () => Promise.resolve(),
+      onEvent: () => {
+        observed();
+        return gate;
+      },
+    });
+    await eventSeen;
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    const callsBeforeStop = calls;
+    await runtime.stop();
+    release();
+    expect(callsBeforeStop).toBe(1);
+  });
   it('allows host timers to stop a stream of immediately available empty chunks', async () => {
     let reads = 0;
     let release!: () => void;

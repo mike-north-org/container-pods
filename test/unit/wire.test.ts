@@ -34,6 +34,15 @@ function* splits(hex: string): Iterable<Buffer[]> {
 }
 
 describe('collector wire vectors', () => {
+  it('rejects trailing bytes when a terminal callback finalizes the decoder', () => {
+    const vector = vectors.valid[0];
+    if (!vector) throw new Error('missing fixture');
+    const bytes = Buffer.concat([Buffer.from(vector.hex, 'hex'), Buffer.from([1])]);
+    const decoder = new WireDecoder({ request: null, position: null }, undefined, (frame) => {
+      if (frame.kind === 'end') decoder.finish();
+    });
+    expect(() => decoder.write(bytes)).toThrow('truncated frame');
+  });
   it('reuses bounded staging across byte-at-a-time input', () => {
     const vector = vectors.valid[0];
     if (!vector) throw new Error('missing fixture');

@@ -198,15 +198,35 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
   let connection: CollectorConnection | undefined;
   let lastError: unknown;
   let observedTimeline: string | null = null;
+  // A stream has at most one hello, gap and end before it must close.
+  const eventWork = new Set<Promise<void>>();
   const notifyEvent = (event: RuntimeEvent): void => {
     try {
       const result = options.onEvent?.(event);
-      if (result)
-        void Promise.resolve(result).catch((error: unknown) => {
+      if (result) {
+        const work = Promise.resolve(result).catch((error: unknown) => {
           lastError = error;
         });
+        if (!stopped()) eventWork.add(work);
+        void work.then(() => {
+          eventWork.delete(work);
+        });
+      }
     } catch (error) {
       lastError = error;
+    }
+  };
+  const waitForEvents = async (): Promise<void> => {
+    if (!eventWork.size || stopped()) return;
+    let cancel!: () => void;
+    const aborted = new Promise<void>((resolve) => {
+      cancel = resolve;
+    });
+    abort.signal.addEventListener('abort', cancel, { once: true });
+    try {
+      await Promise.race([Promise.all(eventWork), aborted]);
+    } finally {
+      abort.signal.removeEventListener('abort', cancel);
     }
   };
   let drops = 0;
@@ -387,8 +407,10 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
             }
             if (terminal.ended) {
               void closeConnection();
+              await waitForEvents();
               break;
             }
+            await waitForEvents();
           } catch (error) {
             // Iterator cleanup may itself wait for transport closure.
             if (!stopped()) lastError = error;
@@ -405,6 +427,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
         connected = false;
         await closeConnection();
         await scope.dispose();
+        await waitForEvents();
       }
       if (!stopped()) {
         let waited = false;
@@ -485,6 +508,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
       abort.abort();
       for (const waiter of pending) waiter.reject(new RuntimeStoppedError());
       pending.clear();
+      eventWork.clear();
       queue.length = 0;
       delivered = null;
       lastDelivered = null;

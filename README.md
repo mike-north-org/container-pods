@@ -117,7 +117,9 @@ missing values are null. Report time is the checkpoint wall anchor advanced by
 the elapsed boot milliseconds carried by ticks.
 The optional `onEvent` callback receives timeline changes, gap ranges, and
 terminal reasons even when no sample is produced. It must return promptly;
-callback failures are recorded in health.
+callback failures are recorded in health. The runtime waits for asynchronous
+callbacks before reading the next chunk or reconnecting; stop interrupts that
+wait, and callbacks own any work they continue after stop.
 `health()` reports observed
 connection state, the last error and the number of reports dropped when the
 queue was full. `observeReachability` records a caller-supplied probe; until

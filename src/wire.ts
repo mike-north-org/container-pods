@@ -482,6 +482,7 @@ export class WireDecoder {
   private pending: Buffer = Buffer.alloc(0);
   private staging: Buffer | undefined;
   private finished = false;
+  private callbackRemaining = 0;
 
   /** Construct a decoder with the cursor and baseline used in its request. */
   constructor(
@@ -540,7 +541,12 @@ export class WireDecoder {
       if (collect) frames.push(frame);
       if (this.pending.length) this.pending = Buffer.alloc(0);
       else offset += 6 + length;
-      this.onFrame?.(frame);
+      this.callbackRemaining = input.length - offset;
+      try {
+        this.onFrame?.(frame);
+      } finally {
+        this.callbackRemaining = 0;
+      }
     }
     return frames;
   }
@@ -548,9 +554,9 @@ export class WireDecoder {
   /** Validate the final boundary and reject further writes. */
   finish(): void {
     requireWire(!this.finished, 'decoder finished');
-    this.finished = true;
-    requireWire(this.pending.length === 0, 'truncated frame');
+    requireWire(this.pending.length === 0 && this.callbackRemaining === 0, 'truncated frame');
     this.state.finish();
+    this.finished = true;
   }
 }
 
