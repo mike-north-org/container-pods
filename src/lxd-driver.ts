@@ -600,20 +600,33 @@ export function createLxdDriver(options: LxdDriverOptions) {
         (typeof ownDevice !== 'object' || ownDevice === null || Array.isArray(ownDevice))
       )
         throw new Error('Invalid local LXD device');
-      const response = await requestLxd(options.exec, remote, path, {
-        etag: result.etag,
-        body: JSON.stringify({
-          description: record['description'],
-          devices: {
-            ...local,
-            [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
-          },
-        }),
-      });
+      let response;
+      try {
+        response = await requestLxd(options.exec, remote, path, {
+          etag: result.etag,
+          body: JSON.stringify({
+            description: record['description'],
+            devices: {
+              ...local,
+              [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
+            },
+          }),
+        });
+      } catch (error) {
+        throw new Error(`Instance write may have been committed: ${String(error)}`, {
+          cause: error,
+        });
+      }
       if (response.status === 412) throw new LxdConflictError();
       if (response.status < 200 || response.status >= 300)
-        throw new Error(`Instance write HTTP ${String(response.status)}`);
-      await waitLxdOperation(options.exec, remote, project, response.body);
+        throw new Error(`Instance write may have been committed; HTTP ${String(response.status)}`);
+      try {
+        await waitLxdOperation(options.exec, remote, project, response.body);
+      } catch (error) {
+        throw new Error(`Instance write may have been committed: ${String(error)}`, {
+          cause: error,
+        });
+      }
     },
     /** Read the configured address on a selected LXD NIC. */
     async getPinnedIPv4(name: string, device: string): Promise<string> {

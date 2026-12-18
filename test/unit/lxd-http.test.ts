@@ -27,6 +27,22 @@ it('rejects transport errors and malformed headers', () => {
   ).toThrow();
 });
 
+it('reports a curl transfer timeout as a transport failure', async () => {
+  await expect(
+    requestLxd(
+      () =>
+        Promise.resolve({
+          exitCode: 28,
+          signal: null,
+          stdout: 'HTTP/1.1 200 OK\r\n',
+          stderr: 'timed out',
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      '/1.0/instances/a?project=p',
+    ),
+  ).rejects.toThrow('transport failed');
+});
+
 it('sends the read version in a conditional PATCH through Exec', async () => {
   const calls: import('../../src/exec.js').ExecRequest[] = [];
   const result = await requestLxd(

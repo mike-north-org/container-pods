@@ -75,6 +75,7 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
 
 it('reports a version conflict without retrying the NIC write', async () => {
   let writes = 0;
+  let waits = 0;
   const exec: Exec = (request) => {
     const args = request.args ?? [];
     const ok = (stdout: string) =>
@@ -91,6 +92,7 @@ it('reports a version conflict without retrying the NIC write', async () => {
         stderr: '',
       });
     }
+    if (args.some((arg) => arg.includes('/operations/'))) waits++;
     return ok(
       'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
         JSON.stringify({
@@ -102,6 +104,42 @@ it('reports a version conflict without retrying the NIC write', async () => {
   await expect(
     driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' }),
   ).rejects.toBeInstanceOf(LxdConflictError);
+  expect(writes).toBe(1);
+  expect(waits).toBe(0);
+});
+
+it('reports that a NIC write may have committed when the operation fails', async () => {
+  let writes = 0;
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    const ok = (stdout: string) =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (args.includes('get-default')) return ok('local\n');
+    if (args.includes('remote'))
+      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+    if (args.includes('PATCH')) {
+      writes++;
+      return ok('HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/a"}');
+    }
+    if (args.some((arg) => arg.includes('/operations/')))
+      return ok('HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":400,"err":"failed"}}');
+    return ok(
+      'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
+        JSON.stringify({
+          metadata: {
+            description: '',
+            devices: {},
+            expanded_devices: { uplink: { type: 'nic' } },
+          },
+        }),
+    );
+  };
+  await expect(
+    createLxdDriver({ exec, project: 'p', canStart: () => true }).pinIPv4('pod', {
+      device: 'uplink',
+      address: '203.0.113.7',
+    }),
+  ).rejects.toThrow('may have been committed');
   expect(writes).toBe(1);
 });
 
