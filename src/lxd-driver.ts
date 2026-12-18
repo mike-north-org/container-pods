@@ -333,7 +333,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
       validateInstanceName(name);
       await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
-    /** Remove an instance even if it is running. */
+    /**
+     * Remove an instance even if it is running.
+     *
+     * Success means the instance no longer exists as far as the caller's
+     * credentials can observe in this project. LXD reports an instance the
+     * caller may not view exactly as it reports a missing one, so if the caller
+     * loses view permission during the call, an instance that survives is
+     * indistinguishable from one that was removed.
+     */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
       const result = await run({ command: 'lxc', args: ['query', instancePath(name)] });
