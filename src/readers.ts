@@ -1,14 +1,16 @@
 /**
  * Neutral node observations. Unavailable fields are omitted and listed as unknowns;
  * malformed sources throw. Integer counters use bigint without precision loss.
- * Readings carry the caller's clock; utilization compares two chosen readings and
- * omits reset or unmatched CPU counters. All node access uses the supplied Exec.
+ * Readings carry the caller's clock; deltas compare two chosen readings and
+ * omits reset or unmatched CPU counters. All node access uses the supplied Exec;
+ * a guest-bound Exec observes guest procfs, which can be virtualized. The caller's
+ * clock is sampled after the final source read.
  */
 import type { Exec } from './exec.js';
 
 /** A structurally invalid observation. */
 export class ReaderFormatError extends Error {}
-/** Independent CPU tick counters in kernel order; guest ticks are excluded. */
+/** CPU ticks in kernel order. Guest ticks are included in user/nice; do not double-count them. */
 export interface CpuCounter {
   readonly name: string;
   readonly ticks: readonly bigint[];
@@ -39,7 +41,7 @@ export function parseProcStat(text: string): readonly CpuCounter[] {
     if (!name || seen.has(name) || fields.length < 4)
       throw new ReaderFormatError('Invalid /proc/stat');
     seen.add(name);
-    const ticks = fields.map((field) => integer(field, '/proc/stat')).slice(0, 8);
+    const ticks = fields.map((field) => integer(field, '/proc/stat'));
     result.push(Object.freeze({ name, ticks: Object.freeze(ticks) }));
   }
   return Object.freeze(result);
@@ -48,16 +50,16 @@ export function parseProcStat(text: string): readonly CpuCounter[] {
 export function parseMeminfo(text: string): Memory {
   const result: Partial<Record<(typeof names)[number], bigint>> = {};
   for (const line of text.split('\n')) {
-    const match = /^(MemTotal|MemAvailable|SwapTotal|SwapFree):\s*(.*)$/.exec(line);
+    const match = /^(MemTotal|MemAvailable|SwapTotal|SwapFree)(?=\s|:|$)(.*)$/.exec(line);
     if (!match) continue;
     const name = match[1] as (typeof names)[number];
-    const value = /^(\d+)\s+kB\s*$/.exec(match[2] ?? '');
+    const value = /^:\s*(\d+)\s+kB\s*$/.exec(match[2] ?? '');
     if (!value || result[name] !== undefined) throw new ReaderFormatError('Invalid /proc/meminfo');
     result[name] = integer(value[1], '/proc/meminfo') * 1024n;
   }
   return Object.freeze(result);
 }
-/** Parse process identity and start tick, including names containing parentheses. */
+/** Parse process identity and start time in clock ticks since boot. */
 export function parseProcPidStat(text: string): {
   pid: bigint;
   comm: string;
@@ -65,9 +67,15 @@ export function parseProcPidStat(text: string): {
   ppid: bigint;
   startTime: bigint;
 } {
-  const match = /^(\d+) \((.*)\) ([^\s]) (.*)\s*$/.exec(text.trim());
+  const match = /^(\d+) \(([\s\S]*)\) ([^\s]) ([\s\S]*)$/.exec(text.trimEnd());
   if (!match) throw new ReaderFormatError('Invalid /proc/pid/stat');
   const fields = (match[4] ?? '').trim().split(/\s+/);
+  if (
+    !/^[RSDZTWtXxKWPIN]$/.test(match[3] ?? '') ||
+    fields.length < 19 ||
+    fields.slice(0, 19).some((value) => !/^-?\d+$/.test(value))
+  )
+    throw new ReaderFormatError('Invalid /proc/pid/stat');
   return {
     pid: integer(match[1], '/proc/pid/stat'),
     comm: match[2] ?? '',
@@ -85,8 +93,10 @@ export function parseBootTime(text: string): bigint | undefined {
   return integer(rows[0]?.trim().split(/\s+/)[1], '/proc/stat');
 }
 /** Parse vm_stat page counts as bytes, keyed by their reported names. */
-export function parseVmStat(text: string): Readonly<Record<string, bigint>> {
-  const page = /page size of (\d+) bytes/.exec(text);
+export function parseVmStat(text: string): Readonly<Partial<Record<string, bigint>>> {
+  const page = /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\s*$/m.exec(
+    text.split('\n')[0] ?? '',
+  );
   const size = integer(page?.[1], 'vm_stat');
   if (size === 0n) throw new ReaderFormatError('Invalid vm_stat');
   const result: Record<string, bigint> = {};
@@ -95,84 +105,87 @@ export function parseVmStat(text: string): Readonly<Record<string, bigint>> {
     const row = /^([^:]+):\s*(\d+)\.\s*$/.exec(line);
     if (!row || !row[1] || Object.hasOwn(result, row[1]))
       throw new ReaderFormatError('Invalid vm_stat');
-    if (!row[1].startsWith('Pages ')) continue;
+    if (
+      !row[1].startsWith('Pages ') &&
+      row[1] !== 'File-backed pages' &&
+      row[1] !== 'Anonymous pages'
+    )
+      continue;
     result[row[1]] = integer(row[2], 'vm_stat') * size;
   }
   return Object.freeze(result);
 }
-/** Read Linux counters via one framed command and the caller's clock. */
+/** Read Linux sources separately, then sample the caller's clock after the last read. */
 export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
-  const result = await exec({
-    command: 'sh',
-    args: [
-      '-c',
-      "printf 'STAT\\n'; cat /proc/stat 2>/dev/null || printf 'UNAVAILABLE\\n'; printf 'MEM\\n'; cat /proc/meminfo 2>/dev/null || printf 'UNAVAILABLE\\n'; printf 'END\\n'",
-    ],
-  });
+  const stat = await exec({ command: 'cat', args: ['--', '/proc/stat'] });
+  const mem = await exec({ command: 'cat', args: ['--', '/proc/meminfo'] });
   const at = options.clock();
-  const frame = /^STAT\n([\s\S]*?)MEM\n([\s\S]*?)END\n$/.exec(result.stdout);
-  if (result.exitCode !== 0 || !frame) throw new ReaderFormatError('Invalid node reading');
-  const stat = frame[1] ?? '';
-  const mem = frame[2] ?? '';
-  const cpu = stat.endsWith('UNAVAILABLE\n') ? Object.freeze([]) : parseProcStat(stat);
-  const memory: Memory = mem.endsWith('UNAVAILABLE\n') ? Object.freeze({}) : parseMeminfo(mem);
+  const complete = (stdout: string, ok: boolean): string =>
+    ok ? stdout : stdout.slice(0, stdout.lastIndexOf('\n') + 1);
+  const cpu = parseProcStat(complete(stat.stdout, stat.exitCode === 0));
+  const memory = parseMeminfo(complete(mem.stdout, mem.exitCode === 0));
   const unknowns = [
+    ...(stat.exitCode === 0 ? [] : ['/proc/stat']),
+    ...(mem.exitCode === 0 ? [] : ['/proc/meminfo']),
     ...(cpu.some((row) => row.name === 'cpu') ? [] : ['cpu']),
     ...names.filter((name) => memory[name] === undefined),
   ];
   return Object.freeze({ at, cpu, memory, unknowns: Object.freeze(unknowns) });
 }
-/** Derive busy fractions only where independent counters are comparable. */
-export function utilization(
+/** Return raw state deltas for comparable CPUs, without defining busy states. */
+export function cpuDeltas(
   previous: NodeReading,
   current: NodeReading,
-): { aggregate?: number; perCpu: Readonly<Record<string, number>> } {
+): { aggregate?: readonly bigint[]; perCpu: Readonly<Partial<Record<string, readonly bigint[]>>> } {
   const before = new Map(previous.cpu.map((row) => [row.name, row]));
-  const perCpu: Record<string, number> = {};
-  let aggregate: number | undefined;
+  const perCpu: Record<string, readonly bigint[]> = {};
+  let aggregate: readonly bigint[] | undefined;
+  const oldIds = previous.cpu
+    .filter((row) => row.name !== 'cpu')
+    .map((row) => row.name)
+    .sort();
+  const newIds = current.cpu
+    .filter((row) => row.name !== 'cpu')
+    .map((row) => row.name)
+    .sort();
+  const sameSet = oldIds.length === newIds.length && oldIds.every((id, i) => id === newIds[i]);
   for (const row of current.cpu) {
+    if (row.name === 'cpu' && !sameSet) continue;
     const old = before.get(row.name);
     if (!old || old.ticks.length !== row.ticks.length) continue;
     const delta = row.ticks.map((value, i) => value - (old.ticks[i] ?? value));
     if (delta.some((value) => value < 0n)) continue;
-    const total = delta.reduce((a, b) => a + b, 0n);
-    if (total === 0n) continue;
-    const idle = (delta[3] ?? 0n) + (delta[4] ?? 0n);
-    const value = Number(((total - idle) * 1000000000n) / total) / 1000000000;
-    if (row.name === 'cpu') aggregate = value;
-    else perCpu[row.name] = value;
+    if (row.name === 'cpu') aggregate = Object.freeze(delta);
+    else perCpu[row.name] = Object.freeze(delta);
   }
   return { ...(aggregate === undefined ? {} : { aggregate }), perCpu: Object.freeze(perCpu) };
 }
 /** Report observed container markers; failed probes remain unknown. */
-export async function detectContainer(
+export async function readContainerMarkers(
   exec: Exec,
-): Promise<{ markers: readonly string[]; unknowns: readonly string[]; kind?: string }> {
-  const result = await exec({
-    command: 'sh',
-    args: [
-      '-c',
-      'for p in /.dockerenv /run/.containerenv; do if [ -e "$p" ]; then printf \'%s\\n\' "$p"; fi; done; for p in /proc/1/environ /proc/1/cgroup; do if [ -r "$p" ]; then printf \'SOURCE %s\\n\' "$p"; cat "$p"; printf \'\\n\'; else printf \'UNKNOWN %s\\n\' "$p"; fi; done',
-    ],
-  });
-  if (result.exitCode !== 0) return { markers: [], unknowns: ['markers'] };
+): Promise<{ markers: readonly string[]; unknowns: readonly string[] }> {
   const markers: string[] = [];
-  if (result.stdout.includes('/.dockerenv')) markers.push('/.dockerenv');
-  if (result.stdout.includes('/run/.containerenv')) markers.push('/run/.containerenv');
-  const env = /(?:^|[\0\n])container=([^\0\n]+)/.exec(result.stdout);
-  if (env?.[1]) markers.push(`container=${env[1]}`);
-  const cgroupText = result.stdout.split('SOURCE /proc/1/cgroup\n')[1] ?? '';
-  const cgroup = /(?:docker|podman|kubepods|lxc)[^\s\0]*/i.exec(cgroupText);
-  if (cgroup?.[0]) markers.push(cgroup[0]);
-  const unknowns = [...result.stdout.matchAll(/^UNKNOWN (.+)$/gm)].map((match) => match[1] ?? '');
-  // A negative existence probe cannot distinguish absence from inaccessible ancestors.
-  for (const path of ['/.dockerenv', '/run/.containerenv']) {
-    if (!markers.includes(path)) unknowns.push(path);
+  const unknowns: string[] = [];
+  for (const path of ['/.dockerenv', '/run/.containerenv', '/proc/1/environ', '/proc/1/cgroup']) {
+    const result = await exec({ command: 'cat', args: ['--', path] });
+    if (result.exitCode !== 0) unknowns.push(path);
+    if (path === '/.dockerenv' || path === '/run/.containerenv') {
+      if (result.exitCode === 0) markers.push(path);
+      continue;
+    }
+    if (path === '/proc/1/environ') {
+      const entries = result.stdout.split('\0');
+      if (result.exitCode !== 0) entries.pop();
+      for (const entry of entries)
+        if (entry.startsWith('container=') && entry.length > 10) markers.push(entry);
+    } else {
+      const text =
+        result.exitCode === 0
+          ? result.stdout
+          : result.stdout.slice(0, result.stdout.lastIndexOf('\n') + 1);
+      for (const line of text.split('\n'))
+        if (/(?:docker|podman|kubepods|lxc)/i.test(line)) markers.push(line);
+    }
   }
-  const kind = markers.includes('/.dockerenv')
-    ? 'docker'
-    : markers.includes('/run/.containerenv')
-      ? 'podman'
-      : env?.[1];
-  return { markers, unknowns, ...(kind === undefined ? {} : { kind }) };
+  return { markers, unknowns };
 }
