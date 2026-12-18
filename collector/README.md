@@ -14,7 +14,8 @@ length, followed by at most 65536 payload bytes. Integers use unsigned LEB128;
 signed gauge values use zigzag encoding. Strings are UTF-8 prefixed by their
 byte length. A timeline contains 1 to 64 ASCII letters, digits, dots, underscores
 or hyphens. A schema is length-prefixed JSON with ordered series rows containing
-id, subject, field, kind, unit and nonzero integer scale. Values are raw integers;
+unique id, subject, field, kind, unit and nonzero integer scale with magnitude
+at most 2^53-1. Values are raw integers;
 divide by scale to obtain the declared unit.
 
 | Kind | Code | Payload |
@@ -50,12 +51,14 @@ An end during replay closes without replay-end. A reader must retain the
 matching baseline for warm resume and reject inconsistent sequences.
 
 The sampler does not wait for readers. The ring evicts complete segments;
-clients overtaken by eviction or stalled for five seconds are closed, with an
-evicted end when possible. A client has at most 256 KiB pending and at most
-four connections are accepted. Socket permissions are supplemented by Linux
-peer credentials: only explicitly allowed user IDs, including the serving
-user where configured, may connect. Credentials come from the kernel, not
-from a claim in the request.
+the caller must enforce `MAX_CLIENTS` and drive polling, timeouts, and closure
+when `prepare` returns false. Evicted or stalled clients can receive an evicted
+end when possible. The library holds one pending frame unit per client and
+requests a 256 KiB Linux socket send buffer; the per-write bound is derived
+from the buffer granted by the kernel. After socket acceptance, Linux peer
+credentials admit only explicitly allowed user IDs to streaming, including the
+serving user where configured. Credentials come from the kernel, not from a
+claim in the request.
 
 The reference encoder and checked-in vectors are in `fixtures/`. Run
 `node fixtures/check.ts` with Node 24 or later to check valid vector bytes.

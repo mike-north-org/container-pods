@@ -42,13 +42,13 @@ impl Group {
     /// The identity and binding remain fixed for the lifetime of this group.
     ///
     /// ```compile_fail
-    /// # use collector_core::group::{Group, Subject};
+    /// # use container_pods_collector::group::{Group, Subject};
     /// # let mut group = Group::open(Subject { id: "a".into(), cgroup: "/missing".into(), inode: 0 }, "/".into());
     /// group.subject().id = "b".into();
     /// ```
     ///
     /// ```compile_fail
-    /// # use collector_core::group::{Group, Subject};
+    /// # use container_pods_collector::group::{Group, Subject};
     /// # let mut group = Group::open(Subject { id: "a".into(), cgroup: "/missing".into(), inode: 0 }, "/".into());
     /// group.entry.id = "b".into();
     /// ```
