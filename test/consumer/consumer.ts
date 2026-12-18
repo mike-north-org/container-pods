@@ -1,4 +1,16 @@
-import type { ApplyRequest, ApplyResult } from '../../dist/index.js';
+import type {
+  ApplyRequest,
+  ApplyResult,
+  PodDriver,
+  ParsedApplyRequest,
+  ParsedApplyResult,
+} from '../../dist/index.js';
+
+/** The public method consumes and returns the branded parser-owned records. */
+type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
+type Assert<T extends true> = T;
+export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
+export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
 
 export const request: ApplyRequest = { nice: { action: 'clear' }, extensions: {} };
 export const result: ApplyResult = {};

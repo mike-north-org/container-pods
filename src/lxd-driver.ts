@@ -24,6 +24,43 @@ trap 'rm -rf -- "$stage"' EXIT
 LXC_ALIASES=1 lxc --project "$3" export --instance-only -- "$1" "$stage/archive"
 mv -fT -- "$stage/archive" "$2"`;
 
+/**
+ * Interpret LXD's host-side instance memory total without treating fallback as proof.
+ * LXD 5.21 and current read the cgroup, but substitute system memory when the
+ * limit is unavailable or exceeds system memory:
+ * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/cgroup/abstraction.go#L86-L132
+ * https://github.com/canonical/lxd/blob/main/lxd/cgroup/abstraction.go#L86-L132
+ * The state field is memory.total and the node field is resources.memory.total:
+ * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_lxc.go#L7078-L7112
+ * https://github.com/canonical/lxd/blob/main/lxd/instance/drivers/driver_lxc.go#L6047-L6081
+ * https://github.com/canonical/lxd/blob/main/shared/api/resource.go
+ * This observes the instance's own limit; ancestors may impose a lower ceiling.
+ * A clear is ambiguous because an unlimited cgroup and an unreadable one have
+ * the same state response.
+ */
+function memoryOutcome(
+  value: unknown,
+  hostTotal: unknown,
+  requested: number | undefined,
+): SettingResult {
+  if (
+    requested !== undefined &&
+    typeof value === 'number' &&
+    value > 0 &&
+    value === requested &&
+    typeof hostTotal === 'number' &&
+    value < hostTotal
+  )
+    return { status: 'enforced' };
+  return {
+    status: 'configured-only',
+    reason:
+      requested === undefined
+        ? 'LXD state cannot distinguish an unlimited cgroup from an unreadable one'
+        : `Observed memory total: ${String(value)}; at or above node memory or an unavailable observation is ambiguous`,
+  };
+}
+
 /** Image references must remain a single positional operand. */
 function validateImage(image: string): void {
   if (!image || image.startsWith('-') || /\p{Cc}/u.test(image)) {
@@ -86,7 +123,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
   }
   return {
     /** Apply exact settings independently and report observed enforcement. */
-    async apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
+    // The method deliberately has no receiver and can be passed independently.
+    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
+    async apply(this: void, name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
       validateInstanceName(name);
       const empty = parseApplyResult({});
       if (!empty.ok) throw new Error(empty.error);
@@ -121,20 +160,115 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (memory && memory.action !== 'leave') {
         const expected = memory.action === 'clear' ? 'max' : String(memory.value);
         try {
-          await command([
-            'query',
-            instancePath(name),
-            '--request',
-            'PATCH',
-            '--data',
-            JSON.stringify({
-              config: { 'limits.memory': memory.action === 'clear' ? '' : expected },
-            }),
-            '--wait',
-          ]);
+          const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
+          if (response.exitCode !== 0) throw new Error(response.stderr);
+          const instance: unknown = JSON.parse(response.stdout);
+          if (
+            typeof instance !== 'object' ||
+            instance === null ||
+            !('type' in instance) ||
+            !('expanded_config' in instance) ||
+            typeof instance.expanded_config !== 'object' ||
+            instance.expanded_config === null
+          )
+            throw new Error('Invalid instance configuration');
+          if (instance.type !== 'container')
+            result.memoryMax = {
+              status: 'unsupported',
+              reason: 'Memory limits are supported only for containers',
+            };
+          else if (
+            'limits.memory.enforce' in instance.expanded_config &&
+            instance.expanded_config['limits.memory.enforce'] === 'soft'
+          )
+            result.memoryMax = {
+              status: 'unsupported',
+              reason: 'Soft memory enforcement does not provide a hard limit',
+            };
+          if (!result.memoryMax && memory.action === 'clear') {
+            if (
+              !('profiles' in instance) ||
+              !Array.isArray(instance.profiles) ||
+              !instance.profiles.every((profile: unknown) => typeof profile === 'string')
+            )
+              throw new Error('Invalid instance profiles');
+            for (const profile of instance.profiles) {
+              const path = `/1.0/profiles/${encodeURIComponent(profile)}?project=${encodeURIComponent(options.project)}`;
+              const response = await run({ command: 'lxc', args: ['query', path] });
+              if (response.exitCode !== 0) throw new Error(response.stderr);
+              const data: unknown = JSON.parse(response.stdout);
+              if (
+                typeof data !== 'object' ||
+                data === null ||
+                !('config' in data) ||
+                typeof data.config !== 'object' ||
+                data.config === null
+              )
+                throw new Error('Invalid profile configuration');
+              if ('limits.memory' in data.config && data.config['limits.memory']) {
+                result.memoryMax = {
+                  status: 'unsupported',
+                  reason: 'An attached profile supplies a memory limit',
+                };
+                break;
+              }
+            }
+          }
+        } catch (error) {
+          result.memoryMax = {
+            status: 'failed',
+            error: `Cannot inspect instance: ${String(error)}`,
+          };
+        }
+        if (!result.memoryMax && memory.action === 'set') {
+          try {
+            const server = await run({
+              command: 'lxc',
+              args: ['query', `/1.0?project=${encodeURIComponent(options.project)}`],
+            });
+            if (server.exitCode !== 0) throw new Error(server.stderr);
+            const data: unknown = JSON.parse(server.stdout);
+            const environment =
+              typeof data === 'object' && data !== null && 'environment' in data
+                ? data.environment
+                : undefined;
+            const architecture =
+              typeof environment === 'object' &&
+              environment !== null &&
+              'server_architecture' in environment
+                ? environment.server_architecture
+                : undefined;
+            const alignment = architecture === 'x86_64' || architecture === 's390x' ? 4096 : 65536;
+            if (memory.value % alignment !== 0)
+              result.memoryMax = {
+                status: 'unsupported',
+                reason: `Memory must be aligned to ${String(alignment)} bytes`,
+              };
+          } catch (error) {
+            result.memoryMax = {
+              status: 'failed',
+              error: `Cannot inspect server: ${String(error)}`,
+            };
+          }
+        }
+        try {
+          if (!result.memoryMax)
+            await command([
+              'query',
+              instancePath(name),
+              '--request',
+              'PATCH',
+              '--data',
+              JSON.stringify({
+                config: { 'limits.memory': memory.action === 'clear' ? '' : expected },
+              }),
+              '--wait',
+            ]);
         } catch (error) {
           result.memoryMax = { status: 'failed', error: String(error) };
         }
+        if (!result.memoryMax && memory.action === 'clear')
+          result.memoryMax = memoryOutcome(undefined, undefined, undefined);
         if (!result.memoryMax) {
           try {
             const instance = await getInstance(name);
@@ -144,18 +278,41 @@ export function createLxdDriver(options: LxdDriverOptions) {
                 reason: `Instance state: ${instance?.status ?? 'unavailable'}`,
               };
             } else {
-              const observed = await this.exec(name, ['cat', '/sys/fs/cgroup/memory.max']);
-              const value = observed.stdout.trim();
-              result.memoryMax =
-                observed.exitCode === 0 && value === expected
-                  ? { status: 'enforced' }
-                  : {
-                      status: 'configured-only',
-                      reason:
-                        observed.exitCode === 0
-                          ? `Observed memory.max: ${value}`
-                          : `Cannot read memory.max: ${observed.stderr}`,
-                    };
+              const observed = await run({
+                command: 'lxc',
+                args: ['query', instancePath(name, true)],
+              });
+              if (observed.exitCode !== 0) throw new Error(observed.stderr);
+              const state: unknown = JSON.parse(observed.stdout);
+              const memoryState =
+                typeof state === 'object' && state !== null && 'memory' in state
+                  ? state.memory
+                  : undefined;
+              const value =
+                typeof memoryState === 'object' && memoryState !== null && 'total' in memoryState
+                  ? memoryState.total
+                  : undefined;
+              const resources = await run({
+                command: 'lxc',
+                args: ['query', `/1.0/resources?project=${encodeURIComponent(options.project)}`],
+              });
+              if (resources.exitCode !== 0) throw new Error(resources.stderr);
+              const resourceData: unknown = JSON.parse(resources.stdout);
+              const hostMemory =
+                typeof resourceData === 'object' &&
+                resourceData !== null &&
+                'memory' in resourceData
+                  ? resourceData.memory
+                  : undefined;
+              const hostTotal =
+                typeof hostMemory === 'object' && hostMemory !== null && 'total' in hostMemory
+                  ? hostMemory.total
+                  : undefined;
+              result.memoryMax = memoryOutcome(
+                value,
+                hostTotal,
+                memory.action === 'set' ? memory.value : undefined,
+              );
             }
           } catch (error) {
             result.memoryMax = {

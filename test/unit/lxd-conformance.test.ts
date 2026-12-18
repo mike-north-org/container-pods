@@ -27,7 +27,7 @@ describe('LXD driver conformance', () => {
     it.skipIf(reason !== undefined)(
       `${testCase.id}: ${testCase.title}${reason ? ` (skip: ${reason})` : ''}`,
       async () => {
-        const host = new FakeLxd();
+        const host = new FakeLxd('conformance-test');
         let commands = 0;
         let applyCommands = 0;
         let directory: string | undefined;
@@ -72,7 +72,7 @@ describe('LXD driver conformance', () => {
           };
         }
         const driver = createLxdDriver({
-          project: 'default',
+          project: 'conformance-test',
           exec,
           canStart: () => true,
         });
@@ -91,7 +91,7 @@ describe('LXD driver conformance', () => {
             ...(archiveFailure ? { archiveFailure } : {}),
             fenced: {
               driver: createLxdDriver({
-                project: 'default',
+                project: 'conformance-test',
                 exec: (request) => {
                   commands += 1;
                   return host.exec(request);

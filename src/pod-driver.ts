@@ -57,6 +57,11 @@ export interface PodDriver {
    * observed in effect. Unsupported means no exact expression was written;
    * failed reports a rejected or failed write. Leave actions have no outcome.
    * Only parser-owned requests are accepted and results are parser-owned.
+   * LXD memory limits require container instances and page alignment: 4096
+   * bytes on x86_64 and s390x, 65536 bytes on other or unknown architectures.
+   * Its observed limit is for the instance; ancestors may impose lower limits.
+   * LXD reports clear as configured-only because its state API cannot distinguish
+   * an unlimited cgroup from an unreadable one.
    */
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */

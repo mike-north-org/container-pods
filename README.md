@@ -83,7 +83,14 @@ independently, without rounding or rescaling. Each set or clear has an outcome:
 observed in effect, `failed` reports a write error, and `unsupported` means
 the driver cannot express the setting exactly and did not write it. Leave and
 omitted settings have no outcome. LXD supports memory limits; CPU weight,
-instance nice, and extensions are unsupported.
+instance nice, and extensions are unsupported. Memory limits apply to containers
+with hard enforcement. Values must be multiples of 4096 bytes on x86_64 and
+s390x, and 65536 bytes on other or unknown architectures. Clear removes the
+local limit and is unsupported when an attached profile supplies a limit.
+After clear, LXD reports configured-only because its state API cannot distinguish
+an unlimited cgroup from an unreadable one. An enforced result describes the
+instance's own observed limit; ancestor cgroups can impose a lower ceiling.
+LXD may also adjust the runtime swap limit when memory changes.
 
 Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
 data boundary. Each returns either an error or a detached, frozen value;

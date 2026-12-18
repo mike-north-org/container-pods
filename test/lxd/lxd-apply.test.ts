@@ -11,11 +11,27 @@ const driver = createLxdDriver({
   canStart: () => true,
 });
 const name = `ctp-apply-${randomBytes(4).toString('hex')}`;
+const profile = `${name}-profile`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
+const exec = createLocalExec();
+
+/** Run project-scoped setup operations with aliases disabled. */
+async function lxc(args: string[]): Promise<string> {
+  const result = await exec({
+    command: 'env',
+    args: ['LXC_ALIASES=1', 'lxc', '--project', 'default', ...args],
+  });
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  return result.stdout;
+}
 
 describe('LXD memory apply', () => {
   afterAll(async () => {
     if (await driver.get(name)) await driver.forceRemove(name);
+    await exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', '--project', 'default', 'profile', 'delete', profile],
+    });
   });
   it('observes set and clear while running and reports a stopped instance', async () => {
     await driver.launch(image, name);
@@ -25,7 +41,9 @@ describe('LXD memory apply', () => {
     ] as const) {
       const request = parseApplyRequest({ memoryMax: action });
       if (!request.ok) throw new Error(request.error);
-      expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('enforced');
+      expect((await driver.apply(name, request.value)).memoryMax?.status).toBe(
+        action.action === 'set' ? 'enforced' : 'configured-only',
+      );
       const observed = await driver.exec(name, ['cat', '/sys/fs/cgroup/memory.max']);
       expect(observed.exitCode).toBe(0);
       expect(observed.stdout.trim()).toBe(expected);
@@ -34,5 +52,21 @@ describe('LXD memory apply', () => {
     const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
     if (!request.ok) throw new Error(request.error);
     expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('configured-only');
+    expect((await lxc(['config', 'get', name, 'limits.memory'])).trim()).toBe('268435456');
+    await driver.start(name);
+    const stateResponse = await exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'query', `/1.0/instances/${name}/state?project=default`],
+    });
+    expect(stateResponse.exitCode).toBe(0);
+    const state = JSON.parse(stateResponse.stdout) as { memory: { total: number } };
+    expect(state.memory.total).toBe(268435456);
+    expect((await driver.apply(name, request.value)).memoryMax?.status).toBe('enforced');
+    await lxc(['profile', 'create', profile]);
+    await lxc(['profile', 'set', profile, 'limits.memory=536870912']);
+    await lxc(['profile', 'add', name, profile]);
+    const clear = parseApplyRequest({ memoryMax: { action: 'clear' } });
+    if (!clear.ok) throw new Error(clear.error);
+    expect((await driver.apply(name, clear.value)).memoryMax?.status).toBe('unsupported');
   });
 });
