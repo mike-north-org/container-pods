@@ -110,6 +110,62 @@ it('rejects colliding numeric names even on malformed account rows', () => {
   ).toThrow('10');
 });
 
+it('rejects indented numeric passwd and group names before setpriv', () => {
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n  1234:x:2002:10::/:/bin/sh\n', '', 'dev'),
+  ).toThrow('1234');
+  expect(() =>
+    resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '\t10:x:50:\n', 'dev'),
+  ).toThrow('10');
+});
+
+it('preserves the entire NUL frame emitted by PowerShell', async () => {
+  const calls: string[][] = [];
+  const exec = async (_name: string, argv: readonly string[]) => {
+    calls.push([...argv]);
+    return {
+      exitCode: 0,
+      signal: null,
+      stdout: 'MARKBANNER=line one\nCHANNEL=blue\0A=one\0MARK',
+      stderr: '',
+    };
+  };
+  const account = {
+    name: 'dev',
+    uid: 1,
+    gid: 2,
+    home: '/home/dev',
+    shell: '/usr/bin/pwsh',
+    groups: [2],
+  };
+  expect(await probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).toEqual({
+    BANNER: 'line one\nCHANNEL=blue',
+    A: 'one',
+  });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.at(-1)).toContain('[Console]::Out.Write');
+});
+
+it('never falls back to newline parsing after a corrupt NUL payload', async () => {
+  let calls = 0;
+  const exec = async () => {
+    calls++;
+    return { exitCode: 0, signal: null, stdout: 'MARKA=one\0B=twoMARK', stderr: '' };
+  };
+  const account = {
+    name: 'dev',
+    uid: 1,
+    gid: 2,
+    home: '/home/dev',
+    shell: '/usr/bin/pwsh',
+    groups: [2],
+  };
+  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
+    'probe',
+  );
+  expect(calls).toBe(1);
+});
+
 it('reports a missing probe helper instead of accepting a fallback', async () => {
   const exec = async (_name: string, argv: readonly string[]) => {
     expect(argv.at(-1)).toContain('[ -x /bin/cat ]');

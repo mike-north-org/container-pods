@@ -66,15 +66,17 @@ export function resolveGuestFiles(passwd: string, group: string, selector: strin
   // Docker exec includes the primary group alongside membership-derived groups.
   // https://github.com/moby/moby/blob/master/daemon/oci_linux.go#L169-L196
   const ids = [...new Set([account.gid, ...selected])];
+  // glibc's NSS files reader skips leading whitespace before parsing each line.
+  // https://github.com/bminor/glibc/blob/release/2.39/master/nss/nss_readline.c#L58-L71
   const userCollision = passwd
     .split('\n')
-    .map((line) => line.split(':')[0])
+    .map((line) => line.replace(/^[ \t\n\v\f\r]+/, '').split(':')[0])
     .find((name) => name === String(account.uid));
   if (userCollision) throw new Error(`Ambiguous numeric user entry ${userCollision}`);
   for (const id of [account.gid, ...ids]) {
     const collision = group
       .split('\n')
-      .map((line) => line.split(':')[0])
+      .map((line) => line.replace(/^[ \t\n\v\f\r]+/, '').split(':')[0])
       .find((name) => name === String(id));
     if (collision) throw new Error(`Ambiguous numeric group entry ${collision}`);
   }
@@ -267,7 +269,7 @@ export async function probeGuestEnvironment(
     ['/usr/bin/printenv', '\n'],
   ] as const) {
     const marked = powershell
-      ? `if (!(Test-Path -LiteralPath '/bin/cat' -PathType Leaf)) { [Console]::Error.WriteLine('missing /bin/cat'); exit 127 }; if (!(Test-Path -LiteralPath '/usr/bin/printenv' -PathType Leaf)) { [Console]::Error.WriteLine('missing /usr/bin/printenv'); exit 127 }; echo -n ${marker}; ${command}; echo -n ${marker}`
+      ? `if (!(Test-Path -LiteralPath '/bin/cat' -PathType Leaf)) { [Console]::Error.WriteLine('missing /bin/cat'); exit 127 }; if (!(Test-Path -LiteralPath '/usr/bin/printenv' -PathType Leaf)) { [Console]::Error.WriteLine('missing /usr/bin/printenv'); exit 127 }; [Console]::Out.Write('${marker}'); ${command}; [Console]::Out.Write('${marker}')`
       : `[ -x /bin/cat ] || { echo 'missing /bin/cat' >&2; exit 127; }; [ -x /usr/bin/printenv ] || { echo 'missing /usr/bin/printenv' >&2; exit 127; }; echo -n ${marker}; ${command}; echo -n ${marker}`;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const controller = new AbortController();
@@ -294,7 +296,8 @@ export async function probeGuestEnvironment(
       );
     try {
       return parseProbeOutput(result.stdout, marker, separator);
-    } catch {
+    } catch (error) {
+      if (separator === '\0' && result.stdout.includes('\0')) throw error;
       // A missing marked payload can mean procfs is unavailable to the shell.
     }
   }

@@ -118,6 +118,83 @@ it('preserves argv and executes a script without a shebang', async () => {
   }
 }, 180000);
 
+it('fails before a hook when its account home does not exist', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'ctp-missing-home-'));
+  const name = `ctp-template-${randomBytes(8).toString('hex')}`;
+  const driver = createLxdDriver({
+    exec: createLocalExec(),
+    project: 'default',
+    canStart: () => true,
+  });
+  try {
+    await chmod(directory, 0o755);
+    await writeFile(
+      join(directory, 'passwd'),
+      'root:x:0:0:root:/root:/bin/sh\ndev:x:1234:1235:Dev:/nonexistent-ctp-home:/bin/sh\n',
+    );
+    const template = parseTemplate(
+      JSON.stringify({
+        image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
+        remoteUser: 'dev',
+        userEnvProbe: 'none',
+        mounts: [
+          {
+            type: 'bind',
+            source: join(directory, 'passwd'),
+            target: '/etc/passwd',
+            readonly: true,
+          },
+        ],
+        onCreateCommand: ['printf', 'must-not-run'],
+      }),
+    );
+    if (!template.ok) throw new Error(template.error);
+    const result = await launchTemplate(driver, template.value, name);
+    expect(
+      result.steps.some(
+        (step) => step.kind === 'hook' && 'stdout' in step && step.stdout.includes('must-not-run'),
+      ),
+    ).toBe(false);
+    expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
+    const last = result.steps.at(-1);
+    if (!last || !('error' in last)) throw new Error('Missing preparation failure');
+    expect(last.error).toContain('/nonexistent-ctp-home');
+  } finally {
+    try {
+      if (await driver.get(name)) await driver.forceRemove(name);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  }
+}, 180000);
+
+it('preserves explicit PWD when running a hook', async () => {
+  const name = `ctp-template-${randomBytes(8).toString('hex')}`;
+  const driver = createLxdDriver({
+    exec: createLocalExec(),
+    project: 'default',
+    canStart: () => true,
+  });
+  try {
+    const template = parseTemplate(
+      JSON.stringify({
+        image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
+        userEnvProbe: 'none',
+        remoteEnv: { PWD: '/explicit/value' },
+        onCreateCommand: ['/usr/bin/printenv', 'PWD'],
+      }),
+    );
+    if (!template.ok) throw new Error(template.error);
+    const result = await launchTemplate(driver, template.value, name);
+    const hook = result.steps.at(-1);
+    expect(hook).toMatchObject({ kind: 'hook', exitCode: 0 });
+    if (!hook || !('stdout' in hook)) throw new Error('Missing PWD output');
+    expect(hook.stdout.replace(/\r\n/g, '\n')).toBe('/explicit/value\n');
+  } finally {
+    if (await driver.get(name)) await driver.forceRemove(name);
+  }
+}, 180000);
+
 it('runs lifecycle commands with a terminal', async () => {
   const name = `ctp-template-${randomBytes(8).toString('hex')}`;
   const driver = createLxdDriver({
