@@ -28,6 +28,7 @@ const features: ConformanceFeature[] = [
   'ipv4',
   'pause',
   'runtime-tmpfs',
+  'fenced-restart-resume',
 ];
 const names = new Set<string>();
 

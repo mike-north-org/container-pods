@@ -15,6 +15,22 @@ export {
 export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export type { LxdDriverOptions } from './lxd-driver.js';
+export {
+  createBareMacosDriver,
+  createBareLinuxDriver,
+  bareMacosBackground,
+} from './bare-driver.js';
+export type { BareDriver, BareDriverOptions } from './bare-driver.js';
+export {
+  BareAdmissionError,
+  BareExecutorError,
+  BareJournalError,
+  BareLockError,
+  BarePythonVersionError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+} from './bare/error.js';
 export { parseNodeProfile } from './node-profile.js';
 export type {
   NodeProfile,

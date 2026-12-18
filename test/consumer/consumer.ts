@@ -1,12 +1,27 @@
 import type {
   ApplyRequest,
   ApplyResult,
+  ExecRequest,
+  ExecResult,
   PodDriver,
   ParsedApplyRequest,
   ParsedApplyResult,
 } from 'container-pods';
 import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
 import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
+import {
+  bareMacosBackground,
+  BareAdmissionError,
+  BareJournalError,
+  BarePythonVersionError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+  createBareLinuxDriver,
+  createBareMacosDriver,
+  type BareDriver,
+  type BareDriverOptions,
+} from 'container-pods';
 import type {
   ParsedNodeProfile,
   ParsedTemplate,
@@ -32,6 +47,32 @@ export type TemplateReturn = Assert<
   Equal<ReturnType<typeof launchTemplate>, Promise<TemplateLaunchResult>>
 >;
 export const parsers = [parseNodeProfile, parseTemplate];
+export type BareMacosOptions = Assert<
+  Equal<Parameters<typeof createBareMacosDriver>[0], BareDriverOptions>
+>;
+export type BareLinuxOptions = Assert<
+  Equal<Parameters<typeof createBareLinuxDriver>[0], BareDriverOptions>
+>;
+export type BareMacosResult = Assert<Equal<ReturnType<typeof createBareMacosDriver>, BareDriver>>;
+export type BareLinuxResult = Assert<Equal<ReturnType<typeof createBareLinuxDriver>, BareDriver>>;
+export const bareSetting: 'darwinBackground' = bareMacosBackground;
+export type BareNodeExecutable = Assert<Equal<BareDriverOptions['python'], string>>;
+export type BareRequiredPython = Assert<
+  Equal<Pick<BareDriverOptions, 'python'>, { readonly python: string }>
+>;
+export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'node'>, never>>;
+export type ExecByteCapture = Assert<Equal<ExecRequest['captureOutputBytes'], boolean | undefined>>;
+export type ExecStdoutBytes = Assert<Equal<ExecResult['stdoutBytes'], Uint8Array | undefined>>;
+export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array | undefined>>;
+export type BareAdmissionStderr = Assert<Equal<BareAdmissionError['stderr'], string>>;
+export const bareErrors = [
+  BareAdmissionError,
+  BareJournalError,
+  BarePythonVersionError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+];
 export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
 export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];

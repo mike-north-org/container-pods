@@ -14,6 +14,8 @@ import { failingExportProgram } from '../support/archive-fixture.js';
 
 describe('LXD driver conformance', () => {
   const features: ConformanceFeature[] = [
+    'archive-failure-injection',
+    'unsupported-apply-observation',
     'identity',
     'counters',
     'tun',
@@ -21,6 +23,7 @@ describe('LXD driver conformance', () => {
     'ipv4',
     'pause',
     'runtime-tmpfs',
+    'fenced-restart-resume',
   ];
   for (const testCase of podDriverConformance) {
     const reason = conformanceSkipReason(testCase, features);

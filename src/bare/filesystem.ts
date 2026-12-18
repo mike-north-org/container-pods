@@ -1,0 +1,77 @@
+/** Pod state, staging and archives are managed entirely on the node. */
+import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import type { Exec, ExecRequest } from '../exec.js';
+import { runBareCommand, runBarePython } from './command.js';
+import { BareJournalError, BareLockError, BarePythonVersionError } from './error.js';
+import { filesystem } from './filesystem-source.js';
+
+/** Reserved path for ownership of all mutations and guest admission for one pod. */
+export function bareLockPath(root: string, name: string): string {
+  return posix.join(root, `.container-pods-${name}.lock`);
+}
+
+/** Map trusted node control receipts to the artifacts whose ownership needs attention. */
+export function bareControlError(root: string, name: string, receipt: string) {
+  if (receipt === 'lock-error') return new BareLockError(bareLockPath(root, name));
+  if (receipt === 'journal-error') {
+    return new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));
+  }
+}
+
+/** Bind the per-pod helper protocol to one node, including uncertain lock outcomes. */
+export function bareNode(exec: Exec, python: string, root: string, platform: 'macos' | 'linux') {
+  return async (
+    source: string,
+    operation: string,
+    name: string,
+    operands: readonly string[],
+    stdin?: ExecRequest['stdin'],
+    holder: string = randomUUID(),
+  ) => {
+    const args = [operation, root, name, holder, platform, ...operands];
+    if (operation === 'list') return runBareCommand(exec, python, source, args);
+    const lock = bareLockPath(root, name);
+    const result = await runBarePython(exec, python, source, args, {
+      stdin,
+      ...(operation === 'admit' ? { captureOutputBytes: true } : {}),
+    }).catch((cause: unknown) => {
+      // The node may still be running the helper after the executor rejects.
+      if (cause instanceof BarePythonVersionError) throw cause;
+      throw new BareLockError(lock, { cause });
+    });
+    // Admission's stdout is entirely guest-owned. Only management uses it for receipts.
+    if (operation === 'admit') return result;
+    if (result.exitCode === 1 && result.stdout.endsWith('\n')) {
+      const error = bareControlError(root, name, result.stdout.slice(0, -1));
+      if (error) throw error;
+    }
+    return result;
+  };
+}
+
+/** Bind management operations to the node and recognize publication receipts. */
+export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) {
+  return async (
+    operation: string,
+    name: string,
+    operands: readonly string[] = [],
+    stdin?: string,
+    holder?: string,
+  ): Promise<string> => {
+    const result = await node(filesystem, operation, name, operands, stdin, holder);
+    if (
+      ['create', 'export', 'finish-import'].includes(operation) &&
+      result.stdout.startsWith('published\n')
+    ) {
+      return result.stdout;
+    }
+    if (result.signal) {
+      throw new BareLockError(bareLockPath(root, name), { cause: result.signal });
+    }
+    if (result.exitCode !== 0) {
+      throw new Error(`Bare ${operation} failed: ${result.stderr || String(result.exitCode)}`);
+    }
+    return result.stdout;
+  };
+}

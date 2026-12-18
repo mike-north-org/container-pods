@@ -1,5 +1,18 @@
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import {
+  bareMacosBackground,
+  BareAdmissionError,
+  BareExecutorError,
+  BareJournalError,
+  BareLockError,
+  BarePythonVersionError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+  createBareLinuxDriver,
+  createBareMacosDriver,
+} from 'container-pods';
 
 it('publishes the portable conformance entrypoint', async () => {
   const manifest: unknown = JSON.parse(
@@ -11,4 +24,18 @@ it('publishes the portable conformance entrypoint', async () => {
       './process': { types: './dist/process.d.ts', default: './dist/process.js' },
     },
   });
+});
+
+it('exports both bare providers, their refusals and the background setting from the package root', () => {
+  expect(createBareLinuxDriver).toBeTypeOf('function');
+  expect(createBareMacosDriver).toBeTypeOf('function');
+  expect(BareAdmissionError.prototype).toBeInstanceOf(Error);
+  expect(BareExecutorError.prototype).toBeInstanceOf(Error);
+  expect(BareJournalError.prototype).toBeInstanceOf(Error);
+  expect(BarePythonVersionError.prototype).toBeInstanceOf(Error);
+  expect(BareSettingError.prototype).toBeInstanceOf(Error);
+  expect(BareStorageError.prototype).toBeInstanceOf(Error);
+  expect(BareUnsupportedError.prototype).toBeInstanceOf(Error);
+  expect(bareMacosBackground).toBe('darwinBackground');
+  expect(BareLockError).toBeTypeOf('function');
 });

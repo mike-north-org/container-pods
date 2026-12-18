@@ -1,0 +1,121 @@
+/** Failures specific to bare provider admission and unsupported operations. */
+import type { ExecResult } from '../exec.js';
+
+/** The executor did not preserve bytes needed to separate guest output from admission control. */
+export class BareExecutorError extends Error {
+  /** Text received from the executor, including any admission trailer. */
+  readonly stdout: string;
+  /** Text received from the executor, including any admission trailer. */
+  readonly stderr: string;
+
+  constructor(result: ExecResult) {
+    super('Bare executor does not capture bytes');
+    this.name = 'BareExecutorError';
+    this.stdout = result.stdout;
+    this.stderr = result.stderr;
+  }
+}
+
+/** The selected interpreter is older than the node protocol's minimum Python version. */
+export class BarePythonVersionError extends Error {
+  /** Absolute interpreter path on the node. */
+  readonly path: string;
+  /** Interpreter version reported by the node. */
+  readonly version: string;
+
+  constructor(path: string, version: string) {
+    super(`Bare node requires Python 3.12 or later at ${path}; found ${version}`);
+    this.name = 'BarePythonVersionError';
+    this.path = path;
+    this.version = version;
+  }
+}
+
+/** The pod lock is occupied, its ownership failed verification, or a node reply was lost. */
+export class BareLockError extends Error {
+  /** Node-side lock. Only clear it after confirming its holder is gone. */
+  readonly path: string;
+
+  constructor(path: string, options?: ErrorOptions) {
+    super(`Bare pod lock ownership requires confirmation: ${path}`, options);
+    this.name = 'BareLockError';
+    this.path = path;
+  }
+}
+
+/** The stage journal could not authorize recovery of the recorded entry. */
+export class BareJournalError extends Error {
+  /** Node-side journal retained for inspection. */
+  readonly path: string;
+
+  constructor(path: string) {
+    super(`Could not verify bare stage journal: ${path}`);
+    this.name = 'BareJournalError';
+    this.path = path;
+  }
+}
+
+/**
+ * The node could not attribute a termination to the guest. If the child died
+ * by signal after recording an exec attempt, output is the evidence that a
+ * guest actually started. With silent output the signal could have arrived
+ * before or after exec, so the outcome remains indeterminate.
+ */
+export class BareAdmissionError extends Error {
+  /** Pod whose command outcome is indeterminate. */
+  readonly pod: string;
+  /** Received stdout, decoded as UTF-8. */
+  readonly stdout: string;
+  /** Received stderr, decoded as UTF-8, with any complete admission trailer removed. */
+  readonly stderr: string;
+  /** Received stdout when the executor provided the original bytes. */
+  readonly stdoutBytes: Uint8Array | undefined;
+  /** Received stderr when the executor provided the original bytes, excluding the trailer. */
+  readonly stderrBytes: Uint8Array | undefined;
+
+  constructor(
+    pod: string,
+    options?: ErrorOptions &
+      Partial<Pick<ExecResult, 'stdout' | 'stderr' | 'stdoutBytes' | 'stderrBytes'>>,
+  ) {
+    super(`Bare guest admission is indeterminate: ${pod}`, options);
+    this.name = 'BareAdmissionError';
+    this.pod = pod;
+    this.stdout = options?.stdout ?? '';
+    this.stderr = options?.stderr ?? '';
+    this.stdoutBytes = options?.stdoutBytes;
+    this.stderrBytes = options?.stderrBytes;
+  }
+}
+
+/** A stored command setting could not be applied exactly before execution. */
+export class BareSettingError extends Error {
+  /** Setting whose application prevented the command from starting. */
+  readonly setting: string;
+
+  constructor(setting: string, options?: ErrorOptions) {
+    super(`Could not apply setting: ${setting}`, options);
+    this.name = 'BareSettingError';
+    this.setting = setting;
+  }
+}
+
+/** An operation has no implementation on a bare provider. */
+export class BareUnsupportedError extends Error {
+  /** Operation that the provider cannot perform. */
+  readonly operation: string;
+
+  constructor(operation: string) {
+    super(`Unsupported operation: ${operation}`);
+    this.name = 'BareUnsupportedError';
+    this.operation = operation;
+  }
+}
+
+/** Import storage selects a different directory from the configured bare root. */
+export class BareStorageError extends Error {
+  constructor() {
+    super('Bare import storage must equal the configured root');
+    this.name = 'BareStorageError';
+  }
+}
