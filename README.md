@@ -193,6 +193,8 @@ LXD may also adjust the runtime swap limit when memory changes.
 Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
 transfer timeout; asynchronous operation waits ask the server for at most 45 seconds.
 An uncertain write is not retried and may already have committed.
+The instance description is preserved from the read, but LXD's ETag excludes it;
+a concurrent description-only edit can therefore be lost.
 
 The LXD instance write is conditional on the version read. Conflicts are reported
 without retrying. Consumers may serialize per container as defence in depth;

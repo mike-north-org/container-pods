@@ -20,6 +20,7 @@ it('pins an inherited NIC named constructor', async () => {
       'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
         JSON.stringify({
           metadata: {
+            description: '',
             devices: {},
             expanded_devices: { constructor: { type: 'nic' } },
           },
@@ -31,6 +32,7 @@ it('pins an inherited NIC named constructor', async () => {
     address: '203.0.113.7',
   });
   expect(JSON.parse(body) as unknown).toEqual({
+    description: '',
     devices: { constructor: { type: 'nic', 'ipv4.address': '203.0.113.7' } },
   });
 });
@@ -51,6 +53,7 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
       'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
         JSON.stringify({
           metadata: {
+            description: 'existing description',
             devices: { other: { type: 'disk', path: '/data' }, ...(local ? { uplink: nic } : {}) },
             expanded_devices: { uplink: nic },
           },
@@ -62,6 +65,7 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
   const patch = calls.find((call) => call.args?.includes('PATCH'));
   expect(patch?.args).toContain('If-Match: "v1"');
   expect(JSON.parse(String(patch?.stdin))).toEqual({
+    description: 'existing description',
     devices: {
       other: { type: 'disk', path: '/data' },
       uplink: { type: 'nic', name: 'lan0', 'ipv4.address': '203.0.113.7' },
@@ -90,7 +94,7 @@ it('reports a version conflict without retrying the NIC write', async () => {
     return ok(
       'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
         JSON.stringify({
-          metadata: { devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
+          metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
         }),
     );
   };
@@ -118,6 +122,7 @@ it('preserves local NIC fields without copying inherited fields into an existing
       'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
         JSON.stringify({
           metadata: {
+            description: '',
             devices: { uplink: { type: 'nic', mtu: '1400' } },
             expanded_devices: { uplink: { type: 'nic', mtu: '1400', parent: 'inherited' } },
           },
@@ -129,6 +134,7 @@ it('preserves local NIC fields without copying inherited fields into an existing
     address: '203.0.113.7',
   });
   expect(JSON.parse(body)).toEqual({
+    description: '',
     devices: { uplink: { type: 'nic', mtu: '1400', 'ipv4.address': '203.0.113.7' } },
   });
 });

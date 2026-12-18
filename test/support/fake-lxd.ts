@@ -128,6 +128,7 @@ export class FakeLxd {
         return Promise.resolve(ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}'));
       }
       const metadata = {
+        description: 'existing description',
         devices: this.pinnedAddresses.has(instance.name) ? instance.expanded_devices : {},
         expanded_devices: instance.expanded_devices,
         status: instance.status,

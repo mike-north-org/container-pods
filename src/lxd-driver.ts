@@ -149,6 +149,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
   }
   /**
    * Write an instance's settings together against the version used to decide them.
+   * LXD's ETag excludes description, so a concurrent description-only edit can be lost.
    * LXD holds its instance operation lock across the ETag check and update:
    * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
    * https://github.com/canonical/lxd/blob/main/lxd/instance_patch.go
@@ -158,12 +159,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
     name: string,
     etag: string,
     config: Readonly<Record<string, string>>,
+    description: string,
   ): Promise<'written' | 'conflict'> {
     let response;
     try {
       response = await requestLxd(options.exec, remote, instancePath(name), {
         etag,
-        body: JSON.stringify({ config }),
+        body: JSON.stringify({ config, description }),
       });
     } catch (error) {
       throw new Error(`Instance write may have been committed: ${String(error)}`, { cause: error });
@@ -244,6 +246,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         let before: unknown;
         let remote: LxdRemote | undefined;
         let etag = '';
+        let description: string | undefined;
         try {
           remote = await resolveLxdRemote(options.exec);
           const response = await requestLxd(options.exec, remote, instancePath(name));
@@ -263,6 +266,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
             instance.expanded_config === null
           )
             throw new Error('Invalid instance configuration');
+          if (!('description' in instance) || typeof instance.description !== 'string')
+            throw new Error('Invalid instance description');
+          description = instance.description;
           location =
             'location' in instance && typeof instance.location === 'string'
               ? instance.location
@@ -393,9 +399,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
         try {
           if (!result.memoryMax) {
             if (!remote) throw new Error('Remote unavailable');
-            const outcome = await patchInstanceConfig(remote, name, etag, {
-              'limits.memory': memory.action === 'clear' ? '' : expected,
-            });
+            if (description === undefined) throw new Error('Instance description unavailable');
+            const outcome = await patchInstanceConfig(
+              remote,
+              name,
+              etag,
+              { 'limits.memory': memory.action === 'clear' ? '' : expected },
+              description,
+            );
             if (outcome === 'conflict')
               result.memoryMax = {
                 status: 'conflict',
@@ -558,6 +569,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (typeof data !== 'object' || data === null || Array.isArray(data))
         throw new Error('Invalid LXD instance');
       const record = data as Record<string, unknown>;
+      if (typeof record['description'] !== 'string')
+        throw new Error('Invalid instance description');
       const local = record['devices'];
       const expanded = record['expanded_devices'];
       if (
@@ -590,6 +603,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       const response = await requestLxd(options.exec, remote, path, {
         etag: result.etag,
         body: JSON.stringify({
+          description: record['description'],
           devices: {
             ...local,
             [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },

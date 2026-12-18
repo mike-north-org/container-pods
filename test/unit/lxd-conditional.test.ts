@@ -60,7 +60,9 @@ it('refuses to overwrite an instance changed after the read', async () => {
       }
       return ok(
         'HTTP/1.1 200 OK\r\nETag: "version-1"\r\n\r\n' +
-          JSON.stringify({ metadata: { type: 'container', expanded_config: {}, profiles: [] } }),
+          JSON.stringify({
+            metadata: { description: '', type: 'container', expanded_config: {}, profiles: [] },
+          }),
       );
     }
     if (args.includes('/1.0?project=project-a'))
@@ -135,7 +137,9 @@ it('reports a non-conflict write failure as failed', async () => {
     if (request.command === 'curl')
       return ok(
         'HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n' +
-          JSON.stringify({ metadata: { type: 'container', expanded_config: {}, profiles: [] } }),
+          JSON.stringify({
+            metadata: { description: '', type: 'container', expanded_config: {}, profiles: [] },
+          }),
       );
     if (args.includes('/1.0?project=project-a'))
       return ok(

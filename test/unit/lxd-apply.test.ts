@@ -232,8 +232,8 @@ describe('LXD apply', () => {
       expect(isApplyResultForRequest(result, request.value)).toBe(true);
     }
     expect(bodies).toEqual([
-      { config: { 'limits.memory': '268435456' } },
-      { config: { 'limits.memory': '' } },
+      { config: { 'limits.memory': '268435456' }, description: 'existing description' },
+      { config: { 'limits.memory': '' }, description: 'existing description' },
     ]);
     expect(writes).toHaveLength(2);
     for (const args of writes) {
