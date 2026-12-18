@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { decodeRequestLine, decodeStream, WireDecoder } from '../../src/wire.js';
+import { encodeStream as encodeFixtureStream } from '../../collector/fixtures/wire.js';
 import {
   WireDecoder as exportedDecoder,
   decodeRequestLine as exportedRequestDecoder,
@@ -33,6 +34,90 @@ function* splits(hex: string): Iterable<Buffer[]> {
 }
 
 describe('collector wire vectors', () => {
+  it('reuses bounded staging across byte-at-a-time input', () => {
+    const vector = vectors.valid[0];
+    if (!vector) throw new Error('missing fixture');
+    const decoder = new WireDecoder({ request: null, position: null });
+    let backing: ArrayBufferLike | undefined;
+    for (const byte of Buffer.from(vector.hex, 'hex')) {
+      decoder.consume(Buffer.from([byte]));
+      const staging = (decoder as unknown as { staging?: Buffer }).staging;
+      if (staging) {
+        backing ??= staging.buffer;
+        expect(staging.buffer).toBe(backing);
+        expect(staging.byteLength).toBeLessThanOrEqual(65542);
+      }
+    }
+    decoder.finish();
+  });
+  it('does not retain a large transport allocation after complete frames', () => {
+    const opening = { request: null, position: null };
+    const frames: Parameters<typeof encodeFixtureStream>[0][number][] = [
+      { kind: 'hello', host: 'h', timeline: 't', oldest: '0', newest: '0', opening: 'cold' },
+      { kind: 'schema', revision: '0', series: [] },
+      { kind: 'checkpoint', revision: '0', seq: '0', wall: '0', boot: '0', breaks: [], values: [] },
+      { kind: 'replay-end', seq: '0' },
+    ];
+    for (let i = 1; i <= 100000; i++)
+      frames.push({ kind: 'tick', revision: '0', seq: String(i), elapsed: '1', values: [] });
+    const bytes = encodeFixtureStream(frames, opening);
+    let count = 0;
+    const decoder = new WireDecoder(opening, undefined, () => {
+      count++;
+    });
+    decoder.consume(bytes);
+    expect(count).toBe(frames.length);
+    const pending = (decoder as unknown as { pending: Buffer }).pending;
+    expect(pending.buffer.byteLength).toBeLessThanOrEqual(65542);
+    decoder.finish();
+    expect(decodeStream([bytes], opening)).toHaveLength(frames.length);
+  });
+  it('enforces the request byte limit before parsing an overlong line', () => {
+    expect(() => decodeRequestLine([Buffer.from(`${' '.repeat(256)}\n`)])).toThrow(
+      'oversized request line',
+    );
+  });
+  it('rejects a fractional scale even when JSON number conversion rounds it to one', () => {
+    const fixture = vectors.valid[0];
+    if (!fixture) throw new Error('missing fixture');
+    const hello = Buffer.from(fixture.hex, 'hex').subarray(0, 28);
+    const json = Buffer.from(
+      '[{"id":"x","subject":"s","field":"f","kind":"counter","unit":"u","scale":1.0000000000000001}]',
+    );
+    const payload = Buffer.concat([Buffer.from([1, json.length]), json]);
+    const header = Buffer.alloc(6);
+    header[0] = 1;
+    header[1] = 2;
+    header.writeUInt32LE(payload.length, 2);
+    expect(() => decodeStream([hello, header, payload], { request: null, position: null })).toThrow(
+      'invalid schema',
+    );
+  });
+  it.each([
+    ['cold opening, replay boundary, live tick and shutdown', 3],
+    ['warm opening starts with a tick', 1],
+  ])('rejects frame-aligned EOF before replay ends: %s', (name, count) => {
+    const vector = vectors.valid.find((item) => item.name === name);
+    if (!vector) throw new Error('missing fixture');
+    const bytes = Buffer.from(vector.hex, 'hex');
+    let offset = 0;
+    for (let i = 0; i < count; i++) offset += 6 + bytes.readUInt32LE(offset + 2);
+    const request = decodeRequestLine([Buffer.from(vector.requestHex ?? '6e756c6c0a', 'hex')]);
+    expect(() =>
+      decodeStream([bytes.subarray(0, offset)], { request, position: vector.position }),
+    ).toThrow('incomplete stream');
+  });
+  it('allows finalization from the callback for a terminal frame', () => {
+    const vector = vectors.valid.find((item) =>
+      (item.decoded as { kind: string }[]).some((frame) => frame.kind === 'end'),
+    );
+    if (!vector) throw new Error('missing terminal fixture');
+    const request = decodeRequestLine([Buffer.from(vector.requestHex ?? '6e756c6c0a', 'hex')]);
+    const decoder = new WireDecoder({ request, position: vector.position }, undefined, (frame) => {
+      if (frame.kind === 'end') decoder.finish();
+    });
+    expect(() => decoder.write(Buffer.from(vector.hex, 'hex'))).not.toThrow();
+  });
   it('emits each frame in order when a transport read contains several frames', () => {
     const vector = vectors.valid[0];
     if (!vector) throw new Error('missing fixture');
@@ -53,22 +138,31 @@ describe('collector wire vectors', () => {
       const request = decodeRequestLine([Buffer.from(vector.requestHex ?? '6e756c6c0a', 'hex')]);
       for (const chunks of splits(vector.hex)) {
         const samples: unknown[] = [];
+        const allSequences: string[] = [];
+        const expectedSequences = (vector.decoded as { kind: string; seq?: string }[])
+          .filter((frame) => frame.kind === 'checkpoint' || frame.kind === 'tick')
+          .map((frame) => frame.seq);
         const expected = vector.samples ?? [];
         const sequences = new Set(expected.map((sample) => sample.seq));
         expect(
           decodeStream(chunks, { request, position: vector.position }, (sample) => {
+            allSequences.push(sample.seq);
             if (sequences.has(sample.seq)) samples.push(sample);
           }),
         ).toEqual(vector.decoded);
         expect(samples).toEqual(expected);
+        expect(allSequences).toEqual(expectedSequences);
         const incrementalSamples: unknown[] = [];
+        const incrementalSequences: string[] = [];
         const incremental = new WireDecoder({ request, position: vector.position }, (sample) => {
+          incrementalSequences.push(sample.seq);
           if (sequences.has(sample.seq)) incrementalSamples.push(sample);
         });
         const frames = chunks.flatMap((chunk) => incremental.write(chunk));
         incremental.finish();
         expect(frames).toEqual(vector.decoded);
         expect(incrementalSamples).toEqual(expected);
+        expect(incrementalSequences).toEqual(expectedSequences);
       }
     });
   }
@@ -93,7 +187,8 @@ describe('collector wire vectors', () => {
   }
   for (const vector of vectors.requests.invalid) {
     it(`rejects request ${vector.name}`, () => {
-      for (const chunks of splits(vector.hex)) expect(() => decodeRequestLine(chunks)).toThrow();
+      for (const chunks of splits(vector.hex))
+        expect(() => decodeRequestLine(chunks)).toThrow(vector.error);
     });
   }
 });

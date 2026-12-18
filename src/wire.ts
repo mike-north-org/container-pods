@@ -158,6 +158,37 @@ function parseSeries(rows: unknown): readonly ISeries[] {
   return rows;
 }
 
+/** Check the mathematical integer represented by a JSON number before IEEE-754 rounding. */
+function integerToken(token: string): boolean {
+  const match = /^-?(\d+)(?:\.(\d+))?(?:[eE]([+-]?\d+))?$/u.exec(token);
+  if (!match) return false;
+  const fraction = match[2] ?? '';
+  const exponent = Number(match[3] ?? '0');
+  const digits = (match[1] ?? '') + fraction;
+  const fractionalDigits = fraction.length - exponent;
+  return (
+    fractionalDigits <= 0 ||
+    (fractionalDigits <= digits.length && /^0*$/u.test(digits.slice(-fractionalDigits)))
+  );
+}
+
+/** Preserve the exact scale token until its integer constraint has been checked. */
+function parseSchema(json: string): readonly ISeries[] {
+  const value: unknown = JSON.parse(
+    json,
+    (key: string, value: unknown, context?: { source?: string }) => {
+      if (key === 'scale' && typeof value === 'number') {
+        requireWire(
+          context?.source !== undefined && integerToken(context.source),
+          'invalid schema',
+        );
+      }
+      return value;
+    },
+  );
+  return parseSeries(value);
+}
+
 /** Read one complete payload without borrowing bytes from the next frame. */
 class Payload {
   private offset = 0;
@@ -397,7 +428,7 @@ class Stream {
   /** These fixtures supply finite streams and must end with no promised checkpoint outstanding. */
   finish(): void {
     requireWire(
-      this.phase === 'ended' || (!this.pending && this.cursor !== undefined),
+      this.phase === 'ended' || (this.phase === 'live' && !this.pending),
       'incomplete stream',
     );
   }
@@ -416,7 +447,7 @@ function decodeFrame(kind: (typeof kinds)[number], p: Payload, series: readonly 
       return { kind, host, timeline, oldest, newest, opening };
     }
     case 'schema':
-      return { kind, revision: p.uint(), series: parseSeries(JSON.parse(p.string())) };
+      return { kind, revision: p.uint(), series: parseSchema(p.string()) };
     case 'checkpoint': {
       const revision = p.uint();
       const seq = p.uint();
@@ -449,6 +480,7 @@ export class WireDecoder {
   private readonly state: Stream;
   private readonly onFrame: ((frame: IFrame) => void) | undefined;
   private pending: Buffer = Buffer.alloc(0);
+  private staging: Buffer | undefined;
   private finished = false;
 
   /** Construct a decoder with the cursor and baseline used in its request. */
@@ -463,25 +495,52 @@ export class WireDecoder {
 
   /** Accept arbitrary transport bytes and return the completed frames. */
   write(chunk: Uint8Array): IFrame[] {
+    return this.consumeChunk(chunk, true);
+  }
+
+  /** Consume frames through the callback without retaining a result array. */
+  consume(chunk: Uint8Array): void {
+    this.consumeChunk(chunk, false);
+  }
+
+  /** Stage only an incomplete frame; complete frames borrow the current input briefly. */
+  private consumeChunk(chunk: Uint8Array, collect: boolean): IFrame[] {
     requireWire(!this.finished, 'decoder finished');
     const frames: IFrame[] = [];
-    this.pending = Buffer.concat([this.pending, chunk]);
-    while (this.pending.length >= 6) {
-      requireWire(this.pending.readUInt8() === 1, 'unknown version');
-      const kind = kinds[this.pending.readUInt8(1) - 1];
-      requireWire(kind, 'unknown kind');
-      const length = this.pending.readUInt32LE(2);
-      requireWire(length <= maxPayload, 'oversized payload');
-      if (this.pending.length < 6 + length) {
-        break;
+    const input = Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    let offset = 0;
+    while (offset < input.length || this.pending.length >= 6) {
+      if (this.pending.length > 0 || input.length - offset < 6) {
+        this.staging ??= Buffer.allocUnsafe(maxPayload + 6);
+        const target = this.pending.length < 6 ? 6 : 6 + this.pending.readUInt32LE(2);
+        const take = Math.min(target - this.pending.length, input.length - offset);
+        input.copy(this.staging, this.pending.length, offset, offset + take);
+        this.pending = this.staging.subarray(0, this.pending.length + take);
+        offset += take;
+        if (this.pending.length < target) break;
       }
-      const payload = new Payload(this.pending.subarray(6, 6 + length));
+      const source = this.pending.length ? this.pending : input.subarray(offset);
+      requireWire(source.readUInt8() === 1, 'unknown version');
+      const kind = kinds[source.readUInt8(1) - 1];
+      requireWire(kind, 'unknown kind');
+      const length = source.readUInt32LE(2);
+      requireWire(length <= maxPayload, 'oversized payload');
+      if (source.length < 6 + length) {
+        if (this.pending.length) continue;
+        this.staging ??= Buffer.allocUnsafe(maxPayload + 6);
+        source.copy(this.staging);
+        this.pending = this.staging.subarray(0, source.length);
+        offset = input.length;
+        continue;
+      }
+      const payload = new Payload(source.subarray(6, 6 + length));
       const frame = decodeFrame(kind, payload, this.state.series);
       payload.finish();
       this.state.accept(frame);
-      frames.push(frame);
+      if (collect) frames.push(frame);
+      if (this.pending.length) this.pending = Buffer.alloc(0);
+      else offset += 6 + length;
       this.onFrame?.(frame);
-      this.pending = this.pending.subarray(6 + length);
     }
     return frames;
   }
@@ -503,7 +562,7 @@ export function decodeStream(
 ): readonly IFrame[] {
   const decoder = new WireDecoder(opening, onSample);
   const frames: IFrame[] = [];
-  for (const chunk of chunks) frames.push(...decoder.write(chunk));
+  for (const chunk of chunks) for (const frame of decoder.write(chunk)) frames.push(frame);
   decoder.finish();
   return frames;
 }
