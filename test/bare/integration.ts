@@ -9,16 +9,28 @@ import {
   readlink,
   rm,
   symlink,
+  utimes,
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { createServer } from 'node:net';
+import type { ExecRequest } from '../../src/exec.js';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
 import type { PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
+
+/** Explicitly advance a test only when its peer reaches a known operation. */
+function barrier() {
+  let release!: () => void;
+  const reached = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  return { reached, release };
+}
 
 /** Build a literal ustar header so fixture paths bypass the tar writer's normalization. */
 function tarEntry(name: string, type: '0' | '1' | '2', link = ''): Buffer {
@@ -57,7 +69,7 @@ export function runBareIntegration(
       image = join(directory, 'image');
       await mkdir(root);
       await mkdir(image);
-      driver = create({ exec, root, startFence: () => true });
+      driver = create({ exec, node: process.execPath, root, startFence: () => true });
     });
 
     afterEach(async () => {
@@ -71,6 +83,285 @@ export function runBareIntegration(
       return driver.apply('work', parsed.value);
     }
 
+    /** Pause an operation before its next node command while a second driver contends. */
+    function interleave(match: (request: ExecRequest) => boolean) {
+      const entered = barrier();
+      const proceed = barrier();
+      const attempted = barrier();
+      const first = create({
+        node: process.execPath,
+        exec: async (request) => {
+          if (match(request)) {
+            entered.release();
+            await proceed.reached;
+          }
+          return exec(request);
+        },
+        root,
+        startFence: () => true,
+      });
+      const second = create({
+        node: process.execPath,
+        exec: async (request) => {
+          if (request.args?.[3] === 'lock') attempted.release();
+          return exec(request);
+        },
+        root,
+        startFence: () => true,
+      });
+      return {
+        first,
+        second,
+        entered: entered.reached,
+        attempted: attempted.reached,
+        proceed: proceed.release,
+      };
+    }
+
+    it('rechecks running state before removal across driver instances', async () => {
+      await driver.create(image, 'work');
+      const pair = interleave((request) => request.args?.[3] === 'write');
+      const starting = pair.first.start('work');
+      await pair.entered;
+      const removing = expect(pair.second.remove('work')).rejects.toThrow(/running/);
+      await pair.attempted;
+      pair.proceed();
+      await starting;
+      await removing;
+      await expect(driver.get('work')).resolves.toMatchObject({ status: 'running' });
+    });
+
+    it('keeps settings written concurrently with metadata', async () => {
+      await driver.launch(image, 'work');
+      const pair = interleave((request) => request.args?.[3] === 'write');
+      const metadata = pair.first.setMetadata('work', { title: 'saved' });
+      await pair.entered;
+      const parsed = parseApplyRequest({ nice: { action: 'set', value: 19 } });
+      if (!parsed.ok) throw new Error(parsed.error);
+      const setting = pair.second.apply('work', parsed.value);
+      await pair.attempted;
+      pair.proceed();
+      await metadata;
+      expect((await setting).nice?.status).toBe('configured-only');
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        nice: 19,
+        metadata: { title: 'saved' },
+      });
+    });
+
+    it('lets an admitted guest outlive stop and rejects subsequent admission', async () => {
+      await driver.launch(image, 'work');
+      const workspace = join(root, 'work', 'workspace');
+      const pair = interleave((request) => request.cwd === workspace);
+      const guest = pair.first.exec('work', [
+        '/bin/sh',
+        '-c',
+        ': > entered; while [ ! -f leave ]; do /bin/sleep .02; done',
+      ]);
+      await pair.entered;
+      const stopping = pair.second.stop('work', { timeoutSeconds: 1 });
+      try {
+        await pair.attempted;
+        pair.proceed();
+        await stopping;
+        await expect(driver.exec('work', ['/usr/bin/touch', 'late'])).rejects.toThrow(
+          /not running/,
+        );
+      } finally {
+        pair.proceed();
+        await writeFile(join(workspace, 'leave'), '');
+        await guest;
+      }
+      expect(await readdir(workspace)).toEqual(['entered', 'leave']);
+    });
+
+    it('rejects an exec waiting behind stop without starting the guest', async () => {
+      await driver.launch(image, 'work');
+      const pair = interleave((request) => request.args?.[3] === 'write');
+      const stopping = pair.first.forceStop('work');
+      await pair.entered;
+      const admission = expect(
+        pair.second.exec('work', ['/usr/bin/touch', 'late']),
+      ).rejects.toThrow(/not running/);
+      await pair.attempted;
+      pair.proceed();
+      await stopping;
+      await admission;
+      expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
+    });
+
+    it('keeps admission closed when a restart fence refuses', async () => {
+      await driver.launch(image, 'work');
+      const fenced = create({ exec, node: process.execPath, root, startFence: () => false });
+      await expect(fenced.restart('work')).rejects.toMatchObject({ name: 'StartRefusedError' });
+      await expect(driver.exec('work', ['/usr/bin/touch', 'late'])).rejects.toThrow(/not running/);
+      expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
+    });
+
+    it('names the lock left by an interrupted admission supervisor', async () => {
+      await driver.launch(image, 'work');
+      const interrupted = create({
+        node: process.execPath,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          request.cwd
+            ? Promise.resolve({ exitCode: null, signal: 'SIGKILL', stdout: '', stderr: '' })
+            : exec(request),
+      });
+      await expect(interrupted.exec('work', ['/bin/true'])).rejects.toThrow(/start bare guest/);
+      const lock = join(root, '.container-pods-work.lock');
+      const holder = await readFile(lock, 'utf8');
+      expect(holder).toMatch(/^[\da-f-]{36}$/);
+      await expect(driver.forceStop('work')).rejects.toMatchObject({
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(await readFile(lock, 'utf8')).toBe(holder);
+    }, 10000);
+
+    it('does not load caller Node options or write caller coverage', async () => {
+      const coverage = join(directory, 'coverage');
+      await mkdir(coverage);
+      vi.stubEnv('NODE_V8_COVERAGE', coverage);
+      try {
+        await expect(driver.list()).resolves.toEqual([]);
+        expect(await readdir(coverage)).toEqual([]);
+        vi.stubEnv('NODE_OPTIONS', '--require=/missing-bare-test-module');
+        await expect(driver.list()).resolves.toEqual([]);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
+    it('isolates admission from guest startup variables and preserves stderr', async () => {
+      await driver.launch(image, 'work');
+      await apply({ nice: { action: 'set', value: 19 } });
+      const startup = join(directory, 'startup');
+      const marker = join(directory, 'startup-marker');
+      await writeFile(startup, 'echo unexpected; /usr/bin/touch "$MARKER"');
+      const clean = await driver.exec('work', ['/bin/sh', '-c', 'printf guest-error >&2']);
+      expect(clean).toMatchObject({ exitCode: 0, stdout: '', stderr: 'guest-error' });
+      const observed = create({
+        node: process.execPath,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          if (request.cwd) {
+            expect(Object.keys(request.env ?? {}).sort()).toEqual([
+              'LC_ALL',
+              'NODE_V8_COVERAGE',
+              'PATH',
+            ]);
+          }
+          return exec(request);
+        },
+      });
+      const result = await observed.exec('work', ['/bin/sh', '-c', 'printf guest-error >&2'], {
+        env: {
+          SHELLOPTS: 'xtrace',
+          BASH_ENV: startup,
+          MARKER: marker,
+          LD_PRELOAD: join(directory, 'no-such-library.so'),
+          DYLD_PRINT_LIBRARIES: '1',
+          DYLD_INSERT_LIBRARIES: '',
+          DYLD_LIBRARY_PATH: directory,
+        },
+      });
+      // Guest startup diagnostics vary by platform. The trusted launcher
+      // contributes no diagnostics and the guest's final bytes survive intact.
+      expect(result.exitCode).toBe(0);
+      expect(result.stderr.endsWith('guest-error')).toBe(true);
+      expect(result.stderr).not.toContain('container-pods-admission');
+      expect(result.stdout).toBe('');
+      await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('refuses to publish a workspace containing a socket', async () => {
+      await driver.create(image, 'work');
+      const archive = join(directory, 'existing.tar');
+      await writeFile(archive, 'existing backup');
+      const socket = createServer();
+      const address = join(root, 'work', 'workspace', 'sock');
+      await new Promise<void>((resolve, reject) => {
+        socket.once('error', reject);
+        socket.listen(address, resolve);
+      });
+      try {
+        await expect(driver.export('work', archive)).rejects.toThrow(/unsupported archive entry/i);
+        expect(await readFile(archive, 'utf8')).toBe('existing backup');
+      } finally {
+        await new Promise<void>((resolve) => {
+          socket.close(() => {
+            resolve();
+          });
+        });
+      }
+    });
+
+    it('does not replace a pod slot that appears at publication', async () => {
+      const competing = create({
+        node: process.execPath,
+        exec: async (request) => {
+          if (request.args?.[3] === 'publish-pod') await mkdir(join(root, 'work'));
+          return exec(request);
+        },
+        root,
+        startFence: () => true,
+      });
+      await expect(competing.create(image, 'work')).rejects.toThrow();
+      expect(await readdir(join(root, 'work'))).toEqual([]);
+    });
+
+    it('cleans a stage even if its creation reply is lost', async () => {
+      let stageCreated = false;
+      const interrupted = create({
+        node: process.execPath,
+        exec: async (request) => {
+          if (request.args?.[3] === 'clean-stage' && stageCreated) {
+            throw new Error('node unavailable for staging cleanup');
+          }
+          const result = await exec(request);
+          if (request.args?.[3] === 'stage-pod') {
+            stageCreated = true;
+            throw new Error('lost staging reply');
+          }
+          return result;
+        },
+        root,
+        startFence: () => true,
+      });
+      await expect(interrupted.create(image, 'work')).rejects.toMatchObject({
+        errors: [expect.objectContaining({ message: 'lost staging reply' }), expect.any(Error)],
+      });
+      expect(
+        (await readdir(root)).filter((entry) => entry.startsWith('.container-pods-work.')),
+      ).toHaveLength(2);
+      await driver.create(image, 'work');
+      expect(await readdir(root)).toEqual(['work']);
+    });
+
+    it('leaves the published archive in place if its publication reply is lost', async () => {
+      await driver.create(image, 'work');
+      const archive = join(directory, 'backup.tar');
+      await writeFile(archive, 'old bytes');
+      const interrupted = create({
+        exec: async (request) => {
+          const result = await exec(request);
+          if (request.args?.[3] === 'publish-archive' && result.exitCode === 0) {
+            throw new Error('lost publication reply');
+          }
+          return result;
+        },
+        node: process.execPath,
+        root,
+        startFence: () => true,
+      });
+      await expect(interrupted.export('work', archive)).rejects.toThrow('lost publication reply');
+      await driver.import(archive, 'restored', root);
+      expect(await readdir(root)).toEqual(['restored', 'work']);
+    });
+
     it('preserves workspace data, modes, links and admission state in an archive', async () => {
       const marker = join(directory, 'outside');
       const archive = join(directory, 'backup.tar');
@@ -80,6 +371,10 @@ export function runBareIntegration(
       await writeFile(join(image, 'scripts', 'run'), 'data', { mode: 0o751 });
       await symlink(marker, join(image, 'outside-link'));
       await driver.launch(image, 'work');
+      const live = join(root, 'work', 'workspace');
+      const timestamp = new Date('2022-01-02T03:04:05.125Z');
+      await utimes(join(live, 'scripts', 'run'), timestamp, timestamp);
+      await utimes(join(live, 'scripts'), timestamp, timestamp);
       await expect(driver.get('WORK')).resolves.toBeUndefined();
       await expect(driver.forceRemove('WORK')).rejects.toThrow();
       await driver.setMetadata('work', { 'user.label': 'one\ntwo' });
@@ -95,6 +390,8 @@ export function runBareIntegration(
       expect(await readFile(join(workspace, 'scripts', 'run'), 'utf8')).toBe('data');
       expect((await lstat(join(workspace, 'scripts'))).mode & 0o777).toBe(0o751);
       expect((await lstat(join(workspace, 'scripts', 'run'))).mode & 0o777).toBe(0o751);
+      expect((await lstat(join(workspace, 'scripts', 'run'))).mtimeMs).toBe(timestamp.getTime());
+      expect((await lstat(join(workspace, 'scripts'))).mtimeMs).toBe(timestamp.getTime());
       expect(await driver.get('copy')).toMatchObject({
         status: 'running',
         metadata: { 'user.label': 'one\ntwo' },
@@ -104,7 +401,7 @@ export function runBareIntegration(
       expect(sample.diskBytes?.workspace).toBeGreaterThan(0);
       const priority = await driver.exec('copy', ['/bin/sh', '-c', '/bin/ps -o ni= -p "$$"']);
       expect(priority.stdout.trim()).toBe('19');
-      const fenced = create({ exec, root, startFence: () => false });
+      const fenced = create({ exec, node: process.execPath, root, startFence: () => false });
       await expect(fenced.import(archive, 'refused', root)).rejects.toMatchObject({
         name: 'StartRefusedError',
       });
@@ -155,6 +452,7 @@ export function runBareIntegration(
       const before = (await readdir(directory)).sort();
       let wroteStage = false;
       const failing = create({
+        node: process.execPath,
         exec: async (request) => {
           if (!request.command.endsWith('tar')) return exec(request);
           const fileFlag = request.args?.indexOf('-f') ?? -1;
@@ -173,40 +471,92 @@ export function runBareIntegration(
       expect((await readdir(directory)).sort()).toEqual(before);
     });
 
-    it('applies absolute nice from a nonzero inherited value and rejects unapplied nice', async () => {
+    it('applies absolute nice from a measured nonzero inherited value and restores it on clear', async () => {
       await driver.launch(image, 'work');
-      // A relative change would produce a distinguishable result starting at 10.
       driver = create({
+        node: process.execPath,
         exec: (request) =>
           request.cwd?.endsWith('/workspace')
             ? exec({
                 ...request,
-                command: '/usr/bin/nice',
-                args: ['-n', '10', request.command, ...(request.args ?? [])],
+                command: '/usr/bin/python3',
+                args: [
+                  '-ISB',
+                  '-c',
+                  // BSD nice can proceed after a failed setpriority. Make
+                  // establishing the fixture's priority a checked operation.
+                  'import os, sys; os.setpriority(os.PRIO_PROCESS, 0, 10); os.execv(sys.argv[1], sys.argv[1:])',
+                  request.command,
+                  ...(request.args ?? []),
+                ],
               })
             : exec(request),
         root,
         startFence: () => true,
       });
-      await apply({ nice: { action: 'set', value: 13 } });
-      const result = await driver.exec('work', ['/bin/sh', '-c', '/bin/ps -o ni= -p "$$"'], {
+      const probe = [
+        '/usr/bin/python3',
+        '-ISB',
+        '-c',
+        'import os; print(os.getpriority(os.PRIO_PROCESS, 0))',
+      ] as const;
+      const baseline = await driver.exec('work', probe);
+      expect(baseline).toMatchObject({ exitCode: 0, stderr: '' });
+      const inherited = Number(baseline.stdout.trim());
+      expect(inherited).toBeGreaterThan(0);
+      expect(inherited).toBeLessThan(19);
+      const target = Math.min(inherited + 3, 19);
+      await apply({ nice: { action: 'set', value: target } });
+      const result = await driver.exec('work', probe, {
         env: { POSIXLY_CORRECT: '1' },
       });
-      expect(result.stdout.trim()).toBe('13');
+      expect(result.stdout.trim()).toBe(String(target));
       await expect(driver.exec('work', ['/bin/sh', '-c', 'exit 79'])).resolves.toMatchObject({
         exitCode: 79,
         stderr: '',
       });
+      await apply({ nice: { action: 'clear' } });
+      expect((await driver.exec('work', probe)).stdout.trim()).toBe(String(inherited));
+    });
+
+    it('honors the node privilege boundary for nice −20', async () => {
+      const privilege = await exec({
+        command: '/usr/bin/python3',
+        args: [
+          '-ISB',
+          '-c',
+          `import errno, os, sys
+try:
+    os.setpriority(os.PRIO_PROCESS, 0, -20)
+except OSError as error:
+    if error.errno not in (errno.EACCES, errno.EPERM):
+        raise
+    sys.exit(2)
+`,
+        ],
+      });
+      expect(privilege.stderr).toBe('');
+      expect([0, 2]).toContain(privilege.exitCode);
+      await driver.launch(image, 'work');
       await apply({ nice: { action: 'set', value: -20 } });
+      if (privilege.exitCode === 0) {
+        // A privileged runner must still demonstrate exact read-back.
+        await expect(
+          driver.exec('work', [
+            '/usr/bin/python3',
+            '-ISB',
+            '-c',
+            'import os; print(os.getpriority(os.PRIO_PROCESS, 0))',
+          ]),
+        ).resolves.toMatchObject({ exitCode: 0, stdout: '-20\n' });
+        return;
+      }
       await expect(
         driver.exec('work', ['/usr/bin/touch', 'should-not-run']),
       ).rejects.toBeInstanceOf(BareSettingError);
       await expect(lstat(join(root, 'work', 'workspace', 'should-not-run'))).rejects.toMatchObject({
         code: 'ENOENT',
       });
-      await apply({ nice: { action: 'clear' } });
-      const cleared = await driver.exec('work', ['/bin/sh', '-c', '/bin/ps -o ni= -p "$$"']);
-      expect(cleared.stdout.trim()).toBe('10');
     });
 
     it.skipIf(platform !== 'darwin')(
@@ -235,10 +585,11 @@ int main(void) {
         await driver.launch(image, 'work');
         await apply({
           nice: { action: 'set', value: 15 },
-          extensions: { background: { action: 'set', value: true } },
+          extensions: { darwinBackground: { action: 'set', value: true } },
         });
         expect(await driver.exec('work', [probe])).toMatchObject({ exitCode: 0, stdout: '1 15\n' });
         driver = create({
+          node: process.execPath,
           exec: (request) =>
             request.cwd?.endsWith('/workspace')
               ? exec({
@@ -250,9 +601,9 @@ int main(void) {
           root,
           startFence: () => true,
         });
-        await apply({ extensions: { background: { action: 'clear' } } });
+        await apply({ extensions: { darwinBackground: { action: 'clear' } } });
         expect(await driver.exec('work', [probe])).toMatchObject({ exitCode: 0, stdout: '1 15\n' });
-        await apply({ extensions: { background: { action: 'set', value: false } } });
+        await apply({ extensions: { darwinBackground: { action: 'set', value: false } } });
         expect(
           await driver.exec('work', [probe], {
             env: { PATH: '/tmp', PERL5OPT: '-MNoSuchModuleForAdmissionTest' },

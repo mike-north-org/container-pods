@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import {
   bareMacosBackground,
+  BareLockError,
   BareSettingError,
   BareStorageError,
   BareUnsupportedError,
@@ -27,5 +28,6 @@ it('exports both bare providers, their refusals and the background setting from 
   expect(BareSettingError.prototype).toBeInstanceOf(Error);
   expect(BareStorageError.prototype).toBeInstanceOf(Error);
   expect(BareUnsupportedError.prototype).toBeInstanceOf(Error);
-  expect(bareMacosBackground).toBe('background');
+  expect(bareMacosBackground).toBe('darwinBackground');
+  expect(BareLockError).toBeTypeOf('function');
 });

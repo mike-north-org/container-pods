@@ -9,7 +9,7 @@ export interface BareState {
   readonly metadata: Readonly<Record<string, string>>;
   /** Absolute nice value required for later commands, when configured. */
   readonly nice?: number;
-  /** Whether later commands require the macOS background mark. */
+  /** Whether later commands require their internal Darwin background mark set or cleared. */
   readonly background?: boolean;
 }
 

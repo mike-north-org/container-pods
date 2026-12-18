@@ -21,7 +21,12 @@ export {
   bareMacosBackground,
 } from './bare-driver.js';
 export type { BareDriver, BareDriverOptions } from './bare-driver.js';
-export { BareSettingError, BareStorageError, BareUnsupportedError } from './bare/error.js';
+export {
+  BareLockError,
+  BareSettingError,
+  BareStorageError,
+  BareUnsupportedError,
+} from './bare/error.js';
 export { parseNodeProfile } from './node-profile.js';
 export type {
   NodeProfile,

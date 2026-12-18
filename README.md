@@ -120,10 +120,11 @@ the NIC device name from the caller, and inventory reports IPv4 by device.
 
 ## Bare macOS and Linux drivers
 
-`createBareMacosDriver({ exec, root, startFence })` and
-`createBareLinuxDriver({ exec, root, startFence })` manage directories on the
-node. Use an existing, dedicated, caller-owned absolute `root` and an absolute
-image directory. The driver copies the image into `<root>/<name>/workspace`,
+`createBareMacosDriver({ exec, node, root, startFence })` and
+`createBareLinuxDriver({ exec, node, root, startFence })` manage directories on
+the node. Pass the absolute path to its Node.js executable as `node`. Use an
+existing, dedicated, caller-owned absolute `root` and an absolute image
+directory. The driver copies the image into `<root>/<name>/workspace`,
 preserving modes and copying symlinks as links. Admission state, settings and
 metadata live beside the workspace in `<root>/<name>/state.json`.
 
@@ -131,23 +132,59 @@ A bare pod provides **no isolation or resource limits**. Commands run with
 the host user's normal access and the workspace as their working directory.
 Start opens admission through the fence. Stop and force-stop close admission
 without signalling or waiting for existing processes. Restart closes admission
-before attempting the fenced start. Pause and resume are unsupported. Callers
-serialize operations per name, including command admission against lifecycle
-changes, and keep managed paths free of mounts and external layout changes.
+before attempting the fenced start, leaving admission closed if the fence
+refuses. Pause and resume are unsupported. A per-pod lock on the node orders
+lifecycle operations, state writes, archives and guest admission across driver
+instances. Admission holds the lock through guest exec. Existing guests can
+continue after stop. A lock still occupied after three seconds of contention
+raises `BareLockError` with its path. A crashed holder can leave the lock
+behind. Remove that lock only after confirming the holder and any in-flight
+node command are gone.
+
+The filesystem boundary covers inputs supplied to the library, including pod
+names, paths, archive contents and argv. A concurrent process running as the
+same host user already has that user's access. Races with changes that process
+makes to the filesystem layout are outside the threat model. Keep managed
+paths free of mounts. Guest argv runs with the supplied environment, or the
+minimal node environment when omitted. The launcher has its own environment.
 
 Both drivers store exact absolute `nice` values from −20 to 19. macOS also
-supports the boolean `extensions.background` setting (`bareMacosBackground`),
-which requests or removes Darwin background scheduling and I/O throttling.
-Settings are applied before each command. An unapplied value prevents the
-command from running and raises `BareSettingError`. Samples report workspace
-disk use where measurable.
+supports the boolean `extensions.darwinBackground` setting
+(`bareMacosBackground`). The launcher sets and verifies the guest process's
+own internal Darwin background mark for `true`, or clears and verifies it for
+`false`. An externally imposed mark can still keep a guest backgrounded.
+The OS describes effects on scheduling, I/O throttling and efficiency-core
+placement on Apple Silicon. Effective policy also depends on other kernel
+inputs. See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html),
+[XNU priority handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c)
+and [XNU task policy](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c).
+An unapplied setting prevents guest exec and raises `BareSettingError`.
 
-The node needs Node.js 22.14 or later and the native `ps`, `du` and `renice`
-utilities. macOS background settings use the system `taskpolicy` and Perl.
-Archives use system tar on macOS and `bsdtar` from `libarchive-tools`
-on Ubuntu. Export publishes by rename to an absolute archive path outside the
-managed entries. Import takes the configured `root` as storage, restores saved
-state and consults the fence before publishing running admission.
+Create, launch and import stage in a named sibling directory under `root`.
+They publish via [macOS exclusive rename](https://keith.github.io/xcode-man-pages/rename.2.html)
+or [Linux no-replace rename](https://man7.org/linux/man-pages/man2/rename.2.html).
+The operation refuses if the destination exists or exclusive rename is
+unavailable. Export stages beside the absolute archive path and publishes via
+same-filesystem rename. Stage names include the pod name and a random token.
+The node computes and returns the name before creating the stage and records
+it for cleanup under the pod lock on the next operation. A confirmed export
+failure before publication leaves the old archive intact. If the publication
+reply is lost, the caller cannot tell whether the archive was replaced.
+
+Archives contain saved state and all workspace regular files, directories
+and symlinks as links, with modes and mtimes. ACLs, xattrs and filesystem flags
+are excluded. Export refuses sockets, FIFOs and devices before publication.
+Keep the workspace stable during export. Admission can stay open and existing
+guest processes can still write. Import takes the configured `root` as storage
+and consults the fence before publishing running admission.
+
+| Methods                                                                        | Node dependencies                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Inventory, lifecycle, metadata, settings writes, samples, exec, export, import | Caller-selected absolute `node` path for [Node.js 22.14 or later](https://nodejs.org/download/release/v22.14.0/docs/api/cli.html), with an explicit management environment                                                                                                                                                                                    |
+| Create, launch, import and exec                                                | System [`/usr/bin/python3`](https://docs.python.org/3/using/cmdline.html), for native exclusive rename and guest admission                                                                                                                                                                                                                                    |
+| Exec with stored nice                                                          | `/usr/bin/renice` and `/bin/ps`. macOS BSD [renice(8)](https://keith.github.io/xcode-man-pages/renice.8.html) and [ps(1)](https://keith.github.io/xcode-man-pages/ps.1.html), or Linux util-linux [renice(1)](https://manpages.ubuntu.com/manpages/noble/man1/renice.1.html) and procps-ng [ps(1)](https://manpages.ubuntu.com/manpages/noble/man1/ps.1.html) |
+| Samples                                                                        | `/usr/bin/du` for workspace disk use where measurable. See [macOS du(1)](https://keith.github.io/xcode-man-pages/du.1.html) and [Linux du(1)](https://man7.org/linux/man-pages/man1/du.1.html)                                                                                                                                                                |
+| Export and import                                                              | [BSD tar](https://manpages.debian.org/trixie/libarchive-tools/bsdtar.1.en.html) at `/usr/bin/tar` on macOS and `/usr/bin/bsdtar` on Linux (Ubuntu package `libarchive-tools`)                                                                                                                                                                                 |
 
 ## Conformance suite
 
@@ -157,6 +194,14 @@ driver, image and timeout, and a scenario preparation hook where needed. Cases
 marked `fabricated` require observations a real backend cannot produce on
 demand; skip those when testing a live provider. Declare optional backend features
 and use `conformanceSkipReason` to explain unsupported cases.
+
+Declare `pause` for C6 and C22, and `fenced-restart-resume` for C29 if both
+restart and resume refuse a denied fence before issuing any command. Declare
+`archive-failure-injection` for C26 with an `archiveFailure` fixture, and
+`unsupported-apply-observation` for C28 with an `unsupportedApply` write
+counter. These two cases run on bare hosts. The other fabricated cases
+require injection of malformed inventory, unknown state, pending operation
+or graceful-stop failure observations.
 
 ## Preparing an LXD node
 

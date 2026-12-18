@@ -6,6 +6,7 @@ import { BareStorageError, BareUnsupportedError } from '../../src/bare/error.js'
 import { parseApplyRequest } from '../../src/settings.js';
 
 const success = { exitCode: 0, signal: null, stdout: '', stderr: '' };
+const node = '/test/bin/node';
 
 /** Return a parsed request so these tests exercise the public apply boundary. */
 function request(input: unknown) {
@@ -25,7 +26,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
         await expect(driver.create('/tmp/image', name)).rejects.toThrow();
         expect(calls).toEqual([]);
       },
@@ -36,7 +37,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, root: '/tmp/pods', startFence: () => true });
+      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
       await expect(driver.create('/tmp/image', '../escape')).rejects.toThrow();
       await expect(driver.pause('pod')).rejects.toBeInstanceOf(BareUnsupportedError);
       await expect(driver.resume('pod')).rejects.toBeInstanceOf(BareUnsupportedError);
@@ -47,7 +48,8 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
       const exec: Exec = () => {
         throw new Error('unexpected command');
       };
-      expect(() => create({ exec, root: 'relative', startFence: () => true })).toThrow();
+      expect(() => create({ exec, node, root: 'relative', startFence: () => true })).toThrow();
+      expect(() => create({ exec, node: 'node', root: '/pods', startFence: () => true })).toThrow();
     });
 
     it('refuses launch at the fence before issuing any command', async () => {
@@ -56,7 +58,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, root: '/tmp/pods', startFence: () => false });
+      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => false });
       await expect(driver.launch('/tmp/image', 'pod')).rejects.toBeInstanceOf(StartRefusedError);
       expect(calls).toEqual([]);
     });
@@ -67,7 +69,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
         calls.push(request);
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
       };
-      const driver = create({ exec, root: '/tmp/pods', startFence: () => true });
+      const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
       await expect(driver.import('/tmp/pod.tar', 'pod', '/tmp/other')).rejects.toBeInstanceOf(
         BareStorageError,
       );
@@ -82,7 +84,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
         await expect(driver.create(image, 'pod')).rejects.toThrow();
         expect(calls).toEqual([]);
       },
@@ -96,7 +98,7 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
           calls.push(request);
           return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
         };
-        const driver = create({ exec, root: '/tmp/pods', startFence: () => true });
+        const driver = create({ exec, node, root: '/tmp/pods', startFence: () => true });
         await expect(driver.export('pod', archive)).rejects.toThrow();
         await expect(driver.import(archive, 'pod', '/tmp/pods')).rejects.toThrow();
         expect(calls).toEqual([]);
@@ -109,7 +111,7 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
   const exec: Exec = () => {
     throw new Error('unexpected command');
   };
-  const driver = createBareMacosDriver({ exec, root: '/pods', startFence: () => true });
+  const driver = createBareMacosDriver({ exec, node, root: '/pods', startFence: () => true });
   const result = await driver.apply(
     'work',
     request({
@@ -117,7 +119,7 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
       memoryMax: { action: 'set', value: 4096 },
       nice: { action: 'set', value: 20 },
       extensions: {
-        background: { action: 'set', value: 1 },
+        darwinBackground: { action: 'set', value: 1 },
         nice: { action: 'clear' },
         unknown: { action: 'set', value: false },
       },
@@ -131,18 +133,19 @@ it('refuses inexact settings and namespace lookalikes without a node command', a
     'unsupported',
     'unsupported',
   ]);
-  const linux = createBareLinuxDriver({ exec, root: '/pods', startFence: () => true });
+  const linux = createBareLinuxDriver({ exec, node, root: '/pods', startFence: () => true });
   expect(
-    (await linux.apply('work', request({ extensions: { background: { action: 'clear' } } })))
-      .extensions?.background?.status,
+    (await linux.apply('work', request({ extensions: { darwinBackground: { action: 'clear' } } })))
+      .extensions?.darwinBackground?.status,
   ).toBe('unsupported');
-  expect(driver.capabilities()).toEqual(['nice', 'background']);
+  expect(driver.capabilities()).toEqual(['nice', 'darwinBackground']);
   expect(linux.capabilities()).toEqual(['nice']);
 });
 
 it('never removes a running workspace without force', async () => {
   const calls: ExecRequest[] = [];
   const driver = createBareLinuxDriver({
+    node,
     root: '/pods',
     startFence: () => true,
     exec: (call) => {
@@ -154,14 +157,14 @@ it('never removes a running workspace without force', async () => {
     },
   });
   await expect(driver.remove('work')).rejects.toThrow(/running/);
-  expect(calls).toHaveLength(1);
+  expect(calls.map((call) => call.args?.[3])).toEqual(['lock', 'clean-stage', 'read', 'unlock']);
 });
 
 it('checks the start fence before any node command', async () => {
   const exec: Exec = () => {
     throw new Error('unexpected command');
   };
-  const driver = createBareMacosDriver({ exec, root: '/pods', startFence: () => false });
+  const driver = createBareMacosDriver({ exec, node, root: '/pods', startFence: () => false });
   await expect(driver.start('work')).rejects.toBeInstanceOf(StartRefusedError);
   await expect(driver.pendingOperations('work')).resolves.toBe(false);
 });
@@ -169,12 +172,16 @@ it('checks the start fence before any node command', async () => {
 it('closes admission before consulting a refusing restart fence', async () => {
   let state = '{"status":"running","metadata":{}}';
   const driver = createBareLinuxDriver({
+    node,
     root: '/pods',
     startFence: () => {
       expect(state).toContain('"status":"stopped"');
       return false;
     },
     exec: (call) => {
+      if (['lock', 'clean-stage', 'unlock'].includes(call.args?.[3] ?? '')) {
+        return Promise.resolve(success);
+      }
       if (call.args?.[3] === 'read') {
         return Promise.resolve({ ...success, stdout: JSON.stringify(state) });
       }
@@ -191,22 +198,22 @@ it('closes admission before consulting a refusing restart fence', async () => {
 });
 
 it.each([
-  { failure: 'copy', calls: ['stage-pod', 'copy', 'remove'], method: 'create' },
-  { failure: 'write', calls: ['stage-pod', 'copy', 'write', 'remove'], method: 'create' },
+  { failure: 'copy', calls: ['plan-pod', 'stage-pod', 'copy'], method: 'create' },
+  { failure: 'write', calls: ['plan-pod', 'stage-pod', 'copy', 'write'], method: 'create' },
   {
     failure: 'publish-pod',
-    calls: ['stage-pod', 'copy', 'write', 'publish-pod', 'remove'],
+    calls: ['plan-pod', 'stage-pod', 'copy', 'write', 'publish-pod'],
     method: 'create',
   },
-  { failure: 'tar', calls: ['stage-pod', 'tar', 'remove'], method: 'import' },
+  { failure: 'tar', calls: ['plan-pod', 'stage-pod', 'tar'], method: 'import' },
   {
     failure: 'tar',
-    calls: ['read', 'stage-archive', 'tar', 'remove'],
+    calls: ['read', 'plan-archive', 'stage-archive', 'tar'],
     method: 'export',
   },
   {
     failure: 'publish-archive',
-    calls: ['read', 'stage-archive', 'tar', 'publish-archive', 'remove'],
+    calls: ['read', 'plan-archive', 'stage-archive', 'tar', 'publish-archive'],
     method: 'export',
   },
 ] as const)(
@@ -215,10 +222,10 @@ it.each([
     const operations: string[] = [];
     const stage = method === 'export' ? '/backups/.container-pods-export-temp' : '/pods/.work-temp';
     const exec: Exec = (call) => {
-      const operation = call.command === 'node' ? call.args?.[3] : 'tar';
+      const operation = call.command === node ? call.args?.[3] : 'tar';
       if (!operation) throw new Error('unexpected command');
       operations.push(operation);
-      if (operation === 'remove') expect(call.args?.slice(6)).toEqual([stage]);
+      if (operation.startsWith('stage-')) expect(call.args?.slice(6)).toEqual([stage]);
       if (operation === failure)
         return Promise.resolve({ ...success, exitCode: 1, stderr: 'injected' });
       const stdout =
@@ -227,7 +234,7 @@ it.each([
           : JSON.stringify(stage);
       return Promise.resolve({ ...success, stdout });
     };
-    const driver = createBareLinuxDriver({ exec, root: '/pods', startFence: () => true });
+    const driver = createBareLinuxDriver({ exec, node, root: '/pods', startFence: () => true });
     const archive = '/backups/work.tar';
     const action = {
       create: () => driver.create('/image', 'work'),
@@ -235,6 +242,6 @@ it.each([
       export: () => driver.export('work', archive),
     };
     await expect(action[method]()).rejects.toThrow('injected');
-    expect(operations).toEqual(calls);
+    expect(operations).toEqual(['lock', 'clean-stage', ...calls, 'clean-stage', 'unlock']);
   },
 );

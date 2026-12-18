@@ -12,7 +12,9 @@ export type ConformanceFeature =
   | 'ipv4'
   | 'pause'
   | 'runtime-tmpfs'
-  | 'fenced-restart-resume';
+  | 'fenced-restart-resume'
+  | 'archive-failure-injection'
+  | 'unsupported-apply-observation';
 
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
@@ -110,7 +112,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   {
     id: 'C28',
     title: 'unsupported extension does not write',
-    fabricated: true,
+    requires: ['unsupported-apply-observation'],
     async run(c) {
       if (!c.unsupportedApply) throw new Error('Backend cannot observe unsupported writes');
       await c.driver.launch(c.image, c.name);
@@ -473,7 +475,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   {
     id: 'C26',
     title: 'failed export preserves bytes and cleans staging',
-    fabricated: true,
+    requires: ['archive-failure-injection'],
     async run(c) {
       if (!c.archiveFailure) throw new Error('Backend cannot prepare a failing export');
       const archive = c.archiveFailure;

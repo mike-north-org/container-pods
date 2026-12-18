@@ -50,7 +50,8 @@ export type BareLinuxOptions = Assert<
 >;
 export type BareMacosResult = Assert<Equal<ReturnType<typeof createBareMacosDriver>, BareDriver>>;
 export type BareLinuxResult = Assert<Equal<ReturnType<typeof createBareLinuxDriver>, BareDriver>>;
-export const bareSetting: 'background' = bareMacosBackground;
+export const bareSetting: 'darwinBackground' = bareMacosBackground;
+export type BareNodeExecutable = Assert<Equal<BareDriverOptions['node'], string>>;
 export const bareErrors = [BareSettingError, BareStorageError, BareUnsupportedError];
 export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
 export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
