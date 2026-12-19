@@ -32,7 +32,18 @@ export type {
   RuntimeReport,
   RuntimeValue,
 } from './runtime.js';
-export type { LxdDriverOptions } from './lxd-driver.js';
+export type { LxdDriver, LxdDriverOptions } from './lxd-driver.js';
+export { updateGuest } from './guest-update.js';
+export type {
+  GuestFileInstall,
+  GuestOutput,
+  GuestRunStep,
+  GuestUpdateBlocker,
+  GuestUpdateOptions,
+  GuestUpdateOutcome,
+  GuestUpdateResult,
+  GuestUpdateStep,
+} from './guest-update.js';
 export {
   createBareMacosDriver,
   createBareLinuxDriver,

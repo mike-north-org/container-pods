@@ -1,0 +1,368 @@
+/** Drive real scoping and exact inventory through fake buffered and streaming transports. */
+import { expect, it } from 'vitest';
+import type { Exec, ExecRequest, ExecResult, StreamingExec } from '../../src/exec.js';
+import { updateGuest } from '../../src/guest-update.js';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { guestUpdateLatch } from '../support/guest-update.js';
+
+const id = 'expected-instance';
+const running = [
+  { name: 'guest', type: 'container', status: 'Running', config: { 'volatile.uuid': id } },
+];
+const install = {
+  kind: 'install-file',
+  path: '/etc/example',
+  bytes: Uint8Array.of(0, 255),
+  mode: 0o640,
+  uid: 12,
+  gid: 13,
+} as const;
+const run = {
+  kind: 'run',
+  argv: ['/bin/cat', 'literal\narg'],
+  as: { uid: 12, gid: 13, supplementaryGroups: [14] },
+  cwd: '/',
+  output: 'buffered',
+  stdin: Uint8Array.of(255, 0),
+} as const;
+const batch = {
+  kind: 'locked',
+  path: '/run/example.lock',
+  createMode: 0o640,
+  waitSeconds: 0,
+  steps: [install, run, { ...install, path: '/etc/next' }],
+} as const;
+
+const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
+const frames = (...rows: readonly unknown[][]): string =>
+  rows.map((row) => `${JSON.stringify(row)}\n`).join('');
+
+/** Inspect only the protocol input so tests are independent of the embedded Python source. */
+function body(request: ExecRequest): unknown {
+  return JSON.parse(Buffer.from(request.stdin ?? []).toString('utf8')) as unknown;
+}
+
+function fixture(
+  options: {
+    read?: (index: number) => unknown;
+    write?: Exec;
+    stream?: StreamingExec;
+    probe?: Exec;
+  } = {},
+) {
+  const calls: ExecRequest[] = [];
+  const writes: ExecRequest[] = [];
+  const probes: ExecRequest[] = [];
+  let lookup = 0;
+  const driver = createLxdDriver({
+    project: 'example',
+    canStart: () => {
+      throw new Error('Guest updates must not start instances');
+    },
+    exec: async (request) => {
+      calls.push(request);
+      if (request.args?.[4] === 'list')
+        return result(JSON.stringify(options.read?.(lookup++) ?? running));
+      if (JSON.stringify(body(request)).includes('"probe":true')) {
+        probes.push(request);
+        return options.probe ? options.probe(request) : result('container-pods-guest-update/1\n');
+      }
+      writes.push(request);
+      return options.write
+        ? options.write(request)
+        : result(frames(['result', 0, 'changed'], ['done']));
+    },
+    ...(options.stream ? { streamingExec: options.stream } : {}),
+  });
+  return { driver, calls, writes, probes };
+}
+
+it.each([
+  ['not-found', []],
+  ['wrong-type', [{ name: 'guest', type: 'virtual-machine' }]],
+  ['uncertain-observation', [...running, ...running]],
+  ['uncertain-observation', [{ ...running[0], config: {} }]],
+  ['wrong-instance', [{ ...running[0], config: { 'volatile.uuid': 'replacement' } }]],
+  ['not-running', [{ ...running[0], status: 'Frozen' }]],
+])('refuses %s before executing any guest command', async (kind, rows) => {
+  const { driver, calls } = fixture({ read: () => rows });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] }),
+  ).toMatchObject({ status: 'refused', blockers: [{ kind }] });
+  expect(calls).toHaveLength(1);
+});
+
+it('validates the entire plan and streaming capability before any dispatch', async () => {
+  const { driver, calls } = fixture();
+  await expect(
+    updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [install, { ...install, path: '/etc/../file' }],
+    }),
+  ).rejects.toThrow(TypeError);
+  await expect(
+    updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [{ ...batch, steps: [{ ...install, path: batch.path }] }],
+    }),
+  ).rejects.toThrow(TypeError);
+  const streaming = { ...run, output: 'stream' } as const;
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install, streaming] }),
+  ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
+  const withStream = fixture({
+    stream: () => {
+      throw new Error('Unexpected stream');
+    },
+  });
+  expect(
+    await updateGuest(withStream.driver, 'guest', { expectedInstanceId: id, steps: [streaming] }),
+  ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
+  expect(calls).toEqual([]);
+  expect(withStream.calls).toEqual([]);
+});
+
+it('probes before mutating and rechecks identity after the probe and before every phase', async () => {
+  const unavailable = fixture({ probe: () => Promise.resolve({ ...result(''), exitCode: 1 }) });
+  expect(
+    await updateGuest(unavailable.driver, 'guest', { expectedInstanceId: id, steps: [install] }),
+  ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
+  expect(unavailable.writes).toEqual([]);
+  const replaced = fixture({ read: (index) => (index < 2 ? running : []) });
+  expect(
+    await updateGuest(replaced.driver, 'guest', { expectedInstanceId: id, steps: [install, run] }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      { step: [0], status: 'changed' },
+      { step: [1], status: 'skipped', reason: 'Guest instance was not found' },
+    ],
+  });
+  expect(replaced.writes).toHaveLength(1);
+  expect(replaced.calls.map((request) => request.args?.[4])).toEqual([
+    'list',
+    'exec',
+    'list',
+    'exec',
+    'list',
+  ]);
+});
+
+it('snapshots the plan before reading and sends literal argv and binary input through one scoped batch', async () => {
+  const bytes = Uint8Array.of(0, 255);
+  const argv: string[] = [...run.argv];
+  const { driver, writes } = fixture({
+    read: () => {
+      bytes[0] = 44;
+      argv[1] = 'mutated';
+      return running;
+    },
+    write: () =>
+      Promise.resolve(
+        result(
+          frames(
+            ['result', 0, 'already-satisfied'],
+            ['stdout', 1, 'AP8='],
+            ['result', 1, 'completed', 0, null],
+            ['done'],
+          ),
+        ),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [
+      {
+        ...batch,
+        steps: [
+          { ...install, bytes },
+          { ...run, argv },
+        ],
+      },
+    ],
+  });
+  expect(outcome).toMatchObject({
+    status: 'completed',
+    steps: [
+      { step: [0, 0], status: 'already-satisfied' },
+      {
+        step: [0, 1],
+        status: 'completed',
+        result: { exitCode: 0, stdoutBytes: Buffer.from([0, 255]) },
+      },
+    ],
+  });
+  expect(writes).toHaveLength(1);
+  const request = writes[0];
+  if (!request) throw new Error('Missing update request');
+  expect(request.args?.slice(0, 10)).toEqual([
+    'LXC_ALIASES=1',
+    'lxc',
+    '--project',
+    'example',
+    'exec',
+    '--force-noninteractive',
+    '--',
+    'guest',
+    'python3',
+    '-I',
+  ]);
+  expect(body(request)).toMatchObject({
+    lock: { path: batch.path, waitSeconds: 0, createMode: 0o640 },
+    steps: [{ bytes: 'AP8=' }, { argv: run.argv, as: run.as, stdin: '/wA=' }],
+  });
+});
+
+it.each(['lock-busy', 'failed'])(
+  'distinguishes lock %s from dispatched children',
+  async (status) => {
+    const { driver, writes } = fixture({
+      write: () => Promise.resolve(result(frames(['lock', status], ['done']))),
+    });
+    expect(
+      await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+    ).toMatchObject({
+      status: 'partial',
+      steps: [
+        { step: [0], status },
+        { step: [0, 0], status: 'skipped' },
+        { step: [0, 1], status: 'skipped' },
+        { step: [0, 2], status: 'skipped' },
+        { step: [1], status: 'skipped' },
+      ],
+    });
+    expect(writes).toHaveLength(1);
+  },
+);
+
+it('stops after a confirmed precondition mismatch and never dispatches remaining phases', async () => {
+  const { driver, writes } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(
+          frames(['result', 0, 'precondition-failed', 'Guest file contents differ'], ['done']),
+        ),
+      ),
+  });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      { step: [0, 0], status: 'precondition-failed' },
+      { step: [0, 1], status: 'skipped' },
+      { step: [0, 2], status: 'skipped' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  expect(writes).toHaveLength(1);
+});
+
+it('keeps the acknowledged prefix and marks a submitted batch suffix uncertain on disconnect', async () => {
+  const { driver, writes } = fixture({
+    write: () =>
+      Promise.resolve({ ...result(frames(['result', 0, 'changed']) + '["result"'), exitCode: 1 }),
+  });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+  ).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      { step: [0, 0], status: 'changed' },
+      { step: [0, 1], status: 'indeterminate' },
+      { step: [0, 2], status: 'indeterminate' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  expect(writes).toHaveLength(1);
+});
+
+it('applies output backpressure before exit and treats sink failure as uncertain', async () => {
+  const gate = guestUpdateLatch();
+  const output = guestUpdateLatch();
+  const controller = new AbortController();
+  const { driver, writes } = fixture({
+    stream: async (request, sink) => {
+      expect(request.signal).toBe(controller.signal);
+      expect(body(request)).toMatchObject({ steps: [{}, { stdin: '/wA=' }, {}] });
+      await sink(
+        'stdout',
+        Buffer.from(
+          frames(
+            ['result', 0, 'changed'],
+            ['stderr', 1, '/wA='],
+            ['result', 1, 'completed', 0, null],
+          ),
+        ),
+      );
+      return { exitCode: 0, signal: null };
+    },
+  });
+  let finished = false;
+  const execution = updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    signal: controller.signal,
+    steps: [{ ...batch, steps: [install, { ...run, output: 'stream' }, install] }, install],
+    onOutput: async (chunk) => {
+      expect(chunk).toEqual({ step: [0, 1], channel: 'stderr', bytes: Buffer.from([255, 0]) });
+      output.resolve();
+      await gate.promise;
+      throw new Error('sink failed');
+    },
+  }).then((value) => {
+    finished = true;
+    return value;
+  });
+  await Promise.race([
+    output.promise,
+    execution.then(() => {
+      throw new Error('Update exited before delivering output');
+    }),
+  ]);
+  expect(finished).toBe(false);
+  gate.resolve();
+  expect(await execution).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      { step: [0, 0], status: 'changed' },
+      { step: [0, 1], status: 'indeterminate' },
+      { step: [0, 2], status: 'indeterminate' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  expect(writes).toEqual([]);
+});
+
+it('propagates pre-dispatch cancellation and reports cancellation during dispatch as uncertain', async () => {
+  const aborted = new AbortController();
+  const reason = new Error('Cancelled');
+  const { driver, calls } = fixture({
+    write: (request) => {
+      aborted.abort(reason);
+      expect(request.signal).toBe(aborted.signal);
+      return Promise.reject(reason);
+    },
+  });
+  expect(
+    await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      signal: aborted.signal,
+      steps: [install, install],
+    }),
+  ).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      { step: [0], status: 'indeterminate', reason: 'Guest update was cancelled after dispatch' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  const before = calls.length;
+  await expect(
+    updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      signal: aborted.signal,
+      steps: [install],
+    }),
+  ).rejects.toBe(reason);
+  expect(calls).toHaveLength(before);
+});

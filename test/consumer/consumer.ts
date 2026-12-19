@@ -3,6 +3,15 @@ import type {
   ApplyResult,
   ExecRequest,
   ExecResult,
+  GuestFileInstall,
+  GuestOutput,
+  GuestRunStep,
+  GuestUpdateBlocker,
+  GuestUpdateOptions,
+  GuestUpdateOutcome,
+  GuestUpdateResult,
+  GuestUpdateStep,
+  LxdDriver,
   StreamingExec,
   PodDriver,
   PodInfo,
@@ -20,7 +29,13 @@ type RuntimeHasNoCallback = AssertNoDriver<
 export const runtimeHasNoDriver: RuntimeHasNoDriver = false;
 export const runtimeHasNoCallback: RuntimeHasNoCallback = false;
 import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
-import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
+import {
+  createLxdDriver,
+  launchTemplate,
+  parseNodeProfile,
+  parseTemplate,
+  updateGuest,
+} from 'container-pods';
 import {
   bareMacosBackground,
   BareAdmissionError,
@@ -48,6 +63,39 @@ export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type UpdaterArguments = Assert<
+  Equal<Parameters<typeof updateGuest>, [LxdDriver, string, GuestUpdateOptions]>
+>;
+export type UpdaterReturn = Assert<
+  Equal<ReturnType<typeof updateGuest>, Promise<GuestUpdateResult>>
+>;
+export type UpdaterSteps = Assert<Equal<GuestUpdateOptions['steps'], readonly GuestUpdateStep[]>>;
+export type UpdaterDriver = Assert<Equal<ReturnType<typeof createLxdDriver>, LxdDriver>>;
+export type UpdaterOutput = Assert<
+  Equal<Parameters<NonNullable<GuestUpdateOptions['onOutput']>>[0], GuestOutput>
+>;
+export type UpdaterBlockers = Assert<
+  Equal<
+    Extract<GuestUpdateResult, { status: 'refused' }>['blockers'],
+    readonly GuestUpdateBlocker[]
+  >
+>;
+export type UpdaterOutcomes = Assert<
+  Equal<Exclude<GuestUpdateResult, { status: 'refused' }>['steps'], readonly GuestUpdateOutcome[]>
+>;
+
+/** The packaged API accepts exact file bytes and explicit numeric command credentials. */
+export function guestUpdateFromPackage(
+  driver: LxdDriver,
+  instanceId: string,
+  file: GuestFileInstall,
+  command: GuestRunStep,
+) {
+  return updateGuest(driver, 'guest', { expectedInstanceId: instanceId, steps: [file, command] });
+}
+
+// @ts-expect-error Standalone runs require explicit numeric credentials.
+export const invalidUpdateIdentity: GuestRunStep['as'] = 'template-user';
 export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;

@@ -15,6 +15,7 @@ import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './
 import { verifyLxdIdentity } from './lxd/identity.js';
 import { applyCpuWeight } from './lxd/cpu-weight.js';
 import { isLocalCgroupHost } from './lxd/cgroup-locality.js';
+import { registerGuestUpdateDriver } from './lxd/guest-update-driver.js';
 import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
 import {
   isApplyResultForRequest,
@@ -214,16 +215,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     }
     return 'written';
   }
-  async function getInstance(name: string): Promise<PodInfo | undefined> {
+  async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
     const result = await run({
       command: 'lxc',
       args: ['list', '--format', 'json', '--', `^${name}$`],
+      ...(signal === undefined ? {} : { signal }),
     });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
     const entries = parseInventory(result.stdout, { name, project });
     return entries[0];
   }
-  return {
+  const driver = {
     /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
     prepare(profile: ParsedNodeProfile) {
       return prepareLxd(run, project, profile);
@@ -1237,4 +1239,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
       ]);
     },
   };
+  registerGuestUpdateDriver(driver, {
+    observe: getInstance,
+    canStream: typeof options.streamingExec === 'function',
+  });
+  return driver;
 }
+
+/** The concrete LXD driver, including exact inventory and noninteractive exec. @public */
+export type LxdDriver = ReturnType<typeof createLxdDriver>;
