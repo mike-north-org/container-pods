@@ -8,10 +8,24 @@ import { StreamDiagnostics } from '../stream-diagnostics.js';
 const exec = createLocalExec();
 const name = `ctp-stream-${randomBytes(4).toString('hex')}`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
+// The guest root filesystem is not replaced by a boot-time temporary mount.
+const markerDirectory = `/${name}`;
+const marker = `${markerDirectory}/release`;
 
 beforeAll(async () => {
   const result = await exec({ command: 'lxc', args: ['launch', image, name] });
   expect(result.exitCode).toBe(0);
+  // Degraded still means systemd has completed its startup jobs.
+  const boot = await exec({
+    command: 'lxc',
+    args: ['exec', name, '--', 'timeout', '120', 'systemctl', 'is-system-running', '--wait'],
+  });
+  expect(boot.stdout.trim(), `Guest boot failed: ${boot.stderr}`).toMatch(/^(running|degraded)$/);
+  const directory = await exec({
+    command: 'lxc',
+    args: ['exec', name, '--', 'mkdir', markerDirectory],
+  });
+  expect(directory.exitCode).toBe(0);
 });
 afterAll(async () => {
   await exec({ command: 'lxc', args: ['delete', '--force', name] });
@@ -37,7 +51,9 @@ it('preserves input bytes and delivers output before exit', async () => {
       [
         'sh',
         '-c',
-        'cat; printf "\\377\\000" >&2; n=0; while [ ! -f /tmp/stream-release ]; do n=$((n+1)); [ "$n" -lt 300 ] || exit 1; sleep .1; done',
+        'cat; printf "\\377\\000" >&2; n=0; while [ ! -f "$1" ]; do n=$((n+1)); [ "$n" -lt 300 ] || exit 1; sleep .1; done',
+        'sh',
+        marker,
       ],
       { stdin: new Uint8Array([0, 255, 13, 10]) },
       (channel, bytes) => {
@@ -69,7 +85,7 @@ it('preserves input bytes and delivers output before exit', async () => {
         ]);
         expect(finished).toBe(false);
         diagnostics.releaseStarted(performance.now());
-        const release = await driver.exec(name, ['touch', '/tmp/stream-release']);
+        const release = await driver.exec(name, ['touch', marker]);
         diagnostics.releaseFinished(performance.now(), {
           exitCode: release.exitCode,
           signal: release.signal,
