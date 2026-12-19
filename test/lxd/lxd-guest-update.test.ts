@@ -78,7 +78,8 @@ it('checks CAS and ownership, rejects symlinks, and publishes whole files to a c
     steps: [{ status: 'failed' }],
   });
 
-  // The reader must see both versions and reject any intermediate contents.
+  // Hold the original inode open across publication and avoid read-ahead.
+  const release = `${directory}/reader-release`;
   const gate = guestUpdateLatch();
   const reader = driver.execStream(
     name,
@@ -90,21 +91,19 @@ it('checks CAS and ownership, rejects symlinks, and publishes whole files to a c
 from pathlib import Path
 from time import monotonic, sleep
 import sys
-p = Path(sys.argv[1])
-old, new = b'A' * 131072, b'B' * 131072
-assert p.read_bytes() == old
-print('ready')
-end = monotonic() + 30
-while monotonic() < end:
-    data = p.read_bytes()
-    if data == new:
-        break
-    assert data == old
-    sleep(0.001)
-else:
-    raise RuntimeError('new version unseen')
+p, release = map(Path, sys.argv[1:])
+with p.open('rb', buffering=0) as original:
+    assert original.read(65536) == b'A' * 65536
+    print('ready')
+    end = monotonic() + 30
+    while not release.exists():
+        assert monotonic() < end, 'release gate timed out'
+        sleep(0.02)
+    assert original.read() == b'A' * 65536, 'old descriptor observed an in-place rewrite'
+assert p.read_bytes() == b'B' * 131072, 'fresh open did not observe the replacement'
 `,
       path,
+      release,
     ],
     { signal: AbortSignal.timeout(35000) },
     (channel) => {
@@ -123,6 +122,7 @@ else:
       steps: [{ status: 'changed' }],
     });
   } finally {
+    await checked(['touch', release]);
     expect((await reader).exitCode).toBe(0);
   }
 });
