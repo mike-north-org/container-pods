@@ -279,6 +279,47 @@ it('refuses ambiguous effective disk targets even when the launch-named device m
   expect(events).toEqual(['observe']);
 });
 
+it.each([false, true])(
+  'refuses an unreadable disk target with another matching disk present (%s)',
+  async (hasMatchingDisk) => {
+    const { driver, writes } = fixture(() => [
+      {
+        ...instance,
+        expanded_devices: {
+          'template-mount-0': { ...instance.expanded_devices['template-mount-0'], path: null },
+          ...(hasMatchingDisk ? { inherited: instance.expanded_devices['template-mount-0'] } : {}),
+        },
+      },
+    ]);
+    expect(
+      await convergeTemplate(
+        driver,
+        template({
+          mounts: [{ type: 'bind', source: '/srv/shared', target: '/data', readonly: true }],
+        }),
+        'guest',
+        {
+          ...options,
+          steps: [
+            {
+              kind: 'install-file',
+              path: '/data/marker',
+              bytes: Buffer.from('verified'),
+              mode: 0o600,
+              uid: 0,
+              gid: 0,
+            },
+          ],
+        },
+      ),
+    ).toMatchObject({
+      status: 'refused',
+      blockers: [{ kind: 'unverified', key: 'mounts' }],
+    });
+    expect(writes).toEqual([]);
+  },
+);
+
 it.each([
   { device: 'template-mount-0', key: 'mounts', config: { readonly: 'yes' }, matches: true },
   { device: 'template-mount-0', key: 'mounts', config: { readonly: 'no' }, matches: false },

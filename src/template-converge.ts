@@ -157,9 +157,15 @@ function mountMatch(
   if (!configRecord(expanded)) return undefined;
   const namesByTarget = new Map<string, string | null>();
   for (const [name, device] of Object.entries(expanded)) {
-    if (configRecord(device) && device.type === 'disk' && typeof device.path === 'string') {
-      namesByTarget.set(device.path, namesByTarget.has(device.path) ? null : name);
+    if (!configRecord(device) || device.type !== 'disk') {
+      continue;
     }
+    // An unreadable target prevents proving either absence or uniqueness of a declared bind.
+    const path = device.path;
+    if (typeof path !== 'string' || !path.startsWith('/')) {
+      return undefined;
+    }
+    namesByTarget.set(path, namesByTarget.has(path) ? null : name);
   }
   const declared: [string, Record<string, string>][] = [];
   let missing = false;
