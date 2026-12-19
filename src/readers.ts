@@ -24,6 +24,8 @@ export type Memory = Readonly<
 /** One caller-timed node observation. */
 export interface NodeReading {
   readonly at: number;
+  /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
+  readonly bootId?: string;
   readonly cpu: readonly CpuCounter[];
   readonly memory: Memory;
   readonly unknowns: readonly string[];
@@ -111,6 +113,15 @@ async function observe(exec: Exec, request: ExecRequest): Promise<ExecResult | u
   } catch {
     return undefined;
   }
+}
+/** Accept only a complete single UUID record, so partial reads cannot imply identity. */
+function bootIdentity(result: ExecResult | undefined): string | undefined {
+  if (result?.exitCode !== 0) return undefined;
+  const match =
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\n?(?![\s\S])/i.exec(
+      result.stdout,
+    );
+  return match?.[1]?.toLowerCase();
 }
 function integer(value: string | undefined, source: string): bigint {
   if (value === undefined || !/^\d+$/.test(value)) throw new ReaderFormatError(`Invalid ${source}`);
@@ -302,6 +313,8 @@ export function parseMacosCpuTicks(text: string): MacosCpuTicks {
 /** A macOS host observation; missing source values are identified in unknowns. */
 export interface MacosNodeReading {
   readonly at: number;
+  /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
+  readonly bootId?: string;
   readonly logicalCpuCount?: bigint;
   readonly totalMemory?: bigint;
   readonly cpuTicks?: MacosCpuTicks;
@@ -362,7 +375,7 @@ const macosPageNames = [
  * Read macOS capacity and usage through the supplied executor. Stock sysctl and
  * vm_stat report capacity and page counts; caller-supplied Python uses the Mach
  * host_statistics HOST_CPU_LOAD_INFO interface for exact cumulative ticks.
- * The caller clock is sampled after all four independent reads.
+ * The caller clock is sampled after all independent reads.
  */
 export async function readMacosNode(
   exec: Exec,
@@ -378,8 +391,14 @@ export async function readMacosNode(
     args: ['-I', '-S', '-B', '-c', macosCpuProgram],
   });
   const vm = await observe(exec, { command: '/usr/bin/vm_stat' });
+  const boot = await observe(exec, {
+    command: '/usr/sbin/sysctl',
+    args: ['-n', 'kern.bootsessionuuid'],
+  });
   const at = options.clock();
   const unknowns: string[] = [];
+  const bootId = bootIdentity(boot);
+  if (bootId === undefined) unknowns.push('bootId');
   const scalar = (result: ExecResult | undefined, name: string): bigint | undefined => {
     if (result?.exitCode !== 0) {
       unknowns.push(name);
@@ -403,6 +422,7 @@ export async function readMacosNode(
     if (!Object.hasOwn(pages, name)) unknowns.push(`pages.${name}`);
   return Object.freeze({
     at,
+    ...(bootId === undefined ? {} : { bootId }),
     ...(logicalCpuCount === undefined ? {} : { logicalCpuCount }),
     ...(totalMemory === undefined ? {} : { totalMemory }),
     ...(cpuTicks === undefined ? {} : { cpuTicks }),
@@ -414,18 +434,30 @@ export async function readMacosNode(
 export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
   const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });
   const mem = await observe(exec, { command: 'cat', args: ['--', '/proc/meminfo'] });
+  const boot = await observe(exec, {
+    command: 'cat',
+    args: ['--', '/proc/sys/kernel/random/boot_id'],
+  });
   const at = options.clock();
+  const bootId = bootIdentity(boot);
   const complete = (stdout: string, ok: boolean): string =>
     ok ? stdout : stdout.slice(0, stdout.lastIndexOf('\n') + 1);
   const cpu = parseProcStat(complete(stat?.stdout ?? '', stat?.exitCode === 0));
   const memory = parseMeminfo(complete(mem?.stdout ?? '', mem?.exitCode === 0));
   const unknowns = [
+    ...(bootId === undefined ? ['bootId'] : []),
     ...(stat?.exitCode === 0 ? [] : ['/proc/stat']),
     ...(mem?.exitCode === 0 ? [] : ['/proc/meminfo']),
     ...(cpu.some((row) => row.name === 'cpu') ? [] : ['cpu']),
     ...names.filter((name) => memory[name] === undefined),
   ];
-  return Object.freeze({ at, cpu, memory, unknowns: Object.freeze(unknowns) });
+  return Object.freeze({
+    at,
+    ...(bootId === undefined ? {} : { bootId }),
+    cpu,
+    memory,
+    unknowns: Object.freeze(unknowns),
+  });
 }
 /** Return raw state deltas; aggregate requires complete CPU sets in both readings. */
 export function cpuDeltas(
