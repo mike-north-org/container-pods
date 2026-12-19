@@ -3,20 +3,16 @@ import {
   cpSync,
   mkdtempSync,
   mkdirSync,
-  readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
-  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { execFileSync } from 'node:child_process';
-import { dirname, relative, resolve, isAbsolute } from 'node:path';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
-import GithubSlugger from 'github-slugger';
 import ts from 'typescript';
 
 /** A standalone example and the location of its opening fence. */
@@ -27,8 +23,6 @@ export interface Sample {
   tsx?: boolean;
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
-markdown.normalizeLink = (url) => url;
-markdown.validateLink = () => true;
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
@@ -48,65 +42,6 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
       throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
     return [];
-  });
-}
-
-/** Collect supported inline and angle destinations, rejecting unchecked link forms. */
-export function relativeLinks(text: string): string[] {
-  const env = {};
-  const tokens = markdown.parse(text, env);
-  if (Object.keys((env as { references?: Record<string, unknown> }).references ?? {}).length)
-    throw new Error('Reference links are unsupported; rewrite as inline links');
-  let depth = 0;
-  return tokens.flatMap((token) => {
-    const raw: string[] = [];
-    if (token.type === 'inline') {
-      const source = token.content;
-      if (
-        (token.children ?? []).some(
-          (child) => child.type === 'link_open' || child.type === 'image',
-        ) &&
-        /\\|&(?:#[a-z\d]+|[a-z][a-z\d]+);/i.test(source)
-      )
-        throw new Error('Link source contains escapes or entities; rewrite without them');
-      const starts = /\]\(\s*|<(?=[a-z][a-z\d+.-]*:)/gi;
-      for (const match of source.matchAll(starts)) {
-        const start = match.index + match[0].length;
-        if (match[0].startsWith('<')) {
-          const end = source.indexOf('>', start);
-          if (end >= 0) raw.push(source.slice(start, end));
-        } else {
-          const parsed = markdown.helpers.parseLinkDestination(source, start, source.length);
-          if (parsed.ok) {
-            let literal = source.slice(start, parsed.pos);
-            if (literal.startsWith('<') && literal.endsWith('>')) literal = literal.slice(1, -1);
-            raw.push(literal);
-          }
-        }
-      }
-    }
-    return [token, ...(token.children ?? [])].flatMap((child) => {
-      if (child.type === 'html_inline' || child.type === 'html_block')
-        throw new Error('Raw HTML is unsupported; rewrite as Markdown');
-      if (child.type === 'link_close') depth--;
-      if (
-        (child.type === 'text' &&
-          depth === 0 &&
-          (markdown.linkify.test(child.content) || /\bwww\.[a-z0-9]/i.test(child.content))) ||
-        (child.type === 'text' && depth === 0 && /\b[a-z][a-z\d+.-]*:[^\s]+/i.test(child.content))
-      )
-        throw new Error(
-          'Bare autolink is unsupported; rewrite as an inline link or HTTPS angle autolink',
-        );
-      if (child.type === 'link_open') depth++;
-      if (child.type !== 'link_open' && child.type !== 'image') return [];
-      const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
-      if (typeof href === 'string' && raw.shift() !== href)
-        throw new Error(
-          'Link destination differs from source; rewrite without escapes or entities',
-        );
-      return typeof href === 'string' ? [href] : [];
-    });
   });
 }
 
@@ -199,116 +134,55 @@ export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
   }
 }
 
-/** Discover nested reference pages. */
-function pages(directory: string): string[] {
-  return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
-    const path = resolve(directory, entry.name);
-    return entry.isDirectory() ? pages(path) : entry.name.endsWith('.md') ? [path] : [];
-  });
+/** Interpret optional local link checker results without hiding execution errors. */
+export function lycheeResult(result: {
+  status: number | null;
+  error?: NodeJS.ErrnoException;
+}): 'unavailable' | 'failed' | 'passed' {
+  if (result.error?.code === 'ENOENT') return 'unavailable';
+  return !result.error && result.status === 0 ? 'passed' : 'failed';
 }
 
-/** Heading slugs follow GitHub's duplicate numbering. */
-function anchors(text: string): Set<string> {
-  const tokens = markdown.parse(text, {});
-  const slugger = new GithubSlugger();
-  const result = new Set<string>();
-  for (let index = 0; index < tokens.length; index++) {
-    if (tokens[index]?.type === 'heading_open') {
-      const title = tokens[index + 1];
-      const value = (title?.children ?? [])
-        .map((child) =>
-          child.type === 'text' || child.type === 'code_inline'
-            ? child.content
-            : child.type === 'image'
-              ? child.content
-              : '',
-        )
-        .join('');
-      result.add(slugger.slug(value));
-    }
-  }
-  return result;
+/** List tracked Markdown paths for both local and CI checks. */
+function markdownFiles(root: string): string[] {
+  const paths = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--', '*.md'], {
+    encoding: 'utf8',
+  })
+    .split('\0')
+    .filter(Boolean);
+  if (paths.some((path) => /[\r\n]/.test(path)))
+    throw new Error('Markdown path contains a newline');
+  return paths.map((path) => `./${path}`);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
-  const root = resolve(process.argv[2] ?? '.');
-  const tracked = new Set(
-    execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached'], { encoding: 'utf8' })
-      .split('\0')
-      .filter(Boolean),
-  );
-  const files = [
-    ...readdirSync(root, { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-      .map((entry) => resolve(root, entry.name)),
-    ...pages(resolve(root, 'docs')),
-  ];
-  const seen = new Set<string>();
-  const samples: Sample[] = [];
-  let failed = false;
-  for (const file of files) {
-    if (seen.has(file)) continue;
-    seen.add(file);
-    const text = readFileSync(file, 'utf8');
-    samples.push(...extractTypeScript(text, file));
-    for (const link of relativeLinks(text)) {
-      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(link)) {
-        try {
-          const url = new URL(link);
-          if (url.protocol !== 'https:' || url.href !== link) throw new Error('Expected https');
-        } catch {
-          console.error(`${file}: invalid external link ${link}`);
-          failed = true;
-        }
-        continue;
-      }
-      const separator = link.indexOf('#');
-      const pathPart = separator < 0 ? link : link.slice(0, separator);
-      const fragment = separator < 0 ? '' : link.slice(separator + 1);
-      if (/\\|%2f|%5c/i.test(pathPart)) {
-        console.error(`${file}: unsupported path separator ${link}`);
-        failed = true;
-        continue;
-      }
-      const target = decodeURIComponent(pathPart.split('?')[0] ?? '');
-      const resolved = target
-        ? target.startsWith('/')
-          ? resolve(root, `.${target}`)
-          : resolve(dirname(file), target)
-        : file;
-      let regular = false;
-      try {
-        const real = realpathSync(resolved);
-        const fromRoot = relative(realpathSync(root), real);
-        regular =
-          tracked.has(relative(root, resolved).split('\\').join('/')) &&
-          !isAbsolute(fromRoot) &&
-          fromRoot !== '..' &&
-          !fromRoot.startsWith('../') &&
-          statSync(real).isFile();
-      } catch {
-        /* Missing targets fail below. */
-      }
-      if (!regular) {
-        console.error(`${file}: missing link ${link}`);
-        failed = true;
-      }
-      if (
-        regular &&
-        fragment &&
-        (!resolved.endsWith('.md') ||
-          !anchors(readFileSync(resolved, 'utf8')).has(decodeURIComponent(fragment)))
-      ) {
-        console.error(`${file}: missing anchor ${link}`);
-        failed = true;
-      }
-      if (regular && resolved.endsWith('.md') && !seen.has(resolved)) files.push(resolved);
+  const root = process.cwd();
+  const files = markdownFiles(root);
+  if (process.argv[2] === '--write-list') {
+    const output = process.argv[3];
+    if (!output) throw new Error('Missing list path');
+    writeFileSync(output, files.join('\n') + '\n');
+  } else {
+    const samples = files.flatMap((file) =>
+      extractTypeScript(readFileSync(resolve(root, file), 'utf8'), file),
+    );
+    if (!samples.length) throw new Error('No TypeScript documentation samples found');
+    const diagnostics = checkSamples(samples);
+    for (const diagnostic of diagnostics)
+      console.error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+    if (diagnostics.length) process.exitCode = 1;
+    else console.log(`Typechecked ${String(samples.length)} documentation samples`);
+    const result = spawnSync(
+      'lychee',
+      ['--offline', '--include-fragments', '--root-dir', root, '--', ...files],
+      { stdio: 'inherit' },
+    );
+    const outcome = lycheeResult(result);
+    if (outcome === 'unavailable')
+      console.log('Lychee not installed; local link checking runs in CI.');
+    if (outcome === 'failed') {
+      console.error('Lychee local link check failed', result.error ?? '');
+      process.exitCode = 1;
     }
   }
-  if (!samples.length) throw new Error('No TypeScript documentation samples found');
-  const diagnostics = checkSamples(samples);
-  for (const diagnostic of diagnostics)
-    console.error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
-  if (failed || diagnostics.length) process.exitCode = 1;
-  else console.log(`Typechecked ${String(samples.length)} documentation samples and checked links`);
 }

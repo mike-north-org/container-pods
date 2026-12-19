@@ -1,11 +1,9 @@
 # Contributing
 
-`npm run check:docs` checks Markdown links and heading anchors locally and
-typechecks TypeScript fences. External URLs must be well-formed HTTPS URLs;
-the check does not fetch them. Code fences require an allowed language label.
-Use inline Markdown links and images or HTTPS angle autolinks. Raw HTML,
-reference links and bare autolinks are rejected. Local targets must have the
-exact spelling of a tracked Git path; stage new files before running the check.
+`npm run check:docs` checks fence labels and typechecks TypeScript examples.
+When lychee is installed, it also checks local links and fragments offline;
+otherwise it reports that link checking runs in CI. CI runs lychee on all
+tracked Markdown files. External links are not checked.
 
 Install dependencies with `npm ci`, then run `npm run check` for typechecking,
 lint, formatting and unit tests. On macOS the archive publisher unit test needs

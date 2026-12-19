@@ -70,7 +70,6 @@
     "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
-    "github-slugger": "^2.0.0",
     "markdown-it": "^15.1.1",
     "prettier": "^3.10.3",
     "typescript": "~6.0",
