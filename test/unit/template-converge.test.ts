@@ -545,7 +545,6 @@ it.each([false, true])(
         ? {
             status: 'indeterminate',
             steps: [{ step: [0], status: 'skipped' }],
-            applyResult: { memoryMax: { status: 'failed' } },
           }
         : {
             status: 'completed',

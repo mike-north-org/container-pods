@@ -9,6 +9,8 @@ class LxdRequestTimeoutError extends Error {
     super('curl transport failed: request timed out');
   }
 }
+/** A completed asynchronous operation returned a failure from the daemon. */
+export class LxdCompletedOperationError extends Error {}
 
 /** A complete HTTP response and its optional instance version. */
 export interface LxdHttpResponse {

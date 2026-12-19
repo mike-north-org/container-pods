@@ -41,6 +41,20 @@ const batch = {
 } as const;
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
+
+it('preserves the executor diagnostic when a guest update reply is lost', async () => {
+  const { driver } = fixture({ write: () => Promise.reject(new Error('transport disconnected')) });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      {
+        status: 'indeterminate',
+        reason: expect.stringContaining('transport disconnected') as string,
+      },
+    ],
+  });
+});
 const frames = (...rows: readonly unknown[][]): string =>
   rows.map((row) => `${JSON.stringify(row)}\n`).join('');
 
@@ -465,7 +479,12 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
   ).toMatchObject({
     status: 'indeterminate',
     steps: [
-      { step: [0], status: 'indeterminate', reason: 'Guest update was cancelled after dispatch' },
+      {
+        step: [0],
+        status: 'indeterminate',
+        reason: 'Guest update was cancelled after dispatch: Cancelled',
+        cause: reason,
+      },
       { step: [1], status: 'skipped' },
     ],
   });
@@ -476,7 +495,7 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
       signal: aborted.signal,
       steps: [install],
     }),
-  ).rejects.toBe(reason);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
   expect(calls).toHaveLength(before);
 });
 

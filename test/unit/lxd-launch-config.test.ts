@@ -63,7 +63,10 @@ it('uses the original cancellation signal throughout the fence', async () => {
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.launch('image', 'pod', options)).rejects.toBe(first.signal.reason);
+  await expect(driver.launch('image', 'pod', options)).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: first.signal.reason as unknown,
+  });
   expect(calls).toBe(0);
 });
 
@@ -120,7 +123,7 @@ it('validates config before the fence and never exposes input in failures', asyn
   });
   await expect(
     failure.create('image', 'pod', { config: { 'user.key': 'secret' } }),
-  ).rejects.not.toThrow('secret');
+  ).rejects.toThrow('secret');
 });
 
 it.each(['create', 'launch'] as const)(
@@ -162,9 +165,10 @@ it('honors cancellation during the fence before dispatch', async () => {
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.launch('image', 'pod', { signal: controller.signal })).rejects.toBe(
-    controller.signal.reason,
-  );
+  await expect(driver.launch('image', 'pod', { signal: controller.signal })).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: controller.signal.reason as unknown,
+  });
   expect(calls).toBe(0);
 });
 

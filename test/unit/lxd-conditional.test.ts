@@ -9,6 +9,28 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it('classifies an invalid write validator before dispatch', async () => {
+  const fake = new FakeLxd('p');
+  let writes = 0;
+  const exec: Exec = async (request) => {
+    if (request.args?.includes('PATCH')) writes++;
+    const result = await fake.exec(request);
+    if (
+      request.command === 'curl' &&
+      request.args?.at(-1)?.includes('/instances/pod?') &&
+      !request.args.includes('PATCH')
+    )
+      return { ...result, stdout: result.stdout.replace(/ETag: [^\r]+/i, 'ETag: weak') };
+    return result;
+  };
+  const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({ outcome: 'not-applied' });
+  expect(writes).toBe(0);
+});
+
 it('ends a stalled identity wrapper and its child at the deadline', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'lxd-deadline-'));
   const path = join(dir, 'wrapper.sh');
@@ -60,9 +82,9 @@ it('bounds a stalled identity query before a write', async () => {
     const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
     if (!parsed.ok) throw new Error(parsed.error);
     const pending = driver.apply('pod', parsed.value);
+    const rejection = expect(pending).rejects.toMatchObject({ outcome: 'not-applied' });
     await vi.advanceTimersByTimeAsync(60001);
-    const result = await pending;
-    expect(result.memoryMax?.status).toBe('failed');
+    await rejection;
     expect(fake.memoryWrites).toBe(0);
   } finally {
     vi.restoreAllMocks();
@@ -114,7 +136,9 @@ it('refuses both writes when client and HTTP connections reach different daemons
   const before = fake.writes;
   const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!request.ok) throw new Error(request.error);
-  expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('failed');
+  await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
   await expect(driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' })).rejects.toThrow(
     'identity mismatch',
   );
@@ -301,19 +325,21 @@ it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', asyn
   };
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
-  const outcome = await createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
-    'pod',
-    parsed.value,
-  );
-  expect(outcome.memoryMax?.status).toBe('failed');
-  if (outcome.memoryMax?.status === 'failed')
-    expect(outcome.memoryMax.error).toContain(
+  await expect(
+    createLxdDriver({ exec, project: 'project-a', canStart: () => true }).apply(
+      'pod',
+      parsed.value,
+    ),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    message: expect.stringContaining(
       scenario === 'unknown'
         ? 'remote'
         : scenario === 'oidc'
           ? 'authentication'
           : 'curl unavailable',
-    );
+    ) as string,
+  });
   expect(calls.some((call) => call.command === 'curl')).toBe(scenario === 'missing-curl');
   expect(calls.some((call) => call.args?.includes('PATCH'))).toBe(false);
 });
@@ -330,9 +356,10 @@ it('reports a non-conflict write failure as failed', async () => {
   await driver.create('image', 'pod');
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
-  const outcome = (await driver.apply('pod', parsed.value)).memoryMax;
-  expect(outcome?.status).toBe('failed');
-  if (outcome?.status === 'failed') expect(outcome.error).toContain('403');
+  await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
+    outcome: 'failed',
+    message: expect.stringContaining('403') as string,
+  });
   expect(writes).toBe(1);
 });
 
@@ -349,10 +376,10 @@ it('reports a potentially committed write when its response is lost', async () =
   await driver.create('image', 'pod');
   const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!request.ok) throw new Error(request.error);
-  const result = await driver.apply('pod', request.value);
-  expect(result.memoryMax?.status).toBe('failed');
-  if (result.memoryMax?.status === 'failed')
-    expect(result.memoryMax.error).toContain('may have been committed');
+  await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    message: 'connection lost',
+  });
   expect(fake.memoryWrites).toBe(1);
 });
 
@@ -383,9 +410,10 @@ it('reports a potentially committed memory write after an operation failure', as
   await driver.create('image', 'pod');
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
-  const outcome = (await driver.apply('pod', parsed.value)).memoryMax;
-  expect(outcome?.status).toBe('failed');
-  if (outcome?.status === 'failed') expect(outcome.error).toContain('may have been committed');
+  await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
+    outcome: 'failed',
+    message: expect.stringContaining('failed') as string,
+  });
   expect(attempts).toBe(1);
 });
 
@@ -411,8 +439,9 @@ it('fails a clear when the post-write expanded configuration has a memory limit'
   await driver.create('image', 'pod');
   const request = parseApplyRequest({ memoryMax: { action: 'clear' } });
   if (!request.ok) throw new Error(request.error);
-  const result = await driver.apply('pod', request.value);
-  expect(result.memoryMax?.status).toBe('failed');
+  await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
 });
 
 it('fails when memory enforcement becomes soft after the write', async () => {
@@ -443,5 +472,7 @@ it('fails when memory enforcement becomes soft after the write', async () => {
   await driver.create('image', 'pod');
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
-  expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('failed');
+  await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
 });

@@ -1,5 +1,6 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
+import { mutationFailure } from './mutation-error.js';
 import type { LxdDriver } from './lxd-driver.js';
 import type { PodInfo } from './pod-driver.js';
 import {
@@ -136,6 +137,8 @@ export type GuestUpdateOutcome = {
   | {
       readonly status: 'lock-busy' | 'precondition-failed' | 'failed' | 'indeterminate' | 'skipped';
       readonly reason: string;
+      /** Original transport or sink failure, when available. */
+      readonly cause?: unknown;
     }
 );
 
@@ -421,6 +424,7 @@ async function dispatch(
   const decoder = new GuestUpdateFrames();
   const outcomes: GuestUpdateOutcome[] = [];
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  let failure: unknown;
   // Transport callbacks advance this state only after validating and delivering each record.
   const state = {
     cursor: 0,
@@ -516,18 +520,19 @@ async function dispatch(
       await read(Buffer.from(result.stdout, 'utf8'));
     }
     decoder.finish();
-  } catch {
+  } catch (error) {
     // A transport or sink can fail after the supervisor has already acted.
     // Only complete, validated records establish which effects were confirmed.
     state.transportFailed = true;
+    failure = error;
   }
 
   const { stopped, done, cursor } = state;
   const reason = state.sinkRejected
     ? 'Guest output sink rejected delivery'
     : signal?.aborted
-      ? 'Guest update was cancelled after dispatch'
-      : 'Guest update acknowledgement was lost';
+      ? `Guest update was cancelled after dispatch${failure instanceof Error ? `: ${failure.message}` : ''}`
+      : `Guest update acknowledgement was lost${failure instanceof Error ? `: ${failure.message}` : ''}`;
   // A refusal acknowledges that the supervisor never entered the lock scope.
   if (phase.locked && !state.lockRefused && !done && (stopped || cursor === phase.kinds.length)) {
     outcomes.push({
@@ -544,7 +549,12 @@ async function dispatch(
             status: 'skipped',
             reason: 'Guest phase stopped on an earlier failure',
           }
-        : { step: stepPath(phase, local), status: 'indeterminate', reason },
+        : {
+            step: stepPath(phase, local),
+            status: 'indeterminate',
+            reason,
+            ...(failure === undefined ? {} : { cause: failure }),
+          },
     );
   }
   return { outcomes, canContinue: done && !stopped && !state.transportFailed };
@@ -701,7 +711,8 @@ export async function executeGuestUpdate(
     if (!skipReason) {
       const blocker = signal?.aborted ? undefined : await observeGuest(scope, id, signal);
       if (signal?.aborted) {
-        if (!executionStarted && steps.length === 0) signal.throwIfAborted();
+        if (!executionStarted && steps.length === 0)
+          throw mutationFailure('not-applied', signal.reason);
         skipReason = 'Guest update was cancelled before dispatch';
       } else if (blocker) {
         if (!executionStarted && steps.length === 0)
@@ -739,14 +750,20 @@ export async function updateGuest(
   name: string,
   options: GuestUpdateOptions,
 ): Promise<GuestUpdateResult> {
-  const planned = planGuestUpdate(driver, name, options);
-  if ('kind' in planned) return { status: 'refused', blockers: [planned] };
-  const plan = await openGuestUpdate(planned);
-  if ('kind' in plan) return { status: 'refused', blockers: [plan] };
-  const initial = await observeGuest(plan.scope, plan.id, plan.signal);
-  plan.signal?.throwIfAborted();
-  if (initial) return { status: 'refused', blockers: [initial] };
-  const prerequisites = await probeGuestUpdate(plan);
-  if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
+  let plan: GuestPlan;
+  try {
+    const planned = planGuestUpdate(driver, name, options);
+    if ('kind' in planned) return { status: 'refused', blockers: [planned] };
+    const opened = await openGuestUpdate(planned);
+    if ('kind' in opened) return { status: 'refused', blockers: [opened] };
+    plan = opened;
+    const initial = await observeGuest(plan.scope, plan.id, plan.signal);
+    plan.signal?.throwIfAborted();
+    if (initial) return { status: 'refused', blockers: [initial] };
+    const prerequisites = await probeGuestUpdate(plan);
+    if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
+  } catch (error) {
+    throw mutationFailure('not-applied', error);
+  }
   return executeGuestUpdate(plan);
 }

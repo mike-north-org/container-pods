@@ -1,5 +1,6 @@
 /** Apply an exact CPU weight through LXD configuration and host cgroup observation. */
 import type { Exec } from '../exec.js';
+import { isMutationError, mutationFailure } from '../mutation-error.js';
 import type { SettingRequest, SettingResult } from '../settings.js';
 import { mergeCpuWeight, splitLxcLines } from './cpu-weight-merge.js';
 import { namespacePreflightScript } from './namespace-preflight.js';
@@ -45,11 +46,19 @@ async function observeLive(
         '/proc/self/mountinfo',
         '/sys/fs/cgroup',
       ],
+    }).catch((error: unknown) => {
+      throw mutationFailure('indeterminate', error);
     });
-    if (live.exitCode !== 0)
-      throw new Error(live.stderr.trim() || `Live helper exited ${String(live.exitCode)}`);
+    if (live.exitCode !== 0 || live.signal !== null)
+      throw mutationFailure(
+        'indeterminate',
+        new Error(
+          live.stderr.trim() || `Live helper exited ${String(live.signal ?? live.exitCode)}`,
+        ),
+      );
     return { status: 'enforced' };
   } catch (error) {
+    if (isMutationError(error)) throw error;
     return {
       status: 'configured-only',
       reason: `Cannot observe live CPU weight: ${String(error)}`,
@@ -71,6 +80,8 @@ export async function applyCpuWeight(
   if (request.action === 'set' && (request.value < 1 || request.value > 10000))
     return { status: 'unsupported', reason: 'CPU weight must be between 1 and 10000' };
   const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
+  let written = false;
+  let writing = false;
   try {
     const record = (value: unknown): Record<string, unknown> => {
       if (typeof value !== 'object' || value === null || Array.isArray(value))
@@ -125,13 +136,16 @@ export async function applyCpuWeight(
     )
       return { status: 'unsupported', reason: 'raw.lxc contains an opaque CPU weight directive' };
     const raw = mergeCpuWeight(old ?? '', request.action === 'set' ? request.value : undefined);
+    writing = true;
     const write = await writeConfig(initial.etag, { 'raw.lxc': raw });
+    writing = false;
     if (write === 'conflict')
       return { status: 'conflict', reason: 'Instance changed since it was read' };
+    written = true;
     const updated = record(await query(path));
     const updatedConfig = record(updated['config']);
     if (raw === '' ? Object.hasOwn(updatedConfig, 'raw.lxc') : updatedConfig['raw.lxc'] !== raw)
-      return { status: 'failed', error: 'Persistent CPU weight read-back did not match' };
+      throw new Error('Persistent CPU weight read-back did not match');
     if (explicitLayout)
       return {
         status: 'configured-only',
@@ -153,6 +167,8 @@ export async function applyCpuWeight(
       endpoint,
     );
   } catch (error) {
-    return { status: 'failed', error: `Cannot configure CPU weight: ${String(error)}` };
+    if (written) throw mutationFailure('indeterminate', error);
+    if (writing && isMutationError(error)) throw error;
+    throw mutationFailure('not-applied', error);
   }
 }

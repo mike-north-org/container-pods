@@ -12,13 +12,15 @@ import {
   BareStorageError,
   BareUnsupportedError,
 } from './bare/error.js';
-import { bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
+import { BareExecError, bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
+import { isMutationError, mutationFailure } from './mutation-error.js';
 import { normalizeBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
 import { parseBareState, type BareState } from './bare/state.js';
 import type { Exec, ExecResult } from './exec.js';
 import {
+  PodReplacedError,
   StartRefusedError,
   type GuestExecOptions,
   type PodDriver,
@@ -163,12 +165,49 @@ function createBareDriver(
   const root = nodePath(suppliedRoot);
   const interpreter = nodePath(python);
   const node = bareNode(exec, interpreter, root, platform);
-  const fs = bareFilesystem(node, root);
+  const rawFs = bareFilesystem(node, root);
+  /** Distinguish management requests from observations before classifying their failures. */
+  const fs: typeof rawFs = async (operation, ...args) => {
+    const mutating = [
+      'create',
+      'start',
+      'stop',
+      'remove',
+      'prepare-restart',
+      'finish-restart',
+      'setting',
+    ].includes(operation);
+    try {
+      return await rawFs(operation, ...args);
+    } catch (error) {
+      if (!mutating) throw error;
+      if (error instanceof BareExecError) {
+        const classified = mutationFailure('indeterminate', error);
+        classified.message += `: ${String(error.rejection)}`;
+        throw classified;
+      }
+      if (error instanceof BareLockError && error.cause !== undefined)
+        throw mutationFailure('indeterminate', error);
+      if (
+        error instanceof BareLockError ||
+        error instanceof BarePythonVersionError ||
+        error instanceof BareJournalError ||
+        error instanceof PodReplacedError
+      )
+        throw mutationFailure('not-applied', error);
+      throw mutationFailure('failed', error);
+    }
+  };
 
   const fence = async (name: string, instanceId?: string): Promise<void> => {
     const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
-    if (!(await (startFenceIdentity ? startFenceIdentity(pod) : startFence(name))))
-      throw new StartRefusedError(name);
+    let permitted: boolean;
+    try {
+      permitted = await (startFenceIdentity ? startFenceIdentity(pod) : startFence(name));
+    } catch (error) {
+      throw mutationFailure('not-applied', error);
+    }
+    if (!permitted) throw new StartRefusedError(name);
   };
   const read = async (name: string): Promise<BareState | undefined> => {
     const encoded = await fs('read', name);
@@ -203,7 +242,7 @@ function createBareDriver(
     await fs('remove', name, [...expectation(options), force ? 'force' : 'ordinary']);
   };
 
-  return {
+  const driver: BareDriver = {
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
     async create(image, name) {
       validateInstanceName(name);
@@ -263,10 +302,14 @@ function createBareDriver(
       validateInstanceName(name);
       const holder = randomUUID();
       const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
-      const actual: unknown = identity === '' ? undefined : JSON.parse(identity);
-      if (actual !== undefined && actual !== null && typeof actual !== 'string')
-        throw new TypeError('Invalid bare identity');
-      await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
+      try {
+        const actual: unknown = identity === '' ? undefined : JSON.parse(identity);
+        if (actual !== undefined && actual !== null && typeof actual !== 'string')
+          throw new TypeError('Invalid bare identity');
+        await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
+      } catch (error) {
+        throw mutationFailure('indeterminate', error);
+      }
     },
     remove: (name, options) => remove(name, false, options),
     forceRemove: (name, options) => remove(name, true, options),
@@ -350,11 +393,41 @@ function createBareDriver(
     },
     async apply(name, request) {
       validateInstanceName(name);
+      let completed = false;
       return applySettings(platform, request, async (key, value) => {
-        await fs('setting', name, [key], JSON.stringify(value ?? null));
+        try {
+          await fs('setting', name, [key], JSON.stringify(value ?? null));
+          completed = true;
+        } catch (error) {
+          if (completed) throw mutationFailure('indeterminate', error);
+          throw error;
+        }
       });
     },
   };
+  /** Preflight errors occur before the management request. */
+  function classify<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
+    return async (...args: A): Promise<R> => {
+      try {
+        return await fn(...args);
+      } catch (error) {
+        if (isMutationError(error)) throw error;
+        throw mutationFailure('not-applied', error);
+      }
+    };
+  }
+  driver.create = classify(driver.create.bind(driver));
+  driver.launch = classify(driver.launch.bind(driver));
+  driver.start = classify(driver.start.bind(driver));
+  driver.stop = classify(driver.stop.bind(driver));
+  driver.forceStop = classify(driver.forceStop.bind(driver));
+  driver.pause = classify(driver.pause.bind(driver));
+  driver.resume = classify(driver.resume.bind(driver));
+  driver.restart = classify(driver.restart.bind(driver));
+  driver.remove = classify(driver.remove.bind(driver));
+  driver.forceRemove = classify(driver.forceRemove.bind(driver));
+  driver.apply = classify(driver.apply.bind(driver));
+  return driver;
 }
 
 /** Check parser ownership, then persist each supported set or clear independently. */
@@ -379,6 +452,7 @@ async function applySettings(
       await update(key, action.action === 'set' ? action.value : undefined);
       return { status: 'configured-only', reason: 'Stored for later command admission' };
     } catch (error) {
+      if (isMutationError(error)) throw error;
       if (
         error instanceof BareLockError ||
         error instanceof BarePythonVersionError ||
