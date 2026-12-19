@@ -26,7 +26,6 @@
   "types": "./dist/index.d.ts",
   "files": [
     "dist",
-    "src",
     "!dist/**/*.tsbuildinfo"
   ],
   "sideEffects": false,
@@ -69,6 +68,7 @@
     "@eslint/js": "^10.0.1",
     "@types/node": "^22.20.8",
     "eslint": "^10.17.0",
+    "markdown-it": "^15.1.1",
     "prettier": "^3.10.3",
     "typescript": "~6.0",
     "typescript-eslint": "^8.76.0",

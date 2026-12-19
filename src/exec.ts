@@ -28,7 +28,8 @@ export interface ExecRequest {
   readonly cwd?: string | undefined;
   /**
    * Bytes for the child's standard input, which is closed after they are
-   * written. When left out, standard input is closed at once.
+   * written. When left out, standard input is closed at once. Executors must
+   * keep these bytes out of request diagnostics because they may contain secrets.
    */
   readonly stdin?: string | Uint8Array | undefined;
   /** Request original output bytes alongside the UTF-8 strings from executors that support byte capture. */

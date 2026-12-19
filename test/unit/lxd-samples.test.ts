@@ -20,13 +20,33 @@ describe('LXD resource samples', () => {
     ).toEqual({ cpuNanoseconds: 120, diskBytes: { root: 512 } });
   });
 
-  it('omits indistinguishable zero CPU, swap and memory', async () => {
+  it('omits ambiguous zero CPU, swap, memory and disk in a live state', async () => {
     expect(
       await driver({
         status: 'Running',
         status_code: 103,
         cpu: { usage: 0 },
         memory: { usage: 0, swap_usage: 0 },
+        disk: { root: { usage: 0 } },
+      }).samples('ctr-1'),
+    ).toEqual({});
+  });
+
+  it('omits ambiguous zeroes and preserves positive disk observations', async () => {
+    expect(
+      await driver({ cpu: { usage: 0 }, disk: { root: { usage: 0 }, data: { usage: 2 } } }).samples(
+        'ctr-1',
+      ),
+    ).toEqual({ diskBytes: { data: 2 } });
+  });
+
+  it('omits frozen zeroes and sentinel values', async () => {
+    expect(
+      await driver({
+        status_code: 110,
+        cpu: { usage: 0 },
+        memory: { usage: -1, swap_usage: 0 },
+        disk: { root: { usage: 0 } },
       }).samples('ctr-1'),
     ).toEqual({});
   });

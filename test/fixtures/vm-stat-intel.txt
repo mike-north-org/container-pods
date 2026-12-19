@@ -1,0 +1,10 @@
+Mach Virtual Memory Statistics: (page size of 4096 bytes)
+Pages free:                                    2.
+Pages active:                                  3.
+"Translation faults":                         50.
+Decompressions:                                4.
+Compressions:                                  5.
+Pageins:                                       6.
+Pageouts:                                      7.
+Swapins:                                       0.
+Swapouts:                                      1.
