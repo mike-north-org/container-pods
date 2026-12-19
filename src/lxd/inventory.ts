@@ -134,7 +134,6 @@ function decodeInventory(
           : status === 'Frozen'
             ? 'frozen'
             : 'other';
-    const id = metadata['volatile.uuid'];
     const state = optionalObject(entry['state']);
     const network = optionalObject(state?.['network']);
     const byInterface = new Map<string, string[]>();
@@ -196,7 +195,6 @@ function decodeInventory(
           status: normalized,
           rawStatus: status,
           metadata,
-          ...(id === undefined ? {} : { instanceId: id }),
           ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
           // Interface names are untrusted keys, including names on Object.prototype.
           ...(network

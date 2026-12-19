@@ -12,6 +12,7 @@ import {
 } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseExactInventory, parseInventory } from './lxd/inventory.js';
+import { readRootVolumeIdentity } from './lxd/volume-identity.js';
 import { configuredEnvironment, diskDefinition, proxyDefinition } from './lxd/template-config.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
@@ -192,11 +193,16 @@ export interface LxdDriverOptions {
   readonly streamingExec?: StreamingExec;
   /** LXD project on the client's default remote. */
   readonly project: string;
-  /** Authorizes starting the name; the second argument includes the identity when known. */
-  readonly canStart: (name: string, pod: PodStartIdentity) => boolean | Promise<boolean>;
+  /** Authorizes starting by name before any lifecycle observation. */
+  readonly canStart: (name: string) => boolean | Promise<boolean>;
+  /** Opt-in identity-aware fence; may read pod state before it runs. */
+  readonly canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
-/** Construct an LXD driver using the caller's node executor and start fence. */
+/**
+ * Construct an LXD driver using the caller's node executor and start fence.
+ * Replacement can occur between the final identity observation and the LXD request, so callers must serialize lifecycle operations.
+ */
 export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
   // LXD validates project names as ASCII entity names and excludes separators.
@@ -230,10 +236,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
   }
   async function fence(name: string, instanceId?: string): Promise<void> {
     validateInstanceName(name);
+    const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
     if (
-      !(await options.canStart(name, { name, ...(instanceId === undefined ? {} : { instanceId }) }))
+      !(await (options.canStartIdentity ? options.canStartIdentity(pod) : options.canStart(name)))
     )
       throw new StartRefusedError(name);
+  }
+  /** Whether the caller opted into identity observation before admission. */
+  function optionsDriverCanStartIdentity(): boolean {
+    return options.canStartIdentity !== undefined;
   }
   /** A failed client call cannot establish whether the daemon committed creation. */
   async function createInstance(
@@ -312,7 +323,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     });
     if (result.exitCode !== 0 || result.signal !== null)
       throw new Error(`lxc failed: ${result.stderr}`);
-    return parseExactInventory(result.stdout, name, project);
+    const entry = parseExactInventory(result.stdout, name, project);
+    if (!entry) return undefined;
+    const instanceId = await readRootVolumeIdentity(
+      run,
+      entry.fields,
+      name,
+      project,
+      remote,
+      signal,
+    );
+    return { ...entry, pod: { ...entry.pod, ...(instanceId === undefined ? {} : { instanceId }) } };
   }
   async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
     return (await readExactInstance(name, signal))?.pod;
@@ -321,11 +342,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
   /** Compare the selected incarnation before a lifecycle request. */
   async function checkIdentity(name: string, options?: PodIdentityOptions): Promise<void> {
     validateInstanceName(name);
-    if (options?.expectedInstanceId === undefined) return;
+    const expected = options?.expectedInstanceId;
+    if (expected === undefined) return;
     const instance = await getInstance(name);
     if (!instance) throw new LxdInstanceNotFoundError(name, project);
-    if (instance.instanceId !== options.expectedInstanceId)
-      throw new PodReplacedError(options.expectedInstanceId, instance.instanceId);
+    if (instance.instanceId !== expected) throw new PodReplacedError(expected, instance.instanceId);
   }
 
   /** Build identical byte-oriented exec requests for both transports. */
@@ -866,7 +887,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async list(): Promise<PodInfo[]> {
       const result = await run({ command: 'lxc', args: ['list', '--format', 'json'] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      return parseInventory(result.stdout);
+      const pods = parseInventory(result.stdout);
+      const observed = await Promise.all(pods.map((pod) => getInstance(pod.name)));
+      return observed.filter((pod): pod is PodInfo => pod !== undefined);
     },
     /**
      * Observe one instance. Undefined is a point-in-time absence subject to LXD permissions.
@@ -1248,18 +1271,46 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string, options?: PodIdentityOptions): Promise<void> {
-      await checkIdentity(name, options);
-      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
-      await fence(name, observed);
-      await checkIdentity(name, options);
-      await command(['start', '--', name]);
+      const expected = options?.expectedInstanceId;
+      const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
+      if (!optionsDriverCanStartIdentity()) await fence(name);
+      await checkIdentity(name, captured);
+      const observed = optionsDriverCanStartIdentity()
+        ? (expected ?? (await getInstance(name))?.instanceId)
+        : expected;
+      if (optionsDriverCanStartIdentity()) await fence(name, observed);
+      const current = await readExactInstance(name);
+      if (!current) throw new LxdInstanceNotFoundError(name, project);
+      if (observed !== undefined && current.pod.instanceId !== observed)
+        throw new PodReplacedError(observed, current.pod.instanceId);
+      const stateful = current.fields['stateful'];
+      if (stateful !== undefined && typeof stateful !== 'boolean')
+        throw new Error('Invalid LXD stateful status');
+      const action = current.pod.status === 'frozen' ? 'unfreeze' : 'start';
+      await command([
+        'query',
+        instancePath(name, true),
+        '--request',
+        'PUT',
+        '--data',
+        JSON.stringify({ action, stateful: action === 'start' && stateful === true }),
+        '--wait',
+      ]);
     },
     /** Restart an instance only if the caller permits it to run. */
     async restart(name: string, options?: PodIdentityOptions): Promise<void> {
-      await checkIdentity(name, options);
-      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
-      await fence(name, observed);
-      await checkIdentity(name, options);
+      const expected = options?.expectedInstanceId;
+      const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
+      if (!optionsDriverCanStartIdentity()) await fence(name);
+      await checkIdentity(name, captured);
+      const observed = optionsDriverCanStartIdentity()
+        ? (expected ?? (await getInstance(name))?.instanceId)
+        : expected;
+      if (optionsDriverCanStartIdentity()) await fence(name, observed);
+      await checkIdentity(
+        name,
+        observed === undefined ? undefined : { expectedInstanceId: observed },
+      );
       await command(['restart', '--', name]);
     },
     /** Freeze a running instance. */
@@ -1273,13 +1324,21 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * for the instance while the state is checked and the request is made.
      */
     async resume(name: string, options?: PodIdentityOptions): Promise<void> {
-      await checkIdentity(name, options);
-      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
-      await fence(name, observed);
+      const expected = options?.expectedInstanceId;
+      const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
+      if (!optionsDriverCanStartIdentity()) await fence(name);
+      await checkIdentity(name, captured);
+      const observed = optionsDriverCanStartIdentity()
+        ? (expected ?? (await getInstance(name))?.instanceId)
+        : expected;
+      if (optionsDriverCanStartIdentity()) await fence(name, observed);
+      const selected = observed === undefined ? undefined : { expectedInstanceId: observed };
+      await checkIdentity(name, selected);
       const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(project)}`;
       const result = await run({ command: 'lxc', args: ['query', path] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);
+      await checkIdentity(name, selected);
       if (
         typeof state !== 'object' ||
         state === null ||
@@ -1288,7 +1347,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       ) {
         throw new Error('Instance is not frozen');
       }
-      await checkIdentity(name, options);
+      await checkIdentity(name, selected);
       await command([
         'query',
         path,
@@ -1316,7 +1375,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
      */
     async forceRemove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
-      await checkIdentity(name, options);
+      const expected = options?.expectedInstanceId;
+      const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
+      await checkIdentity(name, captured);
       const result = await run({ command: 'lxc', args: ['query', instancePath(name)] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);
@@ -1331,7 +1392,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         throw new Error('Invalid LXD instance state');
       const stopped = state.status !== 'Stopped';
       if (stopped) {
-        await checkIdentity(name, options);
+        await checkIdentity(name, captured);
         await command([
           'query',
           instancePath(name, true),
@@ -1345,7 +1406,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       // An ephemeral instance may already have been deleted by the stop.
       // An observation failure is not proof of absence and must propagate.
       if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
-      await checkIdentity(name, options);
+      await checkIdentity(name, captured);
       await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /** Force an instance to stop. */
@@ -1368,17 +1429,21 @@ export function createLxdDriver(options: LxdDriverOptions) {
       settings: { timeoutSeconds: number } & PodIdentityOptions,
     ): Promise<void> {
       validateInstanceName(name);
-      if (!Number.isSafeInteger(settings.timeoutSeconds) || settings.timeoutSeconds <= 0) {
+      const { timeoutSeconds, expectedInstanceId } = settings;
+      if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
-      await checkIdentity(name, settings);
+      await checkIdentity(
+        name,
+        expectedInstanceId === undefined ? undefined : { expectedInstanceId },
+      );
       await command([
         'query',
         instancePath(name, true),
         '--request',
         'PUT',
         '--data',
-        JSON.stringify({ action: 'stop', timeout: settings.timeoutSeconds, force: false }),
+        JSON.stringify({ action: 'stop', timeout: timeoutSeconds, force: false }),
         '--wait',
       ]);
     },

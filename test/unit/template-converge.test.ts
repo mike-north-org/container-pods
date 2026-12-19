@@ -28,7 +28,7 @@ const instance = {
       listen: 'tcp:127.0.0.1:12345',
       connect: 'tcp:127.0.0.1:12345',
     },
-    extra: { type: 'disk', path: '/' },
+    extra: { type: 'disk', path: '/', pool: 'pool' },
   },
 };
 const numeric = {
@@ -73,6 +73,7 @@ function fixture(
   const events: string[] = [];
   const writes: unknown[] = [];
   let reads = 0;
+  let lastRows: unknown;
   const account = templateExec(() => Promise.reject(new Error('Unexpected lifecycle hook')));
   const driver = createLxdDriver({
     project: 'example',
@@ -83,11 +84,18 @@ function fixture(
       calls.push(request);
       expect(request.command).toBe('env');
       if (request.args?.[2] === 'remote') return ok('local\n');
+      if (request.args?.[2] === 'query') {
+        const rows = lastRows as { config?: Record<string, string> }[];
+        return ok(
+          JSON.stringify({ config: { 'volatile.uuid': rows[0]?.config?.['volatile.uuid'] } }),
+        );
+      }
       expect(request.args?.slice(0, 4)).toEqual(['LXC_ALIASES=1', 'lxc', '--project', 'example']);
       if (request.args?.[4] === 'list') {
         expect(request.args.slice(8)).toEqual(['local:', '^guest$']);
         events.push('observe');
-        return ok(JSON.stringify(read(reads++)));
+        lastRows = read(reads++);
+        return ok(JSON.stringify(lastRows));
       }
       expect(request.args?.[4]).toBe('exec');
       expect(request.args?.[5]).toBe('--force-noninteractive');
@@ -220,11 +228,7 @@ it('distinguishes unavailable launch evidence from confirmed drift', async () =>
     ),
   ).toMatchObject({
     status: 'refused',
-    blockers: [
-      { kind: 'unverified', key: 'image' },
-      { kind: 'unverified', key: 'containerEnv' },
-      { kind: 'unverified', key: 'forwardPorts' },
-    ],
+    blockers: [{ kind: 'uncertain-observation' }],
   });
   expect(events).toEqual(['observe']);
   expect(apply).not.toHaveBeenCalled();
@@ -240,6 +244,7 @@ it.each([{ mounts: [mountB] }, { mounts: [mountB, mountA] }])(
       {
         ...instance,
         expanded_devices: {
+          root: { type: 'disk', path: '/', pool: 'pool' },
           'template-mount-0': { type: 'disk', source: mountA.source, path: mountA.target },
           'template-mount-1': { type: 'disk', source: mountB.source, path: mountB.target },
         },
@@ -286,6 +291,7 @@ it.each([false, true])(
       {
         ...instance,
         expanded_devices: {
+          root: { type: 'disk', path: '/', pool: 'pool' },
           'template-mount-0': { ...instance.expanded_devices['template-mount-0'], path: null },
           ...(hasMatchingDisk ? { inherited: instance.expanded_devices['template-mount-0'] } : {}),
         },

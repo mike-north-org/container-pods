@@ -342,6 +342,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       await assert.rejects(() => driver.launch(c.image, c.name), StartRefusedError);
       assert.equal(commandCount(), before);
       await assert.rejects(() => driver.start(c.name), StartRefusedError);
+      assert.equal(commandCount(), before);
     },
   },
   {
@@ -350,9 +351,11 @@ export const podDriverConformance: readonly ConformanceCase[] = [
     title: 'restart and resume fences refuse admission',
     async run(c) {
       if (!c.fenced) throw new Error('Backend cannot prepare a fenced driver');
-      const { driver } = c.fenced;
+      const { driver, commandCount } = c.fenced;
+      const before = commandCount();
       await assert.rejects(() => driver.restart(c.name), StartRefusedError);
       await assert.rejects(() => driver.resume(c.name), StartRefusedError);
+      assert.equal(commandCount(), before);
     },
   },
   {

@@ -32,9 +32,8 @@ it('targets the selected project for state reads and unfreeze', async () => {
   };
   const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
   await driver.resume('ctr-1');
-  expect(calls).toHaveLength(3);
-  expect(calls[0]?.args).toContain('project-a');
-  for (const call of calls.slice(1)) {
+  expect(calls).toHaveLength(2);
+  for (const call of calls) {
     expect(call.args).not.toContain('--project');
     expect(call.args).toContain('/1.0/instances/ctr-1/state?project=project-a');
   }

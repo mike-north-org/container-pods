@@ -14,7 +14,8 @@ interface Instance {
   description: string;
   config: Record<string, string>;
   devices: Record<string, unknown>;
-  expanded_devices: Record<string, { type: string; name?: string }>;
+  expanded_devices: Record<string, { type: string; name?: string; path?: string; pool?: string }>;
+  volumeId?: string;
   state: { network: { eth0: { addresses: { family: string; address: string; scope: string }[] } } };
 }
 
@@ -79,6 +80,7 @@ export class FakeLxd {
     const instance = this.instances.get(name);
     if (!instance) throw new Error('Instance not found');
     delete instance.config['volatile.uuid'];
+    delete instance.volumeId;
   }
   /** Number of explicit forced stop requests observed. */
   forceStopAttempts = 0;
@@ -466,6 +468,20 @@ export class FakeLxd {
           }),
         ),
       );
+    if (verb === 'query' && args[1]?.startsWith('/1.0/storage-pools/pool/volumes/container/')) {
+      const name = decodeURIComponent(
+        args[1].slice('/1.0/storage-pools/pool/volumes/container/'.length).split('?')[0] ?? '',
+      );
+      const instance = this.instances.get(name);
+      if (!instance) return Promise.resolve(fail('not found'));
+      return Promise.resolve(
+        ok(
+          JSON.stringify({
+            config: instance.volumeId === undefined ? {} : { 'volatile.uuid': instance.volumeId },
+          }),
+        ),
+      );
+    }
     if ((verb === 'launch' || verb === 'init') && args.length === 3) {
       const name = args[2] as string;
       if (this.instances.has(name)) return Promise.resolve(fail('already exists'));
@@ -474,9 +490,13 @@ export class FakeLxd {
         type: 'container',
         status: verb === 'launch' ? 'Running' : 'Stopped',
         description: 'existing description',
-        config: { 'volatile.uuid': String(this.nextId++) },
+        config: { 'volatile.uuid': String(this.nextId) },
+        volumeId: String(this.nextId++),
         devices: {},
-        expanded_devices: { eth0: { type: 'nic', name: 'eth0' } },
+        expanded_devices: {
+          root: { type: 'disk', path: '/', pool: 'pool' },
+          eth0: { type: 'nic', name: 'eth0' },
+        },
         state: {
           network: {
             eth0: { addresses: [{ family: 'inet', address: '203.0.113.7', scope: 'global' }] },
@@ -626,6 +646,20 @@ export class FakeLxd {
       )
         throw new Error('Unexpected query arguments');
       const data: unknown = JSON.parse(args[5] ?? '');
+      if (
+        typeof data === 'object' &&
+        data !== null &&
+        'action' in data &&
+        (data.action === 'start' || data.action === 'unfreeze')
+      ) {
+        if (
+          (data.action === 'start' && instance.status !== 'Stopped') ||
+          (data.action === 'unfreeze' && instance.status !== 'Frozen')
+        )
+          return Promise.resolve(fail('invalid state'));
+        instance.status = 'Running';
+        return Promise.resolve(ok());
+      }
       if (
         typeof data !== 'object' ||
         data === null ||

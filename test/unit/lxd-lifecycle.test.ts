@@ -6,6 +6,182 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('reports replacement before judging the observed resume state', async () => {
+    const host = new FakeLxd('default');
+    const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    await setup.launch('image', 'ctr-1');
+    await setup.pause('ctr-1');
+    const id = (await setup.get('ctr-1'))?.instanceId;
+    if (!id) throw new Error('Missing identity');
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: async (request) => {
+        if (
+          request.args?.[2] === 'query' &&
+          request.args[3]?.includes('/state?') &&
+          !request.args.includes('PUT')
+        ) {
+          await setup.forceRemove('ctr-1');
+          await setup.create('image', 'ctr-1');
+        }
+        return host.exec(request);
+      },
+    });
+    await expect(driver.resume('ctr-1', { expectedInstanceId: id })).rejects.toBeInstanceOf(
+      PodReplacedError,
+    );
+  });
+  it.each([
+    { status: 'Stopped', stateful: false, action: 'start', restore: false },
+    { status: 'Stopped', stateful: true, action: 'start', restore: true },
+    { status: 'Frozen', stateful: false, action: 'unfreeze', restore: false },
+  ])(
+    'starts from the checked observation for $status and stateful=$stateful',
+    async ({ status, stateful, action, restore }) => {
+      const calls: ExecRequest[] = [];
+      const driver = createLxdDriver({
+        project: 'default',
+        canStart: () => true,
+        exec: (request) => {
+          calls.push(request);
+          if (request.args?.includes('list'))
+            return Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              stderr: '',
+              stdout: JSON.stringify([
+                {
+                  name: 'ctr-1',
+                  type: 'container',
+                  status,
+                  stateful,
+                  config: {},
+                  expanded_devices: { root: { type: 'disk', path: '/', pool: 'p' } },
+                },
+              ]),
+            });
+          if (!request.args?.includes('--request'))
+            return Promise.resolve({
+              exitCode: 0,
+              signal: null,
+              stderr: '',
+              stdout: '{"config":{"volatile.uuid":"id"}}',
+            });
+          return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+        },
+      });
+      await driver.start('ctr-1', { expectedInstanceId: 'id' });
+      expect(calls.at(-1)?.args).toEqual([
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '/1.0/instances/ctr-1/state?project=default',
+        '--request',
+        'PUT',
+        '--data',
+        JSON.stringify({ action, stateful: restore }),
+        '--wait',
+      ]);
+    },
+  );
+  it.each([
+    ['start', false],
+    ['start', true],
+    ['restart', false],
+    ['restart', true],
+    ['resume', false],
+    ['resume', true],
+  ] as const)(
+    'refuses replacement while the identity fence awaits %s (explicit %s)',
+    async (operation, explicit) => {
+      const host = new FakeLxd('default');
+      const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+      await setup.launch('image', 'ctr-1');
+      if (operation === 'resume') await setup.pause('ctr-1');
+      const original = (await setup.get('ctr-1'))?.instanceId;
+      if (!original) throw new Error('Missing identity');
+      let release!: () => void;
+      let reached!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const entered = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      const driver = createLxdDriver({
+        project: 'default',
+        exec: host.exec,
+        canStart: () => true,
+        canStartIdentity: async () => {
+          reached();
+          await gate;
+          return true;
+        },
+      });
+      const selected = { expectedInstanceId: original };
+      const result = expect(
+        driver[operation]('ctr-1', explicit ? selected : undefined),
+      ).rejects.toMatchObject({ name: 'PodReplacedError', expectedInstanceId: original });
+      await entered;
+      await setup.forceRemove('ctr-1');
+      await setup.create('image', 'ctr-1');
+      selected.expectedInstanceId = (await setup.get('ctr-1'))?.instanceId ?? '';
+      release();
+      await result;
+    },
+  );
+  it.each(['start', 'restart', 'resume'] as const)(
+    'refuses %s without calling an offline executor for a legacy fence',
+    async (operation) => {
+      const driver = createLxdDriver({
+        project: 'default',
+        canStart: () => false,
+        exec: () => {
+          throw new Error('offline');
+        },
+      });
+      await expect(driver[operation]('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
+    },
+  );
+  it('captures stop timeout and identity before waiting for observation', async () => {
+    const host = new FakeLxd('default');
+    const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    await setup.launch('image', 'ctr-1');
+    const id = (await setup.get('ctr-1'))?.instanceId;
+    if (!id) throw new Error('Missing identity');
+    let release!: () => void;
+    let reached!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = new Promise<void>((resolve) => {
+      reached = resolve;
+    });
+    const requests: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: async (request) => {
+        requests.push(request);
+        if (request.args?.includes('list')) {
+          reached();
+          await gate;
+        }
+        return host.exec(request);
+      },
+    });
+    const options = { timeoutSeconds: 12, expectedInstanceId: id };
+    const stopping = driver.stop('ctr-1', options);
+    await entered;
+    options.timeoutSeconds = 99;
+    options.expectedInstanceId = 'other';
+    release();
+    await stopping;
+    expect(
+      requests.some((r) => r.args?.includes('{"action":"stop","timeout":12,"force":false}')),
+    ).toBe(true);
+  });
   it.each(['start', 'restart', 'resume'] as const)(
     'rejects an invalid name before the %s identity observation',
     async (operation) => {
@@ -30,7 +206,8 @@ describe('LXD lifecycle boundaries', () => {
       const driver = createLxdDriver({
         project: 'default',
         exec: host.exec,
-        canStart: (_name, pod) => {
+        canStart: () => true,
+        canStartIdentity: (pod) => {
           seen.push(pod);
           return true;
         },
@@ -49,7 +226,8 @@ describe('LXD lifecycle boundaries', () => {
     const driver = createLxdDriver({
       project: 'default',
       exec: host.exec,
-      canStart: (_name, pod) => {
+      canStart: () => true,
+      canStartIdentity: (pod) => {
         seen.push(pod);
         return true;
       },
@@ -136,7 +314,8 @@ describe('LXD lifecycle boundaries', () => {
     const driver = createLxdDriver({
       project: 'default',
       exec: host.exec,
-      canStart: (_name, pod) => {
+      canStart: () => true,
+      canStartIdentity: (pod) => {
         observed.push(pod);
         return true;
       },
@@ -181,8 +360,7 @@ describe('LXD lifecycle boundaries', () => {
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.start('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.args).toContain('list');
+    expect(calls).toHaveLength(0);
   });
 
   it('passes a graceful stop timeout without forcing', async () => {
@@ -231,8 +409,7 @@ describe('LXD lifecycle boundaries', () => {
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.launch('image', 'ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     await expect(driver.restart('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.args).toContain('list');
+    expect(calls).toHaveLength(0);
   });
 
   it('uses explicit force only for the force operations', async () => {
@@ -264,8 +441,7 @@ describe('LXD lifecycle boundaries', () => {
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.resume('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.args).toContain('list');
+    expect(calls).toHaveLength(0);
   });
 
   it('refuses to unfreeze an instance that is stopped', async () => {
@@ -281,7 +457,7 @@ describe('LXD lifecycle boundaries', () => {
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await expect(driver.resume('ctr-1')).rejects.toThrow();
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it('unfreezes a frozen instance through its state endpoint', async () => {
@@ -297,7 +473,7 @@ describe('LXD lifecycle boundaries', () => {
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.resume('ctr-1');
-    expect(calls[2]?.args).toEqual([
+    expect(calls[1]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       'query',
