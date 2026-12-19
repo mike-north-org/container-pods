@@ -1,6 +1,6 @@
 /** Install the packed package in an isolated consumer and verify its example. */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -21,9 +21,17 @@ try {
   writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run('npm', ['install', '--omit=dev', join(temp, packed.filename)]);
   copyFileSync(join(root, 'examples/lxd.ts'), join(temp, 'lxd.ts'));
-  // The installed archive supplies types, while the repository supplies the compiler.
+  // Resolve the compiler and Node declarations within the consumer itself.
+  const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  run('npm', [
+    'install',
+    '--ignore-scripts',
+    '--no-save',
+    `typescript@${manifest.devDependencies.typescript}`,
+    `@types/node@${manifest.devDependencies['@types/node']}`,
+  ]);
   run(process.execPath, [
-    join(root, 'node_modules/typescript/bin/tsc'),
+    join(temp, 'node_modules/typescript/bin/tsc'),
     '--noEmit',
     '--strict',
     '--skipLibCheck',
@@ -33,13 +41,15 @@ try {
     'nodenext',
     '--moduleResolution',
     'nodenext',
-    '--typeRoots',
-    join(root, 'node_modules/@types'),
+    '--types',
+    'node',
     'lxd.ts',
   ]);
-  const output = run(process.execPath, ['lxd.ts']);
-  process.stdout.write(output);
-  validateExampleOutput(output);
+  if (!process.argv.includes('--typecheck-only')) {
+    const output = run(process.execPath, ['lxd.ts']);
+    process.stdout.write(output);
+    validateExampleOutput(output);
+  }
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }
