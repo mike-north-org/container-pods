@@ -51,22 +51,49 @@ export function extractTypeScript(text: string, file: string): Sample[] {
   });
 }
 
-/** Find relative Markdown link destinations, including reference-style links. */
+/** Collect supported inline and angle destinations, rejecting unchecked link forms. */
 export function relativeLinks(text: string): string[] {
   const env = {};
   const tokens = markdown.parse(text, env);
   if (Object.keys((env as { references?: Record<string, unknown> }).references ?? {}).length)
     throw new Error('Reference links are unsupported; rewrite as inline links');
   let depth = 0;
-  return tokens.flatMap((token) =>
-    [token, ...(token.children ?? [])].flatMap((child) => {
+  return tokens.flatMap((token) => {
+    const raw: string[] = [];
+    if (token.type === 'inline') {
+      const source = token.content;
+      if (
+        (token.children ?? []).some(
+          (child) => child.type === 'link_open' || child.type === 'image',
+        ) &&
+        /\\|&(?:#[a-z\d]+|[a-z][a-z\d]+);/i.test(source)
+      )
+        throw new Error('Link source contains escapes or entities; rewrite without them');
+      const starts = /\]\(\s*|<(?=[a-z][a-z\d+.-]*:)/gi;
+      for (const match of source.matchAll(starts)) {
+        const start = match.index + match[0].length;
+        if (match[0].startsWith('<')) {
+          const end = source.indexOf('>', start);
+          if (end >= 0) raw.push(source.slice(start, end));
+        } else {
+          const parsed = markdown.helpers.parseLinkDestination(source, start, source.length);
+          if (parsed.ok) {
+            let literal = source.slice(start, parsed.pos);
+            if (literal.startsWith('<') && literal.endsWith('>')) literal = literal.slice(1, -1);
+            raw.push(literal);
+          }
+        }
+      }
+    }
+    return [token, ...(token.children ?? [])].flatMap((child) => {
       if (child.type === 'html_inline' || child.type === 'html_block')
         throw new Error('Raw HTML is unsupported; rewrite as Markdown');
       if (child.type === 'link_close') depth--;
       if (
-        child.type === 'text' &&
-        depth === 0 &&
-        (markdown.linkify.test(child.content) || /\bwww\.[a-z0-9]/i.test(child.content))
+        (child.type === 'text' &&
+          depth === 0 &&
+          (markdown.linkify.test(child.content) || /\bwww\.[a-z0-9]/i.test(child.content))) ||
+        (child.type === 'text' && depth === 0 && /\b[a-z][a-z\d+.-]*:[^\s]+/i.test(child.content))
       )
         throw new Error(
           'Bare autolink is unsupported; rewrite as an inline link or HTTPS angle autolink',
@@ -74,9 +101,13 @@ export function relativeLinks(text: string): string[] {
       if (child.type === 'link_open') depth++;
       if (child.type !== 'link_open' && child.type !== 'image') return [];
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
+      if (typeof href === 'string' && raw.shift() !== href)
+        throw new Error(
+          'Link destination differs from source; rewrite without escapes or entities',
+        );
       return typeof href === 'string' ? [href] : [];
-    }),
-  );
+    });
+  });
 }
 
 /** Compile in a temporary consumer with only the package exposed through its export map. */
@@ -234,6 +265,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const separator = link.indexOf('#');
       const pathPart = separator < 0 ? link : link.slice(0, separator);
       const fragment = separator < 0 ? '' : link.slice(separator + 1);
+      if (/\\|%2f|%5c/i.test(pathPart)) {
+        console.error(`${file}: unsupported path separator ${link}`);
+        failed = true;
+        continue;
+      }
       const target = decodeURIComponent(pathPart.split('?')[0] ?? '');
       const resolved = target
         ? target.startsWith('/')

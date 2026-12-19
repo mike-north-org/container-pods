@@ -18,6 +18,64 @@ function runGate(root: string) {
 }
 
 describe('documentation checks', () => {
+  it('rejects rewritten destinations and unsupported GFM autolinks', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      mkdirSync(resolve(root, 'docs'));
+      for (const content of ['https://a_b.example.com/', 'xmpp:foo@bar.baz']) {
+        writeFileSync(resolve(root, 'README.md'), `${content}\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+        const result = runGate(root);
+        expect(result.status).toBe(1);
+        expect(result.stderr).toContain('rewrite');
+      }
+      for (const content of [
+        '[web](https://example.com/a\\_b)',
+        '[web](https://&#101;xample.com/)',
+        '`[decoy](https://example.com/a_b)` [web](https://example.com/a\\_b)',
+      ]) {
+        writeFileSync(resolve(root, 'README.md'), `${content}\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+        expect(runGate(root).status).toBe(1);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('rejects encoded path separators even beside an untracked backslash name', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      spawnSync('git', ['init', '-q', root]);
+      mkdirSync(resolve(root, 'docs'));
+      mkdirSync(resolve(root, 'guide'));
+      writeFileSync(resolve(root, 'guide/start.md'), '# Guide\n');
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '[bad](/guide%5Cstart.md)\n\n```ts\nexport {};\n```\n',
+      );
+      spawnSync('git', ['add', 'README.md', 'guide/start.md'], { cwd: root });
+      writeFileSync(resolve(root, 'guide\\start.md'), '# Untracked\n');
+      const result = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('separator');
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '[bad](/guide%2Fstart.md)\n\n```ts\nexport {};\n```\n',
+      );
+      const slash = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(slash.status).toBe(1);
+      expect(slash.stderr).toContain('separator');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   it.each([
     ['www autolink', 'www.commonmark.org'],
     ['malformed HTML URL', '<a href="https://&#92;example.com">link</a>'],
@@ -182,7 +240,10 @@ describe('documentation checks', () => {
       expect(run('See http://example.com here.').status).toBe(1);
       expect(run('See https://example.com here.').status).toBe(1);
       expect(run('[bad](https:/example.com)').status).toBe(1);
-      expect(run('[inline](missing-inline.md) ![image](missing-image.png)').status).toBe(1);
+      const missing = run('[inline](missing-inline.md) ![image](missing-image.png)');
+      expect(missing.status).toBe(1);
+      expect(missing.stderr).toContain('missing-inline.md');
+      expect(missing.stderr).toContain('missing-image.png');
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -207,7 +268,7 @@ describe('documentation checks', () => {
     expect(checkSamples(sample).length).toBeGreaterThan(0);
   }, 30000);
 
-  it('finds relative links in nested Markdown and ignores web links', () => {
+  it('collects inline local and HTTPS destinations', () => {
     expect(relativeLinks('[example](../../examples/lxd.ts) [web](https://example.com)')).toEqual([
       '../../examples/lxd.ts',
       'https://example.com',
