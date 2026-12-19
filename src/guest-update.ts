@@ -1,0 +1,621 @@
+/** Apply explicit ordered changes to a caller-identified running LXD container. */
+import type { ExecResult } from './exec.js';
+import type { LxdDriver } from './lxd-driver.js';
+import { guestUpdateDriver, type GuestUpdateScope } from './lxd/guest-update-driver.js';
+import { GuestUpdateFrames } from './lxd/guest-update-protocol.js';
+import { guestUpdateSource } from './lxd/guest-update-source.js';
+import { LxdWrongInstanceTypeError } from './lxd/inventory.js';
+import { validateInstanceName } from './lxd/name.js';
+
+/** Publish one regular file by same-filesystem rename. @public */
+export interface GuestFileInstall {
+  readonly kind: 'install-file';
+  /** Absolute guest path beneath existing trusted directories. */
+  readonly path: string;
+  /** Exact contents, including arbitrary binary bytes. */
+  readonly bytes: Uint8Array;
+  /** Unix permission and special bits. Ownership is set first. */
+  readonly mode: number;
+  /** Numeric guest owner. */
+  readonly uid: number;
+  /** Numeric guest group. */
+  readonly gid: number;
+  /** Optional presence or byte comparison under the same serialization as publication. */
+  readonly expected?: { readonly absent: true } | { readonly bytes: Uint8Array };
+}
+
+/** Run one synchronous noninteractive guest command under explicit credentials. @public */
+export interface GuestRunStep {
+  readonly kind: 'run';
+  /** Literal executable and arguments. */
+  readonly argv: readonly string[];
+  /** Original input bytes. Omission supplies EOF. */
+  readonly stdin?: Uint8Array;
+  /** Exact numeric guest credentials, including the entire supplementary group list. */
+  readonly as: {
+    readonly uid: number;
+    readonly gid: number;
+    readonly supplementaryGroups: readonly number[];
+  };
+  /** Absolute working directory resolved under the selected credentials. */
+  readonly cwd: string;
+  /** Overrides to the guest exec environment, with no login or shell probe. */
+  readonly env?: Readonly<Record<string, string>>;
+  /** Return buffered output with the outcome or deliver bytes to the caller's sink. */
+  readonly output: 'buffered' | 'stream';
+}
+
+/** An explicit action on the guest system manager, outside any updater lock. @public */
+export type GuestSystemdStep =
+  | { readonly kind: 'systemd'; readonly action: 'daemon-reload' }
+  | {
+      readonly kind: 'systemd';
+      readonly action: 'enable' | 'disable' | 'start' | 'stop' | 'restart';
+      /** One literal unit name, including its type suffix and any instance. */
+      readonly unit: string;
+    };
+
+/** An ordered action or one file/run batch executed while holding a shared guest lock. @public */
+export type GuestUpdateStep =
+  | GuestFileInstall
+  | GuestRunStep
+  | GuestSystemdStep
+  | {
+      readonly kind: 'locked';
+      /** Stable regular file whose inode remains in the guest after release. */
+      readonly path: string;
+      /** Maximum wait on contention. Zero attempts immediate acquisition. */
+      readonly waitSeconds: number;
+      /** Exact permissions if the lock file must be created. */
+      readonly createMode: number;
+      /** Synchronous children share the parent's lock scope. */
+      readonly steps: readonly (GuestFileInstall | GuestRunStep)[];
+    };
+
+/** Original output bytes tagged with their zero-based plan index path. @public */
+export interface GuestOutput {
+  readonly step: readonly number[];
+  readonly channel: 'stdout' | 'stderr';
+  readonly bytes: Uint8Array;
+}
+
+/** A preflight observation that prevented the updater from dispatching changes. @public */
+export interface GuestUpdateBlocker {
+  readonly kind:
+    | 'not-found'
+    | 'wrong-type'
+    | 'wrong-instance'
+    | 'not-running'
+    | 'uncertain-observation'
+    | 'unsupported-capability';
+  readonly reason: string;
+}
+
+/** Guest update input; the caller serializes lifecycle, config and outer updates. @public */
+export interface GuestUpdateOptions {
+  /** Exact instance ID reported by inventory on the selected daemon and project. */
+  readonly expectedInstanceId: string;
+  /** Explicit steps in caller order. The plan is snapshotted before the first observation. */
+  readonly steps: readonly GuestUpdateStep[];
+  /** Requests cancellation of observation. Guest effects may already have occurred. */
+  readonly signal?: AbortSignal;
+  /** Awaited byte sink required wherever a command selects streaming output. */
+  readonly onOutput?: (chunk: GuestOutput) => void | Promise<void>;
+}
+
+/** An acknowledged, skipped or uncertain step, identified by its zero-based index path. @public */
+export type GuestUpdateOutcome = {
+  readonly step: readonly number[];
+  /** Buffered run output and exit evidence, when received. */
+  readonly result?: ExecResult;
+} & (
+  | { readonly status: 'changed' | 'already-satisfied' | 'completed' }
+  | {
+      /** The replacement is visible and a staging cleanup error stopped the plan. */
+      readonly status: 'changed-with-cleanup-failure';
+      readonly reason: string;
+    }
+  | {
+      readonly status: 'lock-busy' | 'precondition-failed' | 'failed' | 'indeterminate' | 'skipped';
+      readonly reason: string;
+    }
+);
+
+/** Preflight refusal or the ordered execution evidence from an attempted plan. @public */
+export type GuestUpdateResult =
+  | { readonly status: 'refused'; readonly blockers: readonly GuestUpdateBlocker[] }
+  | {
+      readonly status: 'completed' | 'partial' | 'indeterminate';
+      readonly steps: readonly GuestUpdateOutcome[];
+    };
+
+/** A serialized helper dispatch and local metadata for interpreting its records. */
+interface Phase {
+  readonly stdin: Uint8Array;
+  readonly index: number;
+  readonly locked: boolean;
+  readonly streaming: boolean;
+  readonly kinds: readonly ('install-file' | 'buffered' | 'stream' | 'systemd')[];
+}
+
+const supervisor = ['python3', '-I', '-c', guestUpdateSource];
+const protocolVersion = 'container-pods-guest-update/1\n';
+
+/** Reject paths whose traversal or comparison would depend on normalization. */
+function absolutePath(value: string, allowRoot = false): boolean {
+  return (
+    literal(value) &&
+    value.startsWith('/') &&
+    ((allowRoot && value === '/') ||
+      value
+        .slice(1)
+        .split('/')
+        .every((part) => part && part !== '.' && part !== '..'))
+  );
+}
+
+/** Require text that can survive transport to a guest OS string without substitution. */
+function literal(value: unknown): value is string {
+  return typeof value === 'string' && !/[\0\p{Cs}]/u.test(value);
+}
+
+/** Runtime shape checks preserve readonly element types at typed entry points. */
+function array(value: unknown): value is readonly unknown[] {
+  return Array.isArray(value);
+}
+
+/** Identify string-keyed inputs before inspecting fields from JavaScript callers. */
+function record(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !array(value);
+}
+
+/** Bound values to the corresponding Linux field; all-ones is a chown sentinel. */
+function integer(value: unknown, max: number): boolean {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= max;
+}
+
+/** Encode exactly one compare condition. */
+function precondition(expected: unknown): object {
+  if (record(expected)) {
+    if (expected.absent === true && !('bytes' in expected)) return { absent: true };
+    if (!('absent' in expected) && expected.bytes instanceof Uint8Array) {
+      return { bytes: Buffer.from(expected.bytes).toString('base64') };
+    }
+  }
+  throw new TypeError('Invalid guest file precondition');
+}
+
+// A literal unit name may contain systemd byte escapes and one concrete instance.
+// A suffix prevents systemctl from inferring a unit type from caller input.
+const unitName =
+  /^(?:[A-Za-z0-9:_.-]|\\x[0-9a-fA-F]{2})+(?:@(?:[A-Za-z0-9:_.-]|\\x[0-9a-fA-F]{2})+)?\.(?:service|socket|device|mount|automount|swap|target|path|timer|slice|scope)$/;
+
+/** Serialize action data once, before any asynchronous observation. */
+function serialize(
+  step: GuestFileInstall | GuestRunStep | GuestSystemdStep,
+  lockPaths: ReadonlySet<string>,
+  locked: boolean,
+): object {
+  const maxId = 0xffff_fffe;
+  if (step.kind === 'systemd') {
+    if (locked) throw new TypeError('Systemd actions require a separate guest update phase');
+    if (step.action === 'daemon-reload') {
+      if ('unit' in step) throw new TypeError('Guest daemon-reload does not take a unit');
+      return { kind: step.kind, action: step.action };
+    }
+    if (
+      !['enable', 'disable', 'start', 'stop', 'restart'].includes(step.action) ||
+      !literal(step.unit) ||
+      step.unit.length > 255 ||
+      /\s/.test(step.unit) ||
+      !unitName.test(step.unit)
+    ) {
+      throw new TypeError('Invalid named guest systemd action');
+    }
+    return { kind: step.kind, action: step.action, unit: step.unit };
+  }
+  if (step.kind === 'install-file') {
+    const { path, bytes, uid, gid, mode, expected } = step;
+    if (
+      !absolutePath(path) ||
+      lockPaths.has(path) ||
+      !integer(mode, 0o7777) ||
+      !integer(uid, maxId) ||
+      !integer(gid, maxId) ||
+      !(bytes instanceof Uint8Array)
+    ) {
+      throw new TypeError('Invalid guest file install');
+    }
+    return {
+      kind: step.kind,
+      path,
+      uid,
+      gid,
+      mode,
+      bytes: Buffer.from(bytes).toString('base64'),
+      ...(expected === undefined ? {} : { expected: precondition(expected) }),
+    };
+  }
+  if (!['run'].includes(step.kind)) throw new TypeError('Invalid guest update step');
+  const { argv, as, cwd, env, output, stdin } = step;
+  if (
+    !array(argv) ||
+    !argv[0] ||
+    ![...argv].every(literal) ||
+    !absolutePath(cwd, true) ||
+    !record(as) ||
+    !integer(as.uid, maxId) ||
+    !integer(as.gid, maxId) ||
+    !array(as.supplementaryGroups) ||
+    ![...as.supplementaryGroups].every((id) => integer(id, maxId)) ||
+    !['buffered', 'stream'].includes(output) ||
+    (stdin !== undefined && !(stdin instanceof Uint8Array))
+  ) {
+    throw new TypeError('Invalid guest run step');
+  }
+  if (
+    env !== undefined &&
+    (!record(env) ||
+      (Object.getPrototypeOf(env) !== null && Object.getPrototypeOf(env) !== Object.prototype) ||
+      Object.entries(env).some(
+        ([key, value]) => !literal(key) || key === '' || key.includes('=') || !literal(value),
+      ))
+  ) {
+    throw new TypeError('Invalid guest run environment');
+  }
+  return {
+    kind: step.kind,
+    argv: [...argv],
+    cwd,
+    as: { uid: as.uid, gid: as.gid, supplementaryGroups: [...as.supplementaryGroups] },
+    ...(env === undefined ? {} : { env: Object.fromEntries(Object.entries(env)) }),
+    ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }),
+  };
+}
+
+/** A phase is the smallest unit the client can dispatch and the guest can execute independently. */
+function phases(steps: readonly GuestUpdateStep[]): Phase[] {
+  if (!array(steps) || ![...steps].every(record)) throw new TypeError('Invalid guest update plan');
+  const plan = [...steps];
+  const lockPaths = new Set(plan.flatMap((step) => (step.kind === 'locked' ? [step.path] : [])));
+  return plan.map((step, index) => {
+    const locked = step.kind === 'locked';
+    if (
+      locked &&
+      (!absolutePath(step.path) ||
+        !Number.isFinite(step.waitSeconds) ||
+        step.waitSeconds < 0 ||
+        step.waitSeconds > Number.MAX_SAFE_INTEGER ||
+        !integer(step.createMode, 0o777) ||
+        (step.createMode & 0o022) !== 0 ||
+        !array(step.steps) ||
+        step.steps.length === 0)
+    ) {
+      throw new TypeError('Invalid guest lock batch');
+    }
+    const actions = locked ? [...step.steps] : [step];
+    const wire = actions.map((action) => {
+      if (!record(action)) throw new TypeError('Invalid guest update step');
+      return serialize(action, lockPaths, locked);
+    });
+    const kinds = actions.map((action) => (action.kind === 'run' ? action.output : action.kind));
+    return {
+      index,
+      locked,
+      kinds,
+      streaming: kinds.includes('stream'),
+      stdin: Buffer.from(
+        JSON.stringify({
+          steps: wire,
+          ...(locked
+            ? {
+                lock: {
+                  path: step.path,
+                  createMode: step.createMode,
+                  waitSeconds: step.waitSeconds,
+                },
+              }
+            : {}),
+        }),
+      ),
+    };
+  });
+}
+
+/** Convert exact inventory evidence into a stable refusal, keeping executor diagnostics private. */
+async function observe(
+  scope: GuestUpdateScope,
+  id: string,
+  signal?: AbortSignal,
+): Promise<GuestUpdateBlocker | undefined> {
+  try {
+    const pod = await scope.observe(signal);
+    if (!pod) return { kind: 'not-found', reason: 'Guest instance was not found' };
+    if (!pod.instanceId)
+      return { kind: 'uncertain-observation', reason: 'Guest instance ID is unavailable' };
+    if (pod.instanceId !== id)
+      return { kind: 'wrong-instance', reason: 'Guest instance ID differs' };
+    // LXD reports Ready once a running container signals readiness.
+    if (pod.status !== 'running' && pod.rawStatus !== 'Ready')
+      return { kind: 'not-running', reason: 'Guest instance is not running' };
+  } catch (error) {
+    if (error instanceof LxdWrongInstanceTypeError) {
+      return { kind: 'wrong-type', reason: 'Guest instance is not a container' };
+    }
+    return { kind: 'uncertain-observation', reason: 'Guest inventory could not be verified' };
+  }
+}
+
+/** Map supervisor-local paths onto the outer plan, including unstarted batch children. */
+function stepPath(phase: Phase, local: number): readonly number[] {
+  return phase.locked ? [phase.index, local] : [phase.index];
+}
+
+/** Preserve acknowledged results within a phase even when the client loses the remainder. */
+async function dispatch(
+  scope: GuestUpdateScope,
+  phase: Phase,
+  signal: AbortSignal | undefined,
+  onOutput: GuestUpdateOptions['onOutput'],
+): Promise<{ readonly outcomes: readonly GuestUpdateOutcome[]; readonly canContinue: boolean }> {
+  const decoder = new GuestUpdateFrames();
+  const outcomes: GuestUpdateOutcome[] = [];
+  const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  // Transport callbacks advance this state only after validating and delivering each record.
+  const state = {
+    cursor: 0,
+    stopped: false,
+    lockRefused: false,
+    done: false,
+    sinkRejected: false,
+    transportFailed: false,
+  };
+  const read = async (bytes: Uint8Array): Promise<void> => {
+    for (const frame of decoder.push(bytes)) {
+      if (state.done) throw new Error('Unexpected guest update record after completion');
+      if (frame.kind === 'done') {
+        if (!state.stopped && state.cursor !== phase.kinds.length)
+          throw new Error('Missing guest update records');
+        state.done = true;
+        continue;
+      }
+      if (state.stopped) throw new Error('Unexpected guest update record after failure');
+      if (frame.kind === 'lock') {
+        if (!phase.locked || state.cursor !== 0 || chunks.stdout.length || chunks.stderr.length) {
+          throw new Error('Unexpected guest lock record');
+        }
+        outcomes.push({
+          step: [phase.index],
+          status: frame.status,
+          reason: frame.status === 'lock-busy' ? 'Guest lock is busy' : 'Guest lock setup failed',
+        });
+        state.stopped = true;
+        state.lockRefused = true;
+        continue;
+      }
+      const kind = phase.kinds[state.cursor];
+      if (!kind || frame.index !== state.cursor) throw new Error('Unexpected guest step index');
+      const step = stepPath(phase, state.cursor);
+      if ('bytes' in frame) {
+        if (kind === 'stream' && onOutput) {
+          try {
+            await onOutput({ step, channel: frame.kind, bytes: frame.bytes });
+          } catch (error) {
+            state.sinkRejected = true;
+            throw error;
+          }
+        } else if (kind === 'buffered') {
+          chunks[frame.kind].push(frame.bytes);
+        } else {
+          throw new Error('Unexpected guest output record');
+        }
+        continue;
+      }
+      const status = frame.status;
+      const valid =
+        kind === 'buffered' || kind === 'stream'
+          ? status === 'failed' || (status === 'completed' && frame.exit !== undefined)
+          : frame.exit === undefined &&
+            (kind === 'install-file'
+              ? status !== 'completed'
+              : status !== 'precondition-failed' && status !== 'changed-with-cleanup-failure');
+      if (!valid) {
+        throw new Error('Unexpected guest step acknowledgement');
+      }
+      const base = {
+        step,
+        ...(kind === 'buffered' && frame.exit ? { result: buffered(frame.exit, chunks) } : {}),
+      };
+      const failed =
+        status === 'failed' ||
+        status === 'precondition-failed' ||
+        status === 'changed-with-cleanup-failure';
+      outcomes.push(
+        failed
+          ? { ...base, status, reason: frame.reason ?? commandFailure(frame.exit) }
+          : { ...base, status },
+      );
+      state.stopped = failed;
+      state.cursor += 1;
+    }
+  };
+
+  try {
+    const settings = { stdin: phase.stdin, ...(signal ? { signal } : {}) };
+    if (phase.streaming) {
+      await scope.execStream(supervisor, settings, async (channel, chunk) => {
+        // Transport stderr is outside the supervisor protocol. Only framed
+        // payload bytes are delivered to the caller's output sink.
+        if (channel === 'stdout') await read(chunk);
+      });
+    } else {
+      const result = await scope.exec(supervisor, settings);
+      await read(Buffer.from(result.stdout, 'utf8'));
+    }
+    decoder.finish();
+  } catch {
+    // A transport or sink can fail after the supervisor has already acted.
+    // Only complete, validated records establish which effects were confirmed.
+    state.transportFailed = true;
+  }
+
+  const { stopped, done, cursor } = state;
+  const reason = state.sinkRejected
+    ? 'Guest output sink rejected delivery'
+    : signal?.aborted
+      ? 'Guest update was cancelled after dispatch'
+      : 'Guest update acknowledgement was lost';
+  // A refusal acknowledges that the supervisor never entered the lock scope.
+  if (phase.locked && !state.lockRefused && !done && (stopped || cursor === phase.kinds.length)) {
+    outcomes.push({
+      step: [phase.index],
+      status: 'indeterminate',
+      reason: 'Guest lock release was not acknowledged',
+    });
+  }
+  for (let local = cursor; local < phase.kinds.length; local += 1) {
+    outcomes.push(
+      stopped
+        ? {
+            step: stepPath(phase, local),
+            status: 'skipped',
+            reason: 'Guest phase stopped on an earlier failure',
+          }
+        : { step: stepPath(phase, local), status: 'indeterminate', reason },
+    );
+  }
+  return { outcomes, canContinue: done && !stopped && !state.transportFailed };
+}
+
+/** Accumulate only explicitly buffered payloads and expose their original bytes. */
+function buffered(
+  exit: Pick<ExecResult, 'exitCode' | 'signal'>,
+  chunks: { stdout: Buffer[]; stderr: Buffer[] },
+): ExecResult {
+  const stdoutBytes = Buffer.concat(chunks.stdout.splice(0));
+  const stderrBytes = Buffer.concat(chunks.stderr.splice(0));
+  return {
+    ...exit,
+    stdoutBytes,
+    stderrBytes,
+    stdout: stdoutBytes.toString('utf8'),
+    stderr: stderrBytes.toString('utf8'),
+  };
+}
+
+/** Retain useful exit evidence even for streaming commands without buffered output. */
+function commandFailure(exit: Pick<ExecResult, 'exitCode' | 'signal'> | undefined): string {
+  if (exit?.exitCode != null) return `Guest command exited with status ${String(exit.exitCode)}`;
+  if (exit?.signal) return `Guest command ended with signal ${exit.signal}`;
+  return 'Guest command did not complete successfully';
+}
+
+/**
+ * Apply ordered live updates, stopping at the first refusal, failure or uncertainty.
+ * The client's remote configuration must not change while an update runs.
+ * @public
+ */
+export async function updateGuest(
+  driver: LxdDriver,
+  name: string,
+  options: GuestUpdateOptions,
+): Promise<GuestUpdateResult> {
+  validateInstanceName(name);
+  const { expectedInstanceId: id, onOutput, signal } = options;
+  if (!literal(id) || !id.trim()) throw new TypeError('Invalid expected guest instance ID');
+  const plan = phases(options.steps);
+  signal?.throwIfAborted();
+  const capability = guestUpdateDriver(driver);
+  if (
+    !capability ||
+    (plan.some((phase) => phase.streaming) &&
+      (!capability.canStream || typeof onOutput !== 'function'))
+  ) {
+    return {
+      status: 'refused',
+      blockers: [
+        {
+          kind: 'unsupported-capability',
+          reason:
+            'Guest update requires a concrete LXD driver and streaming requires a transport and sink',
+        },
+      ],
+    };
+  }
+  let scope: GuestUpdateScope;
+  try {
+    scope = await capability.open(name, signal);
+  } catch {
+    signal?.throwIfAborted();
+    return {
+      status: 'refused',
+      blockers: [{ kind: 'uncertain-observation', reason: 'Guest remote could not be verified' }],
+    };
+  }
+  signal?.throwIfAborted();
+  const initial = await observe(scope, id, signal);
+  signal?.throwIfAborted();
+  if (initial) return { status: 'refused', blockers: [initial] };
+  if (plan.length === 0) return { status: 'completed', steps: [] };
+  try {
+    const probe = await scope.exec(supervisor, {
+      stdin: JSON.stringify({
+        probe: true,
+        ...(plan.some((phase) => phase.kinds.includes('systemd')) ? { systemd: true } : {}),
+      }),
+      ...(signal ? { signal } : {}),
+    });
+    signal?.throwIfAborted();
+    if (probe.exitCode !== 0 || probe.signal !== null || probe.stdout !== protocolVersion) {
+      return {
+        status: 'refused',
+        blockers: [
+          {
+            kind: 'unsupported-capability',
+            reason: 'Guest supervisor prerequisites are unavailable',
+          },
+        ],
+      };
+    }
+  } catch {
+    signal?.throwIfAborted();
+    return {
+      status: 'refused',
+      blockers: [
+        {
+          kind: 'uncertain-observation',
+          reason: 'Guest supervisor prerequisites could not be verified',
+        },
+      ],
+    };
+  }
+
+  const steps: GuestUpdateOutcome[] = [];
+  let skipReason: string | undefined;
+  for (const phase of plan) {
+    if (!skipReason) {
+      const blocker = signal?.aborted ? undefined : await observe(scope, id, signal);
+      if (signal?.aborted) {
+        if (steps.length === 0) signal.throwIfAborted();
+        skipReason = 'Guest update was cancelled before dispatch';
+      } else if (blocker) {
+        if (steps.length === 0) return { status: 'refused', blockers: [blocker] };
+        skipReason = blocker.reason;
+      }
+    }
+    if (skipReason) {
+      for (const [local] of phase.kinds.entries())
+        steps.push({ step: stepPath(phase, local), status: 'skipped', reason: skipReason });
+      continue;
+    }
+    const evidence = await dispatch(scope, phase, signal, onOutput);
+    steps.push(...evidence.outcomes);
+    if (!evidence.canContinue) skipReason = 'Guest update stopped at an earlier phase';
+  }
+  const status = steps.some((step) => step.status === 'indeterminate')
+    ? 'indeterminate'
+    : steps.some((step) => 'reason' in step)
+      ? 'partial'
+      : 'completed';
+  return { status, steps };
+}

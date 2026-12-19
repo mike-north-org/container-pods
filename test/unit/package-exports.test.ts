@@ -16,7 +16,12 @@ import {
   LxdInventoryError,
   LxdInstanceNotFoundError,
   LxdWrongInstanceTypeError,
+  updateGuest,
 } from 'container-pods';
+
+it('exports the ordered guest updater from the package root', () => {
+  expect(updateGuest).toBeTypeOf('function');
+});
 
 it('exports exact lookup errors', () => {
   expect(new LxdInventoryError('ambiguous')).toBeInstanceOf(Error);
