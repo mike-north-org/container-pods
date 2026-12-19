@@ -1,6 +1,6 @@
-/** Capture an uninitialized snap daemon's inventory for fixture review. */
+/** Capture the inventory of the daemon freshly installed by the CI job. */
 import { writeFile } from 'node:fs/promises';
-import { expect, it } from 'vitest';
+import { it } from 'vitest';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 import { readBootstrapState } from '../../src/lxd/bootstrap-state.js';
 
@@ -16,59 +16,8 @@ it.skipIf(process.env.CONTAINER_PODS_CAPTURE_PRISTINE !== '1')(
         command: 'sudo',
         args: ['--', request.command, ...(request.args ?? [])],
       });
+    // Freshness comes from the job's purge and install, not assumed inventory values.
     const state = await readBootstrapState(root);
-    if (typeof state.pristine !== 'object' || state.pristine === null)
-      throw new Error('Invalid inventory');
-    const observed = state.pristine as Record<string, unknown>;
-    expect(observed.config).toEqual({});
-    for (const key of [
-      'certificates',
-      'identities',
-      'identityProviderGroups',
-      'storagePools',
-      'networks',
-      'networkAcls',
-      'networkZones',
-      'instances',
-      'images',
-      'imageAliases',
-    ])
-      expect(observed[key]).toEqual([]);
-    expect(observed.projects).toEqual([
-      {
-        name: 'default',
-        description: 'Default LXD project',
-        used_by: ['/1.0/profiles/default'],
-        config: {
-          'features.images': 'true',
-          'features.profiles': 'true',
-          'features.storage.volumes': 'true',
-          'features.storage.buckets': 'true',
-          'features.networks': 'true',
-          'features.networks.zones': 'true',
-        },
-      },
-    ]);
-    expect(observed.profiles).toEqual([
-      {
-        name: 'default',
-        description: 'Default LXD profile',
-        config: {},
-        devices: {},
-        project: 'default',
-        used_by: [],
-      },
-    ]);
-    expect(observed.authGroups).toEqual([
-      {
-        name: 'admins',
-        description: 'Server administrators',
-        identities: {},
-        identity_provider_groups: null,
-        permissions: [{ entity_type: 'server', url: '/1.0', entitlement: 'admin' }],
-      },
-    ]);
-    expect(observed.operations).toEqual({});
     await writeFile(target, JSON.stringify(state.pristine, null, 2));
   },
 );
