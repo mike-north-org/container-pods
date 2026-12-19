@@ -15,3 +15,9 @@ export function validateBarePath(path: string): void {
     throw new TypeError('Invalid node path');
   }
 }
+
+/** Normalize a valid node path without resolving it on the caller's host. */
+export function normalizeBarePath(path: string): string {
+  validateBarePath(path);
+  return posix.normalize(path).replace(/\/$/, '') || '/';
+}

@@ -266,20 +266,25 @@ def report_control_error(error):
 
 /** The kernel operation used to publish without replacing an existing destination. */
 export const exclusiveRename = String.raw`
-def exclusive_rename(source_path, target_path):
+def exclusive_rename(source_path, target_path, directory_fd=None):
     """Publish only when the destination is absent, or raise an OS error."""
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
     source, target = os.fsencode(source_path), os.fsencode(target_path)
-    if sys.platform == 'darwin':
+    if sys.platform == 'darwin' and directory_fd is not None:
+        rename = libc.renameatx_np
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = rename(directory_fd, source, directory_fd, target, 4)  # RENAME_EXCL
+    elif sys.platform == 'darwin':
         rename = libc.renamex_np
         rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
         result = rename(source, target, 4)  # RENAME_EXCL
     else:
         rename = libc.renameat2
         rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
+        fd = -100 if directory_fd is None else directory_fd  # AT_FDCWD
+        result = rename(fd, source, fd, target, 1)  # RENAME_NOREPLACE
     if result != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), target_path)

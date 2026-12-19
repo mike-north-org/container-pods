@@ -8,10 +8,10 @@ export const bareEnvironment = {
   LC_ALL: 'C',
 } as const;
 
-/** Refuse before importing helper dependencies or touching managed paths. */
+/** Python predicate for the minimum version required by bare node operations. */
 export const barePythonSupported = 'sys.version_info[:2] >= (3, 12)';
 
-/** Interpreter version gate shared by bare operations. */
+/** Refuse before importing helper dependencies or touching managed paths. */
 const versionCheck = String.raw`
 import sys
 if not (${barePythonSupported}):
