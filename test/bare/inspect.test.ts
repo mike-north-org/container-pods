@@ -16,12 +16,12 @@ it('observes a usable interpreter and a missing interpreter on the same root', a
     expect(good.os.status).toBe('ok');
     expect(good.python.status).toBe('ok');
     expect(good.root.status).toBe('ok');
-    expect(good.rename).toEqual({ status: 'ok', value: true });
-    expect(good.cleanup).toEqual({ status: 'ok', value: [] });
+    expect(good.ready.status).toBe('ok');
+    expect(good.ready.value?.name).toMatch(/^inspect-/);
     const missing = await inspectBareNode({ exec, root, python: join(root, 'missing-python') });
     expect(missing.python.status).toBe('missing');
     expect(missing.root.status).toBe('unknown');
-    expect(missing.rename.status).toBe('unknown');
+    expect(missing.ready.status).toBe('unknown');
     expect(await readdir(root)).toEqual([]);
   } finally {
     await rm(root, { recursive: true, force: true });
