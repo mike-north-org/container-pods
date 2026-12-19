@@ -1,4 +1,5 @@
 /** Counterexamples for applying a plan to an unverified or changed guest. */
+import { readFileSync } from 'node:fs';
 import { expect, it, vi } from 'vitest';
 import {
   convergeTemplate,
@@ -762,6 +763,61 @@ it('verifies a template account with an absent home and passes its requested cwd
   expect(writes).toMatchObject([
     { steps: [{ as: { uid: 1234, gid: 1235, supplementaryGroups: [1235, 1236] }, cwd: '/tmp' }] },
   ]);
+});
+
+it('uses one documented account snapshot across standalone and locked actions', async () => {
+  let uid = 1000;
+  let group = 2000;
+  let passwdReads = 0;
+  const { driver, writes } = fixture(undefined, true, {
+    account: (argv) => {
+      if (argv.at(-1) === '/etc/passwd') {
+        passwdReads++;
+        return ok(`worker:x:${uid}:1001::/home/worker:/bin/sh\n`);
+      }
+      if (argv.at(-1) === '/etc/group') return ok(`extra:x:${group}:worker\n`);
+    },
+    run: () => {
+      // Model an earlier privileged phase changing the account database.
+      if (writes.length === 1) {
+        uid = 1002;
+        group = 2002;
+      }
+      return ok('["result",0,"completed",0,null]\n["done"]\n');
+    },
+  });
+  const desired = template({ remoteUser: 'worker', userEnvProbe: 'none' });
+  expect(
+    await convergeTemplate(driver, desired, 'guest', {
+      ...options,
+      steps: [
+        { ...numeric, argv: ['/usr/sbin/usermod', '-u', '1002', '-G', '2002', 'worker'] },
+        templateRun,
+        {
+          kind: 'locked',
+          path: '/run/converge.lock',
+          waitSeconds: 0,
+          createMode: 0o600,
+          steps: [templateRun],
+        },
+      ],
+    }),
+  ).toMatchObject({ status: 'completed' });
+  expect(passwdReads).toBe(1);
+  for (const wire of writes.slice(1)) {
+    expect(wire).toMatchObject({
+      steps: [{ as: { uid: 1000, gid: 1001, supplementaryGroups: [1001, 2000] } }],
+    });
+  }
+  expect(
+    await convergeTemplate(driver, desired, 'guest', { ...options, steps: [templateRun] }),
+  ).toMatchObject({ status: 'completed' });
+  expect(passwdReads).toBe(2);
+  expect(writes.at(-1)).toMatchObject({
+    steps: [{ as: { uid: 1002, gid: 1001, supplementaryGroups: [1001, 2002] } }],
+  });
+  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
+  expect(/preflight snapshot[\s\S]{0,250}separate convergence calls/.test(readme)).toBe(true);
 });
 
 it('preserves the observed noninteractive environment and selects the account metadata', async () => {

@@ -37,7 +37,12 @@ import {
   type UserEnvProbe,
 } from './template-probe.js';
 
-/** A live template plan for one exact running instance. The caller serializes other writers. @public */
+/**
+ * A live template plan for one exact running instance. The caller serializes other writers.
+ * Template-user steps share one preflight snapshot of credentials and environment,
+ * including steps inside locked batches. Use separate calls to observe account changes made by a plan.
+ * @public
+ */
 export interface ConvergeTemplateOptions extends GuestUpdateOptions<
   GuestRunIdentity | 'template-user'
 > {
@@ -367,6 +372,7 @@ export async function convergeTemplate(
       );
       probeStatus = 'completed';
       signal?.throwIfAborted();
+      // Bind the same verified account to every template-user action in the plan.
       plan = bindTemplateUser(
         planned,
         { uid: account.uid, gid: account.gid, supplementaryGroups: groups },

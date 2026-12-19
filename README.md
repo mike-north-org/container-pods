@@ -549,6 +549,10 @@ account supplies `HOME`, `USER`, `LOGNAME` and `SHELL`. Effective instance
 environment settings, shell probe output, `remoteEnv` and the run's own `env`
 then apply in that order. Every run supplies its own `cwd`, which is checked
 under the requested credentials.
+All template-user steps share one preflight snapshot of the account and
+environment, including steps in locked batches. Use separate convergence calls
+when a plan changes the account and later commands need the new identity.
+
 A selected shell probe starts in the account's home and runs its startup files
 before settings or explicit steps. Those files can affect the guest. The
 caller's signal controls the probe's lifetime. Once a shell command is handed
