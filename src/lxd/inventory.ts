@@ -70,8 +70,19 @@ function decodeInventory(output: string, exact?: { name: string; project: string
       throw new Error('Invalid LXD instance');
     }
     if (exact && name !== exact.name) throw new LxdInventoryError('invalid-response');
+    // Project may be omitted by the server, but an explicit value must match the query.
+    if (exact && 'project' in entry && entry['project'] !== exact.project)
+      throw new LxdInventoryError('invalid-response');
     if (seen.has(name)) throw new LxdInventoryError('ambiguous');
     seen.add(name);
+    if (
+      !exact &&
+      (typeof status !== 'string' ||
+        typeof config !== 'object' ||
+        config === null ||
+        Array.isArray(config))
+    )
+      throw new Error('Invalid LXD instance');
     if (type !== 'container') {
       if (exact) throw new LxdWrongInstanceTypeError(name, exact.project, type);
       return [];
@@ -159,7 +170,15 @@ function decodeInventory(output: string, exact?: { name: string; project: string
         metadata,
         ...(id === undefined ? {} : { instanceId: id }),
         ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
-        ...(network ? { ipv4ByInterface: Object.fromEntries(observed) } : {}),
+        // Interface names are untrusted keys, including names on Object.prototype.
+        ...(network
+          ? {
+              ipv4ByInterface: Object.assign(
+                Object.create(null) as Record<string, PodIPv4Address[]>,
+                Object.fromEntries(observed),
+              ),
+            }
+          : {}),
       },
     ];
   });

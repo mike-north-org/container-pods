@@ -10,6 +10,30 @@ describe('LXD inventory', () => {
   }
   const entry = { name: 'ctr-1', type: 'container', status: 'Frozen', config: { 'user.x': 'v' } };
 
+  it('rejects mismatched or malformed projects before classifying an exact row', async () => {
+    for (const type of ['container', 'virtual-machine']) {
+      for (const project of ['other', null, 42]) {
+        await expect(
+          driver(JSON.stringify([{ ...entry, type, project }])).get('ctr-1'),
+        ).rejects.toMatchObject({ name: 'LxdInventoryError', reason: 'invalid-response' });
+      }
+    }
+  });
+
+  it('treats prototype names as ordinary observed interface keys', async () => {
+    const row = { ...entry, state: { network: { eth0: { addresses: [] } } } };
+    expect(
+      (await driver(JSON.stringify([row])).get('ctr-1'))?.ipv4ByInterface?.['constructor'],
+    ).toBeUndefined();
+    const network = JSON.parse(
+      '{"constructor":{"addresses":[{"family":"inet","address":"192.0.2.1","scope":"global"}]}}',
+    ) as unknown;
+    expect(
+      (await driver(JSON.stringify([{ ...entry, state: { network } }])).get('ctr-1'))
+        ?.ipv4ByInterface?.['constructor'],
+    ).toEqual([{ address: '192.0.2.1', scope: 'global' }]);
+  });
+
   it('distinguishes absence, other types, and untrustworthy exact results', async () => {
     await expect(driver('[]').requireInstance('ctr-1')).rejects.toMatchObject({
       name: 'LxdInstanceNotFoundError',
@@ -37,6 +61,8 @@ describe('LXD inventory', () => {
     };
     const subject = createLxdDriver({ exec, project: 'chosen', canStart: () => true });
     await expect(subject.get('invalid-')).rejects.toThrow();
+    await expect(subject.get('42')).rejects.toThrow();
+    await expect(subject.requireInstance('42')).rejects.toThrow();
     expect(requests).toHaveLength(0);
     await subject.get('ctr-1');
     expect(requests[0]?.args).toEqual([
@@ -64,7 +90,11 @@ describe('LXD inventory', () => {
         empty: { addresses: [] },
       },
     };
-    const result = await driver(JSON.stringify([{ ...entry, state }])).get('ctr-1');
+    const result = await driver(
+      JSON.stringify([
+        { ...entry, state, expanded_devices: { uplink: { type: 'nic', name: 'eth0' } } },
+      ]),
+    ).get('ctr-1');
     expect(result?.ipv4ByInterface).toEqual({
       eth0: [
         { address: '169.254.1.1', scope: 'link' },
@@ -72,12 +102,16 @@ describe('LXD inventory', () => {
       ],
       empty: [],
     });
-    expect(result?.ipv4ByDevice).toBeUndefined();
+    expect(result?.ipv4ByDevice).toEqual({ uplink: ['192.0.2.1'] });
+    expect(result?.ipv4ByInterface?.['uplink']).toBeUndefined();
   });
 
   it('excludes virtual machines without hiding malformed containers', async () => {
     const vm = { name: 'vm-1', type: 'virtual-machine', status: 'Running', config: {} };
     expect(await driver(JSON.stringify([entry, vm])).list()).toHaveLength(1);
+    await expect(
+      driver(JSON.stringify([{ ...vm, status: 42, config: null }])).list(),
+    ).rejects.toThrow();
     await expect(
       driver(JSON.stringify([entry, { ...entry, config: null }])).list(),
     ).rejects.toThrow();

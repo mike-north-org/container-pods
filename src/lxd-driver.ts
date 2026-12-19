@@ -705,12 +705,19 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return parseInventory(result.stdout);
     },
-    /** Observe one instance, returning undefined only when absent. */
+    /**
+     * Observe one instance. Undefined is a point-in-time absence subject to LXD permissions.
+     * Throws LxdWrongInstanceTypeError for another type and LxdInventoryError for untrustworthy inventory.
+     */
     async get(name: string): Promise<PodInfo | undefined> {
       validateInstanceName(name);
       return getInstance(name);
     },
-    /** Require an exact container observation. */
+    /**
+     * Require an exact container observation. Throws LxdInstanceNotFoundError for point-in-time
+     * absence subject to LXD permissions, LxdWrongInstanceTypeError for another type, and
+     * LxdInventoryError for untrustworthy inventory.
+     */
     async requireInstance(name: string): Promise<PodInfo> {
       validateInstanceName(name);
       const instance = await getInstance(name);

@@ -63,7 +63,7 @@ describe('LXD smoke', () => {
       address: '127.0.0.1',
       scope: 'local',
     });
-    expect(await driver.get(`${name}-missing`)).toBeUndefined();
+    expect(await driver.get(name.slice(0, -1))).toBeUndefined();
   });
 
   it('runs a command inside with env and stdin', async () => {

@@ -4,11 +4,21 @@ import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
 
 it('does not treat a replacement of another type as absence after stopping', async () => {
-  let deleted = false;
+  const calls: string[] = [];
+  let stopped = false;
   const exec: Exec = (request) => {
-    if (request.args?.includes('DELETE')) deleted = true;
+    if (request.args?.includes('DELETE')) calls.push('delete');
+    else if (request.args?.includes('list')) calls.push('lookup');
+    else if (request.args?.includes('PUT')) {
+      calls.push('stop');
+      stopped = true;
+    } else calls.push('read');
     const stdout = request.args?.includes('list')
-      ? JSON.stringify([{ name: 'ctr-1', type: 'virtual-machine' }])
+      ? JSON.stringify(
+          stopped
+            ? [{ name: 'ctr-1', type: 'virtual-machine', status: 'Stopped', config: {} }]
+            : [],
+        )
       : '{"status":"Running","ephemeral":true}';
     return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
   };
@@ -16,7 +26,7 @@ it('does not treat a replacement of another type as absence after stopping', asy
   await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
     name: 'LxdWrongInstanceTypeError',
   });
-  expect(deleted).toBe(false);
+  expect(calls).toEqual(['read', 'stop', 'lookup']);
 });
 
 it('treats an ephemeral instance disappearing on forced stop as removed', async () => {

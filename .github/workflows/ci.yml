@@ -169,6 +169,7 @@ jobs:
           sudo snap restart lxd
           sudo lxd waitready --timeout=300
           sudo lxd init --auto
+          lxc query /1.0 | jq -e '.environment.instance_types | index("virtual-machine") != null'
       - name: Test stopped VM observation
         env:
           CONTAINER_PODS_TEST_VM_IMAGE: ${{ inputs.vm_image }}
