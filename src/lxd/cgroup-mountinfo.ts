@@ -13,5 +13,6 @@ export const cgroupMountAwk = String.raw`
     if (separators != 1 || kind != "cgroup2") bad=1
   }
   if (mount == "/sys/fs/cgroup/cpu.weight" || index(mount,"/sys/fs/cgroup/cpu.weight/") == 1) bad=1
+  if (target != "" && mount != "/sys/fs/cgroup" && (mount == target || index(target,mount "/") == 1 || index(mount,target "/") == 1)) bad=1
 }
 END { if (bad || roots != 1) exit 1 }`;

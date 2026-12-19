@@ -16,8 +16,11 @@ case "$pid" in ''|0|1|0*|*[!0-9]*) fail 'Invalid init PID' ;; esac
 case "$weight" in ''|*[!0-9]*) fail 'Invalid weight digits' ;; esac
 test "\${#weight}" -le 5 || fail 'Invalid weight length'
 if ! test "$weight" -ge 1 || ! test "$weight" -le 10000; then fail 'Invalid weight range'; fi
+exec 9>&2
 (
-  exec 3< "$proc/$pid" || exit 1
+  exec 2>/dev/null
+  exec 3< "$proc/$pid" || exit 90
+  exec 2>&9
   state=$(curl -q --silent --show-error --fail --connect-timeout 10 --max-time 60 --noproxy '*' --unix-socket "$socket" "$state_url") || fail 'Cannot confirm init state'
   printf '%s\n' "$state" | awk -v pid="$pid" '${stateJsonAwk}' || fail 'Init changed or stopped'
   command -v nsenter >/dev/null 2>&1 || fail 'nsenter unavailable'
@@ -28,20 +31,26 @@ if ! test "$weight" -ge 1 || ! test "$weight" -le 10000; then fail 'Invalid weig
   h2=$(host_read && printf x) || fail 'Cannot reread host membership'
   r2=$(relative_read && printf x) || fail 'Cannot reread namespace membership'
   root=$(printf '%s%s%s%s' "\${h1%x}" "\${r1%x}" "\${h2%x}" "\${r2%x}" | awk -v expected="$expected" '${cgroupMembershipAwk}') || fail 'Invalid or changed membership'
-  awk '${cgroupMountAwk}' < "$mountinfo" || fail 'Invalid host cgroup mount'
+  awk -v target="/sys/fs/cgroup/$root" '${cgroupMountAwk}' < "$mountinfo" || fail 'Invalid host cgroup mount'
   test -d "$hierarchy/$root" || fail 'Payload directory unavailable'
   (
-    exec 4< "$hierarchy/$root/cpu.weight" || exit 1
+    exec 2>/dev/null
+    exec 4< "$hierarchy/$root/cpu.weight" || exit 91
+    exec 2>&9
     (
-      exec 5<> "$fd_root/4" || exit 1
+      exec 2>/dev/null
+      exec 5<> "$fd_root/4" || exit 92
+      exec 2>&9
       printf '%s\n' "$weight" >&5 || fail 'Cannot write cpu.weight'
       (
-        exec 6< "$fd_root/5" || exit 1
+        exec 2>/dev/null
+        exec 6< "$fd_root/5" || exit 93
+        exec 2>&9
         IFS= read -r observed <&6 || fail 'Cannot read cpu.weight'
         extra=
         if IFS= read -r extra <&6 || test -n "$extra"; then fail 'Ambiguous cpu.weight read-back'; fi
         test "$observed" = "$weight" || fail 'CPU weight read-back mismatch'
-      ) || fail 'Cannot reopen cpu.weight for reading'
-    ) || fail 'Cannot open cpu.weight for writing'
-  ) || fail 'Cannot open cpu.weight'
-) || fail 'Cannot pin init or complete CPU weight operation'`;
+      ) || { status=$?; if test "$status" -eq 2 || test "$status" -eq 93; then fail 'Cannot reopen cpu.weight for reading'; fi; exit "$status"; }
+    ) || { status=$?; if test "$status" -eq 2 || test "$status" -eq 92; then fail 'Cannot open cpu.weight for writing'; fi; exit "$status"; }
+  ) || { status=$?; if test "$status" -eq 2 || test "$status" -eq 91; then fail 'Cannot open cpu.weight'; fi; exit "$status"; }
+) || { status=$?; if test "$status" -eq 2 || test "$status" -eq 90; then fail 'Cannot pin init'; fi; exit "$status"; }`;

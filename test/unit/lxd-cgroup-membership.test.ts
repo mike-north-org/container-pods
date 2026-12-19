@@ -33,6 +33,21 @@ it.each([
     false,
   ],
   ['0::/wrong/init.scope', '0::/init.scope', '0::/wrong/init.scope', '0::/init.scope', false],
+  ['0::/lxc.payload.pod-1000', '0::/', '0::/lxc.payload.pod-1000', '0::/', false],
+  [
+    '0::/lxc.payload.pod-999/lxc.payload.pod/init.scope',
+    '0::/init.scope',
+    '0::/lxc.payload.pod-999/lxc.payload.pod/init.scope',
+    '0::/init.scope',
+    false,
+  ],
+  [
+    '0::/lxc.payload.pod/child/lxc.payload.pod/init.scope',
+    '0::/init.scope',
+    '0::/lxc.payload.pod/child/lxc.payload.pod/init.scope',
+    '0::/init.scope',
+    false,
+  ],
 ])('validates membership %s %s %s %s', async (h1, r1, h2, r2, valid) => {
   const result = await createLocalExec()({
     command: 'awk',
@@ -43,4 +58,15 @@ it.each([
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe('lxc.payload.pod\n');
   } else expect(result.exitCode).not.toBe(0);
+});
+
+it('accepts the highest liblxc collision suffix', async () => {
+  const result = await createLocalExec()({
+    command: 'awk',
+    args: ['-v', 'expected=lxc.payload.pod', cgroupMembershipAwk],
+    stdin:
+      '0::/lxc.payload.pod-999/init.scope\n0::/init.scope\n0::/lxc.payload.pod-999/init.scope\n0::/init.scope\n',
+  });
+  expect(result.exitCode).toBe(0);
+  expect(result.stdout).toBe('lxc.payload.pod-999\n');
 });

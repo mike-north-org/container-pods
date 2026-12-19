@@ -24,6 +24,36 @@ function httpResponse(metadata: unknown) {
 }
 
 describe('LXD apply', () => {
+  it.each(['', '/child', '/cpu.weight'])('refuses a shadow mount at payload%s', async (shadow) => {
+    const fake = new FakeLxd('apply-test');
+    fake.cpuMountShadow = shadow;
+    fake.cpuWeight = '777';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    expect(fake.cpuWeight).toBe('777');
+  });
+  it('leaves a nested matching cgroup unchanged and reports configured-only', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.nestedCpuNamespace = true;
+    fake.cpuWeight = '777';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    expect(fake.cpuWeight).toBe('777');
+  });
   it('checks the server version once for a memory apply', async () => {
     const fake = new FakeLxd('apply-test');
     let serverReads = 0;

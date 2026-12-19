@@ -7,6 +7,12 @@ function valid(path, count, components, i) {
   for (i=1;i<=count;i++) if (components[i] !~ /^[A-Za-z0-9_.:@-]+$/ || components[i] == "." || components[i] == "..") return 0
   return 1
 }
+function matches(component, suffix) {
+  if (component == expected) return 1
+  if (index(component,expected "-") != 1) return 0
+  suffix=substr(component,length(expected)+2)
+  return suffix ~ /^[1-9][0-9]*$/ && length(suffix) <= 3
+}
 { records[NR]=$0 }
 END {
   if (NR != 4 || records[1] != records[3] || records[2] != records[4]) exit 1
@@ -20,7 +26,7 @@ END {
   }
   if (!valid(root) || root == "/") exit 1
   n=split(substr(root,2),parts,"/"); last=parts[n]
-  suffix=substr(last,length(expected)+2)
-  if (last != expected && !(index(last,expected "-") == 1 && suffix ~ /^[1-9][0-9]*$/)) exit 1
+  if (!matches(last)) exit 1
+  for (i=1;i<n;i++) if (matches(parts[i])) exit 1
   print substr(root,2)
 }`;

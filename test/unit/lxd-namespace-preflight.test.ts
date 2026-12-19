@@ -18,6 +18,14 @@ it.each([
     false,
   ],
   ['changed PID', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1235, 'pass', false],
+  ['pin failure', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'badpin', false],
+  [
+    'read open failure',
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+    1234,
+    'badread',
+    false,
+  ],
   ['host changes', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'hostchange', false],
   [
     'relative changes',
@@ -28,6 +36,7 @@ it.each([
   ],
   ['non-suffix', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'nonsuffix', false],
   ['wrong payload', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'wrong', false],
+  ['nested payload', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'nested', false],
   [
     'missing control',
     '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
@@ -75,7 +84,10 @@ it.each([
     const init = join(root, 'proc', '1234');
     const fds = join(root, 'fds');
     const hierarchy = join(root, 'hierarchy');
-    const payload = join(hierarchy, 'lxc.payload.pod');
+    const payload =
+      mode === 'nested'
+        ? join(hierarchy, 'lxc.payload.pod', 'child', 'lxc.payload.pod')
+        : join(hierarchy, 'lxc.payload.pod');
     const weight = join(payload, 'cpu.weight');
     const mount = join(root, 'mountinfo');
     await mkdir(init, { recursive: true });
@@ -87,11 +99,15 @@ it.each([
       const readback = join(root, 'readback');
       await writeFile(readback, mode === 'mismatch' ? '99\n' : '500\n\n');
       await symlink(readback, join(fds, '5'));
-    } else await symlink(weight, join(fds, '5'));
+    } else await symlink(mode === 'badread' ? join(root, 'missing') : weight, join(fds, '5'));
     if (mode !== 'missingcontrol') await writeFile(weight, '100\n');
     await writeFile(
       join(init, 'cgroup'),
-      mode === 'wrong' ? '0::/wrong/init.scope\n' : '0::/lxc.payload.pod/init.scope\n',
+      mode === 'wrong'
+        ? '0::/wrong/init.scope\n'
+        : mode === 'nested'
+          ? '0::/lxc.payload.pod/child/lxc.payload.pod/init.scope\n'
+          : '0::/lxc.payload.pod/init.scope\n',
     );
     await writeFile(mount, mountinfo);
     const curl = join(root, 'curl');
@@ -127,7 +143,7 @@ it.each([
       '-c',
       namespacePreflightScript,
       'fixture',
-      join(root, 'proc'),
+      mode === 'badpin' ? join(root, 'missing-proc') : join(root, 'proc'),
       '1234',
       'socket',
       'http://lxd/state',
@@ -147,6 +163,8 @@ it.each([
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.trim()).not.toBe('');
       if (mode === 'missing') expect(result.stderr).toContain('nsenter unavailable');
+      if (mode === 'badpin') expect(result.stderr).toBe('Cannot pin init\n');
+      if (mode === 'badread') expect(result.stderr).toBe('Cannot reopen cpu.weight for reading\n');
       if (mode === 'missingcontrol') expect(result.stderr).toContain('Cannot open cpu.weight');
       if (mode === 'badwrite')
         expect(result.stderr).toContain('Cannot open cpu.weight for writing');
@@ -156,10 +174,15 @@ it.each([
         expect(result.stderr).toContain('Invalid host cgroup mount');
       if (['hostchange', 'relativechange', 'nonsuffix', 'wrong'].includes(mode))
         expect(result.stderr).toContain('Invalid or changed membership');
+      if (mode === 'nested') expect(result.stderr).toBe('Invalid or changed membership\n');
+      if (mode === 'mismatch') expect(result.stderr).toBe('CPU weight read-back mismatch\n');
+      if (mode === 'badwrite') expect(result.stderr).toBe('Cannot open cpu.weight for writing\n');
     }
     if (mode !== 'missingcontrol')
       expect(await readFile(weight, 'utf8')).toBe(
-        succeeds || mode === 'mismatch' || mode === 'extra' ? '500\n' : '100\n',
+        succeeds || mode === 'mismatch' || mode === 'extra' || mode === 'badread'
+          ? '500\n'
+          : '100\n',
       );
   } finally {
     await rm(root, { recursive: true, force: true });

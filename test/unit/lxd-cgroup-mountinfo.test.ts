@@ -29,3 +29,18 @@ it.each([
   });
   expect(result.exitCode).toBe(status);
 });
+
+it.each([
+  'parent',
+  'parent/lxc.payload.pod',
+  'parent/lxc.payload.pod/child',
+  'parent/lxc.payload.pod/cpu.weight',
+])('rejects shadow mount %s', async (shadow) => {
+  const mountinfo = `1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n2 1 0:2 / /sys/fs/cgroup/${shadow} rw - tmpfs tmpfs rw\n`;
+  const result = await createLocalExec()({
+    command: 'awk',
+    args: ['-v', 'target=/sys/fs/cgroup/parent/lxc.payload.pod', cgroupMountAwk],
+    stdin: mountinfo,
+  });
+  expect(result.exitCode).not.toBe(0);
+});

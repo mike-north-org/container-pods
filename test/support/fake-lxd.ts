@@ -43,6 +43,10 @@ export class FakeLxd {
   /** Count attempts to invoke the host-side CPU weight helper. */
   cpuWeightWriteAttempts = 0;
   cpuWeightWriteRefusal: string | undefined;
+  /** Model init in a nested namespace whose root repeats the payload name. */
+  nestedCpuNamespace = false;
+  /** Model a static mount shadowing the payload or one of its descendants. */
+  cpuMountShadow: string | undefined;
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
   /** Refuse memory configuration writes when set. */
@@ -92,7 +96,9 @@ export class FakeLxd {
       const proc = join(root, 'proc');
       const init = join(proc, '1234');
       const hierarchy = join(root, 'hierarchy');
-      const payload = join(hierarchy, expected);
+      const payload = this.nestedCpuNamespace
+        ? join(hierarchy, expected, 'child', expected)
+        : join(hierarchy, expected);
       const fds = join(root, 'fds');
       await mkdir(payload, { recursive: true });
       await mkdir(init, { recursive: true });
@@ -104,8 +110,14 @@ export class FakeLxd {
       const initial =
         this.cpuWeight.length > weight.length ? '1'.repeat(weight.length) : this.cpuWeight;
       await writeFile(join(payload, 'cpu.weight'), `${initial}\n`);
-      await writeFile(join(init, 'cgroup'), `0::/${expected}/init.scope\n`);
-      await writeFile(join(init, 'mountinfo'), '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n');
+      await writeFile(
+        join(init, 'cgroup'),
+        `0::/${this.nestedCpuNamespace ? `${expected}/child/${expected}` : expected}/init.scope\n`,
+      );
+      await writeFile(
+        join(init, 'mountinfo'),
+        `1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n${this.cpuMountShadow === undefined ? '' : `2 1 0:2 / /sys/fs/cgroup/${expected}${this.cpuMountShadow} rw - tmpfs tmpfs rw\n`}`,
+      );
       const curl = join(root, 'curl');
       await writeFile(
         curl,
