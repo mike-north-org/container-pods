@@ -329,6 +329,9 @@ export class FakeLxd {
       throw new Error('Missing project');
     }
     const args = [...prefix];
+    // A qualified local target addresses the same fixture instance as the default.
+    if (args[0] === 'query' && args[1]?.startsWith('local:'))
+      args[1] = args[1].slice('local:'.length);
     if (args[0] === 'query' && args[1]) {
       const url = new URL(args[1], 'http://lxd.invalid');
       const collection = url.pathname;
@@ -405,14 +408,16 @@ export class FakeLxd {
     if (args[0] === 'exec') {
       const dash = args.indexOf('--');
       if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
-      const name = args[dash + 1] as string;
+      const name = (args[dash + 1] as string).replace(/^local:/, '');
       const env = args
         .slice(1, dash)
         .filter((value) => value !== '--force-interactive' && value !== '--force-noninteractive');
       const guest = args.slice(dash + 2);
       args.splice(0, args.length, 'exec', name, ...env, '--', ...guest);
-    } else if (args[0] === 'list' && args.length === 5 && args[3] === '--') {
-      args.splice(0, args.length, 'list', args[4] as string, '--format', 'json');
+    } else if (args[0] === 'list' && args[3] === '--') {
+      const filter = args[4] === 'local:' ? args[5] : args[4];
+      if (filter === undefined) throw new Error('Missing list filter');
+      args.splice(0, args.length, 'list', filter, '--format', 'json');
     } else if (args[0] === 'stop' && args[1] === '--timeout' && args[3] === '--') {
       args.splice(0, args.length, 'stop', args[4] as string, '--timeout', args[2] as string);
     } else if (args.includes('--')) {

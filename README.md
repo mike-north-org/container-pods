@@ -574,6 +574,82 @@ guest loopback; duplicates and other hosts are refused. If a port is busy, LXD
 fails the instance start; the start step records the error and no hooks run.
 `appPort` is refused because Docker publishes to the guest network address,
 which a loopback proxy cannot reproduce; use `forwardPorts` instead.
+
+### Converge a running template guest
+
+`convergeTemplate(driver, template, name, options)` takes a concrete
+`LxdDriver` and a parser-owned template. Supply `expectedInstanceId` from exact
+inventory and `expectedImageFingerprint` as the full fingerprint you resolved
+for `template.image`. The same project-scoped observation must identify a
+running container with the expected instance ID and recorded base image. A
+different image requires recreation. The fingerprint identifies the base image
+used to create the instance. It says nothing about subsequent filesystem changes.
+
+Convergence checks listed `containerEnv` values and the effective device
+configuration of declared binds and forwarded ports. It matches each bind to a
+unique effective disk at its guest target and each forwarded port to its launch
+device name. The comparison includes inherited config.
+Drift requires offline change. Missing or malformed evidence can block the run
+as unverified. `configuredKeys` records matching declarations, without claiming
+that a mount, connection or running process environment was tested. Unlisted
+variables and devices are left alone.
+
+After checking launch configuration and preparing any template execution account,
+convergence applies declared settings with the conditional
+`apply` path. `enforced` and `configured-only` outcomes let the guest plan
+proceed. A conflict, unsupported setting, failed setting or incomplete result
+stops guest execution. Acknowledged settings are included in `applyResult` even
+if another setting or a guest step fails. A failed or missing settings outcome
+is conservatively `indeterminate` because a write may have taken effect. The
+signal is checked before starting settings and between phases. An in-progress
+settings application uses `apply`'s own observation contract.
+
+Supply `steps` in execution order, using the same file, lock, systemd and run
+actions as `updateGuest`. A run can select explicit numeric credentials or
+`as: 'template-user'`. Only template-user runs use `remoteUser`,
+`userEnvProbe` and `remoteEnv`. Supply `templateExecution.userWhenOmitted` and
+`templateExecution.probeWhenOmitted` when those declarations are omitted. Run
+environment starts with the environment observed through guest exec. The selected
+account supplies `HOME`, `USER`, `LOGNAME` and `SHELL`. Effective instance
+environment settings, shell probe output, `remoteEnv` and the run's own `env`
+then apply in that order. Every run supplies its own `cwd`, which is checked
+under the requested credentials.
+All template-user steps share one preflight snapshot of the account and
+environment, including steps in locked batches. Use separate convergence calls
+when a plan changes the account and later commands need the new identity.
+
+A selected shell probe starts in the account's home and runs its startup files
+before settings or explicit steps. Those files can affect the guest. The
+caller's signal controls the probe's lifetime. Once a shell command is handed
+to the executor, `shellProbe` records how many commands were dispatched and
+whether a usable environment was obtained. A missing acknowledgement can leave
+guest effects indeterminate. Streaming uses the same awaited `onOutput` sink
+and step index paths as `updateGuest`.
+
+```ts
+import { convergeTemplate } from 'container-pods';
+
+const result = await convergeTemplate(driver, template, name, {
+  expectedInstanceId,
+  expectedImageFingerprint,
+  steps: [
+    { kind: 'run', as: 'template-user', argv: ['/usr/bin/id'], cwd: '/', output: 'buffered' },
+  ],
+  templateExecution: { userWhenOmitted: 'worker', probeWhenOmitted: 'none' },
+  signal,
+});
+```
+
+A `refused` result has preflight blockers. Execution returns `completed`,
+`partial` or `indeterminate` with step outcomes, including skipped actions.
+Declared hook keys are reported in `lifecycleOnly`. `ignoredKeys` retains the
+parser's ignored keys and includes `updateRemoteUserUID` when supplied. The
+caller must serialize lifecycle and configuration
+changes and concurrent outer updates. Identity is checked before each write
+phase, and a check cannot fence an external replacement. Settings and guest
+phases have no shared transaction. The caller owns retries, rollback,
+quiescence after uncertainty, and runtime checks for the configured devices.
+
 The caller retains the instance after the failure.
 
 ## Settings data

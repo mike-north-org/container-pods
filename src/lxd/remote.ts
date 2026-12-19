@@ -10,8 +10,8 @@ export interface LxdRemote {
   readonly curlArgs: readonly string[];
 }
 
-/** Discover a remote through lxc so aliases cannot redirect discovery. */
-export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
+/** Resolve an operation's selected remote, or discover the current default through lxc. */
+export async function resolveLxdRemote(exec: Exec, remoteName?: string): Promise<LxdRemote> {
   async function env(name: string): Promise<string> {
     const result = await exec({ command: 'printenv', args: [name] });
     if (result.exitCode !== 0 && result.exitCode !== 1) throw new Error(`Cannot read ${name}`);
@@ -36,7 +36,7 @@ export async function resolveLxdRemote(exec: Exec): Promise<LxdRemote> {
       throw new Error('Unsupported LXD client launcher');
     return false;
   }
-  const name = (await lxc(['remote', 'get-default'])).trim();
+  const name = remoteName ?? (await lxc(['remote', 'get-default'])).trim();
   const list: unknown = JSON.parse(await lxc(['remote', 'list', '--format', 'json']));
   // The JSON form is the client's remotes map, not the rendered table rows.
   // https://github.com/canonical/lxd/blob/main/lxc/remote.go

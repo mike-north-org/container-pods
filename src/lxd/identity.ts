@@ -41,11 +41,17 @@ export async function verifyLxdIdentity(
   exec: Exec,
   remote: LxdRemote,
   project: string,
+  remoteName?: string,
 ): Promise<void> {
   const path = `/1.0?project=${encodeURIComponent(project)}`;
   const client = await exec({
     command: 'env',
-    args: ['LXC_ALIASES=1', 'lxc', 'query', path],
+    args: [
+      'LXC_ALIASES=1',
+      'lxc',
+      'query',
+      remoteName === undefined ? path : `${remoteName}:${path}`,
+    ],
     signal: AbortSignal.timeout(60000),
     killSignal: 'SIGKILL',
     killProcessGroup: true,

@@ -21,11 +21,17 @@ function validInterfaceName(value: string): boolean {
   );
 }
 
+/** A validated container and the raw fields from the same provider observation. */
+interface InventoryEntry {
+  readonly pod: PodInfo;
+  readonly fields: Readonly<Record<string, unknown>>;
+}
+
 /** Reject ambiguous or malformed inventory instead of guessing an identity. */
-export function parseInventory(
+function validatedInventory(
   output: string,
   exact?: { name: string; project: string },
-): PodInfo[] {
+): InventoryEntry[] {
   try {
     return decodeInventory(output, exact);
   } catch (error) {
@@ -33,6 +39,23 @@ export function parseInventory(
       throw error;
     throw new LxdInventoryError('invalid-response');
   }
+}
+
+/** Project the validated container inventory into the portable shape. */
+export function parseInventory(
+  output: string,
+  exact?: { name: string; project: string },
+): PodInfo[] {
+  return validatedInventory(output, exact).map(({ pod }) => pod);
+}
+
+/** Retain provider configuration bound to the same exact identity and status observation. */
+export function parseExactInventory(
+  output: string,
+  name: string,
+  project: string,
+): InventoryEntry | undefined {
+  return validatedInventory(output, { name, project })[0];
 }
 
 /** The inventory did not establish a trustworthy observation. */
@@ -55,7 +78,10 @@ export class LxdWrongInstanceTypeError extends Error {
   }
 }
 
-function decodeInventory(output: string, exact?: { name: string; project: string }): PodInfo[] {
+function decodeInventory(
+  output: string,
+  exact?: { name: string; project: string },
+): InventoryEntry[] {
   const entries: unknown = JSON.parse(output);
   if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
   if (exact && entries.length > 1) throw new LxdInventoryError('ambiguous');
@@ -164,21 +190,24 @@ function decodeInventory(output: string, exact?: { name: string; project: string
     }
     return [
       {
-        name,
-        status: normalized,
-        rawStatus: status,
-        metadata,
-        ...(id === undefined ? {} : { instanceId: id }),
-        ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
-        // Interface names are untrusted keys, including names on Object.prototype.
-        ...(network
-          ? {
-              ipv4ByInterface: Object.assign(
-                Object.create(null) as Record<string, PodIPv4Address[]>,
-                Object.fromEntries(observed),
-              ),
-            }
-          : {}),
+        fields: entry,
+        pod: {
+          name,
+          status: normalized,
+          rawStatus: status,
+          metadata,
+          ...(id === undefined ? {} : { instanceId: id }),
+          ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
+          // Interface names are untrusted keys, including names on Object.prototype.
+          ...(network
+            ? {
+                ipv4ByInterface: Object.assign(
+                  Object.create(null) as Record<string, PodIPv4Address[]>,
+                  Object.fromEntries(observed),
+                ),
+              }
+            : {}),
+        },
       },
     ];
   });
