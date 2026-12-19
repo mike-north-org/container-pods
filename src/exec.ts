@@ -91,6 +91,17 @@ export interface ExecResult {
 export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 
 /**
+ * Executes a command while delivering original output bytes to an awaited sink.
+ * Implementations must preserve order within each channel and bound buffering
+ * while the sink is pending. Cancellation and sink rejection abort observation;
+ * neither establishes that a remote command has stopped.
+ */
+export type StreamingExec = (
+  request: ExecRequest,
+  sink: (channel: 'stdout' | 'stderr', chunk: Uint8Array) => void | Promise<void>,
+) => Promise<Pick<ExecResult, 'exitCode' | 'signal'>>;
+
+/**
  * An {@link Exec} that runs commands as child processes of the current
  * process.
  *

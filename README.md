@@ -492,6 +492,16 @@ the enumerable data it exposes.
 
 ## Development
 
+The concrete LXD driver accepts an optional `streamingExec` transport and
+exposes `execStream(name, argv, settings, sink)` for noninteractive guest
+commands. The sink receives byte chunks from stdout and stderr; the transport
+awaits it and bounds buffering, preserving order within each channel. Ordering
+between channels is unspecified. `exec` remains buffered and accepts binary
+stdin. Both select noninteractive LXD execution; lifecycle execution retains
+its terminal. A rejected sink or cancellation can leave guest effects, and
+ending the client does not establish that the guest command stopped. The
+caller supplies its own transport, cancellation and recovery policy.
+
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 

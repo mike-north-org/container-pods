@@ -1,4 +1,4 @@
-export type { Exec, ExecRequest, ExecResult } from './exec.js';
+export type { Exec, ExecRequest, ExecResult, StreamingExec } from './exec.js';
 export { createLocalExec } from './exec.js';
 export type { CpuCounter, Memory, NodeReading } from './readers.js';
 export {
