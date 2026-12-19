@@ -324,9 +324,41 @@ indeterminate result. Ending the client leaves remote termination unverified.
 
 ## Bare macOS and Linux drivers
 
+Before using a bare node, call `inspectBareNode({ exec, python, root })` with
+the interpreter and root you intend to use. It reports the operating system,
+Python version, root properties and support for exclusive directory rename.
+Ownership is reported with the owner and effective user IDs as an observation;
+the driver does not require them to match. The inspection does not choose or
+install anything. The inspection creates an empty image under the root and uses
+the driver to create and remove a throwaway pod named `inspect-` followed by a
+UUID, then removes the image. The driver creates its usual lock, stage, and pod
+entries under the root. The caller must have exclusive use of the root during
+inspection; concurrent changes are outside its scope. A failure or interruption
+may leave entries behind. If the interpreter cannot run, root and readiness
+observations are unknown. An older interpreter can report root facts, but the
+lifecycle remains unchecked.
+
+For the interpreter, `missing` means neither POSIX `test -e` nor `test -L`
+sees an entry as the executing user. This includes lookup failures, such as an
+unsearchable parent, denied attribute access, or a name that is too long.
+`unsupported` means a visible entry cannot serve as the interpreter, including
+execution failures, invalid output, and an insufficient version. Execution
+failures include the observed diagnostic and exit status or signal.
+
+Python 3.12 or newer is required. On macOS, install it from
+[python.org](https://www.python.org/downloads/), using
+[Homebrew](https://brew.sh/) (`brew install python`), or using
+[uv](https://docs.astral.sh/uv/) (`uv python install 3.12`). The Python
+provided with macOS command-line tools may be too old. On Linux, use a
+distribution package providing Python 3.12 or newer (for example Ubuntu
+24.04's `python3` package); on supported Ubuntu releases the
+[deadsnakes PPA](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa) offers
+additional versions. Alternatively, use `uv python install 3.12`. Supply the
+chosen interpreter's path explicitly to the inspection and driver.
+
 `createBareMacosDriver({ exec, python, root, startFence })` and
 `createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
-the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
+the node. Use an existing, dedicated absolute `root` and an absolute image
 directory. The driver copies image data, modes and modification times into
 `<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
 and file flags are excluded. Admission state, settings and
