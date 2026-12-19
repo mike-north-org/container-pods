@@ -264,9 +264,31 @@ def report_control_error(error):
     sys.exit(1)
 `;
 
+/** The kernel operation used to publish without replacing an existing destination. */
+export const exclusiveRename = String.raw`
+def exclusive_rename(source_path, target_path):
+    """Publish only when the destination is absent, or raise an OS error."""
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(source_path), os.fsencode(target_path)
+    if sys.platform == 'darwin':
+        rename = libc.renamex_np
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = rename(source, target, 4)  # RENAME_EXCL
+    else:
+        rename = libc.renameat2
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), target_path)
+`;
+
 /** Perform management transactions and publish complete pod or archive payloads by rename. */
 export const filesystem =
   podControl +
+  exclusiveRename +
   String.raw`
 from contextlib import contextmanager
 
@@ -505,21 +527,7 @@ def extract_archive(source, stage):
 
 def publish_pod(stage):
     """Use the kernel's no-replace rename; a missing primitive is a refusal."""
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    source, target = os.fsencode(stage), os.fsencode(pod)
-    if sys.platform == 'darwin':
-        rename = libc.renamex_np
-        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(source, target, 4)  # RENAME_EXCL
-    else:
-        rename = libc.renameat2
-        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
-    if result != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), pod)
+    exclusive_rename(stage, pod)
 
 def change_admission(status):
     """Transition admission under the lock, preserving metadata and settings."""
