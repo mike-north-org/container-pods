@@ -7,6 +7,29 @@ import {
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it.each(['123', 'trailing-'])(
+    'manages an existing name %s while refusing creation',
+    async (name) => {
+      const calls: ExecRequest[] = [];
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: JSON.stringify([{ name, type: 'container', status: 'Stopped', config: {} }]),
+          stderr: '',
+        });
+      };
+      const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+      expect((await driver.get(name))?.name).toBe(name);
+      await driver.start(name);
+      await driver.stop(name, { timeoutSeconds: 1 });
+      await driver.exec(name, ['true']);
+      await driver.remove(name);
+      await expect(driver.create('image', name)).rejects.toThrow();
+      expect(calls).toHaveLength(5);
+    },
+  );
   it('preserves transport exceptions and allows the noninteractive default to be disabled', async () => {
     const cause = new Error('transport');
     const calls: ExecRequest[] = [];

@@ -2,7 +2,7 @@
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
-import { validateDeviceName, validateInstanceName } from './lxd/name.js';
+import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './lxd/name.js';
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import {
@@ -308,7 +308,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
   async function readExactInstance(name: string, signal?: AbortSignal, remote?: string) {
     const result = await run({
       command: 'lxc',
-      args: ['list', '--format', 'json', '--', ...(remote ? [`${remote}:`] : []), `^${name}$`],
+      args: [
+        'list',
+        '--format',
+        'json',
+        '--',
+        ...(remote ? [`${remote}:`] : []),
+        `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+      ],
       ...(signal === undefined ? {} : { signal }),
     });
     if (result.exitCode !== 0 || result.signal !== null)
@@ -362,7 +369,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     name: string,
     options?: LxdCreateOptions,
   ): Promise<void> {
-    validateInstanceName(name);
+    validateNewInstanceName(name);
     validateImage(image);
     const input = creationInput(options);
     await createInstance('create', image, name, input, options?.signal);
@@ -1221,7 +1228,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Launch an instance only if the caller permits it to run. */
     async launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       validateImage(image);
-      validateInstanceName(name);
+      validateNewInstanceName(name);
       const input = creationInput(createOptions);
       const signal = createOptions?.signal;
       signal?.throwIfAborted();

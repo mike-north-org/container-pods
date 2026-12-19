@@ -1,10 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { validateInstanceName } from '../../src/lxd/name.js';
+import { validateInstanceName, validateNewInstanceName } from '../../src/lxd/name.js';
 
 describe('LXD instance names', () => {
   it.each(['ctr-1', 'node-a', 'A1'])('accepts %s', (name) => {
     expect(() => {
-      validateInstanceName(name);
+      validateNewInstanceName(name);
     }).not.toThrow();
   });
 
@@ -12,8 +12,16 @@ describe('LXD instance names', () => {
     'rejects %j',
     (name) => {
       expect(() => {
-        validateInstanceName(name);
+        validateNewInstanceName(name);
       }).toThrow();
     },
   );
+  it.each(['123', 'trailing-', 'a.b'])('accepts an existing name %s', (name) => {
+    expect(() => {
+      validateInstanceName(name);
+    }).not.toThrow();
+    expect(() => {
+      validateNewInstanceName(name);
+    }).toThrow();
+  });
 });

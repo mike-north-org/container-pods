@@ -60,9 +60,9 @@ describe('LXD inventory', () => {
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     };
     const subject = createLxdDriver({ exec, project: 'chosen', canStart: () => true });
-    await expect(subject.get('invalid-')).rejects.toThrow();
-    await expect(subject.get('42')).rejects.toThrow();
-    await expect(subject.requireInstance('42')).rejects.toThrow();
+    await expect(subject.get('remote:instance')).rejects.toThrow();
+    await expect(subject.get('-option')).rejects.toThrow();
+    await expect(subject.requireInstance('')).rejects.toThrow();
     expect(requests).toHaveLength(0);
     await subject.get('ctr-1');
     expect(requests[0]?.args).toEqual([
