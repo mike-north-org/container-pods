@@ -748,6 +748,23 @@ export function createLxdDriver(options: LxdDriverOptions) {
         `readonly=${mount.readonly === true ? 'true' : 'false'}`,
       ]);
     },
+    /** Forward one node loopback TCP port to the same guest loopback port. */
+    async addProxyDevice(name: string, device: string, port: number): Promise<void> {
+      validateInstanceName(name);
+      validateInstanceName(device);
+      if (!Number.isInteger(port) || port < 1 || port > 65535)
+        throw new TypeError('Invalid proxy port');
+      await command([
+        'config',
+        'device',
+        'add',
+        name,
+        device,
+        'proxy',
+        `listen=tcp:127.0.0.1:${String(port)}`,
+        `connect=tcp:127.0.0.1:${String(port)}`,
+      ]);
+    },
     /** Attach the node's TUN character device to the instance. */
     async addTunDevice(name: string): Promise<void> {
       validateInstanceName(name);
@@ -772,6 +789,29 @@ export function createLxdDriver(options: LxdDriverOptions) {
       });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return result.stdout.split('\n').filter((line) => line.length > 0);
+    },
+    /** Read effective instance and profile environment configuration. */
+    async getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>> {
+      validateInstanceName(name);
+      const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
+      if (response.exitCode !== 0) throw new Error(`lxc failed: ${response.stderr}`);
+      const instance: unknown = JSON.parse(response.stdout);
+      if (
+        typeof instance !== 'object' ||
+        instance === null ||
+        !('expanded_config' in instance) ||
+        typeof instance.expanded_config !== 'object' ||
+        instance.expanded_config === null ||
+        Array.isArray(instance.expanded_config)
+      )
+        throw new Error('Invalid instance configuration');
+      const environment: Record<string, string> = Object.create(null) as Record<string, string>;
+      for (const [key, value] of Object.entries(instance.expanded_config)) {
+        if (!key.startsWith('environment.')) continue;
+        if (typeof value !== 'string') throw new Error('Invalid configured environment');
+        environment[key.slice('environment.'.length)] = value;
+      }
+      return environment;
     },
     /** Persist literal guest environment values through the project-scoped API. */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -819,7 +859,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async exec(
       name: string,
       argv: readonly string[],
-      settings: { env?: Readonly<Record<string, string>>; stdin?: string | Uint8Array } = {},
+      settings: {
+        env?: Readonly<Record<string, string>>;
+        stdin?: string | Uint8Array;
+        signal?: AbortSignal;
+        cwd?: string;
+      } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
       if (argv.length === 0) throw new TypeError('Guest command is empty');
@@ -827,6 +872,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         command: 'lxc',
         args: [
           'exec',
+          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
           ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
             '--env',
             `${key}=${value}`,
@@ -836,6 +882,27 @@ export function createLxdDriver(options: LxdDriverOptions) {
           ...argv,
         ],
         ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
+        ...(settings.signal === undefined ? {} : { signal: settings.signal }),
+      });
+    },
+    /** Run a guest command with a pseudo-terminal for lifecycle execution. */
+    async execTerminal(
+      name: string,
+      argv: readonly string[],
+      settings: { cwd?: string } = {},
+    ): Promise<ExecResult> {
+      validateInstanceName(name);
+      if (argv.length === 0) throw new TypeError('Guest command is empty');
+      return run({
+        command: 'lxc',
+        args: [
+          'exec',
+          '--force-interactive',
+          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
+          '--',
+          name,
+          ...argv,
+        ],
       });
     },
     /** Launch an instance only if the caller permits it to run. */

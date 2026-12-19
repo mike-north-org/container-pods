@@ -10,7 +10,7 @@ describe('parseTemplate', () => {
       // Image references are interpreted by LXD.
       "image": "images:alpine/3.20",
       "containerEnv": { "EXAMPLE": "a=b" },
-      "mounts": [{ "source": "/srv/data", "target": "/data", "readonly": true, }],
+      "mounts": [{ "type": "bind", "source": "/srv/data", "target": "/data", "readonly": true, }],
       "onCreateCommand": "echo ready",
       "postCreateCommand": ["echo", "created"],
       "postStartCommand": { "one": "echo one", "two": ["echo", "two"] },
@@ -23,7 +23,7 @@ describe('parseTemplate', () => {
     expect(result.ok).toBe(true);
     if (!result.ok) return;
     expect(result.value.image).toBe('images:alpine/3.20');
-    expect(result.value.ignoredKeys).toEqual(['name']);
+    expect(result.value.ignoredKeys).toEqual(['customizations', 'name']);
     expect(result.value.mounts).toEqual([{ source: '/srv/data', target: '/data', readonly: true }]);
     expect(result.value.settings?.memoryMax).toEqual({ action: 'set', value: 4096 });
   });
@@ -42,11 +42,10 @@ describe('parseTemplate', () => {
     '{"image": 1}',
     '{"image":"x", "containerEnv":{"A":3}}',
     '{"image":"x", "containerEnv":{"BAD=NAME":"value"}}',
-    '{"image":"x", "mounts":[{"source":"/a\\n", "target":"/b"}]}',
+    '{"image":"x", "mounts":[{"type":"bind", "source":"/a\\n", "target":"/b"}]}',
     '{"image":"x", "image":"y"}',
-    '{"image":"x", "mounts":[{"source":"/a", "target":"/b", "extra":true}]}',
+    '{"image":"x", "mounts":[{"type":"bind", "source":"/a", "target":"/b", "extra":true}]}',
     '{"image":"x", "mounts":[{"source":"/a"}]}',
-    '{"image":"x", "onCreateCommand": []}',
     '{"image":"x", "onCreateCommand": "echo \\u0000"}',
     '{"image":"x", "postCreateCommand": {"a": [3]}}',
     '{"image":"x", "customizations":{"container-pods":{"settings":{"unknown":{}}}}}',
