@@ -1,5 +1,29 @@
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import * as rootReaders from 'container-pods';
+import * as subReaders from 'container-pods/readers';
+
+it('keeps ABI selection state out of every packaged entry point', async () => {
+  const manifest = JSON.parse(
+    await readFile(new URL('../../package.json', import.meta.url), 'utf8'),
+  ) as {
+    exports: Record<string, string | { default: string }>;
+  };
+  for (const [subpath, target] of Object.entries(manifest.exports)) {
+    const entry: unknown =
+      typeof target === 'string'
+        ? JSON.parse(await readFile(new URL(`../../${target}`, import.meta.url), 'utf8'))
+        : await import(subpath === '.' ? 'container-pods' : `container-pods/${subpath.slice(2)}`);
+    expect(entry, subpath).not.toHaveProperty('genericAbiMachinePatterns');
+  }
+});
+
+it('exports source readers from both entry points', () => {
+  for (const name of ['observeProcStat', 'readNodeSources', 'readContainerEvidence'] as const) {
+    expect(rootReaders[name]).toBe(subReaders[name]);
+    expect(rootReaders[name]).toBeTypeOf('function');
+  }
+});
 import {
   bareMacosBackground,
   BareAdmissionError,
