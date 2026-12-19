@@ -16,7 +16,7 @@ it('uses Linux search-only directory handles for the marker', async () => {
   let helper = '';
   const exec: Exec = (request) => {
     if (request.args?.at(-1) === '/run/systemd/container' && request.command === 'perl')
-      helper = request.args?.at(-2) ?? '';
+      helper = request.args.at(-2) ?? '';
     return Promise.resolve({
       exitCode: 0,
       signal: null,
