@@ -1,5 +1,9 @@
 /** Source observations preserve evidence even when it cannot be used as a delta. */
 import { expect, it } from 'vitest';
+import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createLocalExec } from '../../src/exec.js';
 import {
   observeProcStat,
   parseProcPidStat,
@@ -7,6 +11,214 @@ import {
   readContainerEvidence,
 } from '../../src/readers.js';
 import type { Exec } from '../../src/exec.js';
+
+it('snapshots targets before the first asynchronous probe', async () => {
+  let release: (() => void) | undefined;
+  const paths: string[] = [];
+  const exec: Exec = async (request) => {
+    paths.push(request.args?.at(-1) ?? '');
+    if (paths.length === 1)
+      await new Promise<void>((resolve) => {
+        release = resolve;
+      });
+    return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+  };
+  const options: { environmentPids: bigint[]; mountInfoPid: bigint } = {
+    environmentPids: [42n],
+    mountInfoPid: 42n,
+  };
+  const pending = readContainerEvidence(exec, options);
+  options.environmentPids[0] = 43n;
+  options.mountInfoPid = 43n;
+  release?.();
+  await pending;
+  expect(paths).toContain('/proc/42/environ');
+  expect(paths).toContain('/proc/42/mountinfo');
+  expect(paths).not.toContain('/proc/43/environ');
+  expect(paths).not.toContain('/proc/43/mountinfo');
+});
+
+it('propagates cancellation after the final source settles', async () => {
+  const reason = new Error('cancelled after settlement');
+  const controller = new AbortController();
+  const exec: Exec = (request) => {
+    if (request.args?.at(-1) === '/proc/meminfo')
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          controller.abort(reason);
+        });
+      });
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  };
+  await expect(
+    readNodeSources(exec, {
+      wallClockMs: () => 0,
+      monotonicClockNs: () => 0n,
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(reason);
+});
+
+it('reads only a regular systemd marker without following a symlink', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'reader-marker-'));
+  try {
+    const file = join(dir, 'marker');
+    const link = join(dir, 'link');
+    await writeFile(file, 'test\n');
+    await symlink(file, link);
+    let target = file;
+    const local = createLocalExec();
+    const exec: Exec = (request) => {
+      if (request.command === 'find')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+        });
+      if (request.args?.at(-1) === '/run/systemd/container')
+        return local({ ...request, args: [...(request.args ?? []).slice(0, -1), target] });
+      return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+    };
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'present',
+      value: 'test\n',
+    });
+    target = link;
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'unknown',
+    });
+    const fifo = join(dir, 'fifo');
+    expect((await local({ command: 'mkfifo', args: [fifo] })).exitCode).toBe(0);
+    target = fifo;
+    expect(
+      await readContainerEvidence(exec, { environmentPids: [], signal: AbortSignal.timeout(2000) }),
+    ).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'unknown',
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('filters actual environment bytes and reports failed opens', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'reader-filter-'));
+  try {
+    const path = join(dir, 'environment');
+    await writeFile(
+      path,
+      'other=secret\ncontainer=no\0container=x\0container=\0container=x\0container=tail',
+    );
+    const local = createLocalExec();
+    let input = path;
+    let output = '';
+    const exec: Exec = async (request) => {
+      if (request.args?.at(-1) !== '/proc/42/environ')
+        return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      const result = await local({
+        ...request,
+        args: [...(request.args ?? []).slice(0, -1), input],
+      });
+      output = result.stdout;
+      return result;
+    };
+    let evidence = await readContainerEvidence(exec, { environmentPids: [42n] });
+    expect(output).toBe('container=x\0container=\0container=x\0');
+    expect(evidence).toContainEqual({
+      source: 'process-env',
+      path: '/proc/42/environ',
+      status: 'partial',
+      values: ['x', '', 'x'],
+    });
+    await writeFile(path, 'other=value\0');
+    evidence = await readContainerEvidence(exec, { environmentPids: [42n] });
+    expect(evidence).toContainEqual({
+      source: 'process-env',
+      path: '/proc/42/environ',
+      status: 'complete',
+      values: [],
+    });
+    input = join(dir, 'missing');
+    evidence = await readContainerEvidence(exec, { environmentPids: [42n] });
+    expect(evidence).toContainEqual({
+      source: 'process-env',
+      path: '/proc/42/environ',
+      status: 'unavailable',
+      values: [],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+it('samples clocks at CPU settlement before a later microtask', async () => {
+  let now = 1;
+  const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+  const reading = readNodeSources(exec, {
+    wallClockMs: () => now,
+    monotonicClockNs: () => BigInt(now),
+  });
+  queueMicrotask(() => {
+    now = 2;
+  });
+  expect((await reading).cpu.completedAt).toEqual({ wallMs: 1, monotonicNs: 1n });
+});
+
+it('rejects incomplete and unexpected records at the transport boundary', async () => {
+  const exec: Exec = (request) =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.args?.at(-1) === '/proc/42/environ'
+          ? 'container=ok\0other=secret\0container=cut'
+          : request.args?.at(-1) === '/proc/self/mountinfo'
+            ? 'line\nfragment'
+            : '',
+    });
+  const evidence = await readContainerEvidence(exec, {
+    environmentPids: [42n],
+    mountInfoPid: 'self',
+  });
+  expect(evidence).toContainEqual({
+    source: 'process-env',
+    path: '/proc/42/environ',
+    status: 'partial',
+    values: ['ok'],
+  });
+  expect(evidence).toContainEqual({
+    source: 'mountinfo',
+    path: '/proc/self/mountinfo',
+    status: 'partial',
+    values: ['line'],
+  });
+});
+
+it('retains indented CPU candidates and independently valid memory fields', async () => {
+  expect(observeProcStat('\tcpu0 0 1 2 3\n cpuX 4 5 6 7\n').map((row) => row.name)).toEqual([
+    'cpu0',
+    'cpuX',
+  ]);
+  const exec: Exec = (request) =>
+    Promise.resolve({
+      exitCode: 1,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.args?.at(-1) === '/proc/meminfo'
+          ? 'SwapTotal: 0 kB\nMemTotal: bad\nMemAvailable: 1'
+          : '',
+    });
+  const result = await readNodeSources(exec, { wallClockMs: () => 1, monotonicClockNs: () => 1n });
+  expect(result.memory).toEqual({ status: 'malformed', values: { SwapTotal: 0n } });
+});
 
 it('preserves malformed, duplicate, short and surplus CPU fields in source order', () => {
   expect(observeProcStat('cpu 0 bad 2 3 4\ncpu0 1 2\ncpu0 5 6 7 8\ncpuX 1 2 3 4\n')).toEqual([
@@ -70,6 +282,60 @@ it('rejects invalid selected process IDs before collecting evidence', async () =
   expect(calls).toBe(0);
 });
 
+it('reports an unavailable environment when the filtering helper is missing', async () => {
+  const exec: Exec = (request) => {
+    if (request.command === 'perl') return Promise.reject(new Error('not found'));
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  };
+  expect(await readContainerEvidence(exec, { environmentPids: [42n] })).toContainEqual({
+    source: 'process-env',
+    path: '/proc/42/environ',
+    status: 'unavailable',
+    values: [],
+  });
+});
+
+it('observes only selected environment and mount targets', async () => {
+  const paths: string[] = [];
+  const exec: Exec = (request) => {
+    paths.push(request.args?.at(-1) ?? '');
+    return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+  };
+  await readContainerEvidence(exec, { environmentPids: [42n] });
+  expect(paths.filter((path) => path.endsWith('/environ'))).toEqual(['/proc/42/environ']);
+  expect(paths.some((path) => path.endsWith('/mountinfo'))).toBe(false);
+  paths.length = 0;
+  await readContainerEvidence(exec, { environmentPids: [], mountInfoPid: 'self' });
+  expect(paths.filter((path) => path.endsWith('/environ'))).toEqual([]);
+  expect(paths.filter((path) => path.endsWith('/mountinfo'))).toEqual(['/proc/self/mountinfo']);
+  paths.length = 0;
+  await readContainerEvidence(exec, { environmentPids: [1n], mountInfoPid: 42n });
+  expect(paths.filter((path) => path.endsWith('/environ'))).toEqual(['/proc/1/environ']);
+  expect(paths.filter((path) => path.endsWith('/mountinfo'))).toEqual(['/proc/42/mountinfo']);
+});
+
+it('propagates cancellation after the final evidence collection settles', async () => {
+  const controller = new AbortController();
+  const reason = new Error('cancelled');
+  const exec: Exec = (request) => {
+    if (request.args?.at(-1) === '/proc/self/mountinfo') {
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          controller.abort(reason);
+        });
+      });
+    }
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  };
+  await expect(
+    readContainerEvidence(exec, {
+      environmentPids: [],
+      mountInfoPid: 'self',
+      signal: controller.signal,
+    }),
+  ).rejects.toBe(reason);
+});
+
 it('preserves complete filtered environment records from a partial read', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
@@ -92,12 +358,6 @@ it('preserves complete filtered environment records from a partial read', async 
   expect(result).toContainEqual({
     source: 'cgroup',
     path: '/proc/1/cgroup',
-    status: 'complete',
-    values: [],
-  });
-  expect(result).toContainEqual({
-    source: 'process-env',
-    path: '/proc/1/environ',
     status: 'complete',
     values: [],
   });
@@ -143,7 +403,10 @@ it('reports unreadable sources and preserves complete mountinfo records', async 
       return Promise.resolve({ exitCode: 1, signal: null, stderr: '', stdout: '' });
     return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
   };
-  const evidence = await readContainerEvidence(exec, { environmentPids: [] });
+  const evidence = await readContainerEvidence(exec, {
+    environmentPids: [1n],
+    mountInfoPid: 'self',
+  });
   expect(evidence).toContainEqual({ source: 'sentinel', path: '/.dockerenv', status: 'unknown' });
   expect(evidence).toContainEqual({
     source: 'process-env',

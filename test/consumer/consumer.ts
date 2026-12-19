@@ -55,6 +55,13 @@ import type {
   ContainerMarkerEvidence,
   SourceStatus,
 } from 'container-pods/readers';
+import type {
+  CpuRowObservation as RootCpuRowObservation,
+  NodeSourceReading as RootNodeSourceReading,
+  ProcPidStat as RootProcPidStat,
+  ContainerMarkerEvidence as RootContainerMarkerEvidence,
+  SourceStatus as RootSourceStatus,
+} from 'container-pods';
 export type SourceContracts = [
   CpuRowObservation,
   NodeSourceReading,
@@ -77,6 +84,18 @@ export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type RootSourceContracts = Assert<
+  Equal<
+    [
+      RootCpuRowObservation,
+      RootNodeSourceReading,
+      RootProcPidStat,
+      RootContainerMarkerEvidence,
+      RootSourceStatus,
+    ],
+    SourceContracts
+  >
+>;
 export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
