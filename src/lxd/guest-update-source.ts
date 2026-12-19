@@ -177,6 +177,11 @@ def acquire(fd, wait):
 
 def run(index, step):
     identity = step['as']
+    # Template execution supplies a complete account environment. Numeric
+    # execution inherits the supervisor's environment with explicit overrides.
+    env = step.get('env', {})
+    if not step.get('replaceEnv', False):
+        env = {**os.environ, **env}
     # Popen installs the credentials before invoking this hook in the child.
     # Resolve the directory there so access is checked under those credentials.
     def enter():
@@ -188,7 +193,7 @@ def run(index, step):
         input_file.write(base64.b64decode(step.get('stdin', '')))
         input_file.seek(0)
         with subprocess.Popen(
-            step['argv'], preexec_fn=enter, env={**os.environ, **step.get('env', {})},
+            step['argv'], preexec_fn=enter, env=env,
             user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
             stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
         ) as child, selectors.DefaultSelector() as pipes:

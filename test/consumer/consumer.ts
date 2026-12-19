@@ -1,3 +1,11 @@
+import {
+  convergeTemplate,
+  type ConvergeBlocker,
+  type ConvergeTemplateOptions,
+  type TemplateConfiguredKey,
+  type TemplateConvergeResult,
+  type UserEnvProbe,
+} from 'container-pods';
 import type {
   ApplyRequest,
   ApplyResult,
@@ -5,6 +13,7 @@ import type {
   ExecResult,
   GuestFileInstall,
   GuestOutput,
+  GuestRunIdentity,
   GuestRunStep,
   GuestSystemdStep,
   GuestUpdateBlocker,
@@ -126,6 +135,51 @@ export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
 export type TemplateArgument = Assert<Equal<Parameters<typeof launchTemplate>[1], ParsedTemplate>>;
+export type ConvergeArguments = Assert<
+  Equal<
+    Parameters<typeof convergeTemplate>,
+    [LxdDriver, ParsedTemplate, string, ConvergeTemplateOptions]
+  >
+>;
+export type ConvergeReturn = Assert<
+  Equal<ReturnType<typeof convergeTemplate>, Promise<TemplateConvergeResult>>
+>;
+export type ConvergeSteps = Assert<
+  Equal<
+    ConvergeTemplateOptions['steps'],
+    readonly GuestUpdateStep<GuestRunIdentity | 'template-user'>[]
+  >
+>;
+export type ConvergeProbe = Assert<
+  Equal<NonNullable<ConvergeTemplateOptions['templateExecution']>['probeWhenOmitted'], UserEnvProbe>
+>;
+export type ConvergeConfiguredKeys = Assert<
+  Equal<
+    Exclude<TemplateConvergeResult, { status: 'refused' }>['configuredKeys'],
+    readonly TemplateConfiguredKey[]
+  >
+>;
+/** A dispatched shell probe is observable even when no explicit guest step ran. */
+export type ConvergeShellProbeEvidence = Assert<
+  Equal<
+    Exclude<TemplateConvergeResult, { status: 'refused' }>['shellProbe'],
+    { readonly status: 'completed' | 'indeterminate'; readonly dispatches: number } | undefined
+  >
+>;
+export type ConvergeRefusals = Assert<
+  Equal<
+    Extract<TemplateConvergeResult, { status: 'refused' }>['blockers'],
+    readonly ConvergeBlocker[]
+  >
+>;
+export function convergeFromPackage(driver: LxdDriver, template: ParsedTemplate) {
+  return convergeTemplate(driver, template, 'example', {
+    expectedInstanceId: 'observed-id',
+    expectedImageFingerprint: 'a'.repeat(64),
+    templateExecution: { userWhenOmitted: 'worker', probeWhenOmitted: 'none' },
+    steps: [{ kind: 'run', as: 'template-user', output: 'buffered', argv: ['/bin/pwd'], cwd: '/' }],
+  });
+}
 export type CreateOptionsArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['create']>[2], LxdCreateOptions | undefined>
 >;

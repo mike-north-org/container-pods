@@ -1,4 +1,5 @@
 /** Drive real scoping and exact inventory through fake buffered and streaming transports. */
+import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest, ExecResult, StreamingExec } from '../../src/exec.js';
 import { updateGuest } from '../../src/guest-update.js';
@@ -77,6 +78,16 @@ function fixture(
   });
   return { driver, calls, writes, probes };
 }
+
+it('documents both identity selections on the public run property', () => {
+  const source = readFileSync(new URL('../../src/guest-update.ts', import.meta.url), 'utf8');
+  const property = source.indexOf('readonly as: Identity;');
+  const doc = source.slice(source.lastIndexOf('/**', property), property);
+  expect(doc).toContain('numeric');
+  expect(doc).toContain('supplementary');
+  expect(doc).toContain('template-user');
+  expect(doc).toContain('convergeTemplate');
+});
 
 it.each([
   ['not-found', []],
