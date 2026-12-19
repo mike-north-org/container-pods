@@ -176,6 +176,21 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     writeFileSync(sourceTest, 'export const sample = 1;');
     smokeFails(/Forbidden source path/);
     rmSync(sourceTest);
+    const samples = join(temp, 'test/review-samples');
+    mkdirSync(samples);
+    writeFileSync(join(samples, 'source-layout.test.ts'), 'export const sample = 1;');
+    const link = join(temp, 'src/review-linked');
+    symlinkSync('../test/review-samples', link, 'dir');
+    assert.throws(
+      () =>
+        execFileSync(process.execPath, ['scripts/check-source.mjs'], { cwd: temp, stdio: 'pipe' }),
+      (error) => {
+        assert.match(String(error.stderr), /Symlink in source/);
+        return true;
+      },
+    );
+    rmSync(link);
+    rmSync(samples, { recursive: true });
     writeFileSync(
       join(temp, 'src/adapter.cts'),
       "module.exports = () => module.require('missing-review-dependency');",

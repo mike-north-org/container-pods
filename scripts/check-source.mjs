@@ -8,6 +8,7 @@ const root = resolve(import.meta.dirname, '../src');
 function visit(dir) {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const path = join(dir, entry.name);
+    if (entry.isSymbolicLink()) throw new Error(`Symlink in source: ${relative(root, path)}`);
     validateSourcePaths([relative(root, path).split('\\').join('/')]);
     if (entry.isDirectory()) visit(path);
   }
