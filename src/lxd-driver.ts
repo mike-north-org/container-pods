@@ -5,7 +5,11 @@ import { isIP } from 'node:net';
 import { validateDeviceName, validateInstanceName } from './lxd/name.js';
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
-import { hasPendingOperation } from './lxd/operations.js';
+import {
+  hasPendingOperation,
+  LxdOperationObservationError,
+  type LxdPendingOperationOptions,
+} from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
@@ -738,14 +742,25 @@ export function createLxdDriver(options: LxdDriverOptions) {
       return parseSample(result.stdout);
     },
     /** Observe unfinished LXD operations referring to this instance. */
-    async pendingOperations(name: string): Promise<boolean> {
+    async pendingOperations(name: string, options?: LxdPendingOperationOptions): Promise<boolean> {
       validateInstanceName(name);
-      const result = await run({
-        command: 'lxc',
-        args: ['operation', 'list', '--format=json'],
-      });
-      if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-      return hasPendingOperation(result.stdout, name, project);
+      let result: ExecResult;
+      try {
+        result = await run({
+          command: 'lxc',
+          args: ['operation', 'list', '--format=json'],
+        });
+      } catch {
+        throw new LxdOperationObservationError('read-failed');
+      }
+      if (result.exitCode !== 0 || result.signal)
+        throw new LxdOperationObservationError('read-failed');
+      try {
+        return hasPendingOperation(result.stdout, name, project, options);
+      } catch (error) {
+        if (error instanceof LxdOperationObservationError) throw error;
+        throw new LxdOperationObservationError('invalid-response');
+      }
     },
     /**
      * Override the selected NIC's IPv4 address; reject instance and profile API
