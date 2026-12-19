@@ -13,6 +13,12 @@ export class StartRefusedError extends Error {
 /** State normalized across providers; the original state is also retained. */
 export type PodStatus = 'running' | 'stopped' | 'frozen' | 'other';
 
+/** A reported IPv4 address and its provider-reported scope. */
+export interface PodIPv4Address {
+  readonly address: string;
+  readonly scope: 'global' | 'link' | 'local';
+}
+
 /** An observed place where a pod lives. */
 export interface PodInfo {
   /** Provider-local name. */
@@ -27,15 +33,17 @@ export interface PodInfo {
   readonly instanceId?: string;
   /** Global IPv4 addresses keyed by provider device key, when reported. */
   readonly ipv4ByDevice?: Readonly<Record<string, readonly string[]>>;
+  /** IPv4 observations in source order by guest interface; absent without network state. */
+  readonly ipv4ByInterface?: Readonly<Record<string, readonly PodIPv4Address[]>>;
 }
 
-/** Resource counters; omitted values are unavailable, not zero. */
+/** Resource counters; omitted values are unavailable. LXD also omits ambiguous zeroes. */
 export interface PodSample {
-  /** CPU time in nanoseconds since start; absence can mean unavailable or zero. */
+  /** CPU time in nanoseconds since start, when the provider can establish it. */
   readonly cpuNanoseconds?: number;
   /** Memory in use, in bytes. */
   readonly memoryBytes?: number;
-  /** Swap in use, in bytes; absence means not measured or zero. */
+  /** Swap in use, in bytes, when the provider can establish it. */
   readonly swapBytes?: number;
   /** Used bytes by disk device where measurable. */
   readonly diskBytes?: Readonly<Record<string, number>>;
