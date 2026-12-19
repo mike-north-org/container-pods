@@ -118,13 +118,23 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
   const result: Record<string, bigint> = {};
   for (const line of text.split('\n').slice(1)) {
     if (!line.trim()) continue;
-    const row = /^([^:]+):\s*(\d+)\.\s*$/.exec(line);
+    const row = /^([^:\s](?:[^:]*[^:\s])?):\s*(\d+)\.\s*$/.exec(line);
     if (!row || !row[1] || Object.hasOwn(result, row[1]))
       throw new ReaderFormatError('Invalid vm_stat');
     if (
       !row[1].startsWith('Pages ') &&
       row[1] !== 'File-backed pages' &&
-      row[1] !== 'Anonymous pages'
+      row[1] !== 'Anonymous pages' &&
+      ![
+        'Decompressions',
+        'Compressions',
+        'Pageins',
+        'Pageouts',
+        'Swapins',
+        'Swapouts',
+        'Tagged compressions',
+        'Tagged decompressions',
+      ].includes(row[1])
     )
       continue;
     result[row[1]] = integer(row[2], 'vm_stat') * size;
@@ -196,6 +206,14 @@ const macosPageNames = [
   'Anonymous pages',
   'Pages stored in compressor',
   'Pages occupied by compressor',
+  'Decompressions',
+  'Compressions',
+  'Pageins',
+  'Pageouts',
+  'Swapins',
+  'Swapouts',
+  'Tagged compressions',
+  'Tagged decompressions',
 ] as const;
 
 /**
@@ -233,7 +251,11 @@ export async function readMacosNode(
   const totalMemory = scalar(memory, 'totalMemory');
   const cpuTicks = cpu?.exitCode === 0 ? parseMacosCpuTicks(cpu.stdout) : undefined;
   if (cpuTicks === undefined) unknowns.push('cpuTicks');
-  const pages = vm?.exitCode === 0 ? parseVmStat(vm.stdout) : Object.freeze({});
+  const completeVm =
+    vm?.exitCode === 0
+      ? vm.stdout
+      : (vm?.stdout ?? '').slice(0, (vm?.stdout ?? '').lastIndexOf('\n') + 1);
+  const pages = completeVm ? parseVmStat(completeVm) : Object.freeze({});
   if (vm?.exitCode !== 0) unknowns.push('pages');
   for (const name of macosPageNames)
     if (!Object.hasOwn(pages, name)) unknowns.push(`pages.${name}`);

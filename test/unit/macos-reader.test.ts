@@ -20,17 +20,67 @@ it('parses host CPU state ticks without losing integer precision', () => {
 });
 
 it.each([
-  ['intel', 4096],
-  ['apple-silicon', 16384],
-] as const)('converts %s vm_stat pages', (architecture, size) => {
+  [
+    'intel',
+    4096,
+    {
+      'Pages free': 2,
+      'Pages active': 3,
+      Decompressions: 4,
+      Compressions: 5,
+      Pageins: 6,
+      Pageouts: 7,
+      Swapins: 0,
+      Swapouts: 1,
+    },
+  ],
+  [
+    'apple-silicon',
+    16384,
+    {
+      'Pages free': 1262661,
+      'Pages active': 3289761,
+      'Pages inactive': 3135103,
+      'Pages speculative': 153724,
+      'Pages throttled': 0,
+      'Pages wired down': 486623,
+      'Pages purgeable': 144184,
+      'Pages copy-on-write': 184321761,
+      'Pages zero filled': 1446676605,
+      'Pages reactivated': 494327,
+      'Pages purged': 795352,
+      'File-backed pages': 2290441,
+      'Anonymous pages': 4288147,
+      'Pages stored in compressor': 0,
+      'Pages occupied by compressor': 0,
+      Decompressions: 0,
+      Compressions: 0,
+      Pageins: 38606547,
+      Pageouts: 0,
+      Swapins: 0,
+      Swapouts: 0,
+      'Pages tagged': 271533,
+      'Pages tagged resident': 271533,
+      'Pages tagged compressed': 0,
+      'Pages tag-storage': 262144,
+      'Pages tag-storage holding tags': 10255,
+      'Pages tag-storage free': 12163,
+      'Pages tag-storage non-tag pageable': 224356,
+      'Pages tag-storage non-tag wired': 98,
+      'Tagged compressions': 0,
+      'Tagged decompressions': 0,
+    },
+  ],
+] as const)('converts %s vm_stat pages', (architecture, size, counts) => {
   const fixture = readFileSync(
     new URL(`../fixtures/vm-stat-${architecture}.txt`, import.meta.url),
     'utf8',
   );
-  expect(parseVmStat(fixture)).toEqual({
-    'Pages free': BigInt(size) * 2n,
-    'Pages active': BigInt(size) * 3n,
-  });
+  expect(parseVmStat(fixture)).toEqual(
+    Object.fromEntries(
+      Object.entries(counts).map(([name, count]) => [name, BigInt(count) * BigInt(size)]),
+    ),
+  );
 });
 
 it('reads each source separately and samples the clock last', async () => {
@@ -75,4 +125,39 @@ it('omits failed source values and records unknowns while continuing', async () 
   expect(result.unknowns).toContain('totalMemory');
   expect(result.unknowns).toContain('cpuTicks');
   expect(result.unknowns).toContain('pages');
+});
+
+it('retains documented paging counters and rejects padded labels', () => {
+  const header = 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\n';
+  expect(
+    parseVmStat(
+      header +
+        'Pageins: 3.\nSwapins: 0.\nTagged compressions: 2.\n"Translation faults": 9.\nBytes of compressed tags: 8.\n',
+    ),
+  ).toEqual({ Pageins: 12288n, Swapins: 0n, 'Tagged compressions': 8192n });
+  expect(() => parseVmStat(header + 'Pages active : 3.\n')).toThrow(ReaderFormatError);
+});
+
+it('retains complete vm rows from a failed read', async () => {
+  let calls = 0;
+  const exec: Exec = () => {
+    calls++;
+    return Promise.resolve({
+      exitCode: calls === 4 ? 1 : 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        calls === 4
+          ? 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages free: 2.\nPages active: 3'
+          : calls === 3
+            ? '1 2 3 4\n'
+            : '8\n',
+    });
+  };
+  const result = await readMacosNode(exec, { python: '/python', clock: () => 0 });
+  expect(result.pages['Pages free']).toBe(8192n);
+  expect(result.unknowns).toContain('pages');
+  expect(result.unknowns).toContain('pages.Pages active');
+  expect(result.unknowns).not.toContain('pages.Pages free');
+  expect(result.unknowns).toContain('pages.Pageins');
 });

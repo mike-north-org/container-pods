@@ -1,3 +1,34 @@
 Mach Virtual Memory Statistics: (page size of 16384 bytes)
-Pages free: 2.
-Pages active: 3.
+Pages free:                                  1262661.
+Pages active:                                3289761.
+Pages inactive:                              3135103.
+Pages speculative:                            153724.
+Pages throttled:                                   0.
+Pages wired down:                             486623.
+Pages purgeable:                              144184.
+"Translation faults":                     2627618236.
+Pages copy-on-write:                       184321761.
+Pages zero filled:                        1446676605.
+Pages reactivated:                            494327.
+Pages purged:                                 795352.
+File-backed pages:                           2290441.
+Anonymous pages:                             4288147.
+Pages stored in compressor:                        0.
+Pages occupied by compressor:                      0.
+Decompressions:                                    0.
+Compressions:                                      0.
+Pageins:                                    38606547.
+Pageouts:                                          0.
+Swapins:                                           0.
+Swapouts:                                          0.
+Pages tagged:                                 271533.
+Pages tagged resident:                        271533.
+Pages tagged compressed:                           0.
+Pages tag-storage:                            262144.
+Pages tag-storage holding tags:                10255.
+Pages tag-storage free:                        12163.
+Pages tag-storage non-tag pageable:           224356.
+Pages tag-storage non-tag wired:                  98.
+Bytes of compressed tags:                          0.
+Tagged compressions:                               0.
+Tagged decompressions:                             0.
