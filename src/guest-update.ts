@@ -42,7 +42,10 @@ export interface GuestRunStep<
   readonly argv: readonly string[];
   /** Original input bytes. Omission supplies EOF. */
   readonly stdin?: Uint8Array;
-  /** Exact numeric guest credentials, including the entire supplementary group list. */
+  /**
+   * Exact numeric guest credentials, including the entire supplementary group list.
+   * Plans passed to `convergeTemplate` can also select `'template-user'` to use the template account.
+   */
   readonly as: Identity;
   /** Absolute working directory resolved under the selected credentials. */
   readonly cwd: string;
