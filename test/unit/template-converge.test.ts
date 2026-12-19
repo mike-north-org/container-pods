@@ -591,6 +591,89 @@ it('uses the caller probe only for an omitted declaration and forwards its signa
   }
 });
 
+it('passes the layered shell environment to a locked template-user child only', async () => {
+  const { driver, writes } = fixture(
+    () => [
+      {
+        ...instance,
+        expanded_config: {
+          'environment.CONFIG_ONLY': 'configured',
+          'environment.PROBE_WINS': 'configured',
+          'environment.TEMPLATE_WINS': 'configured',
+          'environment.STEP_WINS': 'configured',
+        },
+      },
+    ],
+    true,
+    {
+      account: (argv) => {
+        const marker = argv
+          .at(-1)
+          ?.match(/echo -n ([a-z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/)?.[1];
+        if (marker)
+          return ok(
+            `${marker}PROBE_ONLY=from-shell\0PROBE_WINS=probe\0TEMPLATE_WINS=probe\0STEP_WINS=probe\0${marker}`,
+          );
+      },
+      run: () => ok('["result",0,"completed",0,null]\n["result",1,"completed",0,null]\n["done"]\n'),
+    },
+  );
+  const desired = template({
+    remoteUser: 'root',
+    userEnvProbe: 'loginShell',
+    remoteEnv: { TEMPLATE_WINS: 'template', STEP_WINS: 'template' },
+  });
+  const children = [
+    { ...templateRun, env: { STEP_WINS: 'step' } },
+    { ...numeric, env: { NUMERIC: 'only' } },
+  ];
+  expect(
+    await convergeTemplate(driver, desired, 'guest', {
+      ...options,
+      steps: [
+        {
+          kind: 'locked',
+          path: '/run/converge.lock',
+          waitSeconds: 0,
+          createMode: 0o600,
+          steps: children,
+        },
+      ],
+    }),
+  ).toMatchObject({
+    status: 'completed',
+    shellProbe: { status: 'completed', dispatches: 1 },
+    steps: [
+      { step: [0, 0], status: 'completed' },
+      { step: [0, 1], status: 'completed' },
+    ],
+  });
+  expect(writes).toEqual([
+    expect.objectContaining({
+      steps: [
+        expect.objectContaining({
+          as: { uid: 0, gid: 0, supplementaryGroups: [0] },
+          replaceEnv: true,
+          env: expect.objectContaining({
+            CONFIG_ONLY: 'configured',
+            PROBE_ONLY: 'from-shell',
+            PROBE_WINS: 'probe',
+            TEMPLATE_WINS: 'template',
+            STEP_WINS: 'step',
+          }),
+        }),
+        {
+          kind: 'run',
+          argv: numeric.argv,
+          cwd: numeric.cwd,
+          as: numeric.as,
+          env: { NUMERIC: 'only' },
+        },
+      ],
+    }),
+  ]);
+});
+
 it.each(['disconnect', 'cancel'])(
   'reports possible shell startup effects on %s',
   async (failure) => {
