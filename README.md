@@ -500,6 +500,9 @@ the enumerable data it exposes.
 
 ## Development
 
+Everything under `src/` is library source and is included in the package build.
+Keep tests and fixtures under `test/`.
+
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 
