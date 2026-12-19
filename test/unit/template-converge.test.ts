@@ -649,19 +649,20 @@ it('passes the layered shell environment to a locked template-user child only', 
       { step: [0, 1], status: 'completed' },
     ],
   });
+  const expectedEnvironment: unknown = expect.objectContaining({
+    CONFIG_ONLY: 'configured',
+    PROBE_ONLY: 'from-shell',
+    PROBE_WINS: 'probe',
+    TEMPLATE_WINS: 'template',
+    STEP_WINS: 'step',
+  });
   expect(writes).toEqual([
     expect.objectContaining({
       steps: [
         expect.objectContaining({
           as: { uid: 0, gid: 0, supplementaryGroups: [0] },
           replaceEnv: true,
-          env: expect.objectContaining({
-            CONFIG_ONLY: 'configured',
-            PROBE_ONLY: 'from-shell',
-            PROBE_WINS: 'probe',
-            TEMPLATE_WINS: 'template',
-            STEP_WINS: 'step',
-          }),
+          env: expectedEnvironment,
         }),
         {
           kind: 'run',
@@ -773,9 +774,9 @@ it('uses one documented account snapshot across standalone and locked actions', 
     account: (argv) => {
       if (argv.at(-1) === '/etc/passwd') {
         passwdReads++;
-        return ok(`worker:x:${uid}:1001::/home/worker:/bin/sh\n`);
+        return ok(`worker:x:${String(uid)}:1001::/home/worker:/bin/sh\n`);
       }
-      if (argv.at(-1) === '/etc/group') return ok(`extra:x:${group}:worker\n`);
+      if (argv.at(-1) === '/etc/group') return ok(`extra:x:${String(group)}:worker\n`);
     },
     run: () => {
       // Model an earlier privileged phase changing the account database.

@@ -145,6 +145,13 @@ export type ConvergeConfiguredKeys = Assert<
     readonly TemplateConfiguredKey[]
   >
 >;
+/** A dispatched shell probe is observable even when no explicit guest step ran. */
+export type ConvergeShellProbeEvidence = Assert<
+  Equal<
+    Exclude<TemplateConvergeResult, { status: 'refused' }>['shellProbe'],
+    { readonly status: 'completed' | 'indeterminate'; readonly dispatches: number } | undefined
+  >
+>;
 export type ConvergeRefusals = Assert<
   Equal<
     Extract<TemplateConvergeResult, { status: 'refused' }>['blockers'],
