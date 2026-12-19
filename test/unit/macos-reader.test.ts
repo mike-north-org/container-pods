@@ -138,6 +138,7 @@ it('retains documented paging counters and rejects padded labels', () => {
   expect(() => parseVmStat(header + 'Pages active : 3.\n')).toThrow(ReaderFormatError);
   expect(() => parseVmStat(header + 'Pages  active: 3.\n')).toThrow(ReaderFormatError);
   expect(() => parseVmStat(header + 'Pages active\tfoo: 3.\n')).toThrow(ReaderFormatError);
+  expect(() => parseVmStat(header + 'Pages active\u0085foo: 3.\n')).toThrow(ReaderFormatError);
 });
 
 it.each([

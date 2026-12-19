@@ -118,8 +118,8 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
   const result: Record<string, bigint> = {};
   for (const line of text.split('\n').slice(1)) {
     if (!line.trim()) continue;
-    const row = /^([^:\s](?:[^:]*[^:\s])?):\s*(\d+)\.\s*$/.exec(line);
-    if (!row || !row[1] || /\s{2}|[^\S ]/.test(row[1]) || Object.hasOwn(result, row[1]))
+    const row = /^([A-Za-z0-9"-]+(?: [A-Za-z0-9"-]+)*):\s*(\d+)\.\s*$/.exec(line);
+    if (!row || !row[1] || Object.hasOwn(result, row[1]))
       throw new ReaderFormatError('Invalid vm_stat');
     if (
       !row[1].startsWith('Pages ') &&
