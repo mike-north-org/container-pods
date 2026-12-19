@@ -12,11 +12,11 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { execFileSync } from 'node:child_process';
 import { dirname, relative, resolve, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import GithubSlugger from 'github-slugger';
-import { Parser } from 'htmlparser2';
 import ts from 'typescript';
 
 /** A standalone example and the location of its opening fence. */
@@ -26,23 +26,9 @@ export interface Sample {
   line: number;
   tsx?: boolean;
 }
-const markdown = new MarkdownIt({ html: true, linkify: true });
-
-/** Read element attributes from HTML tokens without interpreting comments as tags. */
-function htmlAttributes(text: string): { links: string[]; anchors: string[] } {
-  const links: string[] = [];
-  const anchors: string[] = [];
-  const parser = new Parser({
-    onopentag(name, attrs) {
-      if (attrs.id) anchors.push(attrs.id);
-      if (name === 'a' && attrs.name) anchors.push(attrs.name);
-      if (name === 'a' && attrs.href !== undefined) links.push(attrs.href);
-      if (name === 'img' && attrs.src !== undefined) links.push(attrs.src);
-    },
-  });
-  parser.end(text);
-  return { links, anchors };
-}
+const markdown = new MarkdownIt({ html: true, linkify: false });
+markdown.normalizeLink = (url) => url;
+markdown.validateLink = () => true;
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
@@ -67,10 +53,25 @@ export function extractTypeScript(text: string, file: string): Sample[] {
 
 /** Find relative Markdown link destinations, including reference-style links. */
 export function relativeLinks(text: string): string[] {
-  return markdown.parse(text, {}).flatMap((token) =>
+  const env = {};
+  const tokens = markdown.parse(text, env);
+  if (Object.keys((env as { references?: Record<string, unknown> }).references ?? {}).length)
+    throw new Error('Reference links are unsupported; rewrite as inline links');
+  let depth = 0;
+  return tokens.flatMap((token) =>
     [token, ...(token.children ?? [])].flatMap((child) => {
       if (child.type === 'html_inline' || child.type === 'html_block')
-        return htmlAttributes(child.content).links;
+        throw new Error('Raw HTML is unsupported; rewrite as Markdown');
+      if (child.type === 'link_close') depth--;
+      if (
+        child.type === 'text' &&
+        depth === 0 &&
+        (markdown.linkify.test(child.content) || /\bwww\.[a-z0-9]/i.test(child.content))
+      )
+        throw new Error(
+          'Bare autolink is unsupported; rewrite as an inline link or HTTPS angle autolink',
+        );
+      if (child.type === 'link_open') depth++;
       if (child.type !== 'link_open' && child.type !== 'image') return [];
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
       return typeof href === 'string' ? [href] : [];
@@ -175,7 +176,7 @@ function pages(directory: string): string[] {
   });
 }
 
-/** Heading slugs follow GitHub's duplicate numbering; explicit HTML IDs are also anchors. */
+/** Heading slugs follow GitHub's duplicate numbering. */
 function anchors(text: string): Set<string> {
   const tokens = markdown.parse(text, {});
   const slugger = new GithubSlugger();
@@ -194,18 +195,17 @@ function anchors(text: string): Set<string> {
         .join('');
       result.add(slugger.slug(value));
     }
-    const token = tokens[index];
-    for (const item of [token, ...(token?.children ?? [])]) {
-      if (item && (item.type === 'html_inline' || item.type === 'html_block')) {
-        for (const anchor of htmlAttributes(item.content).anchors) result.add(anchor);
-      }
-    }
   }
   return result;
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = resolve(process.argv[2] ?? '.');
+  const tracked = new Set(
+    execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached'], { encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean),
+  );
   const files = [
     ...readdirSync(root, { withFileTypes: true })
       .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
@@ -224,8 +224,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(link)) {
         try {
           const url = new URL(link);
-          if (!/^https:\/\/[^/\s?#]+/i.test(link) || url.protocol !== 'https:' || !url.hostname)
-            throw new Error('Expected https');
+          if (url.protocol !== 'https:' || url.href !== link) throw new Error('Expected https');
         } catch {
           console.error(`${file}: invalid external link ${link}`);
           failed = true;
@@ -246,6 +245,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
         const real = realpathSync(resolved);
         const fromRoot = relative(realpathSync(root), real);
         regular =
+          tracked.has(relative(root, resolved).split('\\').join('/')) &&
           !isAbsolute(fromRoot) &&
           fromRoot !== '..' &&
           !fromRoot.startsWith('../') &&

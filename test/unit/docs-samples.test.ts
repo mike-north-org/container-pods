@@ -6,18 +6,63 @@ import { resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { checkSamples, extractTypeScript, relativeLinks } from '../../tools/docs-samples.js';
 
+/** Run the gate against a tracked temporary fixture. */
+function runGate(root: string) {
+  spawnSync('git', ['init', '-q', root]);
+  spawnSync('git', ['add', '-A'], { cwd: root });
+  return spawnSync(
+    process.execPath,
+    ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+    { encoding: 'utf8' },
+  );
+}
+
 describe('documentation checks', () => {
+  it.each([
+    ['www autolink', 'www.commonmark.org'],
+    ['malformed HTML URL', '<a href="https://&#92;example.com">link</a>'],
+    ['unrendered HTML ID', '<script id="ghost"></script>'],
+    ['responsive image', '<picture><source srcset="missing-dark.png"><img src="ok.png"></picture>'],
+  ])('rejects %s', (_name, source) => {
+    expect(() => relativeLinks(source)).toThrow();
+  });
+  it('rejects unsupported links and enforces exact tracked paths', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      spawnSync('git', ['init', '-q', root]);
+      mkdirSync(resolve(root, 'docs'));
+      mkdirSync(resolve(root, 'guide'));
+      writeFileSync(resolve(root, 'guide/start.md'), '# Guide\n');
+      const run = (content: string) => {
+        writeFileSync(resolve(root, 'README.md'), `${content}\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+        spawnSync('git', ['add', '-A'], { cwd: root });
+        return runGate(root);
+      };
+      for (const text of [
+        'See www.commonmark.org here.',
+        'See https://example.com/ here.',
+        '<a href="https://&#92;example.com">link</a>',
+        '<script id="ghost"></script>\n\n[jump](#ghost)',
+        '<picture>\n<source srcset="missing-dark.png">\n<img src="ok.png">\n</picture>',
+        '[guide](/Guide/START.md)',
+        '[ref][x]\n\n[x]: guide/start.md',
+      ]) {
+        expect(run(text).status, text).toBe(1);
+      }
+      expect(run('[guide](/guide/start.md)').status).toBe(0);
+      expect(run('[web](https://example.com/) <https://example.com/>').status).toBe(0);
+      expect(run('[web](https://EXAMPLE.com/)').status).toBe(1);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   it('checks changelog links', () => {
     const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
     try {
       mkdirSync(resolve(root, 'docs'));
       writeFileSync(resolve(root, 'README.md'), '```ts\nexport {};\n```\n');
       writeFileSync(resolve(root, 'CHANGELOG.md'), '[missing](absent.md)\n');
-      const result = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const result = runGate(root);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('absent.md');
     } finally {
@@ -58,11 +103,7 @@ describe('documentation checks', () => {
       );
       for (const page of ['CONTRIBUTING.md', 'SECURITY.md']) {
         writeFileSync(resolve(root, page), '[bad](missing.md)\n');
-        const run = spawnSync(
-          process.execPath,
-          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-          { encoding: 'utf8' },
-        );
+        const run = runGate(root);
         expect(run.status).toBe(1);
         expect(run.stderr).toContain(page);
         writeFileSync(resolve(root, page), '# Present\n');
@@ -71,43 +112,27 @@ describe('documentation checks', () => {
         resolve(root, 'README.md'),
         '# Title\n\n[bad](SECURITY.md#absent)\n\n```ts\nexport {};\n```\n',
       );
-      const fragment = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const fragment = runGate(root);
       expect(fragment.status).toBe(1);
       expect(fragment.stderr).toContain('#absent');
       writeFileSync(
         resolve(root, 'README.md'),
         '# Title\n\n[bad](http://example.com)\n\n```ts\nexport {};\n```\n',
       );
-      const external = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const external = runGate(root);
       expect(external.status).toBe(1);
       writeFileSync(
         resolve(root, 'README.md'),
-        '# Hello!\n\n# Hello!\n\n<a id="custom"></a>\n\n[one](#hello) [two](#hello-1) [three](#custom)\n\n```ts\nexport {};\n```\n',
+        '# Hello!\n\n# Hello!\n\n[one](#hello) [two](#hello-1)\n\n```ts\nexport {};\n```\n',
       );
-      const valid = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const valid = runGate(root);
       expect(valid.status).toBe(0);
       for (const label of ['ts', 'typescript', 'tsx']) {
         writeFileSync(
           resolve(root, 'README.md'),
           `\`\`\`${label}\nconst value: number = "bad";\n\`\`\`\n`,
         );
-        const bad = spawnSync(
-          process.execPath,
-          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-          { encoding: 'utf8' },
-        );
+        const bad = runGate(root);
         expect(bad.status).toBe(1);
         expect(bad.stderr).toContain('README.md:2');
       }
@@ -135,7 +160,7 @@ describe('documentation checks', () => {
   }, 30000);
 
   it('does not ignore raw HTML links', () => {
-    expect(relativeLinks('<a href="missing.ts">link</a>')).toEqual(['missing.ts']);
+    expect(() => relativeLinks('<a href="missing.ts">link</a>')).toThrow();
   });
 
   it('validates GitHub link forms and repository boundaries', () => {
@@ -146,32 +171,18 @@ describe('documentation checks', () => {
       writeFileSync(resolve(root, 'guide/start.md'), '# Guide\n');
       const run = (content: string) => {
         writeFileSync(resolve(root, 'README.md'), `${content}\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
-        return spawnSync(
-          process.execPath,
-          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-          { encoding: 'utf8' },
-        );
+        return runGate(root);
       };
       expect(run('# Title\n[jump](#title#absent)').status).toBe(1);
       expect(run('<!-- id="ghost" -->\n[jump](#ghost)').status).toBe(1);
-      expect(run('<a name="custom"></a>\n\n[jump](#custom)').status).toBe(0);
+      expect(run('<a name="custom"></a>\n\n[jump](#custom)').status).toBe(1);
       expect(run('[guide](/guide/start.md)').status).toBe(0);
       expect(run('[host](/etc/hosts)').status).toBe(1);
       expect(run('[escape](../etc/hosts)').status).toBe(1);
       expect(run('See http://example.com here.').status).toBe(1);
-      expect(run('See https://example.com here.').status).toBe(0);
+      expect(run('See https://example.com here.').status).toBe(1);
       expect(run('[bad](https:/example.com)').status).toBe(1);
-      const links =
-        '[inline](missing-inline.md) [ref][r] <https://example.com> ![image](missing-image.png) https://example.com <a href="missing-html.md">html</a>\n\n[r]: missing-reference.md';
-      const all = run(links);
-      expect(all.status).toBe(1);
-      for (const name of [
-        'missing-inline.md',
-        'missing-reference.md',
-        'missing-image.png',
-        'missing-html.md',
-      ])
-        expect(all.stderr).toContain(name);
+      expect(run('[inline](missing-inline.md) ![image](missing-image.png)').status).toBe(1);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -216,20 +227,12 @@ describe('documentation checks', () => {
         resolve(root, 'docs/nested/page.md'),
         '> ~~~ts\n> const x: number = "wrong";\n> ~~~\n',
       );
-      const result = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const result = runGate(root);
       expect(result.status).toBe(1);
       expect(result.stderr).toContain('examples/lxd.ts');
       expect(result.stderr).toContain('page.md:2');
       writeFileSync(resolve(root, 'README.md'), '```\nconst value: number = "wrong";\n```\n');
-      const unclassified = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const unclassified = runGate(root);
       expect(unclassified.status).toBe(1);
       expect(unclassified.stderr).toContain('README.md:1');
       writeFileSync(
@@ -237,11 +240,7 @@ describe('documentation checks', () => {
         '[example](examples/lxd.ts)\n```ts\nexport {};\n```\n',
       );
       mkdirSync(resolve(root, 'examples/lxd.ts'), { recursive: true });
-      const directory = spawnSync(
-        process.execPath,
-        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-        { encoding: 'utf8' },
-      );
+      const directory = runGate(root);
       expect(directory.status).toBe(1);
       expect(directory.stderr).toContain('examples/lxd.ts');
       writeFileSync(resolve(root, 'README.md'), '```ts\nexport {};\n```\n');
@@ -251,11 +250,7 @@ describe('documentation checks', () => {
         '<a href="missing.ts">link</a>',
       ]) {
         writeFileSync(resolve(root, 'docs/nested/page.md'), bad);
-        const result = spawnSync(
-          process.execPath,
-          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
-          { encoding: 'utf8' },
-        );
+        const result = runGate(root);
         expect(result.status).toBe(1);
       }
     } finally {
