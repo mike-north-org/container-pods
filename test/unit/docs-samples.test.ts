@@ -17,10 +17,30 @@ describe('documentation checks', () => {
 
   it('rejects unlabelled and unsupported fences and ignores literal inner fences', () => {
     expect(() => extractTypeScript('```\nhello\n```\n', 'README.md')).toThrow('README.md:1');
-    expect(() => extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toThrow(
-      'README.md:1',
-    );
+    expect(extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toEqual([]);
     expect(extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'README.md')).toEqual([]);
+  });
+
+  it('rejects indented code and unclosed fences', () => {
+    expect(() => extractTypeScript('    const x = 1;\n', 'docs/a.md')).toThrow('docs/a.md:1');
+    expect(() => extractTypeScript('````text\n```ts\ninvalid\n```\n', 'docs/a.md')).toThrow(
+      'docs/a.md:1',
+    );
+  });
+
+  it('rejects path references and require-style loading', () => {
+    const source = `/// <reference path="${resolve('src/lxd/version.ts')}" />\nexport {};`;
+    const requireSource = `import { createRequire } from 'node:module';\nconst load = createRequire(import.meta.url);\nload('container-pods/dist/lxd/version.js');`;
+    expect(
+      checkSamples([
+        { source, file: 'README.md', line: 1 },
+        { source: requireSource, file: 'README.md', line: 4 },
+      ]).length,
+    ).toBeGreaterThanOrEqual(2);
+  }, 30000);
+
+  it('does not ignore raw HTML links', () => {
+    expect(() => relativeLinks('<a href="missing.ts">link</a>')).toThrow();
   });
 
   it('accepts public imports and rejects checkout relative imports', () => {
@@ -76,6 +96,32 @@ describe('documentation checks', () => {
       );
       expect(unclassified.status).toBe(1);
       expect(unclassified.stderr).toContain('README.md:1');
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '[example](examples/lxd.ts)\n```ts\nexport {};\n```\n',
+      );
+      mkdirSync(resolve(root, 'examples/lxd.ts'), { recursive: true });
+      const directory = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(directory.status).toBe(1);
+      expect(directory.stderr).toContain('examples/lxd.ts');
+      writeFileSync(resolve(root, 'README.md'), '```ts\nexport {};\n```\n');
+      for (const bad of [
+        '    const value: number = "wrong";\n',
+        '````text\n```ts\nconst value: number = "wrong";\n```\n',
+        '<a href="missing.ts">link</a>',
+      ]) {
+        writeFileSync(resolve(root, 'docs/nested/page.md'), bad);
+        const result = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+          { encoding: 'utf8' },
+        );
+        expect(result.status).toBe(1);
+      }
     } finally {
       rmSync(root, { recursive: true, force: true });
     }

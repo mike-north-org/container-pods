@@ -23,7 +23,8 @@ npm install container-pods
   project. CI covers LXD 5.21 LTS and latest stable. Conditional instance writes
   require 5.18 or later, or 5.0.3 on the 5.0 series. cgroup v2 is needed for
   CPU weight enforcement; that operation also needs a local Unix-socket remote,
-  util-linux `nsenter`, and permission to write host cgroups. Template hooks
+  `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and
+  permission to write host cgroups. Template hooks
   have additional [guest tool requirements](docs/templates.md).
   Tools run where the supplied `Exec` runs: remote discovery needs `printenv`,
   `env`, `which`, `readlink -f`, `test` and, for HTTPS, `cat`; conditional
