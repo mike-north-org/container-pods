@@ -18,6 +18,14 @@ test('checks deferred imports and rejects computed imports', () => {
   );
 });
 
+test('distinguishes ESM imports from require resolution', () => {
+  const kinds = [];
+  auditSpecifiers("import './a.js'; import('./b.js'); require('./c')", {}, (_name, kind) =>
+    kinds.push(kind),
+  );
+  assert.deepEqual(kinds, ['import', 'import', 'require']);
+});
+
 test('requires every supported entry point', () => {
   assert.throws(() => requiredEntries({ '.': {}, './conformance': {}, './process': {} }));
   assert.doesNotThrow(() =>

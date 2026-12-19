@@ -2,12 +2,14 @@
 import { isBuiltin } from 'node:module';
 import ts from 'typescript';
 
+/** Require the independently specified public subpaths to be advertised. */
 export function requiredEntries(exports) {
   for (const entry of ['.', './conformance', './readers', './process']) {
     if (!Object.hasOwn(exports, entry)) throw new Error(`Missing export ${entry}`);
   }
 }
 
+/** Check literal imports against runtime dependencies; resolve must reject missing modules from the installed importer, using the supplied import kind. */
 export function auditSpecifiers(source, dependencies, resolve) {
   const tree = ts.createSourceFile(
     'module.js',
@@ -18,6 +20,7 @@ export function auditSpecifiers(source, dependencies, resolve) {
   );
   function check(node) {
     let specifier;
+    let kind = 'import';
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
       specifier = node.moduleSpecifier;
     if (
@@ -26,6 +29,7 @@ export function auditSpecifiers(source, dependencies, resolve) {
         (ts.isIdentifier(node.expression) && node.expression.text === 'require'))
     ) {
       specifier = node.arguments[0];
+      if (ts.isIdentifier(node.expression)) kind = 'require';
       if (!specifier || !ts.isStringLiteral(specifier)) throw new Error('Nonliteral module import');
     }
     if (specifier) {
@@ -37,7 +41,7 @@ export function auditSpecifiers(source, dependencies, resolve) {
         if (!Object.hasOwn(dependencies, pkg))
           throw new Error(`Undeclared runtime dependency: ${name}`);
       }
-      resolve(name);
+      resolve(name, kind);
     }
     ts.forEachChild(node, check);
   }

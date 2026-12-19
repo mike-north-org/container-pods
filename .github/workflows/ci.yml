@@ -89,6 +89,7 @@ jobs:
       - run: npm run clean
       - run: npm run build
       - run: node --test scripts/pack-contents.test.mjs scripts/pack-audit.test.mjs
+      - run: node --test scripts/pack-smoke.test.mjs
       - run: node scripts/pack-smoke.mjs
 
   systemd:

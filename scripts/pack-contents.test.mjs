@@ -4,14 +4,20 @@ import assert from 'node:assert/strict';
 import { validateContents } from './pack-contents.mjs';
 
 const valid = ['package.json', 'LICENSE', 'README.md', 'dist/index.d.ts', 'dist/index.js'];
+const expected = ['dist/index.d.ts', 'dist/index.js'];
 
 test('accepts a release archive with declarations', () => {
-  assert.doesNotThrow(() => validateContents(valid));
+  assert.doesNotThrow(() => validateContents(valid, expected));
 });
 
 test('rejects missing required files and development artifacts', () => {
   for (const file of ['package.json', 'LICENSE', 'README.md', 'dist/index.d.ts']) {
-    assert.throws(() => validateContents(valid.filter((entry) => entry !== file)));
+    assert.throws(() =>
+      validateContents(
+        valid.filter((entry) => entry !== file),
+        expected,
+      ),
+    );
   }
   for (const file of [
     'test/unit.test.js',
@@ -22,7 +28,8 @@ test('rejects missing required files and development artifacts', () => {
     'dist/__fixtures__/host.json',
     'dist/__fixtures__/host.js',
     'dist/index.js.map',
+    'dist/host.fixture.js',
   ]) {
-    assert.throws(() => validateContents([...valid, file]));
+    assert.throws(() => validateContents([...valid, file], expected));
   }
 });
