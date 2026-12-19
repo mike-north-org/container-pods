@@ -90,56 +90,69 @@ it('reads an error message once before bounding it', async () => {
   expect(reads).toBe(1);
 });
 
-it('releases a decoding failure before waiting for iterator cleanup', async () => {
-  setFlagsFromString('--expose_gc');
-  const gc = runInNewContext('gc') as () => void;
-  let reference!: WeakRef<ArrayBuffer>;
-  let release!: () => void;
-  let entered!: () => void;
-  const gate = new Promise<void>((resolve) => {
-    release = resolve;
-  });
-  const cleanup = new Promise<void>((resolve) => {
-    entered = resolve;
-  });
-  const runtime = createNodeRuntime({
-    capacity: 1,
-    connect: () =>
-      Promise.resolve({
-        [Symbol.asyncIterator]() {
-          return {
-            next() {
-              const buffer = new ArrayBuffer(8 * 1024 * 1024);
-              reference = new WeakRef(buffer);
-              class BadChunk extends Uint8Array {
-                override subarray(): Uint8Array<ArrayBuffer> {
-                  throw new Error('decode failed', { cause: buffer });
+it.each(['decode', 'value'] as const)(
+  'releases a %s failure before waiting for iterator cleanup',
+  async (source) => {
+    setFlagsFromString('--expose_gc');
+    const gc = runInNewContext('gc') as () => void;
+    let reference!: WeakRef<ArrayBuffer>;
+    let release!: () => void;
+    let entered!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const cleanup = new Promise<void>((resolve) => {
+      entered = resolve;
+    });
+    const runtime = createNodeRuntime({
+      capacity: 1,
+      connect: () =>
+        Promise.resolve({
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                if (source === 'value') {
+                  return Promise.resolve({
+                    done: false as const,
+                    get value(): Uint8Array {
+                      const buffer = new ArrayBuffer(8 * 1024 * 1024);
+                      reference = new WeakRef(buffer);
+                      throw new Error('value failed', { cause: buffer });
+                    },
+                  });
                 }
-              }
-              return Promise.resolve({ done: false as const, value: new BadChunk(1) });
-            },
-            async return() {
-              entered();
-              await gate;
-              return { done: true as const, value: undefined };
-            },
-          };
-        },
-        close() {},
-      }),
-    delay: untilAbort,
-  });
-  try {
-    await cleanup;
-    await new Promise<void>((resolve) => setImmediate(resolve));
-    gc();
-    expect(reference.deref()).toBeUndefined();
-    expect(runtime.health().lastError).toEqual({ name: 'Error', message: 'decode failed' });
-  } finally {
-    release();
-    await runtime.stop();
-  }
-});
+                const buffer = new ArrayBuffer(8 * 1024 * 1024);
+                reference = new WeakRef(buffer);
+                class BadChunk extends Uint8Array {
+                  override subarray(): Uint8Array<ArrayBuffer> {
+                    throw new Error('decode failed', { cause: buffer });
+                  }
+                }
+                return Promise.resolve({ done: false as const, value: new BadChunk(1) });
+              },
+              async return() {
+                entered();
+                await gate;
+                return { done: true as const, value: undefined };
+              },
+            };
+          },
+          close() {},
+        }),
+      delay: untilAbort,
+    });
+    try {
+      await cleanup;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      gc();
+      expect(reference.deref()).toBeUndefined();
+      expect(runtime.health().lastError).toEqual({ name: 'Error', message: `${source} failed` });
+    } finally {
+      release();
+      await runtime.stop();
+    }
+  },
+);
 
 it('releases a decoded transport chunk before the next read', async () => {
   setFlagsFromString('--expose_gc');

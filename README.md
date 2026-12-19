@@ -110,8 +110,9 @@ caller supplies the capacity and an abortable reconnect delay; the
 runtime does not open sockets or choose a schedule.
 Capacity independently bounds queued reports and pending reads. Further reads
 reject with `RuntimeCapacityError`.
-Everything the runtime allocates or retains beyond the call that supplied it is
-bounded by configured capacities. A transport chunk supplied by the caller may
+What the runtime retains after a call returns or across an await is bounded by
+configured capacities. Transient work within a synchronous call is excluded.
+A transport chunk supplied by the caller may
 remain referenced until decoded, as normal streaming backpressure, and is then
 released. A waiting admitted reader receives a report
 before it is queued or an overflow drop is counted. Iterator return and throw

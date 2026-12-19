@@ -1,5 +1,6 @@
-/** Coordinates collector delivery with runtime allocations and retained state bounded by
- * configured capacities. A caller's transport chunk may remain referenced until decoded,
+/** Coordinates collector delivery with state retained after a call returns or across an
+ * await bounded by configured capacities. Transient per-call work is excluded.
+ * A caller's transport chunk may remain referenced until decoded,
  * then is released. Queued identities are unique across connections;
  * the current timeline's frontier suppresses replay. Delivery is not exactly once:
  * consumers deduplicate using report provenance, and health counts overflow drops.
@@ -380,17 +381,18 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
         let reading = false;
         try {
           for (;;) {
-            reading = true;
-            let result: IteratorResult<Uint8Array> | undefined = await iterator.next();
-            reading = false;
-            if (result.done) {
-              completed = true;
-              break;
-            }
-            let chunk = result.value;
-            result = undefined;
-            if (stopped()) break;
+            let chunk: Uint8Array = new Uint8Array(0);
             try {
+              reading = true;
+              let result: IteratorResult<Uint8Array> | undefined = await iterator.next();
+              reading = false;
+              if (result.done) {
+                completed = true;
+                break;
+              }
+              chunk = result.value;
+              result = undefined;
+              if (stopped()) break;
               // A frame cannot exceed this many bytes; yield between equally bounded
               // portions so a coalesced transport read cannot monopolize the host.
               const turnBytes = 65536 + 6;
@@ -422,6 +424,8 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
             if (stopped()) break;
           }
         } finally {
+          // A rejected next() exits before clearing reading; do not return into that iterator.
+          // eslint-disable-next-line @typescript-eslint/no-unnecessary-condition
           if (!completed && !reading) await iterator.return?.();
         }
         if (!stopped()) decoder.finish();
