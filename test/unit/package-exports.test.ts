@@ -19,6 +19,7 @@ import {
   BareSettingError,
   BareStorageError,
   BareUnsupportedError,
+  convergeTemplate,
   createBareLinuxDriver,
   createBareMacosDriver,
   LxdOperationObservationError,
@@ -27,6 +28,10 @@ import {
   LxdWrongInstanceTypeError,
   updateGuest,
 } from 'container-pods';
+
+it('exports existing-guest template convergence from the package root', () => {
+  expect(convergeTemplate).toBeTypeOf('function');
+});
 
 it('exports the ordered guest updater from the package root', () => {
   expect(updateGuest).toBeTypeOf('function');

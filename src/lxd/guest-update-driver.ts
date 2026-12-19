@@ -1,10 +1,18 @@
 /** Bind the updater's preflight to the concrete driver's scoped transports. */
 import type { ExecRequest, ExecResult, StreamingExec } from '../exec.js';
 import type { PodInfo } from '../pod-driver.js';
+import type { ParsedApplyRequest, ParsedApplyResult } from '../settings.js';
+import type { parseExactInventory } from './inventory.js';
 
 /** Observations and commands bound to one instance name, project, and remote. @internal */
 export interface GuestUpdateScope {
   readonly observe: (signal?: AbortSignal) => Promise<PodInfo | undefined>;
+  /** Provider config and portable identity from the same exact inventory row. */
+  readonly observeWithConfig: (
+    signal?: AbortSignal,
+  ) => Promise<ReturnType<typeof parseExactInventory>>;
+  /** Apply settings on the same named remote as the observations and commands. */
+  readonly apply: (request: ParsedApplyRequest) => Promise<ParsedApplyResult>;
   readonly exec: (argv: readonly string[], settings: GuestExecInput) => Promise<ExecResult>;
   readonly execStream: (
     argv: readonly string[],

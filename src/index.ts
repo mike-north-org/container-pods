@@ -52,6 +52,7 @@ export { updateGuest } from './guest-update.js';
 export type {
   GuestFileInstall,
   GuestOutput,
+  GuestRunIdentity,
   GuestRunStep,
   GuestSystemdStep,
   GuestUpdateBlocker,
@@ -88,6 +89,14 @@ export type {
 } from './node-profile.js';
 export type { PrepareKind, PrepareOutcome, ImplicitResource } from './lxd/prepare.js';
 export { parseTemplate, launchTemplate } from './template.js';
+export { convergeTemplate } from './template-converge.js';
+export type {
+  ConvergeBlocker,
+  ConvergeTemplateOptions,
+  TemplateConfiguredKey,
+  TemplateConvergeResult,
+} from './template-converge.js';
+export type { UserEnvProbe } from './template-probe.js';
 export type {
   ParsedTemplate,
   TemplateMount,

@@ -11,7 +11,8 @@ import {
   type LxdPendingOperationOptions,
 } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
-import { parseInventory } from './lxd/inventory.js';
+import { parseExactInventory, parseInventory } from './lxd/inventory.js';
+import { configuredEnvironment, diskDefinition, proxyDefinition } from './lxd/template-config.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
@@ -292,20 +293,19 @@ export function createLxdDriver(options: LxdDriverOptions) {
     }
     return 'written';
   }
-  /** Observe the exact name, optionally on an operation's explicitly selected remote. */
-  async function getInstance(
-    name: string,
-    signal?: AbortSignal,
-    remote?: string,
-  ): Promise<PodInfo | undefined> {
+  /** Read identity and provider fields together, optionally on a pinned remote. */
+  async function readExactInstance(name: string, signal?: AbortSignal, remote?: string) {
     const result = await run({
       command: 'lxc',
       args: ['list', '--format', 'json', '--', ...(remote ? [`${remote}:`] : []), `^${name}$`],
       ...(signal === undefined ? {} : { signal }),
     });
-    if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-    const entries = parseInventory(result.stdout, { name, project });
-    return entries[0];
+    if (result.exitCode !== 0 || result.signal !== null)
+      throw new Error(`lxc failed: ${result.stderr}`);
+    return parseExactInventory(result.stdout, name, project);
+  }
+  async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
+    return (await readExactInstance(name, signal))?.pod;
   }
 
   /** Build identical byte-oriented exec requests for both transports. */
@@ -355,11 +355,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     const input = creationInput(options);
     await createInstance('create', image, name, input, options?.signal);
   }
-  const driver = {
-    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
-    prepare(profile: ParsedNodeProfile) {
-      return prepareLxd(run, project, profile);
-    },
+  const settingsOperations = {
     /**
      * Apply settings conditionally and report observed enforcement. Conflicts
      * are reported and never retried. The guarantee covers instance and profile
@@ -376,9 +372,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
      */
-    // The method deliberately has no receiver and can be passed independently.
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
-    async apply(this: void, name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
+    async apply(
+      name: string,
+      request: ParsedApplyRequest,
+      remoteName?: string,
+    ): Promise<ParsedApplyResult> {
       validateInstanceName(name);
       const empty = parseApplyResult({});
       if (!empty.ok) throw new Error(empty.error);
@@ -393,8 +391,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
-          const remote = await resolveLxdRemote(options.exec);
-          await verifyLxdIdentity(options.exec, remote, project);
+          const remote = await resolveLxdRemote(options.exec, remoteName);
+          await verifyLxdIdentity(options.exec, remote, project, remoteName);
           return remote;
         })());
       const queryPinned = async (path: string): Promise<unknown> => {
@@ -798,6 +796,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;
     },
+  };
+  const driver = {
+    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
+    prepare(profile: ParsedNodeProfile) {
+      return prepareLxd(run, project, profile);
+    },
+    /** Apply settings conditionally and report observed enforcement. */
+    apply: (name: string, request: ParsedApplyRequest) => settingsOperations.apply(name, request),
     /** Provider implemented by this driver. */
     kind: 'lxd',
     /** Configurable LXD mechanisms; availability on a node is not probed. */
@@ -1044,16 +1050,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
         /\p{Cc}/u.test(mount.source + mount.target)
       )
         throw new TypeError('Invalid disk path');
+      const { type, ...fields } = diskDefinition(mount);
       await command([
         'config',
         'device',
         'add',
         name,
         device,
-        'disk',
-        `source=${mount.source}`,
-        `path=${mount.target}`,
-        `readonly=${mount.readonly === true ? 'true' : 'false'}`,
+        type,
+        ...Object.entries(fields).map(([key, value]) => `${key}=${value}`),
       ]);
     },
     /** Forward one node loopback TCP port to the same guest loopback port. */
@@ -1062,15 +1067,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
       validateDeviceName(device);
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         throw new TypeError('Invalid proxy port');
+      const { type, ...fields } = proxyDefinition(port);
       await command([
         'config',
         'device',
         'add',
         name,
         device,
-        'proxy',
-        `listen=tcp:127.0.0.1:${String(port)}`,
-        `connect=tcp:127.0.0.1:${String(port)}`,
+        type,
+        ...Object.entries(fields).map(([key, value]) => `${key}=${value}`),
       ]);
     },
     /** Attach the node's TUN character device to the instance. */
@@ -1104,22 +1109,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
       if (response.exitCode !== 0) throw new Error(`lxc failed: ${response.stderr}`);
       const instance: unknown = JSON.parse(response.stdout);
-      if (
-        typeof instance !== 'object' ||
-        instance === null ||
-        !('expanded_config' in instance) ||
-        typeof instance.expanded_config !== 'object' ||
-        instance.expanded_config === null ||
-        Array.isArray(instance.expanded_config)
-      )
+      if (typeof instance !== 'object' || instance === null || !('expanded_config' in instance))
         throw new Error('Invalid instance configuration');
-      const environment: Record<string, string> = Object.create(null) as Record<string, string>;
-      for (const [key, value] of Object.entries(instance.expanded_config)) {
-        if (!key.startsWith('environment.')) continue;
-        if (typeof value !== 'string') throw new Error('Invalid configured environment');
-        environment[key.slice('environment.'.length)] = value;
-      }
-      return environment;
+      return configuredEnvironment(instance.expanded_config);
     },
     /** Persist literal guest environment values through the project-scoped API. */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -1374,7 +1366,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       }
       const target = `${remote}:${name}`;
       return {
-        observe: (signal) => getInstance(name, signal, remote),
+        observe: async (signal) => (await readExactInstance(name, signal, remote))?.pod,
+        observeWithConfig: (signal) => readExactInstance(name, signal, remote),
+        apply: (request) => settingsOperations.apply(name, request, remote),
         exec: (argv, settings) => run(guestExecRequest(target, argv, settings)),
         execStream: (argv, settings, sink) =>
           streamGuest(guestExecRequest(target, argv, settings), sink),

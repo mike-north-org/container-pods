@@ -18,6 +18,7 @@ import {
   resolveGuestGroups,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
+import { mountDevice, portDevice } from './lxd/template-config.js';
 
 /** A bind mount from the node into the container. */
 export interface TemplateMount {
@@ -42,7 +43,24 @@ export interface ParsedTemplate extends RemoteOptions {
   readonly settings?: ParsedApplyRequest;
   readonly ignoredKeys: readonly string[];
 }
-const parsedTemplates = new WeakSet<object>();
+/** Declaration presence survives parse-time defaults and accepted no-effect keys. */
+const parsedTemplates = new WeakMap<ParsedTemplate, ReadonlySet<string>>();
+
+/** Return declaration provenance only for an immutable parser-owned template. @internal */
+export function templateDeclarations(template: ParsedTemplate): ReadonlySet<string> {
+  const keys = parsedTemplates.get(template);
+  if (!keys) throw new TypeError('Expected parsed template');
+  return keys;
+}
+
+/** Ordered launch stages whose commands require a launch or an explicit caller step. @internal */
+export const templateHooks = [
+  'onCreateCommand',
+  'updateContentCommand',
+  'postCreateCommand',
+  'postStartCommand',
+  'postAttachCommand',
+] as const;
 
 /** Properties that contribute to the launch plan or its settings. */
 const honouredKeys: readonly string[] = [
@@ -54,11 +72,7 @@ const honouredKeys: readonly string[] = [
   'userEnvProbe',
   'updateRemoteUserUID',
   'mounts',
-  'onCreateCommand',
-  'updateContentCommand',
-  'postCreateCommand',
-  'postStartCommand',
-  'postAttachCommand',
+  ...templateHooks,
   'customizations',
 ];
 
@@ -348,13 +362,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
           .reverse(),
       );
     }
-    for (const key of [
-      'onCreateCommand',
-      'updateContentCommand',
-      'postCreateCommand',
-      'postStartCommand',
-      'postAttachCommand',
-    ]) {
+    for (const key of templateHooks) {
       if (!Object.hasOwn(input, key)) continue;
       const value = input[key];
       if (typeof value === 'string' && value.trim().length === 0) continue;
@@ -405,7 +413,7 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
       ),
     );
     const value = Object.freeze(output) as unknown as ParsedTemplate;
-    parsedTemplates.add(value);
+    parsedTemplates.set(value, new Set(Object.keys(input)));
     return { ok: true, value };
   } catch (error) {
     return { ok: false, error: error instanceof Error ? error.message : 'Invalid template' };
@@ -493,7 +501,7 @@ export async function launchTemplate(
   name: string,
   options?: TemplateLaunchOptions,
 ): Promise<TemplateLaunchResult> {
-  if (!parsedTemplates.has(template)) throw new TypeError('Expected parsed template');
+  templateDeclarations(template);
   // Keep the dispatch and its disclosure boundary tied to the same options.
   const createOptions = options?.create;
   // Only this library-owned sentinel identifies a missing capability safely.
@@ -547,7 +555,7 @@ export async function launchTemplate(
   )
     return result();
   for (const port of template.forwardPorts ?? []) {
-    const device = `template-port-${String(port)}`;
+    const device = portDevice(port);
     if (
       !(await run(
         'proxy',
@@ -565,8 +573,8 @@ export async function launchTemplate(
     if (
       !(await run(
         'mount',
-        () => driver.addDiskDevice(name, `template-mount-${String(index)}`, mount),
-        `template-mount-${String(index)}`,
+        () => driver.addDiskDevice(name, mountDevice(index), mount),
+        mountDevice(index),
       ))
     )
       return result();
@@ -602,13 +610,7 @@ export async function launchTemplate(
   }
   if (!(await run('start', () => driver.start(name)))) return result();
   let prepared: PreparedGuest | undefined;
-  const hasHooks = [
-    'onCreateCommand',
-    'updateContentCommand',
-    'postCreateCommand',
-    'postStartCommand',
-    'postAttachCommand',
-  ].some((key) => Object.hasOwn(template, key));
+  const hasHooks = templateHooks.some((key) => Object.hasOwn(template, key));
   if (!hasHooks && template.remoteUser !== undefined) {
     if (
       !(await run('user', async () => {
@@ -638,13 +640,7 @@ export async function launchTemplate(
     )
       return result();
   }
-  for (const hook of [
-    'onCreateCommand',
-    'updateContentCommand',
-    'postCreateCommand',
-    'postStartCommand',
-    'postAttachCommand',
-  ] as const) {
+  for (const hook of templateHooks) {
     const value = template[hook];
     if (value === undefined) continue;
     const commands: [string | undefined, string | readonly string[]][] =
