@@ -526,6 +526,52 @@ it('preserves a known settings result when another outcome is missing', async ()
   expect(writes).toEqual([]);
 });
 
+it.each(['missing', 'lock-busy'])(
+  'keeps acknowledged settings and every large-batch outcome when the target is %s',
+  async (failure) => {
+    const { driver, apply, writes } = fixture(
+      (index) => (failure === 'missing' && index >= 2 ? [] : [instance]),
+      true,
+      { run: () => ok('["lock","lock-busy"]\n["done"]\n') },
+    );
+    const applied = parseApplyResult({ memoryMax: { status: 'enforced' } });
+    if (!applied.ok) throw new Error(applied.error);
+    apply.mockResolvedValue(applied.value);
+    const count = 200_000;
+    const result = await convergeTemplate(
+      driver,
+      template({
+        customizations: {
+          'container-pods': { settings: { memoryMax: { action: 'set', value: 268435456 } } },
+        },
+      }),
+      'guest',
+      {
+        ...options,
+        steps: [
+          {
+            kind: 'locked',
+            path: '/run/converge.lock',
+            waitSeconds: 0,
+            createMode: 0o600,
+            steps: Array<typeof numeric>(count).fill(numeric),
+          },
+        ],
+      },
+    );
+    if (result.status === 'refused') throw new Error('Lost the acknowledged setting');
+    expect(result.status).toBe('partial');
+    expect(result.applyResult).toEqual(applied.value);
+    const dispatched = failure === 'lock-busy';
+    const offset = dispatched ? 1 : 0;
+    expect(writes).toHaveLength(offset);
+    expect(result.steps).toHaveLength(count + offset);
+    if (dispatched) expect(result.steps[0]).toMatchObject({ step: [0], status: 'lock-busy' });
+    expect(result.steps[offset]).toMatchObject({ step: [0, 0], status: 'skipped' });
+    expect(result.steps.at(-1)).toMatchObject({ step: [0, count - 1], status: 'skipped' });
+  },
+);
+
 it('uses the caller probe only for an omitted declaration and forwards its signal', async () => {
   for (const explicit of [false, true]) {
     const { driver, calls } = fixture();

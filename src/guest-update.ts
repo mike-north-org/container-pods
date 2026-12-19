@@ -681,7 +681,7 @@ function skippedPhase(phase: Phase, reason: string): GuestUpdateOutcome[] {
   }));
 }
 
-/** Execute a preflighted plan and retain the acknowledged prefix across interruptions. @internal */
+/** Execute a preflighted plan and retain evidence across interruptions, including large batches. @internal */
 export async function executeGuestUpdate(
   plan: GuestPlan,
   executionStarted = false,
@@ -702,11 +702,15 @@ export async function executeGuestUpdate(
       }
     }
     if (skipReason) {
-      steps.push(...skippedPhase(phase, skipReason));
+      for (const outcome of skippedPhase(phase, skipReason)) {
+        steps.push(outcome);
+      }
       continue;
     }
     const evidence = await dispatch(scope, phase, signal, onOutput);
-    steps.push(...evidence.outcomes);
+    for (const outcome of evidence.outcomes) {
+      steps.push(outcome);
+    }
     if (!evidence.canContinue) skipReason = 'Guest update stopped at an earlier phase';
   }
   const status = steps.some((step) => step.status === 'indeterminate')
