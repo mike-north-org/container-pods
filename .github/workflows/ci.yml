@@ -58,6 +58,7 @@ jobs:
       - run: npm run typecheck
       - run: node scripts/check-source.mjs
       - run: node --test scripts/pack-policy.test.mjs
+      - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
