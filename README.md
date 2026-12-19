@@ -272,7 +272,8 @@ const update = await updateGuest(driver, name, {
   writer of protected state must cooperate on that inode. Keep it out of any
   replacement plan and finish work under the lock before returning from a
   command. A child receives no lock descriptor and must avoid waiting for
-  another holder of that lock.
+  another holder of that lock. The guest supervisor holds the lock through
+  foreground payload completion if the client disconnects.
 - `systemd` takes `daemon-reload` or one of `enable`, `disable`, `start`, `stop`,
   and `restart` with a literal unit name including its suffix. These actions run
   outside lock batches. Enable and disable use system scope with reload and

@@ -235,6 +235,111 @@ it('streams original bytes before exit and holds a lock against an independent p
   await checked(['flock', '-n', lock, 'true']);
 });
 
+it('holds the lock for a gated foreground payload after the exec attachment is killed', async () => {
+  const detachedLock = `${directory}/detach-lock`;
+  const attachedPid = `${directory}/detach-pid`;
+  const release = `${directory}/detach-release`;
+  const wrote = `${directory}/detach-wrote`;
+  const ready = guestUpdateLatch();
+  const controller = new AbortController();
+  const prefix = `import os\nwith open(${JSON.stringify(attachedPid)}, 'w') as pid:\n    pid.write(str(os.getpid()))\n`;
+  const disconnectingDriver = createLxdDriver({
+    exec: createLocalExec(),
+    streamingExec: (request, sink) =>
+      stream(
+        {
+          ...request,
+          ...(request.args
+            ? { args: request.args.map((arg) => (arg === guestUpdateSource ? prefix + arg : arg)) }
+            : {}),
+        },
+        sink,
+      ),
+    project: 'default',
+    canStart: () => false,
+  });
+  const result = updateGuest(disconnectingDriver, name, {
+    expectedInstanceId,
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]),
+    steps: [
+      {
+        kind: 'locked',
+        path: detachedLock,
+        waitSeconds: 0,
+        createMode: 0o600,
+        steps: [
+          {
+            kind: 'run',
+            as: root,
+            cwd: directory,
+            output: 'stream',
+            argv: [
+              'python3',
+              '-u',
+              '-c',
+              `
+from pathlib import Path
+from time import monotonic, sleep
+import sys
+release, wrote = map(Path, sys.argv[1:])
+print('ready')
+end = monotonic() + 40
+while not release.exists():
+    assert monotonic() < end, 'release gate timed out'
+    sleep(0.02)
+# Exceed a pipe buffer after disconnect so completion requires output draining.
+sys.stdout.buffer.write(b'x' * 131072)
+sys.stdout.buffer.flush()
+wrote.write_text('finished')
+`,
+              release,
+              wrote,
+            ],
+          },
+        ],
+      },
+    ],
+    onOutput: ({ channel }) => {
+      if (channel === 'stdout') ready.resolve();
+    },
+  });
+  try {
+    await Promise.race([
+      ready.promise,
+      result.then(() => {
+        throw new Error('Payload never reached its gate');
+      }),
+    ]);
+    const pid = await checked(['cat', attachedPid]);
+    expect(pid).toMatch(/^[1-9][0-9]*$/);
+    controller.abort();
+    expect(await result).toMatchObject({
+      status: 'indeterminate',
+      steps: [{ status: 'indeterminate' }],
+    });
+    // Wait for the guest-side kill, since the client can exit before LXD handles the disconnect.
+    await checked([
+      'timeout',
+      '15',
+      '/bin/sh',
+      '-c',
+      'while kill -0 "$1" 2>/dev/null; do sleep .02; done',
+      'wait',
+      pid,
+    ]);
+    await checked(['test', '!', '-e', wrote]);
+    expect(
+      (await driver.exec(name, ['flock', '-n', '-E', '42', detachedLock, 'true'])).exitCode,
+    ).toBe(42);
+  } finally {
+    controller.abort();
+    await checked(['touch', release]);
+    await result;
+  }
+  // The independent writer can take the lock only after the gated payload finishes.
+  expect(await checked(['flock', '-w', '10', detachedLock, 'cat', wrote])).toBe('finished');
+});
+
 it('reports independent lock contention and preserves the lock inode for its next holder', async () => {
   const externalLock = `${directory}/external-lock`;
   const release = `${directory}/external-release`;
