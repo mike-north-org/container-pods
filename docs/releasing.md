@@ -1,0 +1,66 @@
+# Releasing
+
+During 0.x, breaking changes increment the minor version; all other changes
+increment the patch version. Prereleases use a suffix such as `-rc.1`.
+
+## Checklist
+
+1. Confirm CI passes on the commit to release. For every release, add a
+   `## VERSION` heading and user-facing notes to `CHANGELOG.md`; include the
+   complete prerelease suffix when applicable. Commit and merge that entry
+   before tagging.
+2. Before the first release, configure the npm package's trusted publisher for
+   this repository, workflow `release.yml`, and environment `npm`. Configure
+   required reviewers for that GitHub environment. No npm token is needed.
+3. Create and publish a GitHub release targeting the intended commit with a tag
+   such as `v0.1.0-rc.1` (mark it as a prerelease). Approve the waiting `npm`
+   environment job. The workflow checks the exact changelog heading, tests the
+   packed archive, and publishes that archive with provenance. Prereleases go
+   to `next`; versions without a prerelease suffix go to `latest`.
+4. Confirm the workflow succeeded, the expected version and provenance appear
+   on npm, and `next` points to the candidate. In a new empty directory on
+   macOS or Linux, install the exact candidate and run the bare example below.
+   Use an absolute path to an installed Python 3 executable. The example creates
+   and removes a temporary workspace and executes a local command as your user.
+   Confirm it prints `hello from the pod` and exits successfully.
+5. Fix any failure before the final release. Give each new candidate its own
+   version and changelog heading, repeat the checks, then publish the final tag
+   (for example `v0.1.0`) through the same workflow and verify its installation.
+
+```sh
+mkdir release-check
+cd release-check
+npm init -y
+npm install container-pods@0.1.0-rc.1
+```
+
+Save the following as `bare.mjs`, set `PYTHON` to an absolute executable path,
+and run `node bare.mjs`:
+
+```js
+import { mkdtemp, mkdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createBareLinuxDriver, createBareMacosDriver, createLocalExec } from 'container-pods';
+
+const python = process.env.PYTHON;
+if (!python || !python.startsWith('/')) throw new Error('Set PYTHON to an absolute path');
+const create = process.platform === 'darwin' ? createBareMacosDriver : createBareLinuxDriver;
+if (!['darwin', 'linux'].includes(process.platform)) throw new Error('Unsupported host');
+const directory = await mkdtemp(join(tmpdir(), 'pod-release-check-'));
+try {
+  const root = join(directory, 'pods');
+  const image = join(directory, 'image');
+  await mkdir(root);
+  await mkdir(image);
+  const driver = create({ exec: createLocalExec(), python, root, startFence: () => true });
+  await driver.launch(image, 'example');
+  const result = await driver.exec('example', ['/bin/echo', 'hello from the pod']);
+  if (result.exitCode !== 0 || result.stdout !== 'hello from the pod\n') {
+    throw new Error(`Unexpected result: ${JSON.stringify(result)}`);
+  }
+  console.log(result.stdout.trim());
+} finally {
+  await rm(directory, { recursive: true, force: true });
+}
+```

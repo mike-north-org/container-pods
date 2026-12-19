@@ -1,7 +1,7 @@
 /** Exercise the published archive as an isolated ESM and TypeScript consumer. */
 import { execFileSync } from 'node:child_process';
 import console from 'node:console';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, relative, resolve } from 'node:path';
 import process from 'node:process';
@@ -96,6 +96,8 @@ try {
       'consumer.ts',
     ]);
   }
+  // Preserve exactly the archive that passed all consumer checks when requested by a release.
+  if (process.argv[2]) copyFileSync(join(temp, packed.filename), resolve(process.argv[2]));
 } finally {
   rmSync(temp, { recursive: true, force: true });
 }

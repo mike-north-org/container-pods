@@ -63,7 +63,15 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version
+      - name: Check changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/check-changelog.mjs "$VERSION"
+      - name: Test changelog check
+        run: node --test scripts/check-changelog.test.mjs
+      - name: Smoke test release archive
+        run: node scripts/pack-smoke.mjs "$RUNNER_TEMP/release.tgz"
       - name: Publish
         env:
           DIST_TAG: ${{ steps.version.outputs.dist-tag }}
-        run: npm publish --tag "$DIST_TAG"
+        run: npm publish "$RUNNER_TEMP/release.tgz" --provenance --tag "$DIST_TAG"
