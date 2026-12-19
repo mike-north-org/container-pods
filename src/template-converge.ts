@@ -70,13 +70,18 @@ export type TemplateConvergeResult =
       readonly steps: readonly GuestUpdateOutcome[];
       /** Outcomes returned by apply, including failures and configured-only acknowledgements. */
       readonly applyResult?: ParsedApplyResult;
-      /** Setting-stage failure when settings prevent the guest plan from starting. */
+      /** Explanation when an earlier phase prevents the guest plan from starting. */
       readonly reason?: string;
+      /** Shell invocations handed to the executor and whether an environment was obtained. */
+      readonly shellProbe?: {
+        readonly status: 'completed' | 'indeterminate';
+        readonly dispatches: number;
+      };
       /** Declared launch configuration observed to match. This is configuration evidence. */
       readonly configuredKeys: readonly TemplateConfiguredKey[];
       /** Accepted declarations that have no effect during convergence. */
       readonly ignoredKeys: readonly string[];
-      /** Declared hook keys in launch order. Only explicit guest plan commands execute. */
+      /** Declared launch hook keys in launch order, skipped during convergence. */
       readonly lifecycleOnly: readonly string[];
     };
 
@@ -294,6 +299,28 @@ export async function convergeTemplate(
 
   const prerequisites = await probeGuestUpdate(planned);
   if (prerequisites) return refuse(prerequisites);
+  let dispatches = 0;
+  let probeStatus: 'completed' | 'indeterminate' = 'indeterminate';
+  let applyResult: ParsedApplyResult | undefined;
+  /** Acknowledgements survive later refusal, cancellation, or transport failure. */
+  const report = () => ({
+    configuredKeys: evidence.configuredKeys,
+    ignoredKeys: declarations.has('updateRemoteUserUID')
+      ? [...template.ignoredKeys, 'updateRemoteUserUID']
+      : template.ignoredKeys,
+    lifecycleOnly: templateHooks.filter((key) => declarations.has(key)),
+    ...(dispatches === 0 ? {} : { shellProbe: { status: probeStatus, dispatches } }),
+    ...(applyResult === undefined ? {} : { applyResult }),
+  });
+  const stopped = (
+    status: 'partial' | 'indeterminate',
+    reason: string,
+  ): TemplateConvergeResult => ({
+    status,
+    reason,
+    ...report(),
+    steps: skippedGuestUpdate(planned, reason),
+  });
   let plan = planned;
   if (execution) {
     const configured = evidence.environment;
@@ -326,7 +353,11 @@ export async function convergeTemplate(
         ...configured,
       };
       const probed = await probeGuestEnvironment(
-        exec,
+        (guest, argv, settings) => {
+          signal?.throwIfAborted();
+          dispatches++;
+          return exec(guest, argv, settings);
+        },
         name,
         account,
         execution.mode,
@@ -334,6 +365,7 @@ export async function convergeTemplate(
         baseline,
         { signal },
       );
+      probeStatus = 'completed';
       signal?.throwIfAborted();
       plan = bindTemplateUser(
         planned,
@@ -341,36 +373,21 @@ export async function convergeTemplate(
         mergeGuestEnvironment(baseline, probed, template.remoteEnv ?? {}),
       );
     } catch {
+      const reason = 'Template execution account or environment could not be prepared';
+      if (dispatches > 0) {
+        return stopped(probeStatus === 'completed' ? 'partial' : 'indeterminate', reason);
+      }
       signal?.throwIfAborted();
-      return refuse({
-        kind: 'uncertain-observation',
-        reason: 'Template execution account or environment could not be prepared',
-      });
+      return refuse({ kind: 'uncertain-observation', reason });
     }
   }
 
-  const report = {
-    configuredKeys: evidence.configuredKeys,
-    ignoredKeys: declarations.has('updateRemoteUserUID')
-      ? [...template.ignoredKeys, 'updateRemoteUserUID']
-      : template.ignoredKeys,
-    lifecycleOnly: templateHooks.filter((key) => declarations.has(key)),
-  };
-  let applyResult: ParsedApplyResult | undefined;
   if (template.settings) {
     const target = await observeGuest(scope, id, signal);
+    if (signal?.aborted && dispatches > 0)
+      return stopped('partial', 'Guest update was cancelled before settings');
     signal?.throwIfAborted();
-    if (target) return refuse(target);
-    const stopped = (
-      status: 'partial' | 'indeterminate',
-      reason: string,
-    ): TemplateConvergeResult => ({
-      status,
-      reason,
-      ...report,
-      steps: skippedGuestUpdate(plan, reason),
-      ...(applyResult === undefined ? {} : { applyResult }),
-    });
+    if (target) return dispatches > 0 ? stopped('partial', target.reason) : refuse(target);
     try {
       applyResult = await scope.apply(template.settings);
       if (!isApplyResultForRequest(applyResult, template.settings))
@@ -394,8 +411,6 @@ export async function convergeTemplate(
     )
       return stopped('partial', 'A settings change was refused');
   }
-  const updated = await executeGuestUpdate(plan, applyResult !== undefined);
-  return updated.status === 'refused'
-    ? updated
-    : { ...updated, ...report, ...(applyResult === undefined ? {} : { applyResult }) };
+  const updated = await executeGuestUpdate(plan, dispatches > 0 || applyResult !== undefined);
+  return updated.status === 'refused' ? updated : { ...updated, ...report() };
 }

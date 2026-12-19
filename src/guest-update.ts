@@ -684,7 +684,7 @@ function skippedPhase(phase: Phase, reason: string): GuestUpdateOutcome[] {
 /** Execute a preflighted plan and retain the acknowledged prefix across interruptions. @internal */
 export async function executeGuestUpdate(
   plan: GuestPlan,
-  settingsAttempted = false,
+  executionStarted = false,
 ): Promise<GuestUpdateResult> {
   const { id, signal, scope, onOutput, phases } = plan;
   const steps: GuestUpdateOutcome[] = [];
@@ -693,10 +693,10 @@ export async function executeGuestUpdate(
     if (!skipReason) {
       const blocker = signal?.aborted ? undefined : await observeGuest(scope, id, signal);
       if (signal?.aborted) {
-        if (!settingsAttempted && steps.length === 0) signal.throwIfAborted();
+        if (!executionStarted && steps.length === 0) signal.throwIfAborted();
         skipReason = 'Guest update was cancelled before dispatch';
       } else if (blocker) {
-        if (!settingsAttempted && steps.length === 0)
+        if (!executionStarted && steps.length === 0)
           return { status: 'refused', blockers: [blocker] };
         skipReason = blocker.reason;
       }

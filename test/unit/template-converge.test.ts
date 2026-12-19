@@ -545,6 +545,73 @@ it('uses the caller probe only for an omitted declaration and forwards its signa
   }
 });
 
+it.each(['disconnect', 'cancel'])(
+  'reports possible shell startup effects on %s',
+  async (failure) => {
+    const controller = new AbortController();
+    let startupRan = false;
+    const { driver, apply, writes } = fixture(undefined, true, {
+      account: (argv) => {
+        if (!argv.includes('-lc')) return;
+        startupRan = true;
+        if (failure === 'cancel') controller.abort();
+        throw new Error('Shell response was lost');
+      },
+    });
+    expect(
+      await convergeTemplate(
+        driver,
+        template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
+        'guest',
+        { ...options, steps: [templateRun], signal: controller.signal },
+      ),
+    ).toMatchObject({
+      status: 'indeterminate',
+      shellProbe: { status: 'indeterminate', dispatches: 1 },
+      steps: [{ step: [0], status: 'skipped' }],
+    });
+    expect(startupRan).toBe(true);
+    expect(apply).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
+
+it('retains completed shell startup evidence when settings stop the guest plan', async () => {
+  const { driver, writes } = fixture();
+  expect(
+    await convergeTemplate(
+      driver,
+      template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
+      'guest',
+      { ...options, steps: [templateRun] },
+    ),
+  ).toMatchObject({
+    status: 'partial',
+    shellProbe: { status: 'completed', dispatches: 1 },
+    applyResult: { nice: { status: 'unsupported' } },
+    steps: [{ step: [0], status: 'skipped' }],
+  });
+  expect(writes).toEqual([]);
+});
+
+it('reports a lost target after acknowledged shell startup without applying settings', async () => {
+  const { driver, apply, writes } = fixture((index) => (index < 2 ? [instance] : []));
+  expect(
+    await convergeTemplate(
+      driver,
+      template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
+      'guest',
+      { ...options, steps: [templateRun] },
+    ),
+  ).toMatchObject({
+    status: 'partial',
+    shellProbe: { status: 'completed', dispatches: 1 },
+    steps: [{ step: [0], status: 'skipped', reason: 'Guest instance was not found' }],
+  });
+  expect(apply).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+});
+
 it('verifies a template account with an absent home and passes its requested cwd to the supervisor', async () => {
   const { driver, calls, writes } = fixture(undefined, true, {
     account: (argv) => {

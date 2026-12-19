@@ -529,7 +529,8 @@ as unverified. `configuredKeys` records matching declarations, without claiming
 that a mount, connection or running process environment was tested. Unlisted
 variables and devices are left alone.
 
-After preflight, convergence applies declared settings with the conditional
+After checking launch configuration and preparing any template execution account,
+convergence applies declared settings with the conditional
 `apply` path. `enforced` and `configured-only` outcomes let the guest plan
 proceed. A conflict, unsupported setting, failed setting or incomplete result
 stops guest execution. Acknowledged settings are included in `applyResult` even
@@ -548,9 +549,13 @@ account supplies `HOME`, `USER`, `LOGNAME` and `SHELL`. Effective instance
 environment settings, shell probe output, `remoteEnv` and the run's own `env`
 then apply in that order. Every run supplies its own `cwd`, which is checked
 under the requested credentials.
-A selected shell probe starts in the account's home and runs its shell startup files. Its lifetime is
-controlled by the caller's signal. Streaming uses the same awaited `onOutput`
-sink and step index paths as `updateGuest`.
+A selected shell probe starts in the account's home and runs its startup files
+before settings or explicit steps. Those files can affect the guest. The
+caller's signal controls the probe's lifetime. Once a shell command is handed
+to the executor, `shellProbe` records how many commands were dispatched and
+whether a usable environment was obtained. A missing acknowledgement can leave
+guest effects indeterminate. Streaming uses the same awaited `onOutput` sink
+and step index paths as `updateGuest`.
 
 ```ts
 import { convergeTemplate } from 'container-pods';
@@ -569,8 +574,8 @@ const result = await convergeTemplate(driver, template, name, {
 A `refused` result has preflight blockers. Execution returns `completed`,
 `partial` or `indeterminate` with step outcomes, including skipped actions.
 Declared hook keys are reported in `lifecycleOnly`. `ignoredKeys` retains the
-parser's ignored keys and includes `updateRemoteUserUID` when supplied. Only the
-explicit plan runs. The caller must serialize lifecycle and configuration
+parser's ignored keys and includes `updateRemoteUserUID` when supplied. The
+caller must serialize lifecycle and configuration
 changes and concurrent outer updates. Identity is checked before each write
 phase, and a check cannot fence an external replacement. Settings and guest
 phases have no shared transaction. The caller owns retries, rollback,
