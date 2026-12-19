@@ -107,7 +107,11 @@ function validateImage(image: string): void {
 export interface LxdDriverOptions {
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
-  /** Optional transport for byte output with backpressure. */
+  /**
+   * Optional transport for byte output with backpressure. Both transports must
+   * preserve scoped requests and use the same node, default remote and LXD
+   * client configuration, so observations and writes address the same daemon.
+   */
   readonly streamingExec?: StreamingExec;
   /** LXD project on the client's default remote. */
   readonly project: string;

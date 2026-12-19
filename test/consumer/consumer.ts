@@ -77,6 +77,25 @@ export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array
 export type StreamingTransport = Assert<
   Equal<NonNullable<import('container-pods').LxdDriverOptions['streamingExec']>, StreamingExec>
 >;
+/** Exercise the packaged driver's complete streaming contract. */
+export async function streamFromPackage(driver: ReturnType<typeof createLxdDriver>) {
+  const result = await driver.execStream(
+    'guest',
+    ['cat'],
+    {
+      stdin: new Uint8Array([0, 255]),
+      signal: new AbortController().signal,
+    },
+    async (channel, bytes) => {
+      const checkedChannel: 'stdout' | 'stderr' = channel;
+      const checkedBytes: Uint8Array = bytes;
+      await Promise.resolve([checkedChannel, checkedBytes]);
+    },
+  );
+  const exitCode: number | null = result.exitCode;
+  const signal: NodeJS.Signals | null = result.signal;
+  return { exitCode, signal };
+}
 export type BareAdmissionStderr = Assert<Equal<BareAdmissionError['stderr'], string>>;
 export const bareErrors = [
   BareAdmissionError,

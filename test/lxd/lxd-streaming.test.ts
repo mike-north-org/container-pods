@@ -1,29 +1,12 @@
 /** Exercise byte streaming against the CI daemon through a local transport. */
-import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { once } from 'node:events';
 import { afterAll, beforeAll, expect, it } from 'vitest';
-import { createLocalExec, createLxdDriver, type StreamingExec } from '../../src/index.js';
+import { createLocalExec, createLxdDriver } from '../../src/index.js';
+import { stream } from '../stream-transport.js';
 
 const exec = createLocalExec();
 const name = `ctp-stream-${randomBytes(4).toString('hex')}`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
-
-const stream: StreamingExec = async (request, sink) => {
-  const child = spawn(request.command, request.args ?? [], { stdio: 'pipe' });
-  child.stdin.on('error', () => undefined);
-  child.stdin.end(request.stdin);
-  const relay = async (channel: 'stdout' | 'stderr', source: typeof child.stdout) => {
-    for await (const chunk of source) await sink(channel, new Uint8Array(chunk as Buffer));
-  };
-  const closed = once(child, 'close') as Promise<[number | null, NodeJS.Signals | null]>;
-  const [result] = await Promise.all([
-    closed,
-    relay('stdout', child.stdout),
-    relay('stderr', child.stderr),
-  ]);
-  return { exitCode: result[0], signal: result[1] };
-};
 
 beforeAll(async () => {
   const result = await exec({ command: 'lxc', args: ['launch', image, name] });
@@ -40,7 +23,7 @@ it('preserves input bytes and delivers output before exit', async () => {
     project: 'default',
     canStart: () => true,
   });
-  const chunks: number[] = [];
+  const chunks: Record<'stdout' | 'stderr', number[]> = { stdout: [], stderr: [] };
   let finished = false;
   let outputReceived: () => void = () => undefined;
   const output = new Promise<void>((resolve) => {
@@ -49,11 +32,15 @@ it('preserves input bytes and delivers output before exit', async () => {
   const execution = driver
     .execStream(
       name,
-      ['sh', '-c', 'cat; sleep 5'],
+      [
+        'sh',
+        '-c',
+        'cat; printf "\\377\\000" >&2; n=0; while [ ! -f /tmp/stream-release ]; do n=$((n+1)); [ "$n" -lt 300 ] || exit 1; sleep .1; done',
+      ],
       { stdin: new Uint8Array([0, 255, 13, 10]) },
-      (_channel, bytes) => {
-        outputReceived();
-        chunks.push(...bytes);
+      (channel, bytes) => {
+        chunks[channel].push(...bytes);
+        if (chunks.stdout.length >= 4 && chunks.stderr.length >= 2) outputReceived();
       },
     )
     .then((value) => {
@@ -65,11 +52,18 @@ it('preserves input bytes and delivers output before exit', async () => {
     new Promise<never>((_resolve, reject) =>
       setTimeout(() => {
         reject(new Error('Output was not streamed'));
-      }, 3000),
+      }, 30000).unref(),
     ),
   ]);
   expect(finished).toBe(false);
+  const release = await driver.exec(name, ['touch', '/tmp/stream-release']);
+  expect(release.exitCode).toBe(0);
   const result = await execution;
   expect(result.exitCode).toBe(0);
-  expect(chunks).toEqual([0, 255, 13, 10]);
-});
+  expect(chunks).toEqual({ stdout: [0, 255, 13, 10], stderr: [255, 0] });
+  const buffered = await driver.exec(name, ['od', '-An', '-tx1'], {
+    stdin: new Uint8Array([0, 255, 13, 10]),
+  });
+  expect(buffered.exitCode).toBe(0);
+  expect(buffered.stdout.trim()).toBe('00 ff 0d 0a');
+}, 40000);
