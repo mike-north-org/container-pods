@@ -17,6 +17,9 @@ export {
   LxdConflictError,
   LxdCreateIndeterminateError,
   StartRefusedError,
+  LxdInventoryError,
+  LxdWrongInstanceTypeError,
+  LxdInstanceNotFoundError,
 } from './lxd-driver.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
@@ -68,7 +71,14 @@ export type {
   TemplateLaunchResult,
   TemplateLaunchOptions,
 } from './template.js';
-export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
+export type {
+  GuestExecOptions,
+  PodDriver,
+  PodInfo,
+  PodSample,
+  PodStatus,
+  PodIPv4Address,
+} from './pod-driver.js';
 
 export type {
   Settings,

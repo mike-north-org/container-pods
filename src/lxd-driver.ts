@@ -2,12 +2,13 @@
 import type { Exec, ExecResult } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
-import { validateInstanceName } from './lxd/name.js';
+import { validateDeviceName, validateInstanceName } from './lxd/name.js';
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
+export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
@@ -82,6 +83,17 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
     /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
+}
+
+/** A successful exact inventory observation found no instance. */
+export class LxdInstanceNotFoundError extends Error {
+  constructor(
+    readonly instanceName: string,
+    readonly project: string,
+  ) {
+    super(`LXD instance ${instanceName} not found`);
+    this.name = 'LxdInstanceNotFoundError';
+  }
 }
 
 // Staging beside the destination makes replacement atomic on the same filesystem.
@@ -276,9 +288,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       args: ['list', '--format', 'json', '--', `^${name}$`],
     });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-    const entries = parseInventory(result.stdout);
-    if (entries.length > 1 || entries.some((entry) => entry.name !== name))
-      throw new Error('Ambiguous LXD inventory');
+    const entries = parseInventory(result.stdout, { name, project });
     return entries[0];
   }
   /** Both create capabilities share the stopped-create path regardless of receiver. */
@@ -779,10 +789,24 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return parseInventory(result.stdout);
     },
-    /** Observe one instance, returning undefined only when absent. */
+    /**
+     * Observe one instance. Undefined is a point-in-time absence subject to LXD permissions.
+     * Throws LxdWrongInstanceTypeError for another type and LxdInventoryError for untrustworthy inventory.
+     */
     async get(name: string): Promise<PodInfo | undefined> {
       validateInstanceName(name);
       return getInstance(name);
+    },
+    /**
+     * Require an exact container observation. Throws LxdInstanceNotFoundError for point-in-time
+     * absence subject to LXD permissions, LxdWrongInstanceTypeError for another type, and
+     * LxdInventoryError for untrustworthy inventory.
+     */
+    async requireInstance(name: string): Promise<PodInfo> {
+      validateInstanceName(name);
+      const instance = await getInstance(name);
+      if (!instance) throw new LxdInstanceNotFoundError(name, project);
+      return instance;
     },
     /** Read counters as reported by the node, omitting unavailable values. */
     async samples(name: string): Promise<PodSample> {
@@ -949,7 +973,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       mount: { readonly source: string; readonly target: string; readonly readonly?: boolean },
     ): Promise<void> {
       validateInstanceName(name);
-      validateInstanceName(device);
+      validateDeviceName(device);
       if (
         !mount.source.startsWith('/') ||
         !mount.target.startsWith('/') ||
@@ -971,7 +995,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Forward one node loopback TCP port to the same guest loopback port. */
     async addProxyDevice(name: string, device: string, port: number): Promise<void> {
       validateInstanceName(name);
-      validateInstanceName(device);
+      validateDeviceName(device);
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         throw new TypeError('Invalid proxy port');
       await command([

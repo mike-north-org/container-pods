@@ -17,45 +17,32 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
-    name: Publish to npm
+  validate:
+    name: Validate release
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    environment: npm
     permissions:
       contents: read
-      id-token: write
+    outputs:
+      dist-tag: ${{ steps.version.outputs.dist-tag }}
+      sha256: ${{ steps.digest.outputs.sha256 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 0
+      - name: Require tag commit on main
+        run: git merge-base --is-ancestor HEAD origin/main
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
-      - name: Ensure npm supports trusted publishing (>= 11.5.1)
-        run: |
-          current="$(npm --version)"
-          if [ "$(printf '%s\n' 11.5.1 "$current" | sort -V | head -n1)" != 11.5.1 ]; then
-            npm install -g npm@11
-          fi
-          npm --version
       - name: Derive version from tag
         id: version
         env:
           TAG: ${{ github.event.release.tag_name }}
-        run: |
-          if ! printf '%s' "$TAG" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
-            echo "Tag '$TAG' is not of the form vX.Y.Z or vX.Y.Z-pre" >&2
-            exit 1
-          fi
-          version="${TAG#v}"
-          case "$version" in
-            *-*) dist_tag=next ;;
-            *) dist_tag=latest ;;
-          esac
-          echo "version=$version" >> "$GITHUB_OUTPUT"
-          echo "dist-tag=$dist_tag" >> "$GITHUB_OUTPUT"
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: node scripts/release-version.mjs
       - run: npm ci
       - run: npm run check
       - run: npm run build
@@ -63,7 +50,55 @@ jobs:
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: npm version "$VERSION" --no-git-tag-version
+      - name: Check changelog
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: node scripts/check-changelog.mjs "$VERSION"
+      - name: Verify manifest version
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+          PRERELEASE: ${{ github.event.release.prerelease }}
+        run: node scripts/release-version.mjs verify
+      - name: Test changelog check
+        run: node --test scripts/check-changelog.test.mjs scripts/release-version.test.mjs scripts/release-ancestry.test.mjs
+      - name: Smoke test release archive
+        run: node scripts/pack-smoke.mjs "$RUNNER_TEMP/release.tgz"
+      - name: Record archive digest
+        id: digest
+        run: echo "sha256=$(sha256sum "$RUNNER_TEMP/release.tgz" | cut -d ' ' -f 1)" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}/release.tgz
+          if-no-files-found: error
+
+  publish:
+    name: Publish to npm
+    needs: validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-archive
+          path: ${{ runner.temp }}
+      - name: Verify archive digest
+        env:
+          SHA256: ${{ needs.validate.outputs.sha256 }}
+        run: printf '%s  %s\n' "$SHA256" "$RUNNER_TEMP/release.tgz" | sha256sum --check
+      - name: Require npm trusted publishing support
+        run: |
+          current="$(npm --version)"
+          test "$(printf '%s\n' 11.5.1 "$current" | sort -V | head -n1)" = 11.5.1
       - name: Publish
         env:
-          DIST_TAG: ${{ steps.version.outputs.dist-tag }}
-        run: npm publish --tag "$DIST_TAG"
+          DIST_TAG: ${{ needs.validate.outputs.dist-tag }}
+        run: npm publish "$RUNNER_TEMP/release.tgz" --provenance --tag "$DIST_TAG"
