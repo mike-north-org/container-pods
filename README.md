@@ -521,8 +521,9 @@ different image requires recreation. The fingerprint identifies the base image
 used to create the instance. It says nothing about subsequent filesystem changes.
 
 Convergence checks listed `containerEnv` values and the effective device
-configuration of declared binds and forwarded ports. It recognizes the device
-names and definitions used by `launchTemplate` and includes inherited config.
+configuration of declared binds and forwarded ports. It matches each bind to a
+unique effective disk at its guest target and each forwarded port to its launch
+device name. The comparison includes inherited config.
 Drift requires offline change. Missing or malformed evidence can block the run
 as unverified. `configuredKeys` records matching declarations, without claiming
 that a mount, connection or running process environment was tested. Unlisted

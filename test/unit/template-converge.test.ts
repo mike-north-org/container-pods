@@ -220,6 +220,55 @@ it('distinguishes unavailable launch evidence from confirmed drift', async () =>
   expect(apply).not.toHaveBeenCalled();
 });
 
+const mountA = { type: 'bind', source: '/srv/first', target: '/first' };
+const mountB = { type: 'bind', source: '/srv/second', target: '/second' };
+
+it.each([{ mounts: [mountB] }, { mounts: [mountB, mountA] }])(
+  'matches retained mount targets independently of declaration position (%j)',
+  async ({ mounts }) => {
+    const { driver, events } = fixture(() => [
+      {
+        ...instance,
+        expanded_devices: {
+          'template-mount-0': { type: 'disk', source: mountA.source, path: mountA.target },
+          'template-mount-1': { type: 'disk', source: mountB.source, path: mountB.target },
+        },
+      },
+    ]);
+    expect(await convergeTemplate(driver, template({ mounts }), 'guest', options)).toMatchObject({
+      status: 'completed',
+      configuredKeys: ['mounts'],
+    });
+    expect(events).toEqual(['observe', 'probe', 'observe', 'guest']);
+  },
+);
+
+it('refuses ambiguous effective disk targets even when the launch-named device matches', async () => {
+  const { driver, events } = fixture(() => [
+    {
+      ...instance,
+      expanded_devices: {
+        ...instance.expanded_devices,
+        inherited: { type: 'disk', source: '/srv/other', path: '/data' },
+      },
+    },
+  ]);
+  expect(
+    await convergeTemplate(
+      driver,
+      template({
+        mounts: [{ type: 'bind', source: '/srv/shared', target: '/data', readonly: true }],
+      }),
+      'guest',
+      options,
+    ),
+  ).toMatchObject({
+    status: 'refused',
+    blockers: [{ kind: 'unverified', key: 'mounts' }],
+  });
+  expect(events).toEqual(['observe']);
+});
+
 it('refuses conflicting observations of the recorded base image', async () => {
   const { driver, events } = fixture(() => [
     {

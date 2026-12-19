@@ -21,7 +21,6 @@ import {
   configuredEnvironment,
   configRecord,
   diskDefinition,
-  mountDevice,
   portDevice,
   proxyDefinition,
 } from './lxd/template-config.js';
@@ -80,7 +79,7 @@ export type TemplateConvergeResult =
 /** Full fingerprints represent base image identity independently of image aliases. */
 const fingerprintPattern = /^[0-9a-f]{64}$/i;
 
-/** Compare declared devices by launch name. Extra devices are outside the declaration. */
+/** Compare selected effective devices. Extra devices are outside the declaration. */
 function deviceMatch(
   expanded: unknown,
   declared: readonly (readonly [string, Record<string, string>])[],
@@ -109,6 +108,31 @@ function deviceMatch(
       Object.entries(canonical).every(([key, value]) => effective[key] === value);
   }
   return matches;
+}
+
+/** Bind targets identify effective disks even when launch assigned different list indexes. */
+function mountMatch(
+  expanded: unknown,
+  mounts: NonNullable<ParsedTemplate['mounts']>,
+): boolean | undefined {
+  if (mounts.length === 0) return true;
+  if (!configRecord(expanded)) return undefined;
+  const namesByTarget = new Map<string, string | null>();
+  for (const [name, device] of Object.entries(expanded)) {
+    if (configRecord(device) && device.type === 'disk' && typeof device.path === 'string') {
+      namesByTarget.set(device.path, namesByTarget.has(device.path) ? null : name);
+    }
+  }
+  const declared: [string, Record<string, string>][] = [];
+  let missing = false;
+  for (const mount of mounts) {
+    const name = namesByTarget.get(mount.target);
+    if (name === null) return undefined;
+    if (name === undefined) missing = true;
+    else declared.push([name, diskDefinition(mount)]);
+  }
+  const matches = deviceMatch(expanded, declared);
+  return matches === undefined ? undefined : matches && !missing;
 }
 
 /** A matching config is evidence about declarations, including inherited entries. */
@@ -178,13 +202,7 @@ function launchEvidence(
     );
   }
   if (template.mounts !== undefined)
-    recordMatch(
-      'mounts',
-      deviceMatch(
-        fields['expanded_devices'],
-        template.mounts.map((mount, index) => [mountDevice(index), diskDefinition(mount)]),
-      ),
-    );
+    recordMatch('mounts', mountMatch(fields['expanded_devices'], template.mounts));
   if (template.forwardPorts !== undefined)
     recordMatch(
       'forwardPorts',
