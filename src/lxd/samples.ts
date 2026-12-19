@@ -17,7 +17,7 @@ function counter(value: unknown): number | undefined {
   return value;
 }
 
-/** Decode a state response, preserving the distinction between zero and unavailable. */
+/** Project usable counters, omitting zeroes whose availability LXD cannot establish. */
 export function parseSample(output: string): PodSample {
   const state = object(JSON.parse(output) as unknown);
   const status = state['status'];

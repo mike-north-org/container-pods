@@ -7,8 +7,13 @@
  */
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createLocalExec, createLxdDriver, type ExecResult } from '../../src/index.js';
+import { createLocalExec, createLxdDriver, type Exec, type ExecResult } from '../../src/index.js';
 import { hasPendingOperation } from '../../src/lxd/operations.js';
+import {
+  assertSampleProjection,
+  backupDeleteReference,
+  selectOperationReference,
+} from '../support/lxd-smoke-evidence.js';
 
 const exec = createLocalExec();
 // A small image from the default remotes that ship with LXD.
@@ -54,9 +59,22 @@ describe('LXD smoke', () => {
 
   it('reports the container as running', async () => {
     expect(await instance()).toMatchObject({ name, status: 'Running' });
-    const sample = await driver.samples(name);
-    if (sample.cpuNanoseconds !== undefined) expect(sample.cpuNanoseconds).toBeGreaterThan(0);
-    if (sample.memoryBytes !== undefined) expect(sample.memoryBytes).toBeGreaterThan(0);
+    let state: string | undefined;
+    const capturingExec: Exec = async (request) => {
+      const result = await exec(request);
+      state = result.stdout;
+      return result;
+    };
+    const sample = await createLxdDriver({
+      exec: capturingExec,
+      project: 'default',
+      canStart: () => true,
+    }).samples(name);
+    if (state === undefined) throw new Error('No state response captured');
+    assertSampleProjection(
+      JSON.parse(state) as { cpu?: { usage?: number }; memory?: { usage?: number } },
+      sample,
+    );
   });
 
   it('runs a command inside with env and stdin', async () => {
@@ -97,22 +115,8 @@ describe('LXD smoke', () => {
       };
       expect(response.operation).toMatch(/^\/1\.0\/operations\//);
       const operation = response.metadata;
-      const references = [
-        ...Object.values(operation.resources ?? {}).flat(),
-        operation.metadata?.['entity_url'],
-        operation.metadata?.['original_entity_url'],
-      ].filter((value): value is string => typeof value === 'string');
-      const selected = references.find(
-        (url) => new URL(url, 'http://localhost').pathname === reference,
-      );
-      expect(selected, `Expected ${reference} in ${JSON.stringify(references)}`).toBeDefined();
-      expect(
-        hasPendingOperation(
-          JSON.stringify([{ status_code: 103, metadata: { entity_url: selected } }]),
-          name,
-          'default',
-        ),
-      ).toBe(true);
+      const selected = selectOperationReference(operation, reference);
+      expect(hasPendingOperation(JSON.stringify([selected]), name, 'default')).toBe(true);
       const final = JSON.parse((await lxcOk(['query', `${response.operation}/wait`])).stdout) as {
         status_code: number;
         err?: string;
@@ -134,7 +138,14 @@ describe('LXD smoke', () => {
       `${root}/backups/sample`,
       JSON.stringify({ name: 'sample', instance_only: true }),
     );
-    await operation('DELETE', `${root}/backups/sample`, root);
+    const server = JSON.parse((await lxcOk(['query', '/1.0'])).stdout) as {
+      environment: { server_version: string };
+    };
+    await operation(
+      'DELETE',
+      `${root}/backups/sample`,
+      backupDeleteReference(server.environment.server_version, root, `${root}/backups/sample`),
+    );
   });
 
   it('stops and removes the container', async () => {
