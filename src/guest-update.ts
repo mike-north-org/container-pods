@@ -331,7 +331,8 @@ async function observe(
       return { kind: 'uncertain-observation', reason: 'Guest instance ID is unavailable' };
     if (pod.instanceId !== id)
       return { kind: 'wrong-instance', reason: 'Guest instance ID differs' };
-    if (pod.status !== 'running')
+    // LXD reports Ready once a running container signals readiness.
+    if (pod.status !== 'running' && pod.rawStatus !== 'Ready')
       return { kind: 'not-running', reason: 'Guest instance is not running' };
   } catch (error) {
     if (error instanceof LxdWrongInstanceTypeError) {

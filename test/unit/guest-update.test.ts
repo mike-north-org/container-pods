@@ -92,6 +92,16 @@ it.each([
   expect(calls).toHaveLength(1);
 });
 
+it('updates a matching Ready container without changing its inventory projection', async () => {
+  const { driver, probes, writes } = fixture({ read: () => [{ ...running[0], status: 'Ready' }] });
+  expect(await driver.get('guest')).toMatchObject({ status: 'other', rawStatus: 'Ready' });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] }),
+  ).toMatchObject({ status: 'completed', steps: [{ status: 'changed' }] });
+  expect(probes).toHaveLength(1);
+  expect(writes).toHaveLength(1);
+});
+
 it('validates the entire plan and streaming capability before any dispatch', async () => {
   const { driver, calls } = fixture();
   await expect(
