@@ -3,6 +3,15 @@ import { expect, it } from 'vitest';
 import { createLocalExec } from '../../src/exec.js';
 import { cgroupMountAwk } from '../../src/lxd/cgroup-mountinfo.js';
 
+it('accepts a normal sysfs ancestor and cgroup2 mount', async () => {
+  const result = await createLocalExec()({
+    command: 'awk',
+    args: ['-v', 'target=/sys/fs/cgroup/parent/lxc.payload.pod', cgroupMountAwk],
+    stdin: '1 0 0:1 / /sys rw - sysfs sysfs rw\n2 1 0:2 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+  });
+  expect(result.exitCode).toBe(0);
+});
+
 it.each([
   ['1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 0],
   [

@@ -6,6 +6,27 @@ import { expect, it } from 'vitest';
 import { createLocalExec } from '../../src/exec.js';
 import { namespacePreflightScript } from '../../src/lxd/namespace-preflight.js';
 
+it('retains a successfully opened descriptor across commands', async () => {
+  const shell = process.env.CONTAINER_PODS_TEST_SHELL;
+  const command =
+    shell === 'busybox' ? '/usr/bin/busybox' : shell === 'dash' ? '/bin/dash' : '/bin/sh';
+  const program =
+    'command exec 3< "$1" || exit 1; IFS= read -r value <&3; test "$value" = retained';
+  const root = await mkdtemp(join(tmpdir(), 'namespace-fd-'));
+  try {
+    const source = join(root, 'source');
+    await writeFile(source, 'retained\n');
+    const args = ['-c', program, 'fixture', source];
+    const result = await createLocalExec()({
+      command,
+      args: shell === 'busybox' ? ['sh', ...args] : args,
+    });
+    expect(result.exitCode).toBe(0);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
 it.each([
   ['success', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'pass', true],
   ['mount root', '1 0 0:1 /other /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'pass', false],
@@ -165,7 +186,7 @@ it.each([
       if (mode === 'missing') expect(result.stderr).toContain('nsenter unavailable');
       if (mode === 'badpin') expect(result.stderr).toBe('Cannot pin init\n');
       if (mode === 'badread') expect(result.stderr).toBe('Cannot reopen cpu.weight for reading\n');
-      if (mode === 'missingcontrol') expect(result.stderr).toContain('Cannot open cpu.weight');
+      if (mode === 'missingcontrol') expect(result.stderr).toBe('Cannot open cpu.weight\n');
       if (mode === 'badwrite')
         expect(result.stderr).toContain('Cannot open cpu.weight for writing');
       if (mode === 'fail') expect(result.stderr).toContain('Cannot read namespace membership');
