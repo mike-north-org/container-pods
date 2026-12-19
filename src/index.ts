@@ -15,11 +15,14 @@ export {
 export {
   createLxdDriver,
   LxdConflictError,
+  LxdCreateIndeterminateError,
   StartRefusedError,
   LxdInventoryError,
   LxdWrongInstanceTypeError,
   LxdInstanceNotFoundError,
 } from './lxd-driver.js';
+export { LxdOperationObservationError } from './lxd/operations.js';
+export type { LxdPendingOperationOptions } from './lxd/operations.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
@@ -32,7 +35,7 @@ export type {
   RuntimeReport,
   RuntimeValue,
 } from './runtime.js';
-export type { LxdDriver, LxdDriverOptions } from './lxd-driver.js';
+export type { LxdDriver, LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
 export { updateGuest } from './guest-update.js';
 export type {
   GuestFileInstall,
@@ -89,6 +92,7 @@ export type {
   TemplateDriver,
   TemplateStep,
   TemplateLaunchResult,
+  TemplateLaunchOptions,
 } from './template.js';
 export type {
   GuestExecOptions,

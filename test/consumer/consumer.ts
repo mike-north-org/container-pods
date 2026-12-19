@@ -29,7 +29,21 @@ import type {
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
+  LxdCreateOptions,
+  TemplateLaunchOptions,
+  LxdPendingOperationOptions,
 } from 'container-pods';
+import { LxdOperationObservationError } from 'container-pods';
+export const operationOptions: LxdPendingOperationOptions = {
+  resourceOrigin: 'https://example.org',
+};
+export const operationError = new LxdOperationObservationError('read-failed');
+export type OperationOptionsArgument = Assert<
+  Equal<
+    Parameters<ReturnType<typeof createLxdDriver>['pendingOperations']>[1],
+    LxdPendingOperationOptions | undefined
+  >
+>;
 // The runtime observes collector streams and does not accept a driver capability.
 type AssertNoDriver<T extends false> = T;
 type RuntimeHasNoDriver = AssertNoDriver<'driver' extends keyof NodeRuntimeOptions ? true : false>;
@@ -166,6 +180,12 @@ export function convergeFromPackage(driver: LxdDriver, template: ParsedTemplate)
     steps: [{ kind: 'run', as: 'template-user', output: 'buffered', argv: ['/bin/pwd'], cwd: '/' }],
   });
 }
+export type CreateOptionsArgument = Assert<
+  Equal<Parameters<ReturnType<typeof createLxdDriver>['create']>[2], LxdCreateOptions | undefined>
+>;
+export type TemplateOptionsArgument = Assert<
+  Equal<Parameters<typeof launchTemplate>[3], TemplateLaunchOptions | undefined>
+>;
 export type PrepareReturn = Assert<
   Equal<ReturnType<ReturnType<typeof createLxdDriver>['prepare']>, Promise<PrepareOutcome[]>>
 >;
@@ -192,6 +212,21 @@ export type ExecStdoutBytes = Assert<Equal<ExecResult['stdoutBytes'], Uint8Array
 export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array | undefined>>;
 export type StreamingTransport = Assert<
   Equal<NonNullable<import('container-pods').LxdDriverOptions['streamingExec']>, StreamingExec>
+>;
+/** Reject type erasure in the packaged method's sink and result. */
+type Exact<A, B> = 0 extends 1 & A ? false : Equal<A, B>;
+type StreamMethod = ReturnType<typeof createLxdDriver>['execStream'];
+type StreamSink = Parameters<StreamMethod>[3];
+export type StreamChannel = Assert<Exact<Parameters<StreamSink>[0], 'stdout' | 'stderr'>>;
+export type StreamBytes = Assert<Exact<Parameters<StreamSink>[1], Uint8Array>>;
+export type StreamResult = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>, Pick<ExecResult, 'exitCode' | 'signal'>>
+>;
+export type StreamExitCode = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['exitCode'], ExecResult['exitCode']>
+>;
+export type StreamSignal = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['signal'], ExecResult['signal']>
 >;
 /** Exercise the packaged driver's complete streaming contract. */
 export async function streamFromPackage(driver: ReturnType<typeof createLxdDriver>) {
@@ -229,6 +264,10 @@ export type RequiredInstance = Assert<
 export const observedAddress: PodIPv4Address = { address: '192.0.2.1', scope: 'global' };
 export type InterfaceObservations = Assert<
   Equal<PodInfo['ipv4ByInterface'], Readonly<Record<string, readonly PodIPv4Address[]>> | undefined>
+>;
+/** Network observations can be omitted when the provider has no network state. */
+export type InterfaceObservationsOptional = Assert<
+  Omit<PodInfo, 'ipv4ByInterface'> extends PodInfo ? true : false
 >;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
 // @ts-expect-error An arbitrary page count may be absent.

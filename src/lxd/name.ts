@@ -1,3 +1,6 @@
+/** Validate LXD command operands while keeping instance and device naming rules distinct. */
+import { isPodName } from '../pod-name.js';
+
 /**
  * Validate an LXD instance name before it reaches a command or API path.
  * Instance names are DNS labels; in particular they cannot select a remote
@@ -9,5 +12,8 @@ export function validateInstanceName(name: string): void {
     throw new TypeError('Invalid LXD instance name');
   }
 }
-/** LXD instance names must be safe in command operands and API paths. */
-import { isPodName } from '../pod-name.js';
+
+/** Device keys use the same safe operand grammar without the instance-only numeric reservation. */
+export function validateDeviceName(name: string): void {
+  if (!isPodName(name)) throw new TypeError('Invalid LXD device name');
+}

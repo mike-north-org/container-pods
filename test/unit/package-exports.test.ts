@@ -13,6 +13,7 @@ import {
   convergeTemplate,
   createBareLinuxDriver,
   createBareMacosDriver,
+  LxdOperationObservationError,
   LxdInventoryError,
   LxdInstanceNotFoundError,
   LxdWrongInstanceTypeError,
@@ -45,6 +46,10 @@ it('publishes the portable conformance entrypoint', async () => {
       './process': { types: './dist/process.d.ts', default: './dist/process.js' },
     },
   });
+});
+
+it('exports operation observation errors', () => {
+  expect(new LxdOperationObservationError('read-failed')).toBeInstanceOf(Error);
 });
 
 it('exports both bare providers, their refusals and the background setting from the package root', () => {

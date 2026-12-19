@@ -1,6 +1,6 @@
 /** Local streaming fixture: stop observation on cancellation or sink failure. */
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { addAbortListener, once } from 'node:events';
 import type { StreamingExec } from '../src/exec.js';
 
 export const stream: StreamingExec = async (request, sink) => {
@@ -22,7 +22,8 @@ export const stream: StreamingExec = async (request, sink) => {
     stop(request.signal?.reason);
   };
   const hasFailed = () => failed;
-  request.signal?.addEventListener('abort', abort, { once: true });
+  // A shared signal's other listeners must not suppress cancellation.
+  const subscription = request.signal && addAbortListener(request.signal, abort);
   const relay = async (channel: 'stdout' | 'stderr', source: typeof child.stdout) => {
     try {
       for await (const chunk of source) {
@@ -43,6 +44,6 @@ export const stream: StreamingExec = async (request, sink) => {
     if (hasFailed()) throw failure;
     return { exitCode: result[0], signal: result[1] };
   } finally {
-    request.signal?.removeEventListener('abort', abort);
+    subscription?.[Symbol.dispose]();
   }
 };

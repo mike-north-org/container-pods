@@ -100,6 +100,14 @@ Process start time is in clock ticks since boot. A guest-bound `Exec` sees the
 guest's procfs view, which may be virtualized (for example by LXCFS). Guest CPU
 ticks overlap user and nice ticks and must not be counted twice when summing.
 
+`readMacosNode(exec, { python, clock })` reads a bare macOS host using stock
+`sysctl` and `vm_stat`, and the supplied Python interpreter for Mach host CPU
+statistics. It returns logical CPU count, physical memory bytes, cumulative
+CPU state ticks, and reported page counts converted to bytes. The 32-bit CPU
+ticks can wrap; page counters include cumulative events as well as current
+page quantities. Missing common page fields appear in `unknowns` as
+`pages.<reported name>`, and a failed page source also reports `pages`.
+
 ## Node runtime
 
 `createNodeRuntime` observes a caller-supplied collector connection. The
@@ -193,7 +201,14 @@ serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
 
-Resource samples omit unavailable counters. Capabilities describe controls
+Resource samples omit zero CPU, memory, swap and disk counters because LXD may
+use zero when accounting is unavailable; missing and sentinel values are also
+unavailable. Stopped live counters are omitted. `pendingOperations(name, options)`
+checks exact instance and child snapshot or backup references in active operations.
+Absolute references are accepted only at the caller-confirmed `resourceOrigin`;
+they are never followed. Malformed observations and read failures throw
+`LxdOperationObservationError`. A false result is a point-in-time observation,
+not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
 import takes a caller-selected storage pool.
@@ -221,6 +236,7 @@ The guest needs Python 3.9 or later with Linux directory-relative operations and
 The updater rechecks the exact instance before each dispatch. Callers must
 serialize lifecycle changes, configuration writes, and outer updates for that
 instance across the whole operation. The lookup is a point-in-time observation.
+The client's remote configuration must not change while an update runs.
 
 ```ts
 import { updateGuest } from 'container-pods';
@@ -437,6 +453,23 @@ identifies rewritten keys. Pre-write refusal of known generated values is
 best-effort and does not attempt to enumerate every LXD rewrite.
 
 ## Container templates
+
+LXD `launch` and stopped `create` accept optional initial `config` and an
+AbortSignal. Configuration is sent with creation, so an instance created even
+when the reply is lost has those entries, subject to LXD accepting the request.
+Only keys in LXD's `user.` namespace are accepted, and values must be nonempty:
+LXD stores these entries verbatim at creation. Keys and values must not contain NUL.
+The library's supported settings can be applied through `apply`; other LXD settings
+are outside this API. Config strings must be well-formed Unicode. A failed dispatched command raises
+`LxdCreateIndeterminateError`: creation may have succeeded. The caller chooses
+markers, recovery, retries and cleanup. The executor must provide non-terminal
+stdin for these commands and keep stdin out of request diagnostics. Config values are omitted from errors. Recovery reads
+are point-in-time observations, and a mismatched marker does not establish
+ownership. Callers relying on a marker must ensure later writers preserve it.
+`launchTemplate` accepts `{ create: options }` for the stopped creation step;
+structural drivers must provide `createWithOptions` to accept those options.
+Cancellation before dispatch prevents creation; later steps retain their
+existing behavior.
 
 Templates use an LXD image booted by its own init. There is no local workspace,
 OCI image metadata or image user, or attaching editor. Consequently, implicit
@@ -668,6 +701,9 @@ the enumerable data it exposes.
 
 ## Development
 
+Everything under `src/` is library source and is included in the package build.
+Keep tests and fixtures under `test/`.
+
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 
@@ -691,6 +727,8 @@ in separate jobs. Run the bare tests as a user without permission to lower its
 nice value, with the ability to raise it and, on macOS, set Darwin task policy.
 
 ## Releasing
+
+See [the release checklist](docs/releasing.md) for versioning and verification.
 
 Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
 from `.github/workflows/release.yml` using npm trusted publishing (no
