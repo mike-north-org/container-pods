@@ -1361,7 +1361,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
         args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
         ...(signal === undefined ? {} : { signal }),
       });
-      const remote = selected.stdout.replace(/\r?\n$/, '');
+      // The client appends one LF; any preceding character belongs to the alias.
+      const remote = selected.stdout.replace(/\n$/, '');
       if (selected.exitCode !== 0 || selected.signal !== null) {
         throw new Error('Cannot identify the selected LXD remote');
       }

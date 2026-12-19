@@ -134,7 +134,14 @@ it('validates the entire plan and streaming capability before any dispatch', asy
 });
 
 it.each(['buffered', 'stream'] as const)('pins the remote through %s dispatch', async (output) => {
-  for (const initialRemote of ['primary', '.lab', '-filter', ' remote', 'remote@site']) {
+  for (const initialRemote of [
+    'primary',
+    '.lab',
+    '-filter',
+    ' remote',
+    'remote@site',
+    'fixture\r',
+  ]) {
     let defaultRemote = initialRemote;
     let defaultsRead = 0;
     let lookups = 0;
