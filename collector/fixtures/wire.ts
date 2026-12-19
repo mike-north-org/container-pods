@@ -243,7 +243,7 @@ class Stream {
   private hasSample = false
 
   private readonly opening: IOpening
-  private readonly onSample?: (sample: IDecodedSample) => void
+  private readonly onSample: ((sample: IDecodedSample) => void) | undefined
   constructor(opening: IOpening, onSample?: (sample: IDecodedSample) => void) {
     this.opening = opening
     this.onSample = onSample
