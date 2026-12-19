@@ -22,6 +22,55 @@ import {
 } from '../../src/readers.js';
 import type { Exec } from '../../src/exec.js';
 
+it.each([
+  'i386',
+  'i486',
+  'i586',
+  'i686',
+  'x86_64',
+  'armv7l',
+  'aarch64',
+  'riscv64',
+  's390x',
+  'loongarch64',
+])('selects the generic flag ABI for %s', async (machine) => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-generic-'));
+  try {
+    const marker = join(dir, 'marker');
+    await writeFile(marker, 'accessible');
+    const local = createLocalExec();
+    const exec: Exec = (request) => {
+      if (request.command === 'find')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+        });
+      if (request.args?.at(-1) === '/run/systemd/container') {
+        const args = [...(request.args ?? [])];
+        // Make the selected branch observable on platforms without Linux O_PATH.
+        args[2] = (args[2] ?? '')
+          .replace('$^O eq "linux"', '1')
+          .replace('POSIX::uname()', `("Linux", "", "", "", "${machine}")`)
+          .replace('010000000', 'O_RDONLY')
+          .replace('O_RDONLY | O_NONBLOCK;', 'O_WRONLY;');
+        args[3] = marker;
+        return local({ ...request, args });
+      }
+      return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+    };
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'present',
+      value: 'accessible',
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
   'reads a marker through a search-only ancestor',
   async () => {

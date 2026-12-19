@@ -574,14 +574,15 @@ export async function readContainerEvidence(
     if (path !== '/run/systemd/container') {
       evidence.push({ source: 'sentinel', path, status });
     } else if (status === 'present') {
-      // Only use generic Linux flag values on known ABIs. The executor's machine,
-      // rather than the caller's, determines those values. Both paths check inodes.
+      // O_PATH is 010000000 on x86, ARM, RISC-V, s390x and LoongArch Linux.
+      // Machine names describe the executor, not the caller. Other ABIs use the
+      // readable-directory fallback. Inode checks enforce directories on both paths.
       const value = await run({
         command: 'perl',
         args: [
           '-MFcntl=:DEFAULT',
           '-e',
-          'require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && ($uname[4] eq "x86_64" || $uname[4] eq "aarch64"); my $flags = $generic ? 010000000 | 0200000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
+          'require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && $uname[4] =~ /\\A(?:x86_64|i[3-6]86|arm(?:v[4-8][a-z0-9]*)?|aarch64|riscv(?:32|64)|s390x|loongarch64)\\z/; my $flags = $generic ? 010000000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
           path,
         ],
       });
