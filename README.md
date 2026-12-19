@@ -759,8 +759,16 @@ the enumerable data it exposes.
 The single-file [bare example](examples/bare.ts) uses `BARE_EXAMPLE_PYTHON`
 for the absolute path to Python 3.12 or newer and `BARE_EXAMPLE_ROOT` for an
 existing, dedicated directory owned by the caller. It creates and removes a
-pod and an image inside that directory. The [LXD example](examples/lxd.ts)
-uses `LXD_EXAMPLE_POOL` to select an existing storage pool.
+pod and an image inside an invocation-owned directory. The [LXD example](examples/lxd.ts)
+requires `LXD_EXAMPLE_POOL` (existing pool), `LXD_EXAMPLE_IMAGE` (local image alias
+or fingerprint), `LXD_EXAMPLE_SOCKET` (local daemon Unix socket), and
+`LXD_EXAMPLE_HELPER` (`direct` or `sudo`; the latter requires passwordless
+sudo). CPU weight may be reported as configured-only if the host cannot observe
+live enforcement. Before running, an image can be imported with:
+
+```sh
+lxc image copy ubuntu-minimal:24.04 local: --alias container-pods-example
+```
 
 The Linux source readers expose observations without choosing a sampling or
 classification policy. `observeProcStat` retains CPU-like rows, token positions,

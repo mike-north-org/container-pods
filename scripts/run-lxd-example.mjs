@@ -49,7 +49,7 @@ try {
   if (!process.argv.includes('--typecheck-only')) {
     const output = run(process.execPath, [`${example}.ts`]);
     process.stdout.write(output);
-    validateExampleOutput(output, example);
+    validateExampleOutput(output, example, process.platform);
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

@@ -14,6 +14,9 @@ afterEach(() => {
 
 it('pins all writes and HTTP apply after the configured default changes', async () => {
   vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
+  vi.stubEnv('LXD_EXAMPLE_IMAGE', 'dev');
+  vi.stubEnv('LXD_EXAMPLE_SOCKET', '/var/snap/lxd/common/lxd/unix.socket');
+  vi.stubEnv('LXD_EXAMPLE_HELPER', 'sudo');
   const host = new FakeLxd();
   const calls: ExecRequest[] = [];
   const result = (stdout = ''): ExecResult => ({ exitCode: 0, stdout, stderr: '', signal: null });
@@ -45,6 +48,10 @@ it('pins all writes and HTTP apply after the configured default changes', async 
       throw new Error('Wrong local daemon socket');
     if (args.includes('remote') && args.includes('list'))
       return Promise.resolve(result(JSON.stringify({ local: { Addr: 'unix://' } })));
+    if (args.includes('/1.0/images?recursion=1'))
+      return Promise.resolve(
+        result(JSON.stringify([{ fingerprint: 'a'.repeat(64), aliases: [{ name: 'dev' }] }])),
+      );
     if (args.some((arg) => arg.includes('recursion=1'))) {
       switched = true;
       return Promise.resolve(result(JSON.stringify(profile ? [shared, profile] : [shared])));
@@ -70,7 +77,7 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const failure: unknown = await main().catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw new Error('Expected lifecycle failure');
-  expect(failure.errors.map(String)).toEqual(['Error: Settings not enforced']);
+  expect(failure.errors.map(String)).toEqual(['Error: Settings not applied']);
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
   expect(cli.some((request) => request.args?.includes('POST'))).toBe(true);

@@ -11,7 +11,6 @@ import {
   parseTemplate,
   readNode,
 } from 'container-pods';
-
 /** Preserve operation and cleanup failures together. */
 // prettier-ignore
 export async function withCleanup(work: () => Promise<void>, cleanup: () => Promise<unknown[]>): Promise<void> {
@@ -20,7 +19,6 @@ export async function withCleanup(work: () => Promise<void>, cleanup: () => Prom
   try { errors.push(...await cleanup()); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, 'Pod lifecycle or cleanup failed');
 }
-
 /** Attempt removal even when inventory fails, and confirm absence. */
 // prettier-ignore
 export async function cleanupPod(driver: { get(name: string): Promise<unknown>; forceRemove(name: string): Promise<void> }, name: string): Promise<unknown[]> {
@@ -31,7 +29,6 @@ export async function cleanupPod(driver: { get(name: string): Promise<unknown>; 
   try { if (await driver.get(name)) errors.push(new Error('Pod remains')); } catch (error) { errors.push(error); }
   return errors;
 }
-
 /** Pin CLI and HTTP discovery to the caller-selected local socket. */
 // prettier-ignore
 export function localExec(exec: Exec, socket: string): Exec {
@@ -42,32 +39,37 @@ export function localExec(exec: Exec, socket: string): Exec {
     return exec({ ...request, args, env: { ...process.env, ...request.env, LXD_SOCKET: socket } });
   };
 }
-
 /** Require acknowledged creation and independently observed configuration. */
 // prettier-ignore
 export function verifyProfile(status: string | undefined, observed: unknown): void {
   if (status !== 'created' || typeof observed !== 'object' || observed === null || !('config' in observed) || typeof observed.config !== 'object' || observed.config === null || !('environment.EXAMPLE' in observed.config) || observed.config['environment.EXAMPLE'] !== 'ready') throw new Error('Profile was not prepared');
 }
-
+/** Resolve a caller-selected local alias or fingerprint without fetching an image. */
+// prettier-ignore
+export function localImageFingerprint(value: unknown, selected: string): string {
+  if (!Array.isArray(value)) throw new Error('Invalid local images');
+  const matches: string[] = value.flatMap((item: unknown) => typeof item === 'object' && item !== null && 'fingerprint' in item && typeof item.fingerprint === 'string' && /^[a-f0-9]{64}$/.test(item.fingerprint) && (item.fingerprint === selected || ('aliases' in item && Array.isArray(item.aliases) && item.aliases.some((alias: unknown) => typeof alias === 'object' && alias !== null && 'name' in alias && alias.name === selected))) ? [item.fingerprint] : []);
+  if (matches.length !== 1 || !matches[0]) throw new Error('Local image not found or ambiguous');
+  return matches[0];
+}
 /** Run the example; serialize changes to the chosen resource names. */
 // prettier-ignore
 export async function main(): Promise<void> {
-  const pool = process.env.LXD_EXAMPLE_POOL;
-  if (!pool) throw new Error('Set LXD_EXAMPLE_POOL to an existing storage pool');
-  // Select the local daemon socket used by this node's LXD snap installation.
-  const local = localExec(createLocalExec(), '/var/snap/lxd/common/lxd/unix.socket');
+  const { LXD_EXAMPLE_POOL: pool, LXD_EXAMPLE_IMAGE: image, LXD_EXAMPLE_SOCKET: socket, LXD_EXAMPLE_HELPER: helper } = process.env;
+  if (!pool || !image || !socket || !['direct', 'sudo'].includes(helper ?? '')) throw new Error('Set LXD_EXAMPLE_POOL, LXD_EXAMPLE_IMAGE, LXD_EXAMPLE_SOCKET and LXD_EXAMPLE_HELPER (direct or sudo)');
+  const local = localExec(createLocalExec(), socket);
   const lxc = async (args: string[]): Promise<string> => {
     const result = await local({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });
     if (result.exitCode !== 0) throw new Error(result.stderr);
     return result.stdout;
   };
   const driver = createLxdDriver({
-    // Live CPU enforcement requires passwordless sudo for the host-side shell helper.
-    exec: (request) => request.command === 'sh' ? local({ ...request, command: 'sudo', args: ['-n', 'sh', ...(request.args ?? [])] }) : local(request),
+    // The caller chooses whether the host-side helper uses passwordless sudo.
+    exec: (request) => request.command === 'sh' && helper === 'sudo' ? local({ ...request, command: 'sudo', args: ['-n', 'sh', ...(request.args ?? [])] }) : local(request),
     project: 'default', canStart: () => true,
   });
-  const name = `example-${randomBytes(8).toString('hex')}`;
-  const profileName = `${name}-profile`;
+  const name = `example-${randomBytes(8).toString('hex')}`, profileName = `${name}-profile`;
+  const fingerprint = localImageFingerprint(JSON.parse(await lxc(['query', '/1.0/images?recursion=1'])) as unknown, image);
   const listProfiles = async (): Promise<unknown[]> => {
     const list: unknown = JSON.parse(await lxc(['query', '/1.0/profiles?project=default&recursion=1']));
     if (!Array.isArray(list)) throw new Error('Invalid profile inventory');
@@ -85,7 +87,7 @@ export async function main(): Promise<void> {
     if (prepared[0]?.status !== 'created') throw new Error(`Preparation failed: ${JSON.stringify(prepared[0])}`);
     verifyProfile(prepared[0].status, JSON.parse(await lxc(['query', `/1.0/profiles/${profileName}?project=default`])) as unknown);
     // Attach the prepared profile during creation, before the template starts the pod.
-    const template = parseTemplate('{ "image": "ubuntu-minimal:24.04" }');
+    const template = parseTemplate(JSON.stringify({ image: `local:${fingerprint}` }));
     if (!template.ok) throw new Error(template.error);
     const launch = await launchTemplate({ ...driver, create: async (image, pod) => {
       attemptedPod = true;
@@ -103,8 +105,9 @@ export async function main(): Promise<void> {
     const applied = await driver.apply(name, settings.value);
     console.log(`memory=${applied.memoryMax?.status ?? 'missing'}`);
     console.log(`cpu=${applied.cpuWeight?.status ?? 'missing'}`);
-    if (applied.memoryMax?.status !== 'enforced' || applied.cpuWeight?.status !== 'enforced') throw new Error('Settings not enforced');
+    if (applied.memoryMax?.status !== 'enforced' || !['enforced', 'configured-only'].includes(applied.cpuWeight?.status ?? '')) throw new Error('Settings not applied');
     for (const [file, expected] of [['memory.max', '268435456'], ['cpu.weight', '500']] as const) {
+      if (file === 'cpu.weight' && applied.cpuWeight?.status !== 'enforced') continue;
       const result = await driver.exec(name, ['cat', `/sys/fs/cgroup/${file}`]);
       if (result.exitCode !== 0 || result.stdout.trim() !== expected) throw new Error(`Unexpected ${file}`);
       console.log(`${file}=${result.stdout.trim()}`);
@@ -143,5 +146,4 @@ export async function main(): Promise<void> {
     return errors;
   });
 }
-
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

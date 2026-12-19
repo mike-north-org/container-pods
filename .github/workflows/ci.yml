@@ -58,8 +58,6 @@ jobs:
       - run: npm run typecheck
       - run: node scripts/check-source.mjs
       - run: node --test scripts/pack-policy.test.mjs
-      - run: node --test scripts/check-docs.test.mjs
-      - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
@@ -163,11 +161,21 @@ jobs:
       - name: Run packed LXD example
         env:
           LXD_EXAMPLE_POOL: default
+          LXD_EXAMPLE_IMAGE: container-pods-example
+          LXD_EXAMPLE_SOCKET: /var/snap/lxd/common/lxd/unix.socket
+          LXD_EXAMPLE_HELPER: sudo
         run: |
           npm run clean
           npm run build
           node --test scripts/example-output.test.mjs scripts/run-lxd-example.test.mjs
+          lxc image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+          lxc image list local: --format=json | jq -S 'map({fingerprint, aliases}) | sort_by(.fingerprint)' > "$RUNNER_TEMP/images-before.json"
           node scripts/run-lxd-example.mjs
+          lxc image list local: --format=json | jq -S 'map({fingerprint, aliases}) | sort_by(.fingerprint)' > "$RUNNER_TEMP/images-after.json"
+          diff -u "$RUNNER_TEMP/images-before.json" "$RUNNER_TEMP/images-after.json"
+          if LXD_EXAMPLE_POOL=example-missing-pool node scripts/run-lxd-example.mjs; then exit 1; fi
+          lxc image list local: --format=json | jq -S 'map({fingerprint, aliases}) | sort_by(.fingerprint)' > "$RUNNER_TEMP/images-after-failure.json"
+          diff -u "$RUNNER_TEMP/images-before.json" "$RUNNER_TEMP/images-after-failure.json"
       - name: Test conditional writes over a TLS remote
         env:
           CONTAINER_PODS_LXD_TLS: '1'

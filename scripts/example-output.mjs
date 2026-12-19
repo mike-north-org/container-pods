@@ -1,5 +1,6 @@
 /** Validate the observed line protocol emitted by the LXD example. */
-export function validateExampleOutput(output, example = 'lxd') {
+import process from 'node:process';
+export function validateExampleOutput(output, example = 'lxd', platform = process.platform) {
   const lines = output.trimEnd().split('\n');
   const lxd = [
     /^running$/,
@@ -18,6 +19,8 @@ export function validateExampleOutput(output, example = 'lxd') {
     /^running$/,
     /^nice=enforced$/,
     /^command=19$/,
+    ...(platform === 'darwin' ? [/^background=1$/] : []),
+    /^hello=hello from a bare pod$/,
     /^node-memory=[1-9]\d*$/,
     /^boot-id=[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/,
     /^pod-disk=\d+$/,

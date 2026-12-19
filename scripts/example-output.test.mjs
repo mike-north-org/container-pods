@@ -22,16 +22,24 @@ test('accepts complete observations and rejects missing or invalid outcomes', ()
 
 test('validates bare observations and rejects missing or incorrect values', () => {
   const bare =
-    'inspection=ok\nrunning\nnice=enforced\ncommand=19\nnode-memory=1024\nboot-id=12345678-1234-1234-1234-123456789abc\npod-disk=4096\nstopped\nremoved\n';
-  assert.doesNotThrow(() => validateExampleOutput(bare, 'bare'));
+    'inspection=ok\nrunning\nnice=enforced\ncommand=19\nhello=hello from a bare pod\nnode-memory=1024\nboot-id=12345678-1234-1234-1234-123456789abc\npod-disk=4096\nstopped\nremoved\n';
+  assert.doesNotThrow(() => validateExampleOutput(bare, 'bare', 'linux'));
+  const mac = bare.replace('command=19\n', 'command=19\nbackground=1\n');
+  assert.doesNotThrow(() => validateExampleOutput(mac, 'bare', 'darwin'));
+  assert.throws(() => validateExampleOutput(bare, 'bare', 'darwin'));
+  assert.throws(() =>
+    validateExampleOutput(mac.replace('background=1', 'background=0'), 'bare', 'darwin'),
+  );
   for (const invalid of [
     bare.replace('inspection=ok', 'inspection=unknown'),
     bare.replace('nice=enforced', 'nice=configured-only'),
     bare.replace('command=19', 'command=20'),
+    bare.replace('hello=hello from a bare pod\n', ''),
+    bare.replace('hello=hello from a bare pod', 'hello=wrong'),
     bare.replace('boot-id=12345678-1234-1234-1234-123456789abc\n', ''),
     bare.replace('pod-disk=4096', 'pod-disk=unknown'),
     bare.replace('removed\n', ''),
   ]) {
-    assert.throws(() => validateExampleOutput(invalid, 'bare'));
+    assert.throws(() => validateExampleOutput(invalid, 'bare', 'linux'));
   }
 });

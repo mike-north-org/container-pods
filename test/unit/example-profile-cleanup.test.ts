@@ -13,6 +13,9 @@ vi.mock('container-pods', async (original) => ({
 
 it.each(['inventory', 'delete'])('checks absence after an uncertain %s', async (fault) => {
   vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
+  vi.stubEnv('LXD_EXAMPLE_IMAGE', 'dev');
+  vi.stubEnv('LXD_EXAMPLE_SOCKET', '/var/snap/lxd/common/lxd/unix.socket');
+  vi.stubEnv('LXD_EXAMPLE_HELPER', 'sudo');
   let profileName = '';
   let removed = false;
   driver.get.mockResolvedValue(undefined);
@@ -26,7 +29,9 @@ it.each(['inventory', 'delete'])('checks absence after an uncertain %s', async (
     const args = request.args;
     lastWasInventory = args.some((arg) => arg.includes('recursion=1'));
     let stdout = '';
-    if (args.includes('get-default')) stdout = 'local';
+    if (args.includes('/1.0/images?recursion=1'))
+      stdout = JSON.stringify([{ fingerprint: 'a'.repeat(64), aliases: [{ name: 'dev' }] }]);
+    else if (args.includes('get-default')) stdout = 'local';
     else if (args.includes('list')) stdout = JSON.stringify({ local: { Addr: 'unix://' } });
     else if (args.includes('DELETE')) {
       removed = true;

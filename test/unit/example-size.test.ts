@@ -2,7 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 
-it('keeps the LXD example under 150 lines', () => {
-  const source = readFileSync(new URL('../../examples/lxd.ts', import.meta.url), 'utf8');
+it.each(['lxd', 'bare'])('keeps the %s example under 150 lines', (name) => {
+  const source = readFileSync(new URL(`../../examples/${name}.ts`, import.meta.url), 'utf8');
   expect(source.trimEnd().split('\n').length).toBeLessThan(150);
 });
