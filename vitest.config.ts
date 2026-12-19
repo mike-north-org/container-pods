@@ -31,6 +31,16 @@ export default defineConfig({
           fileParallelism: false,
         },
       },
+      {
+        // Isolate Engine access from unit tests and the other live providers.
+        test: {
+          name: 'docker',
+          include: ['test/docker/**/*.test.ts'],
+          environment: 'node',
+          testTimeout: 30_000,
+          fileParallelism: false,
+        },
+      },
       ...['macos', 'linux'].map((platform) => ({
         test: {
           name: `bare-${platform}`,
