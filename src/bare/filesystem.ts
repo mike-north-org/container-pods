@@ -3,8 +3,18 @@ import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import type { Exec, ExecRequest } from '../exec.js';
 import { runBareCommand, runBarePython } from './command.js';
-import { BareJournalError, BareLockError, BarePythonVersionError } from './error.js';
+import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
+
+/** A transport failure whose original rejection must remain distinguishable. */
+export class BareExecError extends BareLockError {
+  /** Original executor rejection, including non-Error values. */
+  readonly rejection: unknown;
+  constructor(path: string, rejection: unknown) {
+    super(path, { cause: rejection });
+    this.rejection = rejection;
+  }
+}
 
 /** Reserved path for ownership of all mutations and guest admission for one pod. */
 export function bareLockPath(root: string, name: string): string {
@@ -32,13 +42,14 @@ export function bareNode(exec: Exec, python: string, root: string, platform: 'ma
     const args = [operation, root, name, holder, platform, ...operands];
     if (operation === 'list') return runBareCommand(exec, python, source, args);
     const lock = bareLockPath(root, name);
-    const result = await runBarePython(exec, python, source, args, {
+    const transportExec: Exec = (request) =>
+      exec(request).catch((cause: unknown) => {
+        // A missing reply leaves lock ownership uncertain.
+        throw new BareExecError(lock, cause);
+      });
+    const result = await runBarePython(transportExec, python, source, args, {
       stdin,
       ...(operation === 'admit' ? { captureOutputBytes: true } : {}),
-    }).catch((cause: unknown) => {
-      // The node may still be running the helper after the executor rejects.
-      if (cause instanceof BarePythonVersionError) throw cause;
-      throw new BareLockError(lock, { cause });
     });
     // Admission's stdout is entirely guest-owned. Only management uses it for receipts.
     if (operation === 'admit') return result;
