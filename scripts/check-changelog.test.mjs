@@ -13,11 +13,15 @@ test('requires an exact version heading, including prerelease identifiers', () =
 
 test('requires a real heading and substantive release notes', () => {
   for (const text of [
-    '```md\n## 0.1.0\nnotes\n```',
-    '<!--\n## 0.1.0\nnotes\n-->',
-    '## 0.1.0\n\n## 0.2.0\nnotes',
+    '```md\n```markdown\n## 0.1.0\n- notes\n```',
+    '<!--\n## 0.1.0\n- notes\n-->',
+    '## 0.1.0\n\n  ## 0.2.0\n- notes',
     '## 0.1.0\n<!-- notes -->',
   ]) {
     assert.equal(hasRelease(text, '0.1.0'), false);
   }
+});
+
+test('ignores literal comment markers inside fenced examples', () => {
+  assert.equal(hasRelease('```\n<!--\n```\n\n## 0.1.0\n- notes\n', '0.1.0'), true);
 });

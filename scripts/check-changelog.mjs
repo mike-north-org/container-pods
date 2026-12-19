@@ -3,37 +3,32 @@ import { readFileSync } from 'node:fs';
 import console from 'node:console';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
+import MarkdownIt from 'markdown-it';
+
+const markdown = new MarkdownIt('commonmark');
 
 /** A release has its own exact level-two heading, including any prerelease suffix. */
 export function hasRelease(text, version) {
-  let fence = '';
-  let comment = false;
+  const lines = text.split(/\r?\n/);
   let section = false;
-  for (const raw of text.split(/\r?\n/)) {
-    let line = raw;
-    if (comment) {
-      const end = line.indexOf('-->');
-      if (end < 0) continue;
-      line = line.slice(end + 3);
-      comment = false;
-    }
-    line = line.replace(/<!--.*?-->/g, '');
-    const start = line.indexOf('<!--');
-    if (start >= 0) {
-      line = line.slice(0, start);
-      comment = true;
-    }
-    const marker = /^ {0,3}(`{3,}|~{3,})/.exec(line)?.[1];
-    if (marker) {
-      if (!fence) fence = marker;
-      else if (marker[0] === fence[0] && marker.length >= fence.length) fence = '';
-      continue;
-    }
-    if (fence) continue;
-    if (/^#{1,2}(?:\s|$)/.test(line)) {
+  let list = false;
+  for (const token of markdown.parse(text, {})) {
+    if (token.type === 'heading_open' && token.level === 0 && ['h1', 'h2'].includes(token.tag)) {
       if (section) return false;
-      section = line.trimEnd() === `## ${version}`;
-    } else if (section && /^[-*] \S/.test(line)) return true;
+      const line = lines[token.map?.[0]] ?? '';
+      section = token.tag === 'h2' && line.replace(/^ {0,3}/, '').trimEnd() === `## ${version}`;
+    } else if (section && token.type === 'bullet_list_open' && token.level === 0) {
+      list = true;
+    } else if (token.type === 'bullet_list_close' && token.level === 0) {
+      list = false;
+    } else if (section && list && token.type === 'inline') {
+      if (
+        token.children?.some(
+          (child) => ['text', 'code_inline'].includes(child.type) && child.content.trim(),
+        )
+      )
+        return true;
+    }
   }
   return false;
 }

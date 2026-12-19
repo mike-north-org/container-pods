@@ -13,7 +13,8 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 2. Before the first release, configure the npm package's trusted publisher for
    this repository, workflow `release.yml`, and environment `npm`, with **Allow
    npm publish** enabled in the [trusted publisher settings](https://docs.npmjs.com/trusted-publishers/#for-github-actions).
-   Configure required reviewers for that GitHub environment. Trusted publishing
+   Configure required reviewers for that GitHub environment and disable **Allow
+   administrators to bypass configured protection rules**. Trusted publishing
    is bound to that workflow and environment; maintainer approval gates every
    publish, including releases from older tagged commits. Verify the commit and
    workflow before approving. No npm token is needed.
@@ -26,7 +27,7 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
    on npm, and `next` points to the candidate. In a new empty directory on
    macOS or Linux, install the exact candidate and run the bare example below.
    Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
-   Verify the interpreter with `"$PYTHON" --version` after setting `PYTHON`.
+   Export the interpreter path and verify it before running the example:
    The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
@@ -35,6 +36,8 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
    (for example `v0.1.0`) through the same workflow and verify its installation.
 
 ```sh
+export PYTHON=/absolute/path/to/python3
+"$PYTHON" --version
 mkdir release-check
 cd release-check
 npm init -y
