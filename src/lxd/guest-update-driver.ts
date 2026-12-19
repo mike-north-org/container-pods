@@ -1,9 +1,24 @@
 /** Bind the updater's preflight to the concrete driver's scoped transports. */
+import type { ExecRequest, ExecResult, StreamingExec } from '../exec.js';
 import type { PodInfo } from '../pod-driver.js';
 
-/** Exact inventory observation and streaming availability from a single client configuration. */
+/** Observations and commands bound to one instance name, project, and remote. @internal */
+export interface GuestUpdateScope {
+  readonly observe: (signal?: AbortSignal) => Promise<PodInfo | undefined>;
+  readonly exec: (argv: readonly string[], settings: GuestExecInput) => Promise<ExecResult>;
+  readonly execStream: (
+    argv: readonly string[],
+    settings: GuestExecInput,
+    sink: Parameters<StreamingExec>[1],
+  ) => Promise<Pick<ExecResult, 'exitCode' | 'signal'>>;
+}
+
+/** The supervisor's only per-dispatch input is its protocol body and cancellation signal. */
+type GuestExecInput = Pick<ExecRequest, 'stdin' | 'signal'>;
+
+/** Resolve the remote once per operation, after validating the requested capabilities. */
 interface GuestUpdateDriver {
-  readonly observe: (name: string, signal?: AbortSignal) => Promise<PodInfo | undefined>;
+  readonly open: (name: string, signal?: AbortSignal) => Promise<GuestUpdateScope>;
   readonly canStream: boolean;
 }
 

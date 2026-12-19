@@ -1,7 +1,7 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
 import type { LxdDriver } from './lxd-driver.js';
-import { guestUpdateDriver } from './lxd/guest-update-driver.js';
+import { guestUpdateDriver, type GuestUpdateScope } from './lxd/guest-update-driver.js';
 import { GuestUpdateFrames } from './lxd/guest-update-protocol.js';
 import { guestUpdateSource } from './lxd/guest-update-source.js';
 import { LxdWrongInstanceTypeError } from './lxd/inventory.js';
@@ -319,13 +319,12 @@ function phases(steps: readonly GuestUpdateStep[]): Phase[] {
 
 /** Convert exact inventory evidence into a stable refusal, keeping executor diagnostics private. */
 async function observe(
-  scope: NonNullable<ReturnType<typeof guestUpdateDriver>>,
-  name: string,
+  scope: GuestUpdateScope,
   id: string,
   signal?: AbortSignal,
 ): Promise<GuestUpdateBlocker | undefined> {
   try {
-    const pod = await scope.observe(name, signal);
+    const pod = await scope.observe(signal);
     if (!pod) return { kind: 'not-found', reason: 'Guest instance was not found' };
     if (!pod.instanceId)
       return { kind: 'uncertain-observation', reason: 'Guest instance ID is unavailable' };
@@ -349,8 +348,7 @@ function stepPath(phase: Phase, local: number): readonly number[] {
 
 /** Preserve acknowledged results within a phase even when the client loses the remainder. */
 async function dispatch(
-  driver: LxdDriver,
-  name: string,
+  scope: GuestUpdateScope,
   phase: Phase,
   signal: AbortSignal | undefined,
   onOutput: GuestUpdateOptions['onOutput'],
@@ -435,13 +433,13 @@ async function dispatch(
   try {
     const settings = { stdin: phase.stdin, ...(signal ? { signal } : {}) };
     if (phase.streaming) {
-      await driver.execStream(name, supervisor, settings, async (channel, chunk) => {
+      await scope.execStream(supervisor, settings, async (channel, chunk) => {
         // Transport stderr is outside the supervisor protocol. Only framed
         // payload bytes are delivered to the caller's output sink.
         if (channel === 'stdout') await read(chunk);
       });
     } else {
-      const result = await driver.exec(name, supervisor, settings);
+      const result = await scope.exec(supervisor, settings);
       await read(Buffer.from(result.stdout, 'utf8'));
     }
     decoder.finish();
@@ -513,10 +511,11 @@ export async function updateGuest(
   if (!literal(id) || !id.trim()) throw new TypeError('Invalid expected guest instance ID');
   const plan = phases(options.steps);
   signal?.throwIfAborted();
-  const scope = guestUpdateDriver(driver);
+  const capability = guestUpdateDriver(driver);
   if (
-    !scope ||
-    (plan.some((phase) => phase.streaming) && (!scope.canStream || typeof onOutput !== 'function'))
+    !capability ||
+    (plan.some((phase) => phase.streaming) &&
+      (!capability.canStream || typeof onOutput !== 'function'))
   ) {
     return {
       status: 'refused',
@@ -529,12 +528,23 @@ export async function updateGuest(
       ],
     };
   }
-  const initial = await observe(scope, name, id, signal);
+  let scope: GuestUpdateScope;
+  try {
+    scope = await capability.open(name, signal);
+  } catch {
+    signal?.throwIfAborted();
+    return {
+      status: 'refused',
+      blockers: [{ kind: 'uncertain-observation', reason: 'Guest remote could not be verified' }],
+    };
+  }
+  signal?.throwIfAborted();
+  const initial = await observe(scope, id, signal);
   signal?.throwIfAborted();
   if (initial) return { status: 'refused', blockers: [initial] };
   if (plan.length === 0) return { status: 'completed', steps: [] };
   try {
-    const probe = await driver.exec(name, supervisor, {
+    const probe = await scope.exec(supervisor, {
       stdin: JSON.stringify({
         probe: true,
         ...(plan.some((phase) => phase.kinds.includes('systemd')) ? { systemd: true } : {}),
@@ -570,7 +580,7 @@ export async function updateGuest(
   let skipReason: string | undefined;
   for (const phase of plan) {
     if (!skipReason) {
-      const blocker = signal?.aborted ? undefined : await observe(scope, name, id, signal);
+      const blocker = signal?.aborted ? undefined : await observe(scope, id, signal);
       if (signal?.aborted) {
         if (steps.length === 0) signal.throwIfAborted();
         skipReason = 'Guest update was cancelled before dispatch';
@@ -584,7 +594,7 @@ export async function updateGuest(
         steps.push({ step: stepPath(phase, local), status: 'skipped', reason: skipReason });
       continue;
     }
-    const evidence = await dispatch(driver, name, phase, signal, onOutput);
+    const evidence = await dispatch(scope, phase, signal, onOutput);
     steps.push(...evidence.outcomes);
     if (!evidence.canContinue) skipReason = 'Guest update stopped at an earlier phase';
   }
