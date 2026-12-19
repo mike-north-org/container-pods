@@ -29,10 +29,16 @@ import type {
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
+  LxdBootstrapOptions,
+  BootstrapOutcome,
+  BootstrapStep,
+  BootstrapEvidence,
+  BootstrapReason,
   LxdCreateOptions,
   TemplateLaunchOptions,
   LxdPendingOperationOptions,
 } from 'container-pods';
+import { bootstrapLxd } from 'container-pods';
 import { LxdOperationObservationError } from 'container-pods';
 export const operationOptions: LxdPendingOperationOptions = {
   resourceOrigin: 'https://example.org',
@@ -87,6 +93,15 @@ export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type BootstrapArgument = Assert<
+  Equal<Parameters<typeof bootstrapLxd>[0], LxdBootstrapOptions>
+>;
+export type BootstrapReturn = Assert<
+  Equal<ReturnType<typeof bootstrapLxd>, Promise<readonly BootstrapOutcome[]>>
+>;
+export type BootstrapStepName = BootstrapStep;
+export type BootstrapEvidenceValue = BootstrapEvidence;
+export type BootstrapReasonValue = BootstrapReason;
 export type UpdaterArguments = Assert<
   Equal<Parameters<typeof updateGuest>, [LxdDriver, string, GuestUpdateOptions]>
 >;

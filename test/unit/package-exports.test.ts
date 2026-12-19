@@ -13,6 +13,7 @@ import {
   convergeTemplate,
   createBareLinuxDriver,
   createBareMacosDriver,
+  bootstrapLxd,
   LxdOperationObservationError,
   LxdInventoryError,
   LxdInstanceNotFoundError,
@@ -46,6 +47,18 @@ it('publishes the portable conformance entrypoint', async () => {
       './process': { types: './dist/process.d.ts', default: './dist/process.js' },
     },
   });
+});
+
+it('exports the local LXD bootstrap function from the package root', () => {
+  expect(bootstrapLxd).toBeTypeOf('function');
+});
+
+it('includes the host worker alongside the package output', async () => {
+  const worker = await readFile(
+    new URL('../../dist/lxd/bootstrap-worker.cjs', import.meta.url),
+    'utf8',
+  );
+  expect(worker).toContain('executeBootstrapWorker');
 });
 
 it('exports operation observation errors', () => {
