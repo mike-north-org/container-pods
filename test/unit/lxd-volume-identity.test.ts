@@ -16,10 +16,12 @@ it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', asy
     expanded_devices: { root: { type: 'disk', path: '/', pool: 'p' } },
   };
   let reads = 0;
+  let deletes = 0;
   const driver = createLxdDriver({
     project: 'default',
     canStart: () => true,
     exec: (request) => {
+      if (request.args?.includes('DELETE')) deletes++;
       if (request.args?.includes('list'))
         return Promise.resolve({
           exitCode: 0,
@@ -39,6 +41,7 @@ it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', asy
     name: outcome === 'absent' ? 'LxdInstanceNotFoundError' : 'PodReplacedError',
   });
   expect(reads).toBe(2);
+  expect(deletes).toBe(0);
 });
 
 it('reports a replacement of another instance type after the volume disappears', async () => {
