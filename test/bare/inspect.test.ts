@@ -8,7 +8,7 @@ import { createLocalExec } from '../../src/exec.js';
 import { bareTestPython } from '../support/bare-python.js';
 
 it('observes a usable interpreter and a missing interpreter on the same root', async () => {
-  expect.assertions(9);
+  expect.assertions(15);
   const root = await mkdtemp(join(tmpdir(), 'bare-inspect-'));
   try {
     const exec = createLocalExec();
@@ -23,6 +23,23 @@ it('observes a usable interpreter and a missing interpreter on the same root', a
     expect(missing.root.status).toBe('unknown');
     expect(missing.ready.status).toBe('unknown');
     expect(await readdir(root)).toEqual([]);
+    const withoutAmbientPath = await inspectBareNode({
+      exec: (request) => exec({ ...request, env: request.env ?? { PATH: '/unavailable' } }),
+      root,
+      python: bareTestPython(),
+    });
+    expect(withoutAmbientPath.os.status).toBe('ok');
+    expect(withoutAmbientPath.ready.status).toBe('ok');
+    const invalidRoot = await inspectBareNode({
+      exec,
+      root: root + '/.',
+      python: bareTestPython(),
+    });
+    expect(invalidRoot.root.status).toBe('unsupported');
+    expect(invalidRoot.root.value.exists).toBeNull();
+    const longPython = await inspectBareNode({ exec, root, python: root + '/' + 'x'.repeat(300) });
+    expect(longPython.python.status).toBe('unsupported');
+    expect(longPython.os.status).toBe('ok');
   } finally {
     await rm(root, { recursive: true, force: true });
   }
