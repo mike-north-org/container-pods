@@ -19,7 +19,8 @@ def reply(result):
                       separators=(',', ':'), allow_nan=False).encode()
     sys.stdout.buffer.write(len(data).to_bytes(4, 'big') + data)
 
-if sys.version_info[:2] < (3, 12):
+# Strict realpath must propagate errors instead of returning a partial path.
+if sys.version_info[:2] < (3, 10):
     reply(dict(status='unsupported-python', python=python))
     sys.exit(0)
 

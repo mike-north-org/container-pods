@@ -1,11 +1,12 @@
 /**
- * Exercise the installed helper only on a disposable GitHub-hosted runner.
+ * Scripted helper reads on both hosts. Only Linux exercises a disposable Engine.
+ * @see https://docs.python.org/3/library/os.path.html#os.path.realpath
  * @see https://github.com/moby/moby/blob/v27.5.1/api/swagger.yaml
  * @see https://docs.docker.com/reference/api/engine/
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://www.rfc-editor.org/rfc/rfc9112#section-6.3
  */
-import { chmod, mkdir, mkdtemp, readdir, rm, symlink } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -17,10 +18,11 @@ import { createLocalExec } from '../../src/exec.js';
 
 let root: string;
 beforeEach(async () => {
-  if (process.env.GITHUB_ACTIONS !== 'true' || process.platform !== 'linux') {
+  if (process.env.GITHUB_ACTIONS !== 'true') {
     throw new Error('Requires the hosted Docker job');
   }
-  root = await mkdtemp(join(tmpdir(), 'inspect-'));
+  // Keep scripted socket paths within the smaller Darwin sockaddr_un limit.
+  root = await realpath(await mkdtemp(join(tmpdir(), 'cp-')));
   await mkdir(join(root, 'state'));
   await chmod(join(root, 'state'), 0o700);
 });
@@ -34,36 +36,41 @@ function options() {
   return {
     exec: createLocalExec(),
     python,
-    socket: join(root, 'engine.sock'),
+    socket: join(root, 's'),
     stateDirectory: join(root, 'state'),
-    archiveDirectory: join(root, 'archives'),
     timeoutMs: 10000,
   };
 }
 
-it('reads the live Linux Engine and host controllers without preparing directories', async () => {
-  const result = await inspectDockerNode({ ...options(), socket: '/var/run/docker.sock' });
-  expect(result).toMatchObject({
-    host: 'Linux',
-    state: { kind: 'directory', owned: true, mode: 0o700 },
-    archives: { kind: 'missing' },
-    engine: {
-      status: 'observed',
-      os: 'linux',
-      cgroupVersion: '2',
-      runtime: 'runc',
-      memoryLimit: true,
-      cpuShares: true,
-    },
-  });
-  if (!('engine' in result) || result.engine.status !== 'observed') {
-    throw new Error('Expected live Engine observations');
-  }
-  expect(result.controllers).toEqual(expect.arrayContaining(['cpu', 'memory']));
-  expect(result.engine.id).toMatch(/\S/);
-  expect(await readdir(root)).toEqual(['state']);
-  expect(await readdir(join(root, 'state'))).toEqual([]);
-});
+it.skipIf(process.platform !== 'linux')(
+  'reads the pinned Engine on the minimum Python without preparing directories',
+  async () => {
+    const socket = process.env.DOCKER_TEST_SOCKET;
+    if (!socket) throw new Error('Missing disposable Engine socket');
+    const result = await inspectDockerNode({ ...options(), socket });
+    expect(result.python).toMatch(/^3\.10\./);
+    expect(result).toMatchObject({
+      host: 'Linux',
+      state: { kind: 'directory', owned: true, mode: 0o700 },
+      engine: {
+        status: 'observed',
+        version: '29.10.1',
+        os: 'linux',
+        cgroupVersion: '2',
+        runtime: 'runc',
+        memoryLimit: true,
+        cpuShares: true,
+      },
+    });
+    if (!('engine' in result) || result.engine.status !== 'observed') {
+      throw new Error('Expected live Engine observations');
+    }
+    expect(result.controllers).toEqual(expect.arrayContaining(['cpu', 'memory']));
+    expect(result.engine.id).toMatch(/\S/);
+    expect(await readdir(root)).toEqual(['state']);
+    expect(await readdir(join(root, 'state'))).toEqual([]);
+  },
+);
 
 /** Explicit framing makes truncation and ambiguous lengths reproducible on the wire. */
 function response(body: string, status = 200) {
@@ -134,6 +141,9 @@ it('negotiates numerically, handles chunks, and distinguishes absent fields from
     info +
     '\r\n0\r\n\r\n';
   const { result, paths } = await scripted([version, chunked]);
+  if (process.platform === 'darwin') {
+    expect(result).toMatchObject({ host: 'Darwin', controllers: null });
+  }
   expect(paths).toEqual(['GET /version HTTP/1.1', 'GET /v1.47/info HTTP/1.1']);
   expect(result).toMatchObject({
     engine: {
@@ -193,12 +203,21 @@ it.each([
   });
 });
 
-it('reports inaccessible endpoints and unsafe paths without changing them', async () => {
-  await symlink(join(root, 'state'), join(root, 'archives'));
-  expect(await inspectDockerNode(options())).toMatchObject({
-    archives: { kind: 'symlink' },
+it('reports missing paths and symlink ancestors without changing them', async () => {
+  const alias = join(root, 'alias');
+  await symlink(root, alias);
+  expect(
+    await inspectDockerNode({ ...options(), stateDirectory: join(alias, 'state') }),
+  ).toMatchObject({
+    state: { kind: 'symlink' },
     engine: { status: 'unavailable', stage: 'version', reason: 'socket' },
   });
+  expect(
+    await inspectDockerNode({ ...options(), stateDirectory: join(root, 'missing') }),
+  ).toMatchObject({
+    state: { kind: 'missing' },
+  });
+  expect((await readdir(root)).sort()).toEqual(['alias', 'state']);
 });
 
 it('bounds a stalled read even when the server never sends headers', async () => {

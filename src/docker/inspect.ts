@@ -7,14 +7,12 @@ import type { DockerConnection } from './transport.js';
 export interface DockerInspectionOptions extends DockerConnection {
   /** Private coordination directory for the provider. */
   readonly stateDirectory: string;
-  /** Separate directory for node-local archives. */
-  readonly archiveDirectory: string;
 }
 
 /** Metadata about an existing directory, or why it cannot be used as one. */
 type Directory =
   | { readonly kind: 'directory'; readonly owned: boolean; readonly mode: number }
-  | { readonly kind: 'missing' | 'symlink' | 'other' | 'unknown' | 'overlap' };
+  | { readonly kind: 'missing' | 'symlink' | 'other' | 'unknown' };
 
 /** Observed Engine values. Null explicitly distinguishes absent fields from false. */
 interface Engine {
@@ -71,19 +69,22 @@ export type DockerNodeInspection =
       readonly controllers: readonly string[] | null;
       /** Observed state path without a write test. */
       readonly state: Directory;
-      /** Observed archive path without a write test. */
-      readonly archives: Directory;
       /** Server evidence or the stage that failed. */
       readonly engine: Engine | Unavailable;
     };
 
+/**
+ * The state directory must have a single canonical spelling on the node.
+ * Strict resolution (Python 3.10+) never treats a partial walk as canonical.
+ * @see https://docs.python.org/3/library/os.path.html#os.path.realpath
+ */
 const inspectSource =
   engineSource +
   String.raw`
 def directory(path):
     try:
         entry = os.lstat(path)
-        if stat.S_ISLNK(entry.st_mode):
+        if stat.S_ISLNK(entry.st_mode) or os.path.realpath(path, strict=True) != path:
             return dict(kind='symlink')
         if not stat.S_ISDIR(entry.st_mode):
             return dict(kind='other')
@@ -104,15 +105,9 @@ def controllers():
             pass
     return None
 
-state, archives = request['stateDirectory'], request['archiveDirectory']
-left, right = directory(state), directory(archives)
-if left['kind'] == right['kind'] == 'directory':
-    paths = [os.path.realpath(path) for path in (state, archives)]
-    if os.path.commonpath(paths) in paths or os.path.samefile(state, archives):
-        left = right = dict(kind='overlap')
 host = os.uname()
 reply(dict(python=python, host=host.sysname, architecture=host.machine,
-           controllers=controllers(), state=left, archives=right, engine=inspect_engine()))
+           controllers=controllers(), state=directory(request['stateDirectory']), engine=inspect_engine()))
 `;
 
 /** JSON object fields are consulted only when actually returned by the helper. */
@@ -145,8 +140,7 @@ function directory(value: unknown): value is Directory {
     value.kind === 'missing' ||
     value.kind === 'symlink' ||
     value.kind === 'other' ||
-    value.kind === 'unknown' ||
-    value.kind === 'overlap'
+    value.kind === 'unknown'
   );
 }
 
@@ -213,41 +207,27 @@ export async function inspectDockerNode(
   input: DockerInspectionOptions,
 ): Promise<DockerNodeInspection> {
   const stateDirectory = nodePath(input, 'stateDirectory');
-  const archiveDirectory = nodePath(input, 'archiveDirectory');
-  if (
-    (stateDirectory + '/').startsWith(archiveDirectory + '/') ||
-    (archiveDirectory + '/').startsWith(stateDirectory + '/')
-  ) {
-    throw new TypeError('Overlapping Docker directories');
-  }
   const result = await dispatch(input, inspectSource, {
     operation: 'inspect',
     stateDirectory,
-    archiveDirectory,
   });
   if (!record(result) || !text(result.python) || !/^\d+\.\d+\.\d+$/.test(result.python)) {
     throw new DockerTransportError();
   }
-  const { python, host, architecture, controllers, state, archives } = result;
+  const { python, host, architecture, controllers, state } = result;
   const [major, minor] = python.split('.').map(Number);
-  const compatible = Number(major) > 3 || (major === 3 && Number(minor) >= 12);
+  const compatible = Number(major) > 3 || (major === 3 && Number(minor) >= 10);
   if (!compatible && result.status === 'unsupported-python') {
     return { python, status: result.status };
   }
   if (!compatible || Object.hasOwn(result, 'status')) {
     throw new DockerTransportError();
   }
-  if (
-    !text(host) ||
-    !text(architecture) ||
-    !strings(controllers) ||
-    !directory(state) ||
-    !directory(archives)
-  ) {
+  if (!text(host) || !text(architecture) || !strings(controllers) || !directory(state)) {
     throw new DockerTransportError();
   }
   if (!engine(result.engine)) {
     throw new DockerTransportError();
   }
-  return { python, host, architecture, controllers, state, archives, engine: result.engine };
+  return { python, host, architecture, controllers, state, engine: result.engine };
 }

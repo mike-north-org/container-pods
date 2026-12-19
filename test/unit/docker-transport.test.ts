@@ -12,17 +12,15 @@ const options = {
   python: '/tools/python3',
   socket: '/run/selected engine.sock',
   stateDirectory: '/data/state',
-  archiveDirectory: '/data/archive',
   timeoutMs: 5000,
 };
 
 const observation = {
-  python: '3.12.1',
+  python: '3.10.0',
   host: 'Darwin',
   architecture: 'arm64',
   controllers: null,
   state: { kind: 'directory', owned: true, mode: 0o700 },
-  archives: { kind: 'missing' },
   engine: {
     status: 'observed',
     id: 'engine-a',
@@ -84,7 +82,6 @@ it('sends a single isolated, bounded read with all caller data in stdin', async 
     operation: 'inspect',
     socket: options.socket,
     stateDirectory: options.stateDirectory,
-    archiveDirectory: options.archiveDirectory,
     timeoutMs: options.timeoutMs,
   });
 });
@@ -97,7 +94,7 @@ it.each([
   { socket: '/a\nb' },
   { socket: '/bad\ud800' },
   { stateDirectory: '/' },
-  { archiveDirectory: '/data/state/archives' },
+  { stateDirectory: '/data/./state' },
   { timeoutMs: 0 },
   { timeoutMs: 1.5 },
   { timeoutMs: 2 ** 31 },
@@ -124,7 +121,7 @@ it('does not invoke getters or proxy traps to construct a request', async () => 
 
 it('retains old interpreter and access diagnostics without claiming support', async () => {
   for (const report of [
-    { python: '3.11.9', status: 'unsupported-python' },
+    { python: '3.9.25', status: 'unsupported-python' },
     {
       ...observation,
       engine: { status: 'unavailable', stage: 'info', reason: 'http', httpStatus: 403 },
@@ -184,8 +181,8 @@ it('rejects incomplete, inconsistent or malformed receipts without leaking outpu
     { ...ok, stdoutBytes: wrongVersion },
     receipt(null),
     receipt({ ...observation, state: { kind: 'directory' } }),
-    receipt({ ...observation, python: '3.11.9' }),
-    receipt({ status: 'unsupported-python', python: '3.12.0' }),
+    receipt({ ...observation, python: '3.9.25' }),
+    receipt({ status: 'unsupported-python', python: '3.10.0' }),
     receipt({ ...observation, engine: { ...observation.engine, id: '' } }),
     receipt({ ...observation, engine: { ...observation.engine, memoryLimit: 'false' } }),
     receipt({ ...observation, engine: { ...observation.engine, minimumApi: '1.48' } }),

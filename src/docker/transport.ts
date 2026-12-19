@@ -97,7 +97,6 @@ export async function dispatch(
   request: {
     readonly operation: 'inspect';
     readonly stateDirectory: string;
-    readonly archiveDirectory: string;
   },
 ): Promise<unknown> {
   const python = nodePath(input, 'python');
