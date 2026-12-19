@@ -67,6 +67,8 @@ export {
   bareMacosBackground,
 } from './bare-driver.js';
 export type { BareDriver, BareDriverOptions } from './bare-driver.js';
+export { inspectBareNode } from './bare/inspect.js';
+export type { BareInspection, BareInspectOptions, BareObservation } from './bare/inspect.js';
 export {
   BareAdmissionError,
   BareExecutorError,

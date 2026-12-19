@@ -324,6 +324,24 @@ indeterminate result. Ending the client leaves remote termination unverified.
 
 ## Bare macOS and Linux drivers
 
+Before using a bare node, call `inspectBareNode({ exec, python, root })` with
+the interpreter and root you intend to use. It reports the operating system,
+Python version, root properties and support for exclusive rename. It does not
+choose or install anything. The rename check creates a uniquely named probe
+file under the root, temporarily adds a second link, and removes both names
+afterward. An interrupted process or a cleanup error may leave a probe behind.
+
+Python 3.12 or newer is required. On macOS, install it from
+[python.org](https://www.python.org/downloads/), using
+[Homebrew](https://brew.sh/) (`brew install python`), or using
+[uv](https://docs.astral.sh/uv/) (`uv python install 3.12`). The Python
+provided with macOS command-line tools may be too old. On Linux, use a
+distribution package providing Python 3.12 or newer (for example Ubuntu
+24.04's `python3` package); on supported Ubuntu releases the
+[deadsnakes PPA](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa) offers
+additional versions. Alternatively, use `uv python install 3.12`. Supply the
+chosen interpreter's path explicitly to the inspection and driver.
+
 `createBareMacosDriver({ exec, python, root, startFence })` and
 `createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
 the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
