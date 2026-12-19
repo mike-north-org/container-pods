@@ -1,6 +1,6 @@
 /** Source observations preserve evidence even when it cannot be used as a delta. */
 import { expect, it } from 'vitest';
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
@@ -11,6 +11,62 @@ import {
   readContainerEvidence,
 } from '../../src/readers.js';
 import type { Exec } from '../../src/exec.js';
+
+it('uses Linux search-only directory handles for the marker', async () => {
+  let helper = '';
+  const exec: Exec = (request) => {
+    if (request.args?.at(-1) === '/run/systemd/container' && request.command === 'perl')
+      helper = request.args?.at(-2) ?? '';
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.command === 'find' && request.args?.at(-2) === 'container'
+          ? '/run/systemd/container\n'
+          : '',
+    });
+  };
+  await readContainerEvidence(exec, { environmentPids: [] });
+  expect(helper).toContain('O_PATH');
+});
+
+it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
+  'reads a marker through a search-only ancestor',
+  async () => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-search-'));
+    try {
+      const parent = join(dir, 'parent');
+      await mkdir(parent);
+      await writeFile(join(parent, 'marker'), 'accessible');
+      await chmod(parent, 0o711);
+      const local = createLocalExec();
+      const exec: Exec = (request) => {
+        if (request.command === 'find')
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+          });
+        if (request.args?.at(-1) === '/run/systemd/container')
+          return local({
+            ...request,
+            args: [...(request.args ?? []).slice(0, -1), join(parent, 'marker')],
+          });
+        return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+      };
+      expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+        source: 'systemd',
+        path: '/run/systemd/container',
+        status: 'present',
+        value: 'accessible',
+      });
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 it('snapshots targets before the first asynchronous probe', async () => {
   let release: (() => void) | undefined;
