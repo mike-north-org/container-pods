@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { createBareLinuxDriver, createBareMacosDriver } from '../bare-driver.js';
-import type { Exec, ExecResult } from '../exec.js';
+import { invokeExec, type Exec, type ExecResult } from '../exec.js';
 import { bareEnvironment, barePythonSupported } from './command.js';
 import { BareExecError } from './filesystem.js';
 import { normalizeBarePath } from './path.js';
@@ -115,7 +115,11 @@ export async function inspectBareNode({
     status: 'missing' | 'unsupported',
     reason: string,
   ): Promise<BareInspection> => {
-    const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
+    const uname = await invokeExec(exec, {
+      command: '/usr/bin/uname',
+      args: ['-s'],
+      env: bareEnvironment,
+    });
     if (uname.exitCode === 0 && uname.signal === null) {
       system = uname.stdout.trim().toLowerCase();
       os = {
@@ -124,7 +128,7 @@ export async function inspectBareNode({
       };
     } else
       os = {
-        status: 'unknown',
+        status: 'unsupported',
         value: null,
         reason: termination(uname),
       };
@@ -136,16 +140,26 @@ export async function inspectBareNode({
     };
   };
   if (!safePython) return unavailable('unsupported', 'Invalid interpreter path');
-  // POSIX Exit Status for Commands reserves 126 for non-executable commands
-  // and 127 for commands not found: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_08_02
-  const result = await exec({
+  // The marker distinguishes shell-observed absence from a child exiting 127.
+  // POSIX Exit Status for Commands: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_08_02
+  const result = await invokeExec(exec, {
     command: '/bin/sh',
-    args: ['-c', '"$1" -I -S -B -c "$2" "$3"', 'inspect', safePython, facts, safeRoot ?? ''],
+    args: [
+      '-c',
+      '[ -e "$0" ] || [ -L "$0" ] || { printf "container-pods:interpreter-missing\\n" >&2; exit 127; }; "$0" -I -S -B -c "$1" "$2"',
+      safePython,
+      facts,
+      safeRoot ?? '',
+    ],
     env: bareEnvironment,
   });
   if (result.exitCode !== 0 || result.signal !== null)
     return unavailable(
-      result.exitCode === 127 && result.signal === null ? 'missing' : 'unsupported',
+      result.exitCode === 127 &&
+        result.signal === null &&
+        result.stderr === 'container-pods:interpreter-missing\n'
+        ? 'missing'
+        : 'unsupported',
       termination(result),
     );
   let observed: {
@@ -214,7 +228,7 @@ export async function inspectBareNode({
     startFence: () => true,
   });
   const run = (source: string) =>
-    exec({
+    invokeExec(exec, {
       command: safePython,
       args: ['-I', '-S', '-B', '-c', source, image],
       env: bareEnvironment,
@@ -240,7 +254,10 @@ export async function inspectBareNode({
     }
   }
   if (made) {
-    const cleanup = await run('import os, sys; os.rmdir(sys.argv[1])');
+    const cleanup = await run('import os, sys; os.rmdir(sys.argv[1])').catch((error: unknown) => {
+      if (executorFailure) throw executorFailure.rejection;
+      throw error;
+    });
     if (cleanup.exitCode !== 0 || cleanup.signal !== null) {
       if (!failed) failure = new Error(termination(cleanup));
       failed = true;

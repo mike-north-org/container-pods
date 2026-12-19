@@ -1,7 +1,7 @@
 /** Pod state, staging and archives are managed entirely on the node. */
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
-import type { Exec, ExecRequest } from '../exec.js';
+import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
 import { runBareCommand, runBarePython } from './command.js';
 import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
@@ -43,7 +43,7 @@ export function bareNode(exec: Exec, python: string, root: string, platform: 'ma
     if (operation === 'list') return runBareCommand(exec, python, source, args);
     const lock = bareLockPath(root, name);
     const transportExec: Exec = (request) =>
-      exec(request).catch((cause: unknown) => {
+      invokeExec(exec, request).catch((cause: unknown) => {
         // A missing reply leaves lock ownership uncertain.
         throw new BareExecError(lock, cause);
       });

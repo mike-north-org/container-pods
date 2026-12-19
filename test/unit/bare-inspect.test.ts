@@ -1,6 +1,7 @@
 /** Recording-executor tests for independent facts and lifecycle readiness. */
 import { expect, it } from 'vitest';
 import { inspectBareNode } from '../../src/bare/inspect.js';
+import { createBareLinuxDriver } from '../../src/bare-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 const ok = (stdout = '') => ({ exitCode: 0, signal: null, stdout, stderr: '' });
@@ -75,9 +76,79 @@ it('propagates executor rejections unchanged at every command boundary', async (
   ).rejects.toBeUndefined();
 });
 
+it('preserves the first lifecycle rejection when cleanup also rejects', async () => {
+  for (const operation of ['create', 'remove']) {
+    const first = new Error('lost lifecycle reply');
+    const second = new Error('cleanup disconnected');
+    let cleanupAttempted = false;
+    const exec: Exec = (request) => {
+      if (request.command === '/bin/sh') return Promise.resolve(ok(facts));
+      if (request.args?.includes(operation)) return Promise.reject(first);
+      if (request.args?.[4] === 'import os, sys; os.rmdir(sys.argv[1])') {
+        cleanupAttempted = true;
+        return Promise.reject(second);
+      }
+      return Promise.resolve(ok());
+    };
+    await expect(inspectBareNode({ exec, python: '/python', root: '/root' })).rejects.toBe(first);
+    expect(cleanupAttempted).toBe(true);
+  }
+});
+
+it('preserves synchronous executor throws from create and remove', async () => {
+  for (const operation of ['create', 'remove']) {
+    const failure = new Error('synchronous transport failure');
+    const exec: Exec = (request) => {
+      if (request.command === '/bin/sh') return Promise.resolve(ok(facts));
+      if (request.args?.includes(operation)) throw failure;
+      return Promise.resolve(ok());
+    };
+    await expect(inspectBareNode({ exec, python: '/python', root: '/root' })).rejects.toBe(failure);
+  }
+});
+
+it('wraps synchronous lifecycle executor throws in the driver lock error', async () => {
+  const cause = new Error('adapter unavailable');
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/root',
+    startFence: () => true,
+    exec: () => {
+      throw cause;
+    },
+  });
+  await expect(driver.create('/image', 'work')).rejects.toMatchObject({
+    name: 'BareLockError',
+    cause,
+  });
+  await expect(driver.remove('work')).rejects.toMatchObject({ name: 'BareLockError', cause });
+});
+
 it('reports shell 126 and 127, and keeps silent termination details', async () => {
+  const missing = await inspectBareNode({
+    python: '/absent',
+    root: '/root',
+    exec: (request) =>
+      Promise.resolve(
+        request.command === '/usr/bin/uname'
+          ? ok('Linux\n')
+          : { ...ok(), exitCode: 127, stderr: 'container-pods:interpreter-missing\n' },
+      ),
+  });
+  expect(missing.python.status).toBe('missing');
+  const extra = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: (request) =>
+      Promise.resolve(
+        request.command === '/usr/bin/uname'
+          ? ok('Linux\n')
+          : { ...ok(), exitCode: 127, stderr: 'container-pods:interpreter-missing\nextra\n' },
+      ),
+  });
+  expect(extra.python.status).toBe('unsupported');
   for (const item of [
-    { exitCode: 127, signal: null, status: 'missing', reason: 'exited with code 127' },
+    { exitCode: 127, signal: null, status: 'unsupported', reason: 'exited with code 127' },
     { exitCode: 126, signal: null, status: 'unsupported', reason: 'exited with code 126' },
     { exitCode: 42, signal: null, status: 'unsupported', reason: 'exited with code 42' },
     {
@@ -113,7 +184,7 @@ it('reports shell 126 and 127, and keeps silent termination details', async () =
             : { ...ok(), exitCode: 127 },
         ),
     });
-    expect(report.os).toMatchObject({ status: 'unknown', reason: outcome.reason });
+    expect(report.os).toMatchObject({ status: 'unsupported', reason: outcome.reason });
   }
 });
 
@@ -132,8 +203,8 @@ it('uses interpreter platform and the public lifecycle without invoking uname', 
   expect(report.ready.status).toBe('ok');
   expect(calls.some((request) => request.command === '/usr/bin/uname')).toBe(false);
   expect(calls[0]?.command).toBe('/bin/sh');
-  expect(calls[0]?.args?.[3]).toBe('/python');
-  expect(calls[0]?.args?.[5]).toBe('/root');
+  expect(calls[0]?.args?.[2]).toBe('/python');
+  expect(calls[0]?.args?.[4]).toBe('/root');
   const create = calls.find((request) => request.args?.includes('create'));
   const remove = calls.find((request) => request.args?.includes('remove'));
   expect(create?.args?.[7]).toBe(remove?.args?.[7]);
