@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createLocalExec, createLxdDriver, updateGuest } from '../../src/index.js';
+import { guestUpdateSource } from '../../src/lxd/guest-update-source.js';
 import { stream } from '../stream-transport.js';
 import { guestUpdateLatch } from '../support/guest-update.js';
 
@@ -77,7 +78,8 @@ it('checks CAS and ownership, rejects symlinks, and publishes whole files to a c
     steps: [{ status: 'failed' }],
   });
 
-  // The reader must see both versions and reject any intermediate contents.
+  // Hold the original inode open across publication and avoid read-ahead.
+  const release = `${directory}/reader-release`;
   const gate = guestUpdateLatch();
   const reader = driver.execStream(
     name,
@@ -89,21 +91,19 @@ it('checks CAS and ownership, rejects symlinks, and publishes whole files to a c
 from pathlib import Path
 from time import monotonic, sleep
 import sys
-p = Path(sys.argv[1])
-old, new = b'A' * 131072, b'B' * 131072
-assert p.read_bytes() == old
-print('ready')
-end = monotonic() + 30
-while monotonic() < end:
-    data = p.read_bytes()
-    if data == new:
-        break
-    assert data == old
-    sleep(0.001)
-else:
-    raise RuntimeError('new version unseen')
+p, release = map(Path, sys.argv[1:])
+with p.open('rb', buffering=0) as original:
+    assert original.read(65536) == b'A' * 65536
+    print('ready')
+    end = monotonic() + 30
+    while not release.exists():
+        assert monotonic() < end, 'release gate timed out'
+        sleep(0.02)
+    assert original.read() == b'A' * 65536, 'old descriptor observed an in-place rewrite'
+assert p.read_bytes() == b'B' * 131072, 'fresh open did not observe the replacement'
 `,
       path,
+      release,
     ],
     { signal: AbortSignal.timeout(35000) },
     (channel) => {
@@ -122,8 +122,60 @@ else:
       steps: [{ status: 'changed' }],
     });
   } finally {
+    await checked(['touch', release]);
     expect((await reader).exitCode).toBe(0);
   }
+});
+
+it('acknowledges a real rename when staging cleanup fails', async () => {
+  const path = `${directory}/cleanup-published`;
+  const skipped = `${directory}/cleanup-skipped`;
+  await checked(['touch', path]);
+  const localExec = createLocalExec();
+  const fault = `
+import errno
+import os
+
+real_rmdir = os.rmdir
+def fail_stage_cleanup(path, *, dir_fd=None):
+    if path.startswith('.container-pods-'):
+        raise OSError(errno.EIO, 'injected staging cleanup failure')
+    return real_rmdir(path, dir_fd=dir_fd)
+os.rmdir = fail_stage_cleanup
+os.supports_dir_fd.add(fail_stage_cleanup)
+`;
+  const faultDriver = createLxdDriver({
+    project: 'default',
+    canStart: () => false,
+    exec: (request) =>
+      localExec({
+        ...request,
+        ...(request.args
+          ? { args: request.args.map((arg) => (arg === guestUpdateSource ? fault + arg : arg)) }
+          : {}),
+      }),
+  });
+  expect(
+    await updateGuest(faultDriver, name, {
+      expectedInstanceId,
+      steps: [
+        { ...install(path, Buffer.from('published')), mode: 0o640 },
+        install(skipped, Buffer.of(1)),
+      ],
+    }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      {
+        status: 'changed-with-cleanup-failure',
+        reason: 'Guest file was published but staging cleanup failed',
+      },
+      { status: 'skipped' },
+    ],
+  });
+  expect(await checked(['cat', path])).toBe('published');
+  expect(await checked(['stat', '-c', '%a %u %g', path])).toBe('640 0 0\n');
+  await checked(['test', '!', '-e', skipped]);
 });
 
 it('streams original bytes before exit and holds a lock against an independent process', async () => {
@@ -181,6 +233,111 @@ it('streams original bytes before exit and holds a lock against an independent p
     expect(await result).toMatchObject({ status: 'completed' });
   }
   await checked(['flock', '-n', lock, 'true']);
+});
+
+it('holds the lock for a gated foreground payload after the exec attachment is killed', async () => {
+  const detachedLock = `${directory}/detach-lock`;
+  const attachedPid = `${directory}/detach-pid`;
+  const release = `${directory}/detach-release`;
+  const wrote = `${directory}/detach-wrote`;
+  const ready = guestUpdateLatch();
+  const controller = new AbortController();
+  const prefix = `import os\nwith open(${JSON.stringify(attachedPid)}, 'w') as pid:\n    pid.write(str(os.getpid()))\n`;
+  const disconnectingDriver = createLxdDriver({
+    exec: createLocalExec(),
+    streamingExec: (request, sink) =>
+      stream(
+        {
+          ...request,
+          ...(request.args
+            ? { args: request.args.map((arg) => (arg === guestUpdateSource ? prefix + arg : arg)) }
+            : {}),
+        },
+        sink,
+      ),
+    project: 'default',
+    canStart: () => false,
+  });
+  const result = updateGuest(disconnectingDriver, name, {
+    expectedInstanceId,
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(45_000)]),
+    steps: [
+      {
+        kind: 'locked',
+        path: detachedLock,
+        waitSeconds: 0,
+        createMode: 0o600,
+        steps: [
+          {
+            kind: 'run',
+            as: root,
+            cwd: directory,
+            output: 'stream',
+            argv: [
+              'python3',
+              '-u',
+              '-c',
+              `
+from pathlib import Path
+from time import monotonic, sleep
+import sys
+release, wrote = map(Path, sys.argv[1:])
+print('ready')
+end = monotonic() + 40
+while not release.exists():
+    assert monotonic() < end, 'release gate timed out'
+    sleep(0.02)
+# Exceed a pipe buffer after disconnect so completion requires output draining.
+sys.stdout.buffer.write(b'x' * 131072)
+sys.stdout.buffer.flush()
+wrote.write_text('finished')
+`,
+              release,
+              wrote,
+            ],
+          },
+        ],
+      },
+    ],
+    onOutput: ({ channel }) => {
+      if (channel === 'stdout') ready.resolve();
+    },
+  });
+  try {
+    await Promise.race([
+      ready.promise,
+      result.then(() => {
+        throw new Error('Payload never reached its gate');
+      }),
+    ]);
+    const pid = await checked(['cat', attachedPid]);
+    expect(pid).toMatch(/^[1-9][0-9]*$/);
+    controller.abort();
+    expect(await result).toMatchObject({
+      status: 'indeterminate',
+      steps: [{ status: 'indeterminate' }],
+    });
+    // Wait for the guest-side kill, since the client can exit before LXD handles the disconnect.
+    await checked([
+      'timeout',
+      '15',
+      '/bin/sh',
+      '-c',
+      'while kill -0 "$1" 2>/dev/null; do sleep .02; done',
+      'wait',
+      pid,
+    ]);
+    await checked(['test', '!', '-e', wrote]);
+    expect(
+      (await driver.exec(name, ['flock', '-n', '-E', '42', detachedLock, 'true'])).exitCode,
+    ).toBe(42);
+  } finally {
+    controller.abort();
+    await checked(['touch', release]);
+    await result;
+  }
+  // The independent writer can take the lock only after the gated payload finishes.
+  expect(await checked(['flock', '-w', '10', detachedLock, 'cat', wrote])).toBe('finished');
 });
 
 it('reports independent lock contention and preserves the lock inode for its next holder', async () => {
@@ -248,6 +405,10 @@ it('reports independent lock contention and preserves the lock inode for its nex
 
 it('applies numeric credentials, literal arguments, cwd and explicit environment', async () => {
   const as = { uid: 1234, gid: 1235, supplementaryGroups: [1236] };
+  // Search permission comes from the supplementary group alone.
+  const groupDir = '/opt/guest-update-group';
+  await checked(['mkdir', '-m', '0710', groupDir]);
+  await checked(['chgrp', '1236', groupDir]);
   const result = await updateGuest(driver, name, {
     expectedInstanceId,
     steps: [
@@ -261,7 +422,7 @@ it('applies numeric credentials, literal arguments, cwd and explicit environment
           'literal ; $value',
         ],
         as,
-        cwd: '/tmp',
+        cwd: groupDir,
         env: { LC_CTYPE: 'C', VALUE: 'line\nvalue' },
         output: 'buffered',
       },
@@ -269,7 +430,12 @@ it('applies numeric credentials, literal arguments, cwd and explicit environment
   });
   expect(result).toMatchObject({
     status: 'completed',
-    steps: [{ result: { stdout: '1234\n1235\n1235 1236\n/tmp\nC|line\nvalue|literal ; $value' } }],
+    steps: [
+      {
+        status: 'completed',
+        result: { stdout: `1234\n1235\n1235 1236\n${groupDir}\nC|line\nvalue|literal ; $value` },
+      },
+    ],
   });
   // The final directory is searchable but a parent denies the selected identity.
   const childDir = `${directory}/searchable`;

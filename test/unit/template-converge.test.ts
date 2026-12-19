@@ -7,6 +7,7 @@ import {
   parseTemplate,
 } from '../../src/index.js';
 import type { ExecRequest, ExecResult } from '../../src/exec.js';
+import { guestUpdateDriver } from '../../src/lxd/guest-update-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
@@ -71,14 +72,16 @@ function fixture(read: (index: number) => unknown = () => [instance], probeAvail
     exec: async (request) => {
       calls.push(request);
       expect(request.command).toBe('env');
+      if (request.args?.[2] === 'remote') return ok('local\n');
       expect(request.args?.slice(0, 4)).toEqual(['LXC_ALIASES=1', 'lxc', '--project', 'example']);
       if (request.args?.[4] === 'list') {
+        expect(request.args.slice(8)).toEqual(['local:', '^guest$']);
         events.push('observe');
         return ok(JSON.stringify(read(reads++)));
       }
       expect(request.args?.[4]).toBe('exec');
       expect(request.args?.[5]).toBe('--force-noninteractive');
-      expect(request.args?.[7]).toBe('guest');
+      expect(request.args?.[7]).toBe('local:guest');
       const argv = request.args?.slice(8) ?? [];
       if (argv[0] !== 'python3') {
         events.push('account');
@@ -99,10 +102,17 @@ function fixture(read: (index: number) => unknown = () => [instance], probeAvail
     nice: { status: 'unsupported', reason: 'process setting' },
   });
   if (!outcome.ok) throw new Error(outcome.error);
-  const apply = vi.spyOn(driver, 'apply').mockImplementation(() => {
+  const apply = vi.fn<typeof driver.apply>().mockImplementation(() => {
     events.push('settings');
     return Promise.resolve(outcome.value);
   });
+  const capability = guestUpdateDriver(driver);
+  if (!capability) throw new Error('Missing guest update capability');
+  const open = capability.open;
+  vi.spyOn(capability, 'open').mockImplementation(async (name, signal) => ({
+    ...(await open(name, signal)),
+    apply: (request) => apply(name, request),
+  }));
   return { driver, apply, calls, events, writes };
 }
 
@@ -270,10 +280,16 @@ it.each([false, true])(
   async (lost) => {
     const fake = new FakeLxd('example');
     const events: string[] = [];
+    let defaultReads = 0;
     const driver = createLxdDriver({
       project: 'example',
       canStart: () => true,
       exec: async (request) => {
+        if (request.args?.[3] === 'get-default') {
+          defaultReads++;
+          if (defaultReads > 1) throw new Error('Default remote changed during convergence');
+        }
+        if (request.args?.[3] === 'local:/1.0?project=example') events.push('verify-remote');
         if (request.command === 'curl' && request.args?.includes('PATCH')) {
           expect(request.args.some((arg) => arg.startsWith('If-Match: '))).toBe(true);
           events.push('patch');
@@ -334,7 +350,10 @@ it.each([false, true])(
     );
     expect(fake.memoryWrites).toBe(1);
     expect((await driver.requireInstance('guest')).metadata['limits.memory']).toBe('268435456');
-    expect(events).toEqual(lost ? ['probe', 'patch'] : ['probe', 'patch', 'run']);
+    expect(defaultReads).toBe(1);
+    expect(events).toEqual(
+      lost ? ['probe', 'verify-remote', 'patch'] : ['probe', 'verify-remote', 'patch', 'run'],
+    );
   },
 );
 

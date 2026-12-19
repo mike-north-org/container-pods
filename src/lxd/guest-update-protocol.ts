@@ -8,7 +8,12 @@ export type GuestUpdateFrame =
       readonly kind: 'result';
       readonly index: number;
       readonly status:
-        'changed' | 'already-satisfied' | 'completed' | 'precondition-failed' | 'failed';
+        | 'changed'
+        | 'changed-with-cleanup-failure'
+        | 'already-satisfied'
+        | 'completed'
+        | 'precondition-failed'
+        | 'failed';
       readonly reason?: string;
       readonly exit?: Pick<ExecResult, 'exitCode' | 'signal'>;
     }
@@ -42,7 +47,9 @@ function decode(line: Buffer): GuestUpdateFrame {
       return { kind, index, status: data };
     }
     if (
-      (data === 'precondition-failed' || data === 'failed') &&
+      (data === 'precondition-failed' ||
+        data === 'failed' ||
+        data === 'changed-with-cleanup-failure') &&
       typeof detail === 'string' &&
       value.length === 4
     ) {

@@ -60,6 +60,7 @@ function fixture(
       throw new Error('Guest updates must not start instances');
     },
     exec: async (request) => {
+      if (request.args?.[2] === 'remote') return result('local\n');
       calls.push(request);
       if (request.args?.[4] === 'list')
         return result(JSON.stringify(options.read?.(lookup++) ?? running));
@@ -92,6 +93,16 @@ it.each([
   expect(calls).toHaveLength(1);
 });
 
+it('updates a matching Ready container without changing its inventory projection', async () => {
+  const { driver, probes, writes } = fixture({ read: () => [{ ...running[0], status: 'Ready' }] });
+  expect(await driver.get('guest')).toMatchObject({ status: 'other', rawStatus: 'Ready' });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] }),
+  ).toMatchObject({ status: 'completed', steps: [{ status: 'changed' }] });
+  expect(probes).toHaveLength(1);
+  expect(writes).toHaveLength(1);
+});
+
 it('validates the entire plan and streaming capability before any dispatch', async () => {
   const { driver, calls } = fixture();
   await expect(
@@ -120,6 +131,64 @@ it('validates the entire plan and streaming capability before any dispatch', asy
   ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
   expect(calls).toEqual([]);
   expect(withStream.calls).toEqual([]);
+});
+
+it.each(['buffered', 'stream'] as const)('pins the remote through %s dispatch', async (output) => {
+  let defaultRemote = 'primary';
+  let defaultsRead = 0;
+  let lookups = 0;
+  const selectors: (string | undefined)[] = [];
+  const destinations: string[] = [];
+  const recordExec = (request: ExecRequest): void => {
+    const target = request.args?.[7];
+    if (!target) throw new Error('Missing exec target');
+    destinations.push(target.includes(':') ? target : `${defaultRemote}:${target}`);
+  };
+  const driver = createLxdDriver({
+    project: 'example',
+    canStart: () => false,
+    exec: (request) => {
+      if (request.args?.[2] === 'remote') {
+        defaultsRead += 1;
+        expect(request.args).toEqual(['LXC_ALIASES=1', 'lxc', 'remote', 'get-default']);
+        return Promise.resolve(result(`${defaultRemote}\n`));
+      }
+      if (request.args?.[4] === 'list') {
+        const selector = request.args[8];
+        selectors.push(selector);
+        const remote = selector?.endsWith(':') ? selector.slice(0, -1) : defaultRemote;
+        expect(request.args.at(-1)).toBe('^guest$');
+        const rows =
+          remote === 'primary'
+            ? running
+            : [{ ...running[0], config: { 'volatile.uuid': 'other-instance' } }];
+        // The lookup has observed the original guest, but another client switches the default.
+        if (++lookups === 2) defaultRemote = 'secondary';
+        return Promise.resolve(result(JSON.stringify(rows)));
+      }
+      recordExec(request);
+      return Promise.resolve(
+        JSON.stringify(body(request)).includes('"probe":true')
+          ? result('container-pods-guest-update/1\n')
+          : result(frames(['result', 0, 'completed', 0, null], ['done'])),
+      );
+    },
+    streamingExec: async (request, sink) => {
+      recordExec(request);
+      await sink('stdout', Buffer.from(frames(['result', 0, 'completed', 0, null], ['done'])));
+      return { exitCode: 0, signal: null };
+    },
+  });
+  expect(
+    await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [{ ...run, output }],
+      onOutput: () => {},
+    }),
+  ).toMatchObject({ status: 'completed', steps: [{ status: 'completed' }] });
+  expect(destinations).toEqual(['primary:guest', 'primary:guest']);
+  expect(selectors).toEqual(['primary:', 'primary:']);
+  expect(defaultsRead).toBe(1);
 });
 
 it('probes before mutating and rechecks identity after the probe and before every phase', async () => {
@@ -203,7 +272,7 @@ it('snapshots the plan before reading and sends literal argv and binary input th
     'exec',
     '--force-noninteractive',
     '--',
-    'guest',
+    'local:guest',
     'python3',
     '-I',
   ]);
@@ -250,6 +319,51 @@ it('stops after a confirmed precondition mismatch and never dispatches remaining
     status: 'partial',
     steps: [
       { step: [0, 0], status: 'precondition-failed' },
+      { step: [0, 1], status: 'skipped' },
+      { step: [0, 2], status: 'skipped' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['lock-busy', 'failed'])(
+  'keeps lock refusal %s conclusive after losing done',
+  async (status) => {
+    const { driver, writes } = fixture({
+      write: () =>
+        Promise.resolve({ ...result(frames(['lock', status]) + '["done"'), exitCode: 1 }),
+    });
+    expect(
+      await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+    ).toMatchObject({
+      status: 'partial',
+      steps: [
+        { step: [0], status },
+        { step: [0, 0], status: 'skipped' },
+        { step: [0, 1], status: 'skipped' },
+        { step: [0, 2], status: 'skipped' },
+        { step: [1], status: 'skipped' },
+      ],
+    });
+    expect(writes).toHaveLength(1);
+  },
+);
+
+it('preserves publication evidence and stops after staging cleanup fails', async () => {
+  const reason = 'Guest file was published but staging cleanup failed';
+  const { driver, writes } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['result', 0, 'changed-with-cleanup-failure', reason], ['done'])),
+      ),
+  });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      { step: [0, 0], status: 'changed-with-cleanup-failure', reason },
       { step: [0, 1], status: 'skipped' },
       { step: [0, 2], status: 'skipped' },
       { step: [1], status: 'skipped' },

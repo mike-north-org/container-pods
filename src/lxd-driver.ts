@@ -123,7 +123,7 @@ export interface LxdDriverOptions {
   readonly exec: Exec;
   /**
    * Optional transport for byte output with backpressure. Both transports must
-   * preserve scoped requests and use the same node, default remote and LXD
+   * preserve scoped requests and use the same node and LXD
    * client configuration, so observations and writes address the same daemon.
    */
   readonly streamingExec?: StreamingExec;
@@ -216,11 +216,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
     }
     return 'written';
   }
-  /** Read identity and provider fields on the same project-scoped client used for guest exec. */
-  async function readExactInstance(name: string, signal?: AbortSignal) {
+  /** Read identity and provider fields together, optionally on a pinned remote. */
+  async function readExactInstance(name: string, signal?: AbortSignal, remote?: string) {
     const result = await run({
       command: 'lxc',
-      args: ['list', '--format', 'json', '--', `^${name}$`],
+      args: ['list', '--format', 'json', '--', ...(remote ? [`${remote}:`] : []), `^${name}$`],
       ...(signal === undefined ? {} : { signal }),
     });
     if (result.exitCode !== 0 || result.signal !== null)
@@ -230,11 +230,44 @@ export function createLxdDriver(options: LxdDriverOptions) {
   async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
     return (await readExactInstance(name, signal))?.pod;
   }
-  const driver = {
-    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
-    prepare(profile: ParsedNodeProfile) {
-      return prepareLxd(run, project, profile);
+
+  /** Build identical byte-oriented exec requests for both transports. */
+  function guestExecRequest(
+    target: string,
+    argv: readonly string[],
+    settings: Pick<Parameters<Exec>[0], 'stdin' | 'signal'> & {
+      env?: Readonly<Record<string, string>>;
+      cwd?: string;
     },
+  ): Parameters<Exec>[0] {
+    if (argv.length === 0) throw new TypeError('Guest command is empty');
+    return {
+      command: 'lxc',
+      args: [
+        'exec',
+        '--force-noninteractive',
+        ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
+        ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
+          '--env',
+          `${key}=${value}`,
+        ]),
+        '--',
+        target,
+        ...argv,
+      ],
+      ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
+      ...(settings.signal === undefined ? {} : { signal: settings.signal }),
+    };
+  }
+
+  /** Stream a request with the same project and alias guard used by buffered exec. */
+  function streamGuest(request: Parameters<Exec>[0], sink: Parameters<StreamingExec>[1]) {
+    if (!options.streamingExec || typeof sink !== 'function') {
+      throw new TypeError('Streaming transport and sink are required');
+    }
+    return options.streamingExec(scopeRequest(request), sink);
+  }
+  const settingsOperations = {
     /**
      * Apply settings conditionally and report observed enforcement. Conflicts
      * are reported and never retried. The guarantee covers instance and profile
@@ -251,9 +284,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
      */
-    // The method deliberately has no receiver and can be passed independently.
-    // eslint-disable-next-line @typescript-eslint/no-invalid-void-type
-    async apply(this: void, name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult> {
+    async apply(
+      name: string,
+      request: ParsedApplyRequest,
+      remoteName?: string,
+    ): Promise<ParsedApplyResult> {
       validateInstanceName(name);
       const empty = parseApplyResult({});
       if (!empty.ok) throw new Error(empty.error);
@@ -268,8 +303,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
-          const remote = await resolveLxdRemote(options.exec);
-          await verifyLxdIdentity(options.exec, remote, project);
+          const remote = await resolveLxdRemote(options.exec, remoteName);
+          await verifyLxdIdentity(options.exec, remote, project, remoteName);
           return remote;
         })());
       const queryPinned = async (path: string): Promise<unknown> => {
@@ -673,6 +708,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;
     },
+  };
+  const driver = {
+    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
+    prepare(profile: ParsedNodeProfile) {
+      return prepareLxd(run, project, profile);
+    },
+    /** Apply settings conditionally and report observed enforcement. */
+    apply: (name: string, request: ParsedApplyRequest) => settingsOperations.apply(name, request),
     /** Provider implemented by this driver. */
     kind: 'lxd',
     /** Configurable LXD mechanisms; availability on a node is not probed. */
@@ -1025,24 +1068,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
-      if (argv.length === 0) throw new TypeError('Guest command is empty');
-      return run({
-        command: 'lxc',
-        args: [
-          'exec',
-          '--force-noninteractive',
-          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
-          ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
-            '--env',
-            `${key}=${value}`,
-          ]),
-          '--',
-          name,
-          ...argv,
-        ],
-        ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
-        ...(settings.signal === undefined ? {} : { signal: settings.signal }),
-      });
+      return run(guestExecRequest(name, argv, settings));
     },
     /** Stream a noninteractive guest command through the caller's transport. */
     async execStream(
@@ -1057,29 +1083,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       sink: Parameters<StreamingExec>[1],
     ): Promise<Pick<ExecResult, 'exitCode' | 'signal'>> {
       validateInstanceName(name);
-      if (argv.length === 0) throw new TypeError('Guest command is empty');
-      if (!options.streamingExec || typeof sink !== 'function')
-        throw new TypeError('Streaming transport and sink are required');
-      return options.streamingExec(
-        scopeRequest({
-          command: 'lxc',
-          args: [
-            'exec',
-            '--force-noninteractive',
-            ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
-            ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
-              '--env',
-              `${key}=${value}`,
-            ]),
-            '--',
-            name,
-            ...argv,
-          ],
-          ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
-          ...(settings.signal === undefined ? {} : { signal: settings.signal }),
-        }),
-        sink,
-      );
+      return streamGuest(guestExecRequest(name, argv, settings), sink);
     },
     /** Run a guest command with a pseudo-terminal for lifecycle execution. */
     async execTerminal(
@@ -1231,9 +1235,34 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
   };
   registerGuestUpdateDriver(driver, {
-    observe: getInstance,
-    observeWithConfig: readExactInstance,
     canStream: typeof options.streamingExec === 'function',
+    async open(name, signal) {
+      // Every fresh client invocation must address the same remote even if
+      // another client changes the default after the final observation.
+      const selected = await options.exec({
+        command: 'env',
+        args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
+        ...(signal === undefined ? {} : { signal }),
+      });
+      const remote = selected.stdout.trim();
+      if (
+        selected.exitCode !== 0 ||
+        selected.signal !== null ||
+        !remote ||
+        /[:\s\0]/.test(remote)
+      ) {
+        throw new Error('Cannot identify the selected LXD remote');
+      }
+      const target = `${remote}:${name}`;
+      return {
+        observe: async (signal) => (await readExactInstance(name, signal, remote))?.pod,
+        observeWithConfig: (signal) => readExactInstance(name, signal, remote),
+        apply: (request) => settingsOperations.apply(name, request, remote),
+        exec: (argv, settings) => run(guestExecRequest(target, argv, settings)),
+        execStream: (argv, settings, sink) =>
+          streamGuest(guestExecRequest(target, argv, settings), sink),
+      };
+    },
   });
   return driver;
 }

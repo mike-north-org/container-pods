@@ -7,6 +7,7 @@ import {
   guestIdentityBlocker,
   guestObservationFailure,
   observeGuest,
+  openGuestUpdate,
   planGuestUpdate,
   probeGuestUpdate,
   skippedGuestUpdate,
@@ -209,17 +210,16 @@ export async function convergeTemplate(
     !fingerprintPattern.test(expectedImageFingerprint)
   )
     throw new TypeError('Expected a full LXD image fingerprint');
-  const planned = planGuestUpdate(driver, name, options, true);
+  const validated = planGuestUpdate(driver, name, options, true);
   const refuse = (...blockers: ConvergeBlocker[]): TemplateConvergeResult => ({
     status: 'refused',
     blockers,
   });
-  if ('kind' in planned) return refuse(planned);
-  const { scope, id, signal } = planned;
+  if ('kind' in validated) return refuse(validated);
 
   // Resolve omissions from caller input before any observations or guest commands.
   let execution: { user: string; mode: UserEnvProbe } | undefined;
-  if (usesTemplateUser(planned)) {
+  if (usesTemplateUser(validated)) {
     const user = template.remoteUser ?? templateExecution?.userWhenOmitted;
     const mode = declarations.has('userEnvProbe')
       ? template.userEnvProbe
@@ -232,9 +232,12 @@ export async function convergeTemplate(
     execution = { user, mode };
   }
 
+  const planned = await openGuestUpdate(validated);
+  if ('kind' in planned) return refuse(planned);
+  const { scope, id, signal } = planned;
   let observed;
   try {
-    observed = await scope.observeWithConfig(name, signal);
+    observed = await scope.observeWithConfig(signal);
   } catch (error) {
     signal?.throwIfAborted();
     return refuse(guestObservationFailure(error));
@@ -261,12 +264,12 @@ export async function convergeTemplate(
         key: 'containerEnv',
         reason: 'Effective environment for template execution is unavailable',
       });
-    const target = await observeGuest(scope, name, id, signal);
+    const target = await observeGuest(scope, id, signal);
     signal?.throwIfAborted();
     if (target) return refuse(target);
-    const exec: typeof driver.exec = (guest, argv, settings) => {
+    const exec: typeof driver.exec = (_guest, argv, settings) => {
       signal?.throwIfAborted();
-      return driver.exec(guest, argv, { ...settings, ...(signal ? { signal } : {}) });
+      return scope.exec(argv, { ...settings, ...(signal ? { signal } : {}) });
     };
     try {
       const base = await readGuestEnvironment(exec, name);
@@ -307,7 +310,7 @@ export async function convergeTemplate(
   };
   let applyResult: ParsedApplyResult | undefined;
   if (template.settings) {
-    const target = await observeGuest(scope, name, id, signal);
+    const target = await observeGuest(scope, id, signal);
     signal?.throwIfAborted();
     if (target) return refuse(target);
     const stopped = (
@@ -321,7 +324,7 @@ export async function convergeTemplate(
       ...(applyResult === undefined ? {} : { applyResult }),
     });
     try {
-      applyResult = await driver.apply(name, template.settings);
+      applyResult = await scope.apply(template.settings);
       if (!isApplyResultForRequest(applyResult, template.settings))
         return stopped('indeterminate', 'Settings outcome is incomplete');
     } catch {

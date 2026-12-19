@@ -19,7 +19,11 @@ import time
 def emit(*record):
     # The supervisor is the sole writer of the protocol. Both child channels
     # are data records, even when a child prints text that resembles control.
-    print(json.dumps(record, separators=(',', ':')), flush=True)
+    try:
+        print(json.dumps(record, separators=(',', ':')), flush=True)
+        return True
+    except BrokenPipeError:
+        return False
 
 @contextmanager
 def parent(path):
@@ -61,14 +65,31 @@ def matches(file, expected):
             return False
     return not file.read(1)
 
-def publish(fd, name, contents, step):
-    # Stage privately on the destination filesystem. Ownership precedes mode
-    # because chown may clear special bits. Only the completed inode is visible.
+@contextmanager
+def staging(fd):
+    # A private directory on the destination filesystem contains any unpublished inode.
     stage = '.container-pods-' + secrets.token_hex(12)
     os.mkdir(stage, 0o700, dir_fd=fd)
     try:
         private = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         try:
+            yield private
+        finally:
+            try:
+                os.unlink('file', dir_fd=private)
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(private)
+    finally:
+        os.rmdir(stage, dir_fd=fd)
+
+def publish(fd, name, contents, step):
+    # Ownership precedes mode because chown may clear special bits. The rename
+    # commits the change even if the private staging directory cannot be removed.
+    published = False
+    try:
+        with staging(fd) as private:
             created = os.open('file', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private)
             with os.fdopen(created, 'wb') as file:
                 file.write(contents)
@@ -81,15 +102,12 @@ def publish(fd, name, contents, step):
                 ):
                     raise OSError('staged metadata differs')
             os.rename('file', name, src_dir_fd=private, dst_dir_fd=fd)
-        finally:
-            try:
-                os.unlink('file', dir_fd=private)
-            except FileNotFoundError:
-                pass
-            finally:
-                os.close(private)
-    finally:
-        os.rmdir(stage, dir_fd=fd)
+            published = True
+    except OSError:
+        if not published:
+            raise
+        return 'changed-with-cleanup-failure', 'Guest file was published but staging cleanup failed'
+    return 'changed',
 
 def install(step):
     contents = base64.b64decode(step['bytes'])
@@ -111,8 +129,7 @@ def install(step):
                     step['mode'], step['uid'], step['gid']
                 ) and matches(current, contents):
                     return 'already-satisfied',
-        publish(fd, name, contents, step)
-    return 'changed',
+        return publish(fd, name, contents, step)
 
 @contextmanager
 def lock_file(step):
@@ -165,12 +182,9 @@ def run(index, step):
     env = step.get('env', {})
     if not step.get('replaceEnv', False):
         env = {**os.environ, **env}
-    # The supervisor is single-threaded. Set credentials before resolving the
-    # working directory in the child so inherited root access cannot admit it.
+    # Popen installs the credentials before invoking this hook in the child.
+    # Resolve the directory there so access is checked under those credentials.
     def enter():
-        os.setgroups(identity['supplementaryGroups'])
-        os.setgid(identity['gid'])
-        os.setuid(identity['uid'])
         os.chdir(step['cwd'])
 
     # A private seekable input lets the supervisor drain both output pipes
@@ -186,11 +200,15 @@ def run(index, step):
             # close_fds prevents the lock from leaking even to descendants that outlive the child.
             pipes.register(child.stdout, selectors.EVENT_READ, 'stdout')
             pipes.register(child.stderr, selectors.EVENT_READ, 'stderr')
+            connected = True
             while pipes.get_map():
                 for key, _ in pipes.select():
                     chunk = os.read(key.fd, 16384)
                     if chunk:
-                        emit(key.data, index, base64.b64encode(chunk).decode('ascii'))
+                        # Keep draining even after disconnect so the foreground
+                        # payload can finish under the supervisor's lock.
+                        if connected:
+                            connected = emit(key.data, index, base64.b64encode(chunk).decode('ascii'))
                     else:
                         pipes.unregister(key.fileobj)
             code = child.wait()
@@ -260,9 +278,60 @@ def execute(steps):
                 result = run(index, step)
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
             result = ('failed', 'Guest could not perform the step')
-        emit('result', index, *result)
-        if result[0] in ('failed', 'precondition-failed'):
+        if not emit('result', index, *result) or result[0] in (
+            'failed', 'precondition-failed', 'changed-with-cleanup-failure'
+        ):
             break
+
+def execute_locked(plan):
+    # A lock refusal proves that no protected step started. A done record
+    # follows closure of the descriptor, including after a failing child.
+    acquired = False
+    try:
+        with lock_file(plan['lock']) as fd:
+            acquired = acquire(fd, plan['lock']['waitSeconds'])
+            if acquired:
+                execute(plan['steps'])
+    except OSError:
+        if acquired:
+            raise
+        emit('lock', 'failed')
+    else:
+        if not acquired:
+            emit('lock', 'lock-busy')
+    emit('done')
+
+def relay_locked(plan):
+    # LXD can kill the attached PID on disconnect. A separate session owns
+    # the lock and waits for its foreground payloads. Only the relay inherits
+    # the attachment streams; the supervisor reports through a private pipe.
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(reader)
+            os.setsid()
+            with open(os.devnull, 'r+b', buffering=0) as null:
+                os.dup2(null.fileno(), 0)
+                os.dup2(null.fileno(), 2)
+            os.dup2(writer, 1)
+            os.close(writer)
+            execute_locked(plan)
+            os._exit(0)
+        finally:
+            os._exit(1)
+    os.close(writer)
+    try:
+        with os.fdopen(reader, 'rb', buffering=0) as records:
+            while chunk := records.read(32768):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        # Closing the read end lets the supervisor detect loss of the relay.
+        pass
+    _, status = os.waitpid(pid, 0)
+    if status:
+        sys.exit(1)
 
 def main(plan):
     if sys.version_info < (3, 9) or os.geteuid() != 0 or not (
@@ -276,19 +345,10 @@ def main(plan):
         print('container-pods-guest-update/1', flush=True)
         return
     if 'lock' in plan:
-        # Lock errors are separate from child results. A final acknowledgement
-        # follows descriptor closure, including after a failing child.
-        try:
-            with lock_file(plan['lock']) as fd:
-                if acquire(fd, plan['lock']['waitSeconds']):
-                    execute(plan['steps'])
-                else:
-                    emit('lock', 'lock-busy')
-        except OSError:
-            emit('lock', 'failed')
+        relay_locked(plan)
     else:
         execute(plan['steps'])
-    emit('done')
+        emit('done')
 
 main(json.load(sys.stdin))
 `;

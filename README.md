@@ -272,7 +272,8 @@ const update = await updateGuest(driver, name, {
   writer of protected state must cooperate on that inode. Keep it out of any
   replacement plan and finish work under the lock before returning from a
   command. A child receives no lock descriptor and must avoid waiting for
-  another holder of that lock.
+  another holder of that lock. The guest supervisor holds the lock through
+  foreground payload completion if the client disconnects.
 - `systemd` takes `daemon-reload` or one of `enable`, `disable`, `start`, `stop`,
   and `restart` with a literal unit name including its suffix. These actions run
   outside lock batches. Enable and disable use system scope with reload and
@@ -286,7 +287,9 @@ the plan succeeds, `partial` after a known failure or stop, or `indeterminate`
 when the guest's effects or lock release are unconfirmed. Outcomes use zero-based
 step paths such as `[2, 0]` for the first child of a lock batch at index 2.
 Lock contention or setup failure uses the batch's own path. A confirmed failure
-skips later steps. A lost reply preserves acknowledged outcomes. Unconfirmed
+skips later steps. `changed-with-cleanup-failure` confirms file publication and
+reports the staging cleanup error that stopped the plan. A lost reply preserves
+acknowledged outcomes. Unconfirmed
 children of a dispatched batch can have run, while later undispatched phases
 are skipped. Cancellation before the first write rejects with the signal's
 reason. After dispatch the result reports the evidence received. The caller
