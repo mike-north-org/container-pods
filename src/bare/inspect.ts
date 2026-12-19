@@ -9,7 +9,7 @@ import { normalizeBarePath } from './path.js';
 
 /** One observed requirement; unknown means it could not be checked. */
 export interface BareObservation<T> {
-  /** Relationship of the observation to the requirement. */
+  /** Relationship to the requirement. For Python, missing means neither POSIX test -e nor -L sees an entry as the executing user; lookup failures are included. Unsupported means a visible entry cannot serve as the interpreter. */
   readonly status: 'ok' | 'missing' | 'unsupported' | 'unknown';
   /** Observed value, or null where unavailable. */
   readonly value: T;
@@ -140,23 +140,13 @@ export async function inspectBareNode({
     };
   };
   if (!safePython) return unavailable('unsupported', 'Invalid interpreter path');
-  // POSIX test, getconf and pathname resolution govern the absence checks:
+  // POSIX test defines visibility, including lookup failures:
   // https://pubs.opengroup.org/onlinepubs/9799919799/utilities/test.html
-  // https://pubs.opengroup.org/onlinepubs/9799919799/utilities/getconf.html
-  // https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html#tag_04_16
   const result = await invokeExec(exec, {
     command: '/bin/sh',
     args: [
       '-c',
-      `dir=\${0%/*}; [ -n "$dir" ] || dir=/
-base=\${0##*/}
-if [ ! -d "$dir" ] || [ ! -x "$dir" ]; then printf 'interpreter parent is not searchable\n' >&2; exit 1; fi
-namemax=$(getconf NAME_MAX "$dir" 2>/dev/null) || { printf 'NAME_MAX unavailable\n' >&2; exit 1; }
-pathmax=$(getconf PATH_MAX "$dir" 2>/dev/null) || { printf 'PATH_MAX unavailable\n' >&2; exit 1; }
-case "$namemax:$pathmax" in *[!0-9:]*|:*|*:) printf 'path limits unavailable\n' >&2; exit 1;; esac
-if [ "\${#base}" -gt "$namemax" ]; then printf 'interpreter basename exceeds NAME_MAX\n' >&2; exit 1; fi
-if [ "\${#0}" -ge "$pathmax" ]; then printf 'interpreter path exceeds PATH_MAX\n' >&2; exit 1; fi
-if [ ! -e "$0" ] && [ ! -L "$0" ]; then exit 127; fi
+      `if [ ! -e "$0" ] && [ ! -L "$0" ]; then exit 127; fi
 "$0" -I -S -B -c "$1" "$2"
 s=$?
 if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2; exit 1; fi`,
@@ -169,7 +159,9 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
   if (result.exitCode !== 0 || result.signal !== null)
     return unavailable(
       result.exitCode === 127 && result.signal === null ? 'missing' : 'unsupported',
-      termination(result),
+      result.exitCode === 127 && result.signal === null
+        ? `no entry visible at ${python} to the executing user`
+        : termination(result),
     );
   let observed: {
     version: string;

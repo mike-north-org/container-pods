@@ -1,5 +1,5 @@
 /** Exercise both successful and missing-interpreter inspection on the runner. */
-import { chmod, mkdir, mkdtemp, readdir, rm, writeFile } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
@@ -49,8 +49,10 @@ it('observes a usable interpreter and a missing interpreter on the same root', a
     expect(invalidRoot.root.status).toBe('unsupported');
     expect(invalidRoot.root.value.exists).toBeNull();
     const longPython = await inspectBareNode({ exec, root, python: root + '/' + 'x'.repeat(300) });
-    expect(longPython.python.status).toBe('unsupported');
-    expect(longPython.python.reason).toContain('NAME_MAX');
+    expect(longPython.python.status).toBe('missing');
+    expect(longPython.python.reason).toBe(
+      `no entry visible at ${root}/` + 'x'.repeat(300) + ' to the executing user',
+    );
     expect(longPython.os.status).toBe('ok');
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -58,7 +60,7 @@ it('observes a usable interpreter and a missing interpreter on the same root', a
 });
 
 it.skipIf(process.getuid?.() === 0)(
-  'does not classify an unsearchable interpreter parent as missing',
+  'reports an unsearchable interpreter as not visible',
   async () => {
     const root = await mkdtemp(join(tmpdir(), 'bare-inspect-'));
     const parent = join(root, 'locked');
@@ -68,11 +70,29 @@ it.skipIf(process.getuid?.() === 0)(
     await chmod(parent, 0o600);
     try {
       const report = await inspectBareNode({ exec: createLocalExec(), root, python: interpreter });
-      expect(report.python.status).toBe('unsupported');
-      expect(report.python.reason).toContain('parent');
+      expect(report.python.status).toBe('missing');
+      expect(report.python.reason).toBe(`no entry visible at ${interpreter} to the executing user`);
     } finally {
       await chmod(parent, 0o700);
       await rm(root, { recursive: true, force: true });
     }
   },
 );
+
+it('accepts a visible multibyte interpreter name when supported by the filesystem', async (context) => {
+  const root = await mkdtemp(join(tmpdir(), 'bare-inspect-'));
+  const interpreter = join(root, 'é'.repeat(128));
+  try {
+    try {
+      await symlink(bareTestPython(), interpreter);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENAMETOOLONG') context.skip();
+      throw error;
+    }
+    const report = await inspectBareNode({ exec: createLocalExec(), root, python: interpreter });
+    expect(report.python.status).toBe('ok');
+    expect(report.ready.status).toBe('ok');
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});

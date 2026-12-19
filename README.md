@@ -338,6 +338,13 @@ may leave entries behind. If the interpreter cannot run, root and readiness
 observations are unknown. An older interpreter can report root facts, but the
 lifecycle remains unchecked.
 
+For the interpreter, `missing` means neither POSIX `test -e` nor `test -L`
+sees an entry as the executing user. This includes lookup failures, such as an
+unsearchable parent, denied attribute access, or a name that is too long.
+`unsupported` means a visible entry cannot serve as the interpreter, including
+execution failures, invalid output, and an insufficient version. Execution
+failures include the observed diagnostic and exit status or signal.
+
 Python 3.12 or newer is required. On macOS, install it from
 [python.org](https://www.python.org/downloads/), using
 [Homebrew](https://brew.sh/) (`brew install python`), or using

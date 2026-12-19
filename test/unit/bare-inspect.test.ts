@@ -150,7 +150,12 @@ it('reports shell 126 and 127, and keeps silent termination details', async () =
   });
   expect(extra.python.status).toBe('unsupported');
   for (const item of [
-    { exitCode: 127, signal: null, status: 'missing', reason: 'exited with code 127' },
+    {
+      exitCode: 127,
+      signal: null,
+      status: 'missing',
+      reason: 'no entry visible at /python to the executing user',
+    },
     { exitCode: 126, signal: null, status: 'unsupported', reason: 'exited with code 126' },
     { exitCode: 42, signal: null, status: 'unsupported', reason: 'exited with code 42' },
     {
