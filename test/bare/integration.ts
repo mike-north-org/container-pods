@@ -117,7 +117,13 @@ export function runBareIntegration(
 
     it('reports a stale identity before consulting a refusing start fence', async () => {
       await driver.create(image, 'work');
-      const refusing = create({ exec, python, root, startFence: () => false });
+      const refusing = create({
+        exec,
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: () => false,
+      });
       await expect(refusing.start('work', { expectedInstanceId: 'old' })).rejects.toBeInstanceOf(
         PodReplacedError,
       );
@@ -162,7 +168,7 @@ export function runBareIntegration(
       for (const call of calls) await expect(call()).rejects.toThrow(/does not exist/);
     });
 
-    it('preserves the generated identity across admission and archive restore', async () => {
+    it('gives an archive restore a fresh identity and refuses an old removal', async () => {
       await driver.create(image, 'work');
       const id = (await driver.get('work'))?.instanceId;
       expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
@@ -172,11 +178,37 @@ export function runBareIntegration(
       const archive = join(directory, 'work.tar');
       await driver.export('work', archive);
       await driver.forceRemove('work');
+      await driver.create(image, 'work');
+      const intervening = (await driver.get('work'))?.instanceId;
+      await driver.forceRemove('work');
       await driver.import(archive, 'work', root);
-      expect((await driver.get('work'))?.instanceId).toBe(id);
+      const restored = (await driver.get('work'))?.instanceId;
+      expect(restored).toBeTruthy();
+      expect(restored).not.toBe(id);
+      expect(restored).not.toBe(intervening);
+      if (!id) throw new Error('Missing identity');
+      await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeInstanceOf(
+        PodReplacedError,
+      );
       await driver.forceRemove('work');
       await driver.create(image, 'work');
       expect((await driver.get('work'))?.instanceId).not.toBe(id);
+    });
+
+    it('assigns a fresh identity when importing an archive with legacy state', async () => {
+      const archive = join(directory, 'legacy.tar');
+      await writeFile(
+        archive,
+        Buffer.concat([
+          tarEntry('workspace', '5'),
+          tarEntry('state.json', '0', '', '{"status":"stopped","metadata":{}}'),
+          Buffer.alloc(1024),
+        ]),
+      );
+      await driver.import(archive, 'work', root);
+      expect((await driver.get('work'))?.instanceId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
     });
 
     it('presents the stored identity to restart and import fences', async () => {
@@ -185,7 +217,8 @@ export function runBareIntegration(
         exec,
         python,
         root,
-        startFence: (_name, pod) => {
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
           seen.push(pod);
           return true;
         },
@@ -197,10 +230,12 @@ export function runBareIntegration(
       await fenced.export('work', archive);
       await fenced.forceRemove('work');
       await fenced.import(archive, 'work', root);
+      const restored = (await fenced.get('work'))?.instanceId;
+      expect(restored).not.toBe(id);
       expect(seen).toEqual([
         { name: 'work', instanceId: id },
         { name: 'work', instanceId: id },
-        { name: 'work', instanceId: id },
+        { name: 'work', instanceId: restored },
       ]);
     });
 
@@ -210,7 +245,8 @@ export function runBareIntegration(
         exec,
         python,
         root,
-        startFence: (_name, pod) => {
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
           seen.push(pod);
           return true;
         },
@@ -230,7 +266,8 @@ export function runBareIntegration(
         exec,
         python,
         root,
-        startFence: async () => {
+        startFence: () => true,
+        startFenceIdentity: async () => {
           entered.release();
           await release.reached;
           return true;

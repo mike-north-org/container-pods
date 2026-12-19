@@ -45,8 +45,10 @@ export interface BareDriverOptions {
   readonly python: string;
   /** Existing absolute directory. Ownership is observable but need not match the caller. Commands run in `<root>/<name>/workspace`. */
   readonly root: string;
-  /** Authorizes admission; the second argument identifies the pod when known. */
-  readonly startFence: (name: string, pod: PodStartIdentity) => boolean | Promise<boolean>;
+  /** Authorizes admission by name before any start observation. */
+  readonly startFence: (name: string) => boolean | Promise<boolean>;
+  /** Opt-in identity-aware fence; may read pod state before it runs. */
+  readonly startFenceIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
 /**
@@ -156,7 +158,7 @@ function info(name: string, state: BareState): PodInfo {
 /** Build the host-independent driver around the selected command semantics. */
 function createBareDriver(
   platform: 'macos' | 'linux',
-  { exec, python, root: suppliedRoot, startFence }: BareDriverOptions,
+  { exec, python, root: suppliedRoot, startFence, startFenceIdentity }: BareDriverOptions,
 ): BareDriver {
   const root = nodePath(suppliedRoot);
   const interpreter = nodePath(python);
@@ -164,7 +166,8 @@ function createBareDriver(
   const fs = bareFilesystem(node, root);
 
   const fence = async (name: string, instanceId?: string): Promise<void> => {
-    if (!(await startFence(name, { name, ...(instanceId === undefined ? {} : { instanceId }) })))
+    const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
+    if (!(await (startFenceIdentity ? startFenceIdentity(pod) : startFence(name))))
       throw new StartRefusedError(name);
   };
   const read = async (name: string): Promise<BareState | undefined> => {
@@ -215,10 +218,12 @@ function createBareDriver(
     },
     async start(name, options) {
       validateInstanceName(name);
-      if (options?.expectedInstanceId !== undefined)
-        await fs('identity-check', name, expectation(options));
-      const observed = options?.expectedInstanceId ?? (await read(name))?.instanceId;
-      await fence(name, observed);
+      const expected = options?.expectedInstanceId;
+      if (!startFenceIdentity) await fence(name);
+      if (expected !== undefined)
+        await fs('identity-check', name, expectation({ expectedInstanceId: expected }));
+      const observed = expected ?? (await read(name))?.instanceId;
+      if (startFenceIdentity) await fence(name, observed);
       await fs(
         'start',
         name,
@@ -333,7 +338,7 @@ function createBareDriver(
       const source = archivePath(archive);
       if (storage !== suppliedRoot) throw new BareStorageError();
       const holder = randomUUID();
-      const receipt = await fs('prepare-import', name, [source], undefined, holder);
+      const receipt = await fs('prepare-import', name, [source, randomUUID()], undefined, holder);
       const [status, identity] = receipt.trimEnd().split('\n');
       if (status !== 'running' && status !== 'stopped') {
         throw new BareLockError(bareLockPath(root, name));

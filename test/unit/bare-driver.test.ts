@@ -8,6 +8,50 @@ import { parseApplyRequest } from '../../src/settings.js';
 const success = { exitCode: 0, signal: null, stdout: '', stderr: '' };
 const python = '/test/bin/python';
 
+it('refuses legacy bare start without calling an offline executor', async () => {
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => false,
+    exec: () => {
+      throw new Error('offline');
+    },
+  });
+  await expect(driver.start('work')).rejects.toBeInstanceOf(StartRefusedError);
+});
+
+it('captures the expected identity before awaiting the first bare check', async () => {
+  let release!: () => void;
+  let reached!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const entered = new Promise<void>((resolve) => {
+    reached = resolve;
+  });
+  const calls: ExecRequest[] = [];
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => true,
+    exec: async (call) => {
+      calls.push(call);
+      if (call.args?.[5] === 'identity-check') {
+        reached();
+        await gate;
+      }
+      return success;
+    },
+  });
+  const options = { expectedInstanceId: 'first' };
+  const starting = driver.start('work', options);
+  await entered;
+  options.expectedInstanceId = 'second';
+  release();
+  await starting;
+  expect(calls.find((call) => call.args?.[5] === 'start')?.args).toContain('expected:first');
+});
+
 it.each(['pause', 'resume'] as const)(
   'rejects an invalid name before conditional %s',
   async (operation) => {
@@ -124,7 +168,8 @@ it('supplies the selected identity to the start fence', async () => {
     exec: () => Promise.resolve(success),
     python,
     root: '/pods',
-    startFence: (_name, pod) => {
+    startFence: () => true,
+    startFenceIdentity: (pod) => {
       observed.push(pod);
       return true;
     },

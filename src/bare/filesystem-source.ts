@@ -557,11 +557,13 @@ def staged_operation():
             create_archive(payload)
             os.replace(payload, target)
         elif operation == 'prepare-import':
-            source, = operands
+            source, instance_id = operands
             absent(pod)
             payload = create_stage('import')
             extract_archive(source, payload)
             state = read_state(payload)
+            state['instanceId'] = instance_id
+            write_state(payload, state)
             print(state['status'], flush=True)
             print(json.dumps(state.get('instanceId')), flush=True)
             retained = True
