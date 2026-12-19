@@ -4,83 +4,8 @@ import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
-import { withLocalRemote } from '../support/lxd-remote.js';
 
 describe('LXD lifecycle boundaries', () => {
-  it('uses the same remote for enumeration and every listed identity', async () => {
-    const a = new FakeLxd('default');
-    const b = new FakeLxd('default');
-    const setup = createLxdDriver({ project: 'default', exec: a.exec, canStart: () => true });
-    await setup.create('image', 'ctr-1');
-    await setup.create('image', 'ctr-2');
-    let current = 'a';
-    const driver = createLxdDriver({
-      project: 'default',
-      canStart: () => true,
-      exec: (request) => {
-        if (request.args?.[2] === 'remote')
-          return Promise.resolve({ exitCode: 0, signal: null, stdout: `${current}\n`, stderr: '' });
-        const selector = request.args?.find((arg) => arg.startsWith('a:') || arg.startsWith('b:'));
-        const target = selector?.[0] ?? current;
-        const args = request.args?.map((arg) => arg.replace(/^[ab]:/, 'local:'));
-        if (request.args?.includes('list')) current = 'b';
-        return (target === 'a' ? a : b).exec({ ...request, ...(args ? { args } : {}) });
-      },
-    });
-    expect((await driver.list()).map((pod) => pod.name).sort()).toEqual(['ctr-1', 'ctr-2']);
-  });
-  it.each([
-    'start',
-    'stop',
-    'forceStop',
-    'restart',
-    'pause',
-    'resume',
-    'remove',
-    'forceRemove',
-  ] as const)(
-    'keeps conditional %s on the selected remote when the default changes',
-    async (operation) => {
-      const a = new FakeLxd('default');
-      const b = new FakeLxd('default');
-      const first = createLxdDriver({ project: 'default', exec: a.exec, canStart: () => true });
-      const second = createLxdDriver({ project: 'default', exec: b.exec, canStart: () => true });
-      await first.create('image', 'ctr-1');
-      await second.create('image', 'ctr-1');
-      if (['stop', 'forceStop', 'restart', 'pause', 'resume'].includes(operation))
-        await first.start('ctr-1');
-      if (operation === 'resume') await first.pause('ctr-1');
-      const id = (await first.get('ctr-1'))?.instanceId;
-      if (!id) throw new Error('Missing identity');
-      let current = 'a';
-      const before = b.writes;
-      const driver = createLxdDriver({
-        project: 'default',
-        canStart: () => true,
-        exec: (request) => {
-          if (request.args?.[2] === 'remote')
-            return Promise.resolve({
-              exitCode: 0,
-              signal: null,
-              stdout: `${current}\n`,
-              stderr: '',
-            });
-          const selector = request.args?.find(
-            (arg) => arg.startsWith('a:') || arg.startsWith('b:'),
-          );
-          const target = selector?.[0] ?? current;
-          if (selector?.includes('/volumes/container/')) current = 'b';
-          const args = request.args?.map((arg) => arg.replace(/^[ab]:/, 'local:'));
-          return (target === 'a' ? a : b).exec({ ...request, ...(args ? { args } : {}) });
-        },
-      });
-      if (operation === 'stop')
-        await driver.stop('ctr-1', { timeoutSeconds: 1, expectedInstanceId: id });
-      else await driver[operation]('ctr-1', { expectedInstanceId: id });
-      expect(b.writes).toBe(before);
-      expect(await second.get('ctr-1')).toBeDefined();
-    },
-  );
   it.each(['legacy', 'identity'] as const)('preserves the receiver of a %s fence', async (kind) => {
     const host = new FakeLxd('default');
     const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
@@ -100,9 +25,8 @@ describe('LXD lifecycle boundaries', () => {
           }
         : {}),
     };
-    const driver = createLxdDriver(options);
     const before = host.writes;
-    await expect(driver.start('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
+    await expect(createLxdDriver(options).start('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     expect(host.writes).toBe(before);
   });
   it.each([
@@ -176,7 +100,7 @@ describe('LXD lifecycle boundaries', () => {
       exec: async (request) => {
         if (
           request.args?.[2] === 'query' &&
-          request.args[3]?.includes('/state?') &&
+          request.args.at(-1)?.includes('/state?') &&
           !request.args.includes('PUT')
         ) {
           await setup.forceRemove('ctr-1');
@@ -235,12 +159,13 @@ describe('LXD lifecycle boundaries', () => {
         'LXC_ALIASES=1',
         'lxc',
         'query',
-        'local:/1.0/instances/ctr-1/state?project=default',
         '--request',
         'PUT',
         '--data',
         JSON.stringify({ action, stateful: restore }),
         '--wait',
+        '--',
+        '/1.0/instances/ctr-1/state?project=default',
       ]);
     },
   );
@@ -528,22 +453,19 @@ describe('LXD lifecycle boundaries', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({
-      project: 'default',
-      exec: withLocalRemote(exec),
-      canStart: () => true,
-    });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.stop('ctr-1', { timeoutSeconds: 12 });
     expect(calls[0]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       'query',
-      'local:/1.0/instances/ctr-1/state?project=default',
       '--request',
       'PUT',
       '--data',
       '{"action":"stop","timeout":12,"force":false}',
       '--wait',
+      '--',
+      '/1.0/instances/ctr-1/state?project=default',
     ]);
     await expect(driver.stop('ctr-1', { timeoutSeconds: 0 })).rejects.toThrow();
     expect(calls).toHaveLength(1);
@@ -586,11 +508,7 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
-    const driver = createLxdDriver({
-      project: 'default',
-      exec: withLocalRemote(exec),
-      canStart: () => true,
-    });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.remove('ctr-1');
     await driver.forceRemove('ctr-1');
     await driver.forceStop('ctr-1');
@@ -622,11 +540,7 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
-    const driver = createLxdDriver({
-      project: 'default',
-      exec: withLocalRemote(exec),
-      canStart: () => true,
-    });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await expect(driver.resume('ctr-1')).rejects.toThrow();
     expect(calls).toHaveLength(1);
   });
@@ -642,22 +556,19 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
-    const driver = createLxdDriver({
-      project: 'default',
-      exec: withLocalRemote(exec),
-      canStart: () => true,
-    });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.resume('ctr-1');
     expect(calls[1]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       'query',
-      'local:/1.0/instances/ctr-1/state?project=default',
       '--request',
       'PUT',
       '--data',
       '{"action":"unfreeze"}',
       '--wait',
+      '--',
+      '/1.0/instances/ctr-1/state?project=default',
     ]);
   });
 

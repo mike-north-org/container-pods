@@ -494,7 +494,7 @@ it.each([false, true])(
           defaultReads++;
           if (defaultReads > 1) throw new Error('Default remote changed during convergence');
         }
-        if (request.args?.[3] === 'local:/1.0?project=example') events.push('verify-remote');
+        if (request.args?.at(-1) === 'local:/1.0?project=example') events.push('verify-remote');
         if (request.command === 'curl' && request.args?.includes('PATCH')) {
           expect(request.args.some((arg) => arg.startsWith('If-Match: '))).toBe(true);
           events.push('patch');
@@ -534,7 +534,6 @@ it.each([false, true])(
     expect(seeded.exitCode).toBe(0);
     const observed = await driver.requireInstance('guest');
     if (!observed.instanceId) throw new Error('Missing fixture ID');
-    defaultReads = 0;
     const memory = { memoryMax: { action: 'set', value: 268435456 }, nice: { action: 'leave' } };
     const parsed = template({ customizations: { 'container-pods': { settings: memory } } });
     const result = await convergeTemplate(driver, parsed, 'guest', {
@@ -556,7 +555,6 @@ it.each([false, true])(
     );
     expect(fake.memoryWrites).toBe(1);
     expect(defaultReads).toBe(1);
-    defaultReads = 0;
     expect((await driver.requireInstance('guest')).metadata['limits.memory']).toBe('268435456');
     expect(events).toEqual(
       lost ? ['probe', 'verify-remote', 'patch'] : ['probe', 'verify-remote', 'patch', 'run'],

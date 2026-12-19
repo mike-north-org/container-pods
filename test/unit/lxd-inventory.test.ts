@@ -19,7 +19,7 @@ describe('LXD inventory', () => {
             const name = request.args.at(-1)?.slice(1, -1);
             rows = rows.filter((row) => row.name === name);
           }
-          if (!request.args?.includes('--') || request.args.at(-1) === 'local:') listed = true;
+          if (!request.args?.includes('--')) listed = true;
           stdout = JSON.stringify(
             rows.map((row) => ({
               ...row,
@@ -99,7 +99,7 @@ describe('LXD inventory', () => {
     await expect(subject.requireInstance('42')).rejects.toThrow();
     expect(requests).toHaveLength(0);
     await subject.get('ctr-1');
-    expect(requests[1]?.args).toEqual([
+    expect(requests[0]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       '--project',
@@ -108,7 +108,6 @@ describe('LXD inventory', () => {
       '--format',
       'json',
       '--',
-      'local:',
       '^ctr-1$',
     ]);
   });

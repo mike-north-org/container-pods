@@ -24,7 +24,7 @@ export async function readRootVolumeIdentity(
   const path = `/1.0/storage-pools/${encodeURIComponent(pool)}/volumes/container/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
   const result = await exec({
     command: 'lxc',
-    args: ['query', remote === undefined ? path : `${remote}:${path}`],
+    args: ['query', '--', remote === undefined ? path : `${remote}:${path}`],
     ...(signal === undefined ? {} : { signal }),
   });
   if (result.exitCode !== 0 && result.signal === null) {

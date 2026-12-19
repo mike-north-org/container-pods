@@ -337,6 +337,12 @@ export class FakeLxd {
       throw new Error('Missing project');
     }
     const args = [...prefix];
+    if (args[0] === 'query' && args.includes('--')) {
+      const separator = args.indexOf('--');
+      const path = args[separator + 1];
+      if (!path) throw new Error('Missing query path');
+      args.splice(0, args.length, 'query', path, ...args.slice(1, separator));
+    }
     // A qualified local target addresses the same fixture instance as the default.
     if (args[0] === 'query' && args[1]?.startsWith('local:'))
       args[1] = args[1].slice('local:'.length);
@@ -424,16 +430,12 @@ export class FakeLxd {
       args.splice(0, args.length, 'exec', name, ...env, '--', ...guest);
     } else if (args[0] === 'list' && args[3] === '--') {
       const filter = args[4] === 'local:' ? args[5] : args[4];
-      if (filter === undefined) args.splice(0, args.length, 'list', '--format', 'json');
-      else args.splice(0, args.length, 'list', filter, '--format', 'json');
+      if (filter === undefined) throw new Error('Missing list filter');
+      args.splice(0, args.length, 'list', filter, '--format', 'json');
     } else if (args[0] === 'stop' && args[1] === '--timeout' && args[3] === '--') {
       args.splice(0, args.length, 'stop', args[4] as string, '--timeout', args[2] as string);
     } else if (args.includes('--')) {
       args.splice(args.indexOf('--'), 1);
-    }
-    if (['start', 'stop', 'restart', 'pause', 'delete'].includes(args[0] ?? '')) {
-      for (let i = 1; i < args.length; i++)
-        if (args[i]?.startsWith('local:')) args[i] = args[i]?.slice(6) ?? '';
     }
     const verb = args[0];
     if (

@@ -5,7 +5,7 @@ import {
   volumeIdentity,
 } from '../../src/lxd/volume-identity.js';
 import type { ExecRequest } from '../../src/exec.js';
-import { createLxdDriver as createDriver, type LxdDriverOptions } from '../../src/lxd-driver.js';
+import { createLxdDriver } from '../../src/lxd-driver.js';
 
 it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', async (outcome) => {
   const row = {
@@ -16,23 +16,15 @@ it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', asy
     expanded_devices: { root: { type: 'disk', path: '/', pool: 'p' } },
   };
   let reads = 0;
-  const calls: ExecRequest[] = [];
   const driver = createLxdDriver({
     project: 'default',
     canStart: () => true,
     exec: (request) => {
-      calls.push(request);
       if (request.args?.includes('list'))
         return Promise.resolve({
           exitCode: 0,
           signal: null,
-          stdout: JSON.stringify(
-            ++reads === 1
-              ? [row]
-              : outcome === 'replacement'
-                ? [{ ...row, expanded_devices: { root: { type: 'disk', path: '/', pool: 'q' } } }]
-                : [],
-          ),
+          stdout: JSON.stringify(++reads === 1 || outcome === 'replacement' ? [row] : []),
           stderr: '',
         });
       return Promise.resolve({
@@ -47,12 +39,6 @@ it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', asy
     name: outcome === 'absent' ? 'LxdInstanceNotFoundError' : 'PodReplacedError',
   });
   expect(reads).toBe(2);
-  expect(
-    calls
-      .filter((call) => call.args?.includes('list'))
-      .every((call) => call.args?.includes('local:')),
-  ).toBe(true);
-  expect(calls.some((call) => call.args?.includes('DELETE'))).toBe(false);
 });
 
 it('reports a replacement of another instance type after the volume disappears', async () => {
@@ -90,57 +76,6 @@ it('reports a replacement of another instance type after the volume disappears',
     expectedInstanceId: 'old',
     actualInstanceId: undefined,
   });
-});
-
-/** Model a stable default remote for tests focused on volume outcomes. */
-function createLxdDriver(options: LxdDriverOptions) {
-  return createDriver({
-    ...options,
-    exec: (request) =>
-      request.args?.[2] === 'remote'
-        ? Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: 'local\n' })
-        : options.exec(request),
-  });
-}
-
-it('pins the selected remote throughout the bracketed observation', async () => {
-  const requests: ExecRequest[] = [];
-  const row = {
-    name: 'pod',
-    type: 'container',
-    status: 'Stopped',
-    config: {},
-    expanded_devices: { root: { type: 'disk', path: '/', pool: 'p' } },
-  };
-  const driver = createDriver({
-    project: 'default',
-    canStart: () => true,
-    exec: (request) => {
-      requests.push(request);
-      if (request.args?.[2] === 'remote')
-        return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: 'selected\n' });
-      if (request.args?.includes('list'))
-        return Promise.resolve({
-          exitCode: 0,
-          signal: null,
-          stderr: '',
-          stdout: JSON.stringify([row]),
-        });
-      return Promise.resolve({
-        exitCode: 0,
-        signal: null,
-        stderr: '',
-        stdout: '{"config":{"volatile.uuid":"id"}}',
-      });
-    },
-  });
-  expect((await driver.get('pod'))?.instanceId).toBe('id');
-  const lists = requests.filter((r) => r.args?.includes('list'));
-  const volumes = requests.filter((r) => r.args?.[2] === 'query');
-  expect(lists).toHaveLength(2);
-  expect(lists.every((r) => r.args?.includes('selected:'))).toBe(true);
-  expect(volumes).toHaveLength(2);
-  expect(volumes.every((r) => r.args?.[3]?.startsWith('selected:'))).toBe(true);
 });
 
 it('refuses a conditional call if the volume disappears after the middle instance read', async () => {
@@ -411,12 +346,13 @@ it('reads the scoped root volume for the exact name and selected remote', async 
     { expanded_devices: { root: { type: 'disk', path: '/', pool: 'pool-a' } } },
     'pod',
     'project-a',
-    'remote-a',
+    '-edge',
   );
   expect(value).toBe('new-volume');
   expect(calls[0]?.args).toEqual([
     'query',
-    'remote-a:/1.0/storage-pools/pool-a/volumes/container/pod?project=project-a',
+    '--',
+    '-edge:/1.0/storage-pools/pool-a/volumes/container/pod?project=project-a',
   ]);
 });
 
