@@ -1,6 +1,6 @@
 /** Inline Python source for node-local management. It runs without writing helper files. */
 
-/** Exclusive control-file creation shared by lifecycle operations and inspection. */
+/** Root and control-file operations shared by bare lifecycle helpers. */
 export const exclusiveControlFile = String.raw`
 def require_root(path):
     """Require the directory used as the node's management root."""
@@ -12,18 +12,18 @@ def root_entries(path):
     with os.scandir(path) as entries:
         return [item.name for item in entries if item.is_dir(follow_symlinks=False)]
 
-def make_stage(path, directory_fd=None):
+def make_stage(path):
     """Create a private directory in the node's staging namespace."""
-    os.mkdir(path, 0o700, dir_fd=directory_fd)
+    os.mkdir(path, 0o700)
 
-def write_exclusive(path, data, directory_fd=None):
+def write_exclusive(path, data):
     """Create a private control or staging file without replacing an existing entry."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
     try:
         with os.fdopen(fd, 'wb') as stream:
             stream.write(data)
     except BaseException:
-        os.unlink(path, dir_fd=directory_fd)
+        os.unlink(path)
         raise
 `;
 
@@ -284,25 +284,20 @@ def report_control_error(error):
 
 /** The kernel operation used to publish without replacing an existing destination. */
 export const exclusiveRename = String.raw`
-def exclusive_rename(source_path, target_path, directory_fd=None):
+def exclusive_rename(source_path, target_path):
     """Publish only when the destination is absent, or raise an OS error."""
     import ctypes
 
     libc = ctypes.CDLL(None, use_errno=True)
     source, target = os.fsencode(source_path), os.fsencode(target_path)
-    if sys.platform == 'darwin' and directory_fd is not None:
-        rename = libc.renameatx_np
-        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(directory_fd, source, directory_fd, target, 4)  # RENAME_EXCL
-    elif sys.platform == 'darwin':
+    if sys.platform == 'darwin':
         rename = libc.renamex_np
         rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
         result = rename(source, target, 4)  # RENAME_EXCL
     else:
         rename = libc.renameat2
         rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        fd = -100 if directory_fd is None else directory_fd  # AT_FDCWD
-        result = rename(fd, source, fd, target, 1)  # RENAME_NOREPLACE
+        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
     if result != 0:
         error = ctypes.get_errno()
         raise OSError(error, os.strerror(error), target_path)
