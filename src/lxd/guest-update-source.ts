@@ -75,6 +75,11 @@ def publish(fd, name, contents, step):
                 file.flush()
                 os.fchown(file.fileno(), step['uid'], step['gid'])
                 os.fchmod(file.fileno(), step['mode'])
+                info = os.fstat(file.fileno())
+                if (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) != (
+                    step['mode'], step['uid'], step['gid']
+                ):
+                    raise OSError('staged metadata differs')
             os.rename('file', name, src_dir_fd=private, dst_dir_fd=fd)
         finally:
             try:
@@ -150,20 +155,26 @@ def acquire(fd, wait):
             if remaining <= 0:
                 return False
             time.sleep(min(remaining, 0.05))
+            if time.monotonic() >= deadline:
+                return False
 
 def run(index, step):
     identity = step['as']
-    # Popen changes cwd before dropping credentials. The fixed launcher resolves
-    # the caller's cwd and executable only after the credentials take effect.
-    launcher = 'import os,sys; os.chdir(sys.argv[1]); os.execvpe(sys.argv[2], sys.argv[2:], os.environ)'
+    # The supervisor is single-threaded. Set credentials before resolving the
+    # working directory in the child so inherited root access cannot admit it.
+    def enter():
+        os.setgroups(identity['supplementaryGroups'])
+        os.setgid(identity['gid'])
+        os.setuid(identity['uid'])
+        os.chdir(step['cwd'])
+
     # A private seekable input lets the supervisor drain both output pipes
     # concurrently without deadlocking on a child that writes before reading.
     with tempfile.TemporaryFile() as input_file:
         input_file.write(base64.b64decode(step.get('stdin', '')))
         input_file.seek(0)
         with subprocess.Popen(
-            [sys.executable, '-I', '-c', launcher, step['cwd'], *step['argv']],
-            env={**os.environ, **step.get('env', {})},
+            step['argv'], preexec_fn=enter, env={**os.environ, **step.get('env', {})},
             user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
             stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
         ) as child, selectors.DefaultSelector() as pipes:
