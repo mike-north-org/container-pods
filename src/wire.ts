@@ -174,19 +174,22 @@ function integerToken(token: string): boolean {
 
 /** Preserve the exact scale token until its integer constraint has been checked. */
 function parseSchema(json: string): readonly ISeries[] {
+  const invalidScales = new WeakSet<object>();
   const value: unknown = JSON.parse(
     json,
-    (key: string, value: unknown, context?: { source?: string }) => {
+    function (this: object, key: string, value: unknown, context?: { source?: string }) {
       if (key === 'scale' && typeof value === 'number') {
-        requireWire(
-          context?.source !== undefined && integerToken(context.source),
-          'invalid schema',
-        );
+        if (context?.source === undefined || !integerToken(context.source)) invalidScales.add(this);
       }
       return value;
     },
   );
-  return parseSeries(value);
+  const rows = parseSeries(value);
+  requireWire(
+    rows.every((row) => !invalidScales.has(row)),
+    'invalid schema',
+  );
+  return rows;
 }
 
 /** Read one complete payload without borrowing bytes from the next frame. */
@@ -483,6 +486,7 @@ export class WireDecoder {
   private staging: Buffer | undefined;
   private finished = false;
   private callbackRemaining = 0;
+  private accepting = false;
 
   /** Construct a decoder with the cursor and baseline used in its request. */
   constructor(
@@ -537,7 +541,12 @@ export class WireDecoder {
       const payload = new Payload(source.subarray(6, 6 + length));
       const frame = decodeFrame(kind, payload, this.state.series);
       payload.finish();
-      this.state.accept(frame);
+      this.accepting = true;
+      try {
+        this.state.accept(frame);
+      } finally {
+        this.accepting = false;
+      }
       if (collect) frames.push(frame);
       if (this.pending.length) this.pending = Buffer.alloc(0);
       else offset += 6 + length;
@@ -554,6 +563,7 @@ export class WireDecoder {
   /** Validate the final boundary and reject further writes. */
   finish(): void {
     requireWire(!this.finished, 'decoder finished');
+    requireWire(!this.accepting, 'cannot finish from sample callback');
     requireWire(this.pending.length === 0 && this.callbackRemaining === 0, 'truncated frame');
     this.state.finish();
     this.finished = true;

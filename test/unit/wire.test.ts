@@ -1,6 +1,6 @@
 /** The published vectors define the wire contract independently of the decoder. */
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { decodeRequestLine, decodeStream, WireDecoder } from '../../src/wire.js';
 import { encodeStream as encodeFixtureStream } from '../../collector/fixtures/wire.js';
 import {
@@ -34,6 +34,37 @@ function* splits(hex: string): Iterable<Buffer[]> {
 }
 
 describe('collector wire vectors', () => {
+  it('accepts fractional scale metadata outside the series scale field', () => {
+    const fixture = vectors.valid[0];
+    if (!fixture) throw new Error('missing fixture');
+    const hello = Buffer.from(fixture.hex, 'hex').subarray(0, 28);
+    const json = Buffer.from(
+      '[{"id":"x","subject":"s","field":"f","kind":"counter","unit":"u","scale":1,"extra":{"scale":1.5}}]',
+    );
+    const payload = Buffer.concat([Buffer.from([1, json.length]), json]);
+    const header = Buffer.alloc(6);
+    header[0] = 1;
+    header[1] = 2;
+    header.writeUInt32LE(payload.length, 2);
+    const decoder = new WireDecoder({ request: null, position: null });
+    expect(() => decoder.write(Buffer.concat([hello, header, payload]))).not.toThrow();
+  });
+  it('rejects finalization inside a sample callback', () => {
+    const fixture = vectors.valid[0];
+    if (!fixture) throw new Error('missing fixture');
+    let rejected = false;
+    const decoder = new WireDecoder({ request: null, position: null }, (sample) => {
+      if (sample.seq === '1') {
+        try {
+          decoder.finish();
+        } catch {
+          rejected = true;
+        }
+      }
+    });
+    decoder.write(Buffer.from(fixture.hex, 'hex'));
+    expect(rejected).toBe(true);
+  });
   it('rejects trailing bytes when a terminal callback finalizes the decoder', () => {
     const vector = vectors.valid[0];
     if (!vector) throw new Error('missing fixture');
@@ -59,6 +90,41 @@ describe('collector wire vectors', () => {
     }
     decoder.finish();
   });
+  it('does not repeatedly concatenate a growing partial frame', () => {
+    const vector = vectors.valid[0];
+    if (!vector) throw new Error('missing fixture');
+    const bytes = Buffer.from(vector.hex, 'hex');
+    const concat = vi.spyOn(Buffer, 'concat');
+    try {
+      const decoder = new WireDecoder({ request: null, position: null });
+      for (const byte of bytes) decoder.consume(Buffer.from([byte]));
+      decoder.finish();
+      const copied = concat.mock.calls.reduce(
+        (total, [parts]) => total + parts.reduce((sum, part) => sum + part.byteLength, 0),
+        0,
+      );
+      expect(copied).toBeLessThan(bytes.length * 4);
+    } finally {
+      concat.mockRestore();
+    }
+  });
+  it('does not accumulate frames in callback-only mode', () => {
+    const vector = vectors.valid[0];
+    if (!vector) throw new Error('missing fixture');
+    const bytes = Buffer.from(vector.hex, 'hex');
+    const push = vi.spyOn(Array.prototype, 'push');
+    try {
+      const decoder = new WireDecoder({ request: null, position: null });
+      decoder.consume(bytes);
+      decoder.finish();
+      const retained = push.mock.calls
+        .flat()
+        .filter((value: unknown) => typeof value === 'object' && value !== null && 'kind' in value);
+      expect(retained).toEqual([]);
+    } finally {
+      push.mockRestore();
+    }
+  });
   it('does not retain a large transport allocation after complete frames', () => {
     const opening = { request: null, position: null };
     const frames: Parameters<typeof encodeFixtureStream>[0][number][] = [
@@ -67,7 +133,7 @@ describe('collector wire vectors', () => {
       { kind: 'checkpoint', revision: '0', seq: '0', wall: '0', boot: '0', breaks: [], values: [] },
       { kind: 'replay-end', seq: '0' },
     ];
-    for (let i = 1; i <= 100000; i++)
+    for (let i = 1; i <= 160000; i++)
       frames.push({ kind: 'tick', revision: '0', seq: String(i), elapsed: '1', values: [] });
     const bytes = encodeFixtureStream(frames, opening);
     let count = 0;
