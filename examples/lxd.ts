@@ -1,6 +1,7 @@
 /** Launch and clean up a pod on an initialized local LXD node. */
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
+import type { Exec } from 'container-pods';
 import {
   createLocalExec,
   createLxdDriver,
@@ -31,14 +32,15 @@ export async function cleanupPod(driver: { get(name: string): Promise<unknown>; 
   return errors;
 }
 
-/** Require the selected client remote to use a local Unix socket. */
+/** Pin CLI and HTTP discovery to the caller-selected local socket. */
 // prettier-ignore
-export async function requireLocalRemote(command: (args: string[]) => Promise<string>): Promise<void> {
-  const name = (await command(['remote', 'get-default'])).trim();
-  const remotes: unknown = JSON.parse(await command(['remote', 'list', '--format', 'json']));
-  if (typeof remotes !== 'object' || remotes === null || !Object.hasOwn(remotes, name)) throw new Error('Cannot identify local remote');
-  const remote: unknown = (remotes as Record<string, unknown>)[name];
-  if (typeof remote !== 'object' || remote === null || !('Addr' in remote) || typeof remote.Addr !== 'string' || !(remote.Addr === 'unix://' || remote.Addr.startsWith('unix:///'))) throw new Error('Select a local LXD remote');
+export function localExec(exec: Exec, socket: string): Exec {
+  return (request) => {
+    const args = [...(request.args ?? [])];
+    if (request.command === 'lxc') args.unshift('--force-local');
+    if (request.command === 'env' && args[0] === 'LXC_ALIASES=1' && args[1] === 'lxc') args.splice(2, 0, '--force-local');
+    return exec({ ...request, args, env: { ...process.env, ...request.env, LXD_SOCKET: socket } });
+  };
 }
 
 /** Require acknowledged creation and independently observed configuration. */
@@ -47,17 +49,16 @@ export function verifyProfile(status: string | undefined, observed: unknown): vo
   if (status !== 'created' || typeof observed !== 'object' || observed === null || !('config' in observed) || typeof observed.config !== 'object' || observed.config === null || !('environment.EXAMPLE' in observed.config) || observed.config['environment.EXAMPLE'] !== 'ready') throw new Error('Profile was not prepared');
 }
 
-/** Run the example; serialize changes to the client configuration and resource names. */
+/** Run the example; serialize changes to the chosen resource names. */
 // prettier-ignore
 export async function main(): Promise<void> {
-  const local = createLocalExec();
+  // Select the local daemon socket used by this node's LXD snap installation.
+  const local = localExec(createLocalExec(), '/var/snap/lxd/common/lxd/unix.socket');
   const lxc = async (args: string[]): Promise<string> => {
     const result = await local({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });
     if (result.exitCode !== 0) throw new Error(result.stderr);
     return result.stdout;
   };
-  // Refuse remote servers before any write; keep client configuration stable through cleanup.
-  await requireLocalRemote(lxc);
   const driver = createLxdDriver({
     // Live CPU enforcement requires passwordless sudo for the host-side shell helper.
     exec: (request) => request.command === 'sh' ? local({ ...request, command: 'sudo', args: ['-n', 'sh', ...(request.args ?? [])] }) : local(request),
@@ -72,22 +73,24 @@ export async function main(): Promise<void> {
   };
   const matches = (list: unknown[]) => list.filter((item) => typeof item === 'object' && item !== null && 'name' in item && item.name === profileName);
   if (matches(await listProfiles()).length || await driver.get(name)) throw new Error('Name already exists');
-  let attemptedProfile = false;
+  let attemptedProfile = false, attemptedPod = false;
   await withCleanup(async () => {
     // Create a profile with a unique ownership marker and concrete guest configuration.
-    const profile = parseNodeProfile({ profiles: [{ name: profileName, config: { 'environment.EXAMPLE': 'ready', 'user.example-owner': name }, devices: {} }] });
+    const profile = parseNodeProfile({ profiles: [{ name: profileName, config: { 'environment.EXAMPLE': 'ready', 'user.example-owner': name }, devices: { root: { type: 'disk', path: '/', pool: 'default' } } }] });
     if (!profile.ok) throw new Error(profile.error);
     attemptedProfile = true;
     const prepared = await driver.prepare(profile.value);
-    verifyProfile(prepared[0]?.status, JSON.parse(await lxc(['query', `/1.0/profiles/${profileName}?project=default`])) as unknown);
+    if (prepared[0]?.status !== 'created') throw new Error(`Preparation failed: ${JSON.stringify(prepared[0])}`);
+    verifyProfile(prepared[0].status, JSON.parse(await lxc(['query', `/1.0/profiles/${profileName}?project=default`])) as unknown);
     // Attach the prepared profile during creation, before the template starts the pod.
     const template = parseTemplate('{ "image": "ubuntu-minimal:24.04" }');
     if (!template.ok) throw new Error(template.error);
     const launch = await launchTemplate({ ...driver, create: async (image, pod) => {
-      await driver.create(image, pod);
-      await lxc(['--project', 'default', 'profile', 'add', pod, profileName]);
+      attemptedPod = true;
+      await lxc(['--project', 'default', 'init', '--profile', 'default', '--profile', profileName, '--', image, pod]);
     } }, template.value, name);
-    if (launch.steps.some((step) => 'status' in step && step.status === 'failed')) throw new Error('Template launch failed');
+    const failed = launch.steps.find((step) => 'status' in step && step.status === 'failed');
+    if (failed) throw new Error(`Template launch failed: ${JSON.stringify(failed)}`);
     if ((await driver.get(name))?.status !== 'running') throw new Error('Pod is not running');
     const environment = await driver.exec(name, ['/usr/bin/printenv', 'EXAMPLE']);
     if (environment.exitCode !== 0 || environment.stdout.trim() !== 'ready') throw new Error('Profile not in effect');
@@ -120,17 +123,21 @@ export async function main(): Promise<void> {
     console.log('removed');
   }, async () => {
     // Remove a partially launched pod before its profile, retaining all errors.
-    const errors = await cleanupPod(driver, name);
-    if (attemptedProfile) try {
-      const found = matches(await listProfiles());
-      if (found.length > 1) throw new Error('Ambiguous profile inventory');
-      if (found.length) {
-        const item = found[0];
-        if (typeof item !== 'object' || item === null || !('config' in item) || typeof item.config !== 'object' || item.config === null || !('user.example-owner' in item.config) || item.config['user.example-owner'] !== name) throw new Error('Profile ownership unknown');
-        await lxc(['query', `/1.0/profiles/${profileName}?project=default`, '--request', 'DELETE', '--wait']);
-      }
-      if (matches(await listProfiles()).length) throw new Error('Profile remains');
-    } catch (error) { errors.push(error); }
+    const errors = attemptedPod ? await cleanupPod(driver, name) : [];
+    if (attemptedProfile) {
+      let found: unknown[] | undefined;
+      try { found = matches(await listProfiles()); } catch (error) { errors.push(error); }
+      if (!found) try { found = matches(await listProfiles()); } catch (error) { errors.push(error); }
+      if (found) try {
+        if (found.length > 1) throw new Error('Ambiguous profile inventory');
+        if (found.length) {
+          const item = found[0];
+          if (typeof item !== 'object' || item === null || !('config' in item) || typeof item.config !== 'object' || item.config === null || !('user.example-owner' in item.config) || item.config['user.example-owner'] !== name) throw new Error('Profile ownership unknown');
+          await lxc(['query', `/1.0/profiles/${profileName}?project=default`, '--request', 'DELETE', '--wait']);
+        }
+      } catch (error) { errors.push(error); }
+      try { if (matches(await listProfiles()).length) throw new Error('Profile remains'); } catch (error) { errors.push(error); }
+    }
     return errors;
   });
 }
