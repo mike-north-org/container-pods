@@ -1,7 +1,36 @@
 /** Inline Python source for node-local management. It runs without writing helper files. */
 
+/** Exclusive control-file creation shared by lifecycle operations and inspection. */
+export const exclusiveControlFile = String.raw`
+def require_root(path):
+    """Require the directory used as the node's management root."""
+    if not os.path.isdir(path):
+        raise ValueError('Invalid bare root')
+
+def root_entries(path):
+    """Enumerate directory entries using the same observation as inventory."""
+    with os.scandir(path) as entries:
+        return [item.name for item in entries if item.is_dir(follow_symlinks=False)]
+
+def make_stage(path, directory_fd=None):
+    """Create a private directory in the node's staging namespace."""
+    os.mkdir(path, 0o700, dir_fd=directory_fd)
+
+def write_exclusive(path, data, directory_fd=None):
+    """Create a private control or staging file without replacing an existing entry."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=directory_fd)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+    except BaseException:
+        os.unlink(path, dir_fd=directory_fd)
+        raise
+`;
+
 /** Shared control paths, validation and lock ownership for management and admission. */
-export const podControl = String.raw`
+export const podControl =
+  exclusiveControlFile +
+  String.raw`
 import json
 import os
 import shutil
@@ -52,16 +81,6 @@ def read_private(path):
             raise ValueError('Invalid bare control file: ' + path)
         return stream.read()
 
-def write_exclusive(path, data):
-    """Create a private control or staging file without replacing an existing entry."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-    except BaseException:
-        os.unlink(path)
-        raise
-
 def read_state(place):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
@@ -93,8 +112,7 @@ def write_state(place, state):
 
 def acquire_lock():
     """Claim the pod on the node, even when the caller loses its connection."""
-    if not os.path.isdir(root):
-        raise ValueError('Invalid bare root')
+    require_root(root)
     deadline = time.monotonic() + 3
     while True:
         try:
@@ -188,7 +206,7 @@ def create_stage(kind, target=None):
     record = {'pod': name, 'operation': kind, 'target': target, 'token': str(uuid4())}
     stage, payload = stage_location(record)
     absent(stage)
-    os.mkdir(stage, 0o700)
+    make_stage(stage)
     stage_identity = os.lstat(stage)
     try:
         if kind == 'export':
@@ -633,8 +651,7 @@ def manage():
 def run_management():
     """The helper that mutates also releases, except at a fenced transaction boundary."""
     if operation == 'list':
-        with os.scandir(root) as entries:
-            print(json.dumps([item.name for item in entries if item.is_dir(follow_symlinks=False)]))
+        print(json.dumps(root_entries(root)))
         return
     continuation = operation in ('finish-restart', 'finish-import')
     if continuation:

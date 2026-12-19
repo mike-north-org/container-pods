@@ -217,7 +217,9 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - name: Inspect bare macOS readiness
-        run: npx vitest run --project bare-macos test/bare/inspect.test.ts
+        run: |
+          npx vitest run --project bare-macos test/bare/inspect.test.ts --reporter=json --outputFile=inspection-results.json
+          node test/support/check-inspection-report.js inspection-results.json
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
       - run: npm run test:bare-macos
@@ -243,7 +245,9 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - name: Inspect bare Linux readiness
-        run: npx vitest run --project bare-linux test/bare/inspect.test.ts
+        run: |
+          npx vitest run --project bare-linux test/bare/inspect.test.ts --reporter=json --outputFile=inspection-results.json
+          node test/support/check-inspection-report.js inspection-results.json
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
       - run: npm run test:bare-linux

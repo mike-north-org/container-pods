@@ -105,22 +105,22 @@ export function runBareIntegration(
     it('reports a missing interpreter without writing a probe', async () => {
       const missing = join(directory, 'no-python');
       const report = await inspectBareNode({ exec, python: missing, root });
-      expect(report.python).toEqual({ status: 'missing', value: { path: missing, version: null } });
-      expect(report.root).toEqual({
-        status: 'ok',
-        value: { path: root, exists: true, absolute: true, directory: true, owned: true },
+      expect(report.python).toMatchObject({
+        status: 'missing',
+        value: { path: missing, version: null },
       });
-      expect(report.rename).toEqual({ status: 'unsupported', value: null });
+      expect(report.root.status).toBe('unknown');
+      expect(report.rename.status).toBe('unknown');
       expect(await readdir(root)).toEqual([]);
     });
 
     it('reports an executable that is not Python as unsupported', async () => {
       const report = await inspectBareNode({ exec, python: '/bin/echo', root });
-      expect(report.python).toEqual({
+      expect(report.python).toMatchObject({
         status: 'unsupported',
         value: { path: '/bin/echo', version: null },
       });
-      expect(report.root.status).toBe('ok');
+      expect(report.root.status).toBe('unknown');
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -131,7 +131,7 @@ export function runBareIntegration(
         status: 'missing',
         value: { path: missing, exists: false, absolute: true, directory: false, owned: false },
       });
-      expect(report.rename).toEqual({ status: 'unsupported', value: null });
+      expect(report.rename).toMatchObject({ status: 'unknown', value: null });
       const relative = await inspectBareNode({ exec, python, root: '.' });
       expect(relative.root.status).toBe('unsupported');
       expect(relative.root.value.absolute).toBe(false);
@@ -139,32 +139,75 @@ export function runBareIntegration(
       await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it('reports a non-executable interpreter as unsupported', async () => {
+      const path = join(directory, 'not-executable');
+      await writeFile(path, 'not executable', { mode: 0o600 });
+      const report = await inspectBareNode({ exec, python: path, root });
+      expect(report.python.status).toBe('unsupported');
+      expect(report.root.status).toBe('unknown');
+      expect(report.rename.status).toBe('unknown');
+    });
+
     it('cleans the pinned root after its pathname is moved and replaced', async () => {
       const moved = join(directory, 'moved');
       const injected = async (request: Parameters<typeof exec>[0]) => {
         const args = [...(request.args ?? [])];
-        const source = args[5] ?? '';
-        const boundary = '        os.mkdir(source, dir_fd=root_fd)';
+        const source = args[4] ?? '';
+        const boundary = '        make_stage(source, root_fd)';
         expect(source).toContain(boundary);
-        args[5] = source.replace(
+        args[4] = source.replace(
           boundary,
           `${boundary}\n        os.rename(root, ${JSON.stringify(moved)})\n        os.mkdir(root)`,
         );
         return exec({ ...request, args });
       };
       const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.rename.status).toBe('ok');
+      expect(report.rename.status).toBe('unknown');
       expect(await readdir(moved)).toEqual([]);
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('does not report readiness for a replacement at the root pathname', async () => {
+      const moved = join(directory, 'moved-root');
+      const injected = async (request: Parameters<typeof exec>[0]) => {
+        const args = [...(request.args ?? [])];
+        const source = args[4] ?? '';
+        const boundary = '        make_stage(source, root_fd)';
+        expect(source).toContain(boundary);
+        args[4] = source.replace(
+          boundary,
+          `${boundary}\n        os.rename(root, ${JSON.stringify(moved)})\n        open(root, 'w').close()`,
+        );
+        return exec({ ...request, args });
+      };
+      const report = await inspectBareNode({ exec: injected, python, root });
+      expect(report.root.status).not.toBe('ok');
+      expect(report.root.value.directory).toBe(false);
+      expect(report.rename.status).not.toBe('ok');
+      expect(await readdir(moved)).toEqual([]);
+    });
+
+    it('does not report readiness when exclusive lock file creation fails', async () => {
+      const injected = async (request: Parameters<typeof exec>[0]) => {
+        const args = [...(request.args ?? [])];
+        const source = args[4] ?? '';
+        const boundary = "        write_exclusive(lock_name, b'', root_fd)";
+        expect(source).toContain(boundary);
+        args[4] = source.replace(boundary, "        raise PermissionError('lock file denied')");
+        return exec({ ...request, args });
+      };
+      const report = await inspectBareNode({ exec: injected, python, root });
+      expect(report.root.status).not.toBe('ok');
       expect(await readdir(root)).toEqual([]);
     });
 
     it('cleans the source even if the occupied probe disappears', async () => {
       const injected = async (request: Parameters<typeof exec>[0]) => {
         const args = [...(request.args ?? [])];
-        const source = args[5] ?? '';
+        const source = args[4] ?? '';
         const boundary = '        exclusive_rename(source, occupied, root_fd)';
         expect(source).toContain(boundary);
-        args[5] = source.replace(
+        args[4] = source.replace(
           boundary,
           `        os.rmdir(occupied, dir_fd=root_fd)\n${boundary}`,
         );
@@ -179,8 +222,8 @@ export function runBareIntegration(
       if (actualUid === undefined) throw new Error('UID unavailable');
       const injected = async (request: Parameters<typeof exec>[0]) => {
         const args = [...(request.args ?? [])];
-        const source = args[5] ?? '';
-        args[5] = source.replace(
+        const source = args[4] ?? '';
+        args[4] = source.replace(
           'python, root = sys.argv[1:]',
           `python, root = sys.argv[1:]\nos.geteuid = lambda: ${String(actualUid + 1)}`,
         );
@@ -195,71 +238,125 @@ export function runBareIntegration(
       expect(report.rename.status).toBe('ok');
     });
 
-    it('reports the same root facts with a missing interpreter, including a non-directory parent', async () => {
+    it('reports root facts only when the interpreter can observe them', async () => {
       const file = join(directory, 'ordinary-file');
       await writeFile(file, 'x');
       const alias = join(directory, 'root-alias');
       await symlink(root, alias);
-      for (const observedRoot of [alias, join(file, 'child')]) {
+      const dangling = join(directory, 'dangling');
+      await symlink(join(directory, 'absent-target'), dangling);
+      for (const observedRoot of [alias, join(file, 'child'), dangling]) {
         const available = await inspectBareNode({ exec, python, root: observedRoot });
         const unavailable = await inspectBareNode({
           exec,
           python: join(directory, 'absent-python'),
           root: observedRoot,
         });
-        expect(unavailable.root).toEqual(available.root);
-        expect(unavailable.ownership).toEqual(available.ownership);
+        expect(unavailable.root.status).toBe('unknown');
+        expect(available.root.status).toBe(observedRoot === alias ? 'ok' : 'missing');
       }
+    });
+
+    it('does not call an inaccessible root missing', async () => {
+      const injected = async (request: Parameters<typeof exec>[0]) => {
+        const args = [...(request.args ?? [])];
+        const source = args[4] ?? '';
+        expect(source).toContain('    info = os.stat(root)');
+        args[4] = source.replace(
+          '    info = os.stat(root)',
+          "    raise PermissionError('inaccessible')",
+        );
+        return exec({ ...request, args });
+      };
+      const report = await inspectBareNode({ exec: injected, python, root });
+      expect(report.root.status).toBe('unsupported');
+      expect(report.root.value.exists).toBeNull();
+      expect(report.root.value.directory).toBeNull();
+      expect(report.rename.status).toBe('unknown');
     });
 
     it('retains the interpreter version when the rename dependency is unavailable', async () => {
       const injected = async (request: Parameters<typeof exec>[0]) => {
         const args = [...(request.args ?? [])];
-        const source = args[5] ?? '';
+        const source = args[4] ?? '';
         expect(source).toContain('    import ctypes');
-        args[5] = source.replace('    import ctypes', "    raise ImportError('unavailable')");
+        args[4] = source.replace('    import ctypes', "    raise ImportError('unavailable')");
         return exec({ ...request, args });
       };
       const report = await inspectBareNode({ exec: injected, python, root });
       expect(report.python.status).toBe('ok');
       expect(report.python.value.version).toMatch(/^3\.\d+\.\d+$/);
       expect(report.rename.status).toBe('unsupported');
-      expect(report.cleanup).toEqual({ status: 'ok', value: null });
+      expect(report.cleanup).toEqual({ status: 'ok', value: [] });
       expect(await readdir(root)).toEqual([]);
     });
 
     it('reports a cleanup failure and still cleans the other directory', async () => {
       const injected = async (request: Parameters<typeof exec>[0]) => {
         const args = [...(request.args ?? [])];
-        const source = args[5] ?? '';
-        const boundary = '                        os.rmdir(name, dir_fd=root_fd)';
+        const source = args[4] ?? '';
+        const boundary = '                            os.rmdir(name, dir_fd=root_fd)';
         expect(source).toContain(boundary);
-        args[5] = source.replace(
+        args[4] = source.replace(
           boundary,
-          "                        if name.endswith('-occupied'):\n                            raise OSError('cleanup failed')\n" +
+          "                            if name.endswith('-occupied'):\n                                raise OSError('cleanup failed')\n" +
             boundary,
         );
         return exec({ ...request, args });
       };
       const report = await inspectBareNode({ exec: injected, python, root });
       expect(report.cleanup.status).toBe('unsupported');
-      expect(report.cleanup.value).toMatch(/-occupied$/);
-      expect(await readdir(root)).toEqual([report.cleanup.value]);
+      expect(report.cleanup.value).toHaveLength(1);
+      expect(report.cleanup.value[0]).toMatch(/-occupied$/);
+      expect(await readdir(root)).toEqual(report.cleanup.value);
       expect(report.python.status).toBe('ok');
     });
 
+    it('reports all cleanup failures without changing successful rename evidence', async () => {
+      const injected = async (request: Parameters<typeof exec>[0]) => {
+        const args = [...(request.args ?? [])];
+        const source = args[4] ?? '';
+        const boundary = '                            os.rmdir(name, dir_fd=root_fd)';
+        expect(source).toContain(boundary);
+        args[4] = source.replace(
+          boundary,
+          "                            raise OSError('cleanup failed')",
+        );
+        return exec({ ...request, args });
+      };
+      const report = await inspectBareNode({ exec: injected, python, root });
+      expect(report.rename).toEqual({ status: 'ok', value: true });
+      expect(report.cleanup.status).toBe('unsupported');
+      expect(report.cleanup.value).toHaveLength(2);
+      expect((await readdir(root)).sort()).toEqual([...report.cleanup.value].sort());
+    });
+
+    it('treats a probe directory lost before its first identity check as cleaned', async () => {
+      const injected = async (request: Parameters<typeof exec>[0]) => {
+        const args = [...(request.args ?? [])];
+        const source = args[4] ?? '';
+        const boundary = '        info = os.stat(source, dir_fd=root_fd, follow_symlinks=False)';
+        expect(source).toContain(boundary);
+        args[4] = source.replace(boundary, `        os.rmdir(source, dir_fd=root_fd)\n${boundary}`);
+        return exec({ ...request, args });
+      };
+      const report = await inspectBareNode({ exec: injected, python, root });
+      expect(report.cleanup).toEqual({ status: 'ok', value: [] });
+      expect(await readdir(root)).toEqual([]);
+    });
+
     it('leaves directory publication unverified when enumeration or directory creation fails', async () => {
-      for (const operation of ['os.listdir(root_fd)', 'os.mkdir(source, dir_fd=root_fd)']) {
+      for (const operation of ['root_entries(root_fd)', 'make_stage(source, root_fd)']) {
         const injected = async (request: Parameters<typeof exec>[0]) => {
           const args = [...(request.args ?? [])];
-          const source = args[5] ?? '';
+          const source = args[4] ?? '';
           expect(source).toContain(operation);
-          args[5] = source.replace(operation, "raise PermissionError('denied')");
+          args[4] = source.replace(operation, "raise PermissionError('denied')");
           return exec({ ...request, args });
         };
         const report = await inspectBareNode({ exec: injected, python, root });
-        expect(report.rename).toEqual({ status: 'unsupported', value: null });
-        expect(report.cleanup).toEqual({ status: 'ok', value: null });
+        expect(report.rename).toMatchObject({ status: 'unknown', value: null });
+        expect(report.cleanup).toEqual({ status: 'ok', value: [] });
         expect(await readdir(root)).toEqual([]);
       }
     });
