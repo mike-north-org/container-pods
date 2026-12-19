@@ -142,7 +142,13 @@ function archivePath(path: string): string {
 
 /** Project only the observations supported by the provider. */
 function info(name: string, state: BareState): PodInfo {
-  return { name, status: state.status, rawStatus: state.status, metadata: state.metadata };
+  return {
+    name,
+    status: state.status,
+    rawStatus: state.status,
+    metadata: state.metadata,
+    ...(state.instanceId === undefined ? {} : { instanceId: state.instanceId }),
+  };
 }
 
 /** Build the host-independent driver around the selected command semantics. */
@@ -188,13 +194,13 @@ function createBareDriver(
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
     async create(image, name) {
       validateInstanceName(name);
-      await fs('create', name, [nodePath(image), 'stopped']);
+      await fs('create', name, [nodePath(image), 'stopped', randomUUID()]);
     },
     async launch(image, name) {
       validateInstanceName(name);
       const source = nodePath(image);
       await fence(name);
-      await fs('create', name, [source, 'running']);
+      await fs('create', name, [source, 'running', randomUUID()]);
     },
     async start(name) {
       validateInstanceName(name);

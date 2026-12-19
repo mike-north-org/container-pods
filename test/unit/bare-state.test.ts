@@ -2,6 +2,19 @@ import { describe, expect, it } from 'vitest';
 import { parseBareState } from '../../src/bare/state.js';
 
 describe('bare admission state', () => {
+  it('preserves an incarnation identity and leaves legacy states without one', () => {
+    const id = 'e143a1e1-b69b-4a80-a575-70f62de318a1';
+    expect(
+      parseBareState(JSON.stringify({ status: 'stopped', metadata: {}, instanceId: id }), 'linux')
+        .instanceId,
+    ).toBe(id);
+    expect(
+      parseBareState('{"status":"stopped","metadata":{}}', 'linux').instanceId,
+    ).toBeUndefined();
+    expect(() =>
+      parseBareState('{"status":"stopped","metadata":{},"instanceId":42}', 'linux'),
+    ).toThrow();
+  });
   it('reads a stopped state with settings and metadata', () => {
     expect(
       parseBareState('{"status":"stopped","metadata":{"user.label":"value"},"nice":5}', 'macos'),

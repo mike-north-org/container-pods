@@ -87,6 +87,23 @@ export function runBareIntegration(
       await rm(directory, { recursive: true, force: true });
     });
 
+    it('preserves the generated identity across admission and archive restore', async () => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      await driver.start('work');
+      await driver.forceStop('work');
+      expect((await driver.get('work'))?.instanceId).toBe(id);
+      const archive = join(directory, 'work.tar');
+      await driver.export('work', archive);
+      await driver.forceRemove('work');
+      await driver.import(archive, 'work', root);
+      expect((await driver.get('work'))?.instanceId).toBe(id);
+      await driver.forceRemove('work');
+      await driver.create(image, 'work');
+      expect((await driver.get('work'))?.instanceId).not.toBe(id);
+    });
+
     /** Apply settings through the same parsing boundary used by consumers. */
     async function apply(input: unknown) {
       const parsed = parseApplyRequest(input);

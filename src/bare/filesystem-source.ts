@@ -70,7 +70,8 @@ def read_state(place):
     directory(os.path.join(place, 'workspace'))
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
-        or set(data) - {'status', 'metadata', 'nice', 'background'}
+        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId'}
+        or ('instanceId' in data and (not isinstance(data['instanceId'], str) or not data['instanceId']))
         or data.get('status') not in ('stopped', 'running')
         or not isinstance(data.get('metadata'), dict)
         or any(not isinstance(value, str) for value in data['metadata'].values())
@@ -539,14 +540,14 @@ def staged_operation():
     published = False
     try:
         if operation == 'create':
-            image, status = operands
+            image, status, instance_id = operands
             absent(pod)
             directory(image)
             if contains(image, root):
                 raise ValueError('Image contains the bare root')
             payload = create_stage('create')
             copy_image(image, os.path.join(payload, 'workspace'))
-            write_state(payload, {'status': status, 'metadata': {}})
+            write_state(payload, {'status': status, 'metadata': {}, 'instanceId': instance_id})
             publish_pod(payload)
         elif operation == 'export':
             read_state(pod)
