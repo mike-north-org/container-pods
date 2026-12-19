@@ -1,15 +1,13 @@
 /** Exercise the published archive as an isolated ESM and TypeScript consumer. */
 import { execFileSync } from 'node:child_process';
 import console from 'node:console';
-import { mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
-import { createRequire } from 'node:module';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, relative, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import process from 'node:process';
-import { fileURLToPath, pathToFileURL } from 'node:url';
 import ts from 'typescript';
 import { validateContents } from './pack-contents.mjs';
-import { auditSpecifiers, requiredEntries } from './pack-audit.mjs';
+import { requiredEntries } from './pack-audit.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const temp = mkdtempSync(join(tmpdir(), 'container-pods-pack-'));
@@ -41,24 +39,12 @@ try {
   const installed = join(temp, 'node_modules', manifest.name);
   const published = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
   requiredEntries(published.exports);
-  for (const file of files.filter((name) => name.endsWith('.js'))) {
-    const path = join(installed, file);
-    const helper = join(dirname(path), '.pack-resolver.mjs');
-    writeFileSync(helper, 'export const resolve = (name) => import.meta.resolve(name);\n');
-    try {
-      const esm = await import(pathToFileURL(helper).href);
-      const commonjs = createRequire(path).resolve;
-      auditSpecifiers(readFileSync(path, 'utf8'), published.dependencies ?? {}, (name, kind) => {
-        if (kind === 'require') return commonjs(name);
-        const url = esm.resolve(name);
-        if (url.startsWith('file:') && !statSync(fileURLToPath(url)).isFile()) {
-          throw new Error(`Not a file: ${url}`);
-        }
-      });
-    } finally {
-      rmSync(helper);
-    }
-  }
+  run(process.execPath, [
+    '--experimental-import-meta-resolve',
+    join(root, 'scripts/pack-resolve.mjs'),
+    installed,
+    JSON.stringify(files.filter((name) => name.endsWith('.js'))),
+  ]);
   const entries = Object.keys(published.exports).filter((entry) => entry !== './package.json');
   const imports = entries.map((entry) =>
     entry === '.' ? manifest.name : `${manifest.name}/${entry.slice(2)}`,

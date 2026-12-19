@@ -2,7 +2,15 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { cpSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -42,6 +50,21 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     writeFileSync(fixture, 'export const sample = 1;');
     smokeFails(/Forbidden archive entry: dist\/host\.fixture\.js/);
     rmSync(fixture);
+    mkdirSync(join(temp, 'src/__fixtures__'));
+    writeFileSync(join(temp, 'src/__fixtures__/host.ts'), 'export const sample = 1;');
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    smokeFails(/Forbidden archive entry: dist\/__fixtures__\/host/);
+    rmSync(join(temp, 'src/__fixtures__'), { recursive: true });
+    rmSync(join(temp, 'dist/__fixtures__'), { recursive: true });
+    writeFileSync(
+      indexPath,
+      `${index}\nexport const deferred = () => import('./.pack-resolver.mjs');\n`,
+    );
+    smokeFails(/ENOENT/);
     writeFileSync(indexPath, `${index}\nexport const deferred = () => import('./readers');\n`);
     smokeFails(/ENOENT/);
     writeFileSync(indexPath, index);

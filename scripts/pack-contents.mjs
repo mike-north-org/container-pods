@@ -8,7 +8,11 @@ export function validateContents(files, expected) {
     throw new Error('Missing dist declarations');
   }
   for (const file of files) {
-    if (!allowed.has(file)) {
+    if (
+      !allowed.has(file) ||
+      /(^|\/)(?:__)?(?:tests?|fixtures?|specs?)(?:__)?(?:\/|[._-])/i.test(file) ||
+      /[._-](?:tests?|fixtures?|specs?)[._-]/i.test(file)
+    ) {
       throw new Error(`Forbidden archive entry: ${file}`);
     }
   }
