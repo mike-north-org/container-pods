@@ -2,8 +2,9 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { createBareLinuxDriver, createBareMacosDriver } from '../bare-driver.js';
-import type { Exec } from '../exec.js';
+import type { Exec, ExecResult } from '../exec.js';
 import { bareEnvironment, barePythonSupported } from './command.js';
+import { BareExecError } from './filesystem.js';
 import { normalizeBarePath } from './path.js';
 
 /** One observed requirement; unknown means it could not be checked. */
@@ -58,24 +59,14 @@ except OSError:
 print(json.dumps({'version': '.'.join(map(str, sys.version_info[:3])), 'supported': ${barePythonSupported}, 'platform': sys.platform, 'exists': exists, 'directory': directory, 'owner': owner, 'uid': os.geteuid()}))
 `;
 
-/** Distinguish an executor's command-start failure from a transport failure. */
-function isLaunchFailure(error: unknown): error is Error & { code: string } {
-  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string')
-    return false;
-  if ('syscall' in error)
-    return typeof error.syscall === 'string' && error.syscall.startsWith('spawn');
-  return [
-    'ENOENT',
-    'ENOTDIR',
-    'EACCES',
-    'ENAMETOOLONG',
-    'ELOOP',
-    'E2BIG',
-    'ENOEXEC',
-    'EISDIR',
-    'EPERM',
-    'ETXTBSY',
-  ].includes(error.code);
+/** A completed command's own diagnostic, including silent exits and signals. */
+function termination(result: ExecResult): string {
+  return (
+    result.stderr ||
+    (result.signal
+      ? `terminated by signal ${result.signal}`
+      : `exited with code ${String(result.exitCode)}`)
+  );
 }
 
 /**
@@ -124,24 +115,19 @@ export async function inspectBareNode({
     status: 'missing' | 'unsupported',
     reason: string,
   ): Promise<BareInspection> => {
-    try {
-      const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
-      if (uname.exitCode === 0 && uname.signal === null) {
-        system = uname.stdout.trim().toLowerCase();
-        os = {
-          status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported',
-          value: system,
-        };
-      } else
-        os = {
-          status: 'unknown',
-          value: null,
-          reason: uname.stderr || 'OS command did not complete successfully',
-        };
-    } catch (error) {
-      if (!isLaunchFailure(error)) throw error;
-      os = { status: 'unknown', value: null, reason: error.message };
-    }
+    const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
+    if (uname.exitCode === 0 && uname.signal === null) {
+      system = uname.stdout.trim().toLowerCase();
+      os = {
+        status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported',
+        value: system,
+      };
+    } else
+      os = {
+        status: 'unknown',
+        value: null,
+        reason: termination(uname),
+      };
     return {
       os,
       python: { status, value: { path: python, version: null }, reason },
@@ -150,42 +136,18 @@ export async function inspectBareNode({
     };
   };
   if (!safePython) return unavailable('unsupported', 'Invalid interpreter path');
-  let result;
-  for (;;) {
-    try {
-      result = await exec({
-        command: safePython,
-        args: ['-I', '-S', '-B', '-c', facts, safeRoot ?? ''],
-        env: bareEnvironment,
-      });
-      break;
-    } catch (error) {
-      if (!isLaunchFailure(error)) throw error;
-      if (error.code === 'E2BIG' && safeRoot) {
-        safeRoot = undefined;
-        continue;
-      }
-      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR' && error.code !== 'EACCES')
-        return unavailable('unsupported', error.message);
-      let missing = false;
-      try {
-        const stat = await exec({
-          command: '/usr/bin/stat',
-          args: ['-L', safePython],
-          env: bareEnvironment,
-        });
-        missing =
-          stat.signal === null &&
-          stat.exitCode !== 0 &&
-          /(?:No such file or directory|Not a directory)\s*$/.test(stat.stderr);
-      } catch (cause) {
-        if (!isLaunchFailure(cause)) throw cause;
-      }
-      return unavailable(missing ? 'missing' : 'unsupported', error.message);
-    }
-  }
+  // POSIX Exit Status for Commands reserves 126 for non-executable commands
+  // and 127 for commands not found: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_08_02
+  const result = await exec({
+    command: '/bin/sh',
+    args: ['-c', '"$1" -I -S -B -c "$2" "$3"', 'inspect', safePython, facts, safeRoot ?? ''],
+    env: bareEnvironment,
+  });
   if (result.exitCode !== 0 || result.signal !== null)
-    return unavailable('unsupported', result.stderr || 'Interpreter did not run');
+    return unavailable(
+      result.exitCode === 127 && result.signal === null ? 'missing' : 'unsupported',
+      termination(result),
+    );
   let observed: {
     version: string;
     supported: boolean;
@@ -259,28 +221,32 @@ export async function inspectBareNode({
     });
   let failure: unknown;
   let failed = false;
-  let made = false;
-  try {
-    const setup = await run('import os, sys; os.mkdir(sys.argv[1], 0o700)');
-    if (setup.exitCode !== 0 || setup.signal !== null)
-      throw new Error(setup.stderr || 'Image creation failed');
-    made = true;
-    await driver.create(image, name);
-    await driver.remove(name);
-  } catch (error) {
+  let executorFailure: BareExecError | undefined;
+  const setup = await run('import os, sys; os.mkdir(sys.argv[1], 0o700)');
+  const made = setup.exitCode === 0 && setup.signal === null;
+  if (!made) {
     failed = true;
-    failure = error;
+    failure = new Error(termination(setup));
+  } else {
+    try {
+      await driver.create(image, name);
+      await driver.remove(name);
+    } catch (error) {
+      if (error instanceof BareExecError) executorFailure = error;
+      else {
+        failed = true;
+        failure = error;
+      }
+    }
   }
   if (made) {
-    try {
-      const cleanup = await run('import os, sys; os.rmdir(sys.argv[1])');
-      if (cleanup.exitCode !== 0 || cleanup.signal !== null)
-        throw new Error(cleanup.stderr || 'Image cleanup failed');
-    } catch (error) {
-      if (!failed) failure = error;
+    const cleanup = await run('import os, sys; os.rmdir(sys.argv[1])');
+    if (cleanup.exitCode !== 0 || cleanup.signal !== null) {
+      if (!failed) failure = new Error(termination(cleanup));
       failed = true;
     }
   }
+  if (executorFailure) throw executorFailure.rejection;
   return {
     ...current,
     ready: !failed
