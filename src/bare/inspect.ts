@@ -70,19 +70,8 @@ export async function inspectBareNode({
   root,
 }: BareInspectOptions): Promise<BareInspection> {
   let system: string | null = null;
-  try {
-    const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
-    if (uname.exitCode === 0 && uname.signal === null) system = uname.stdout.trim().toLowerCase();
-  } catch (error) {
-    if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
-  }
   let os: BareInspection['os'] = {
-    status:
-      system === null
-        ? 'unknown'
-        : system === 'darwin' || system === 'linux'
-          ? 'ok'
-          : 'unsupported',
+    status: 'unknown',
     value: system,
   };
   let safeRoot: string | undefined;
@@ -111,42 +100,92 @@ export async function inspectBareNode({
     reason: 'Prerequisites not established',
   };
   /** Keep independently observed OS when the interpreter cannot report facts. */
-  const unavailable = (status: 'missing' | 'unsupported', reason: string): BareInspection => ({
-    os,
-    python: { status, value: { path: python, version: null }, reason },
-    root: { status: safeRoot ? 'unknown' : 'unsupported', value: rootValue, reason },
-    ready: unknownReady,
-  });
+  const unavailable = async (
+    status: 'missing' | 'unsupported',
+    reason: string,
+  ): Promise<BareInspection> => {
+    try {
+      const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
+      if (uname.exitCode === 0 && uname.signal === null) {
+        system = uname.stdout.trim().toLowerCase();
+        os = {
+          status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported',
+          value: system,
+        };
+      }
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !('code' in error) ||
+        ![
+          'ENOENT',
+          'EACCES',
+          'ENOTDIR',
+          'ELOOP',
+          'ENOEXEC',
+          'ENAMETOOLONG',
+          'E2BIG',
+          'EPERM',
+        ].includes(String(error.code))
+      )
+        throw error;
+    }
+    return {
+      os,
+      python: { status, value: { path: python, version: null }, reason },
+      root: { status: safeRoot ? 'unknown' : 'unsupported', value: rootValue, reason },
+      ready: unknownReady,
+    };
+  };
   if (!safePython) return unavailable('unsupported', 'Invalid interpreter path');
   let result;
-  try {
-    result = await exec({
-      command: safePython,
-      args: ['-I', '-S', '-B', '-c', facts, safeRoot ?? ''],
-      env: bareEnvironment,
-    });
-  } catch (error) {
-    if (
-      !(error instanceof Error) ||
-      !('code' in error) ||
-      !['ENOENT', 'ENOTDIR', 'EACCES', 'ENAMETOOLONG'].includes(String(error.code))
-    )
-      throw error;
-    if (error.code === 'ENAMETOOLONG') return unavailable('unsupported', error.message);
-    let missing = false;
+  for (;;) {
     try {
-      const stat = await exec({
-        command: '/usr/bin/stat',
-        args: ['-L', safePython],
+      result = await exec({
+        command: safePython,
+        args: ['-I', '-S', '-B', '-c', facts, safeRoot ?? ''],
         env: bareEnvironment,
       });
-      missing =
-        stat.exitCode !== 0 &&
-        /(?:No such file or directory|Not a directory)\s*$/.test(stat.stderr);
-    } catch (cause) {
-      if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
+      break;
+    } catch (error) {
+      if (
+        !(error instanceof Error) ||
+        !('code' in error) ||
+        ![
+          'ENOENT',
+          'ENOTDIR',
+          'EACCES',
+          'ENAMETOOLONG',
+          'ELOOP',
+          'E2BIG',
+          'ENOEXEC',
+          'EISDIR',
+          'EPERM',
+          'ETXTBSY',
+        ].includes(String(error.code))
+      )
+        throw error;
+      if (error.code === 'E2BIG' && safeRoot) {
+        safeRoot = undefined;
+        continue;
+      }
+      if (error.code !== 'ENOENT' && error.code !== 'ENOTDIR' && error.code !== 'EACCES')
+        return unavailable('unsupported', error.message);
+      let missing = false;
+      try {
+        const stat = await exec({
+          command: '/usr/bin/stat',
+          args: ['-L', safePython],
+          env: bareEnvironment,
+        });
+        missing =
+          stat.exitCode !== 0 &&
+          /(?:No such file or directory|Not a directory)\s*$/.test(stat.stderr);
+      } catch (cause) {
+        if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
+      }
+      return unavailable(missing ? 'missing' : 'unsupported', error.message);
     }
-    return unavailable(missing ? 'missing' : 'unsupported', error.message);
   }
   if (result.exitCode !== 0 || result.signal !== null)
     return unavailable('unsupported', result.stderr || 'Interpreter did not run');
