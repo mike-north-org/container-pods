@@ -1256,9 +1256,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (selected.exitCode !== 0 || selected.signal !== null) {
         throw new Error('Cannot identify the selected LXD remote');
       }
-      // List treats equals signs as filters, while exec interprets a colon as
-      // a remote separator. Restrict both commands to one unambiguous token.
-      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(remote)) {
+      // List treats equals signs as filters; the first colon separates the
+      // remote from the resource. An empty remote selects the default instead.
+      // NUL cannot be passed as an argument to the client process.
+      if (remote.length === 0 || /[=:\0]/.test(remote)) {
         throw new TypeError('Invalid LXD remote name for guest update');
       }
       const target = `${remote}:${name}`;

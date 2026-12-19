@@ -134,67 +134,69 @@ it('validates the entire plan and streaming capability before any dispatch', asy
 });
 
 it.each(['buffered', 'stream'] as const)('pins the remote through %s dispatch', async (output) => {
-  let defaultRemote = 'primary';
-  let defaultsRead = 0;
-  let lookups = 0;
-  const selectors: (string | undefined)[] = [];
-  const destinations: string[] = [];
-  const recordExec = (request: ExecRequest): void => {
-    const target = request.args?.[7];
-    if (!target) throw new Error('Missing exec target');
-    destinations.push(target.includes(':') ? target : `${defaultRemote}:${target}`);
-  };
-  const driver = createLxdDriver({
-    project: 'example',
-    canStart: () => false,
-    exec: (request) => {
-      if (request.args?.[2] === 'remote') {
-        defaultsRead += 1;
-        expect(request.args).toEqual(['LXC_ALIASES=1', 'lxc', 'remote', 'get-default']);
-        return Promise.resolve(result(`${defaultRemote}\n`));
-      }
-      if (request.args?.[4] === 'list') {
-        const selector = request.args[8];
-        selectors.push(selector);
-        const remote = selector?.endsWith(':') ? selector.slice(0, -1) : defaultRemote;
-        expect(request.args.at(-1)).toBe('^guest$');
-        const rows =
-          remote === 'primary'
-            ? running
-            : [{ ...running[0], config: { 'volatile.uuid': 'other-instance' } }];
-        // The lookup has observed the original guest, but another client switches the default.
-        if (++lookups === 2) defaultRemote = 'secondary';
-        return Promise.resolve(result(JSON.stringify(rows)));
-      }
-      recordExec(request);
-      return Promise.resolve(
-        JSON.stringify(body(request)).includes('"probe":true')
-          ? result('container-pods-guest-update/1\n')
-          : result(frames(['result', 0, 'completed', 0, null], ['done'])),
-      );
-    },
-    streamingExec: async (request, sink) => {
-      recordExec(request);
-      await sink('stdout', Buffer.from(frames(['result', 0, 'completed', 0, null], ['done'])));
-      return { exitCode: 0, signal: null };
-    },
-  });
-  expect(
-    await updateGuest(driver, 'guest', {
-      expectedInstanceId: id,
-      steps: [{ ...run, output }],
-      onOutput: () => {},
-    }),
-  ).toMatchObject({ status: 'completed', steps: [{ status: 'completed' }] });
-  expect(destinations).toEqual(['primary:guest', 'primary:guest']);
-  expect(selectors).toEqual(['primary:', 'primary:']);
-  expect(defaultsRead).toBe(1);
+  for (const initialRemote of ['primary', '.lab', '-filter', ' remote', 'remote@site']) {
+    let defaultRemote = initialRemote;
+    let defaultsRead = 0;
+    let lookups = 0;
+    const selectors: (string | undefined)[] = [];
+    const destinations: string[] = [];
+    const recordExec = (request: ExecRequest): void => {
+      const target = request.args?.[7];
+      if (!target) throw new Error('Missing exec target');
+      destinations.push(target.includes(':') ? target : `${defaultRemote}:${target}`);
+    };
+    const driver = createLxdDriver({
+      project: 'example',
+      canStart: () => false,
+      exec: (request) => {
+        if (request.args?.[2] === 'remote') {
+          defaultsRead += 1;
+          expect(request.args).toEqual(['LXC_ALIASES=1', 'lxc', 'remote', 'get-default']);
+          return Promise.resolve(result(`${defaultRemote}\n`));
+        }
+        if (request.args?.[4] === 'list') {
+          const selector = request.args[8];
+          selectors.push(selector);
+          const remote = selector?.endsWith(':') ? selector.slice(0, -1) : defaultRemote;
+          expect(request.args.at(-1)).toBe('^guest$');
+          const rows =
+            remote === initialRemote
+              ? running
+              : [{ ...running[0], config: { 'volatile.uuid': 'other-instance' } }];
+          // The lookup has observed the original guest, but another client switches the default.
+          if (++lookups === 2) defaultRemote = 'secondary';
+          return Promise.resolve(result(JSON.stringify(rows)));
+        }
+        recordExec(request);
+        return Promise.resolve(
+          JSON.stringify(body(request)).includes('"probe":true')
+            ? result('container-pods-guest-update/1\n')
+            : result(frames(['result', 0, 'completed', 0, null], ['done'])),
+        );
+      },
+      streamingExec: async (request, sink) => {
+        recordExec(request);
+        await sink('stdout', Buffer.from(frames(['result', 0, 'completed', 0, null], ['done'])));
+        return { exitCode: 0, signal: null };
+      },
+    });
+    expect(
+      await updateGuest(driver, 'guest', {
+        expectedInstanceId: id,
+        steps: [{ ...run, output }],
+        onOutput: () => {},
+      }),
+    ).toMatchObject({ status: 'completed', steps: [{ status: 'completed' }] });
+    expect(destinations).toEqual([`${initialRemote}:guest`, `${initialRemote}:guest`]);
+    expect(selectors).toEqual([`${initialRemote}:`, `${initialRemote}:`]);
+    expect(defaultsRead).toBe(1);
+  }
 });
 
 it.each(['buffered', 'stream'] as const)(
   'refuses ambiguous remote names before lookup or %s execution',
   async (output) => {
-    for (const remote of ['user.fixture=blue', 'other:remote', '-filter', ' remote']) {
+    for (const remote of ['user.fixture=blue', 'other:remote', '']) {
       const calls: ExecRequest[] = [];
       const driver = createLxdDriver({
         project: 'example',
