@@ -3,6 +3,7 @@ import type {
   ApplyResult,
   ExecRequest,
   ExecResult,
+  StreamingExec,
   PodDriver,
   PodInfo,
   PodIPv4Address,
@@ -95,6 +96,43 @@ export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'no
 export type ExecByteCapture = Assert<Equal<ExecRequest['captureOutputBytes'], boolean | undefined>>;
 export type ExecStdoutBytes = Assert<Equal<ExecResult['stdoutBytes'], Uint8Array | undefined>>;
 export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array | undefined>>;
+export type StreamingTransport = Assert<
+  Equal<NonNullable<import('container-pods').LxdDriverOptions['streamingExec']>, StreamingExec>
+>;
+/** Reject type erasure in the packaged method's sink and result. */
+type Exact<A, B> = 0 extends 1 & A ? false : Equal<A, B>;
+type StreamMethod = ReturnType<typeof createLxdDriver>['execStream'];
+type StreamSink = Parameters<StreamMethod>[3];
+export type StreamChannel = Assert<Exact<Parameters<StreamSink>[0], 'stdout' | 'stderr'>>;
+export type StreamBytes = Assert<Exact<Parameters<StreamSink>[1], Uint8Array>>;
+export type StreamResult = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>, Pick<ExecResult, 'exitCode' | 'signal'>>
+>;
+export type StreamExitCode = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['exitCode'], ExecResult['exitCode']>
+>;
+export type StreamSignal = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['signal'], ExecResult['signal']>
+>;
+/** Exercise the packaged driver's complete streaming contract. */
+export async function streamFromPackage(driver: ReturnType<typeof createLxdDriver>) {
+  const result = await driver.execStream(
+    'guest',
+    ['cat'],
+    {
+      stdin: new Uint8Array([0, 255]),
+      signal: new AbortController().signal,
+    },
+    async (channel, bytes) => {
+      const checkedChannel: 'stdout' | 'stderr' = channel;
+      const checkedBytes: Uint8Array = bytes;
+      await Promise.resolve([checkedChannel, checkedBytes]);
+    },
+  );
+  const exitCode: number | null = result.exitCode;
+  const signal: NodeJS.Signals | null = result.signal;
+  return { exitCode, signal };
+}
 export type BareAdmissionStderr = Assert<Equal<BareAdmissionError['stderr'], string>>;
 export const bareErrors = [
   BareAdmissionError,

@@ -157,6 +157,7 @@ describe('LXD lifecycle boundaries', () => {
         '--project',
         'default',
         'exec',
+        '--force-noninteractive',
         '--env',
         'LABEL=a b=c',
         '--',

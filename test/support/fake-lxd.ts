@@ -406,7 +406,9 @@ export class FakeLxd {
       const dash = args.indexOf('--');
       if (dash < 1 || !args[dash + 1]) throw new Error('Missing guest operands');
       const name = args[dash + 1] as string;
-      const env = args.slice(1, dash).filter((value) => value !== '--force-interactive');
+      const env = args
+        .slice(1, dash)
+        .filter((value) => value !== '--force-interactive' && value !== '--force-noninteractive');
       const guest = args.slice(dash + 2);
       args.splice(0, args.length, 'exec', name, ...env, '--', ...guest);
     } else if (args[0] === 'list' && args.length === 5 && args[3] === '--') {
