@@ -5,6 +5,8 @@ import type {
   ExecResult,
   StreamingExec,
   PodDriver,
+  PodInfo,
+  PodIPv4Address,
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
@@ -107,6 +109,13 @@ export const bareErrors = [
 ];
 export type ApplyArgument = Assert<Equal<Parameters<PodDriver['apply']>[1], ParsedApplyRequest>>;
 export type ApplyReturn = Assert<Equal<ReturnType<PodDriver['apply']>, Promise<ParsedApplyResult>>>;
+export type RequiredInstance = Assert<
+  Equal<ReturnType<ReturnType<typeof createLxdDriver>['requireInstance']>, Promise<PodInfo>>
+>;
+export const observedAddress: PodIPv4Address = { address: '192.0.2.1', scope: 'global' };
+export type InterfaceObservations = Assert<
+  Equal<PodInfo['ipv4ByInterface'], Readonly<Record<string, readonly PodIPv4Address[]>> | undefined>
+>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
 // @ts-expect-error An arbitrary page count may be absent.
 export const page: bigint = subVm('').missing;

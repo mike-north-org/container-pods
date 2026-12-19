@@ -12,7 +12,14 @@ export {
   cpuDeltas,
   readContainerMarkers,
 } from './readers.js';
-export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
+export {
+  createLxdDriver,
+  LxdConflictError,
+  StartRefusedError,
+  LxdInventoryError,
+  LxdWrongInstanceTypeError,
+  LxdInstanceNotFoundError,
+} from './lxd-driver.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
@@ -62,7 +69,14 @@ export type {
   TemplateStep,
   TemplateLaunchResult,
 } from './template.js';
-export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
+export type {
+  GuestExecOptions,
+  PodDriver,
+  PodInfo,
+  PodSample,
+  PodStatus,
+  PodIPv4Address,
+} from './pod-driver.js';
 
 export type {
   Settings,

@@ -4,7 +4,8 @@
  * or be interpreted as command-line options.
  */
 export function validateInstanceName(name: string): void {
-  if (!isPodName(name)) {
+  // LXD reserves names that parse as unsigned 64-bit decimal integers.
+  if (!isPodName(name) || (/^[0-9]+$/.test(name) && BigInt(name) <= 18446744073709551615n)) {
     throw new TypeError('Invalid LXD instance name');
   }
 }
