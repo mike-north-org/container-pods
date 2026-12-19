@@ -7,6 +7,8 @@ import type {
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
+  LxdCreateOptions,
+  TemplateLaunchOptions,
 } from 'container-pods';
 // The runtime observes collector streams and does not accept a driver capability.
 type AssertNoDriver<T extends false> = T;
@@ -49,6 +51,12 @@ export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
 export type TemplateArgument = Assert<Equal<Parameters<typeof launchTemplate>[1], ParsedTemplate>>;
+export type CreateOptionsArgument = Assert<
+  Equal<Parameters<ReturnType<typeof createLxdDriver>['create']>[2], LxdCreateOptions | undefined>
+>;
+export type TemplateOptionsArgument = Assert<
+  Equal<Parameters<typeof launchTemplate>[3], TemplateLaunchOptions | undefined>
+>;
 export type PrepareReturn = Assert<
   Equal<ReturnType<ReturnType<typeof createLxdDriver>['prepare']>, Promise<PrepareOutcome[]>>
 >;

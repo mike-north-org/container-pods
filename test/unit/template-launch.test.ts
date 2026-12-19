@@ -7,6 +7,46 @@ import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
+it('refuses creation options when the driver cannot honor them', async () => {
+  const driver = {
+    create: vi.fn(() => Promise.resolve()),
+    start: vi.fn(() => Promise.resolve()),
+    addDiskDevice: vi.fn(() => Promise.resolve()),
+    setEnvironment: vi.fn(() => Promise.resolve()),
+    apply: vi.fn(),
+    exec: vi.fn(),
+  };
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod', {
+    create: { config: { 'user.marker': 'value' } },
+  });
+  expect(result.steps).toMatchObject([{ kind: 'create', status: 'failed' }]);
+  expect(driver.create).not.toHaveBeenCalled();
+});
+
+it('forwards creation options to the explicit capability', async () => {
+  const createWithOptions = vi.fn(() => Promise.reject(new Error('creation uncertain')));
+  const driver = {
+    create: vi.fn(),
+    createWithOptions,
+    start: vi.fn(),
+    addDiskDevice: vi.fn(),
+    setEnvironment: vi.fn(),
+    apply: vi.fn(),
+    exec: vi.fn(),
+  };
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  const create = { config: { 'user.marker': 'value' } };
+  const result = await launchTemplate(driver, template.value, 'pod', { create });
+  expect(createWithOptions).toHaveBeenCalledWith('image', 'pod', create);
+  expect(result.steps).toMatchObject([
+    { kind: 'create', status: 'failed', error: 'creation uncertain' },
+  ]);
+  expect(driver.create).not.toHaveBeenCalled();
+});
+
 it('continues after a hook exits with the interrupt status', async () => {
   const invoke = templateExec((argv) =>
     Promise.resolve({

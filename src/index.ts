@@ -12,7 +12,12 @@ export {
   cpuDeltas,
   readContainerMarkers,
 } from './readers.js';
-export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
+export {
+  createLxdDriver,
+  LxdConflictError,
+  LxdCreateIndeterminateError,
+  StartRefusedError,
+} from './lxd-driver.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
@@ -25,7 +30,7 @@ export type {
   RuntimeReport,
   RuntimeValue,
 } from './runtime.js';
-export type { LxdDriverOptions } from './lxd-driver.js';
+export type { LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
 export {
   createBareMacosDriver,
   createBareLinuxDriver,
@@ -61,6 +66,7 @@ export type {
   TemplateDriver,
   TemplateStep,
   TemplateLaunchResult,
+  TemplateLaunchOptions,
 } from './template.js';
 export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
 
