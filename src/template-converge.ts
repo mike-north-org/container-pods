@@ -109,6 +109,28 @@ function deviceBoolean(value: unknown): unknown {
   return value;
 }
 
+/** Provider defaults for container binds to host paths.
+ * @see https://canonical.com/lxd/docs/v5.21/reference/devices_disk/#device-options
+ */
+const diskDefaults: Readonly<Partial<Record<string, string>>> = {
+  readonly: 'false',
+  recursive: 'false',
+  required: 'true',
+  shift: 'false',
+  propagation: 'private',
+};
+
+/** Provider defaults for host TCP proxies. Unix socket ownership and mode do not apply.
+ * @see https://canonical.com/lxd/docs/v5.21/reference/devices_proxy/#device-options
+ */
+const proxyDefaults: Readonly<Partial<Record<string, string>>> = {
+  bind: 'host',
+  nat: 'false',
+  proxy_protocol: 'false',
+  'security.uid': '0',
+  'security.gid': '0',
+};
+
 /** Compare selected effective devices. Extra devices are outside the declaration. */
 function deviceMatch(
   expanded: unknown,
@@ -128,21 +150,18 @@ function deviceMatch(
       Object.values(observed).some((value) => typeof value !== 'string')
     )
       return undefined;
-    // Omitted boolean fields use the provider default. Other settings must match literally.
-    const booleanDefaults: Readonly<Record<string, string>> =
-      expected.type === 'disk' ? { readonly: 'false' } : { nat: 'false', proxy_protocol: 'false' };
-    const bindDefault = expected.type === 'proxy' ? { bind: 'host' } : {};
-    const canonical = { ...bindDefault, ...booleanDefaults, ...expected };
-    const effective: Readonly<Record<string, unknown>> = {
-      ...bindDefault,
-      ...booleanDefaults,
-      ...observed,
-    };
+    const defaults = expected.type === 'disk' ? diskDefaults : proxyDefaults;
+    const canonical = { ...defaults, ...expected };
+    const effective = { ...defaults, ...observed };
     matches &&=
       Object.keys(effective).length === Object.keys(canonical).length &&
       Object.entries(canonical).every(([key, value]) => {
-        const actual = effective[key];
-        return (Object.hasOwn(booleanDefaults, key) ? deviceBoolean(actual) : actual) === value;
+        // Empty values select the provider default for these optional fields.
+        const fallback = defaults[key];
+        const actual = effective[key] === '' && fallback !== undefined ? fallback : effective[key];
+        return (
+          (fallback === 'true' || fallback === 'false' ? deviceBoolean(actual) : actual) === value
+        );
       });
   }
   return matches;
