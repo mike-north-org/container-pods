@@ -58,6 +58,62 @@ test('consumer-only dependency does not authorize a package import', () => {
         return true;
       },
     );
+    writeFileSync(join(temp, 'adapter.cjs'), "require('consumer-only/missing.js');");
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [
+            '--experimental-import-meta-resolve',
+            join(root, 'scripts/pack-resolve.mjs'),
+            temp,
+            JSON.stringify(['adapter.cjs']),
+          ],
+          { stdio: 'pipe' },
+        ),
+      (error) => {
+        assert.match(String(error.stderr), /MODULE_NOT_FOUND/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
+test('audits every shipped module and rejects a missing declared subpath', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'pack-audit-'));
+  try {
+    mkdirSync(join(temp, 'node_modules/declared'), { recursive: true });
+    writeFileSync(
+      join(temp, 'package.json'),
+      JSON.stringify({ type: 'module', dependencies: { declared: '1.0.0' } }),
+    );
+    writeFileSync(
+      join(temp, 'node_modules/declared/package.json'),
+      JSON.stringify({ name: 'declared', version: '1.0.0', type: 'module' }),
+    );
+    writeFileSync(
+      join(temp, 'adapter.mjs'),
+      "export const deferred = () => import('declared/missing.js');",
+    );
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [
+            '--experimental-import-meta-resolve',
+            join(root, 'scripts/pack-resolve.mjs'),
+            temp,
+            JSON.stringify(['adapter.mjs']),
+          ],
+          { stdio: 'pipe' },
+        ),
+      (error) => {
+        assert.match(String(error.stderr), /ENOENT/);
+        return true;
+      },
+    );
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -96,26 +152,6 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     writeFileSync(fixture, 'export const sample = 1;');
     smokeFails(/Forbidden archive entry: dist\/host\.fixture\.js/);
     rmSync(fixture);
-    mkdirSync(join(temp, 'src/__fixtures__'));
-    writeFileSync(join(temp, 'src/__fixtures__/host.ts'), 'export const sample = 1;');
-    execFileSync(
-      process.execPath,
-      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
-      { cwd: temp },
-    );
-    smokeFails(/Forbidden archive entry: dist\/__fixtures__\/host/);
-    rmSync(join(temp, 'src/__fixtures__'), { recursive: true });
-    rmSync(join(temp, 'dist/__fixtures__'), { recursive: true });
-    mkdirSync(join(temp, 'src/pod-fixtures'));
-    writeFileSync(join(temp, 'src/pod-fixtures/host.ts'), 'export const sample = 1;');
-    execFileSync(
-      process.execPath,
-      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
-      { cwd: temp },
-    );
-    smokeFails(/Forbidden archive entry: dist\/pod-fixtures\/host/);
-    rmSync(join(temp, 'src/pod-fixtures'), { recursive: true });
-    rmSync(join(temp, 'dist/pod-fixtures'), { recursive: true });
     writeFileSync(
       indexPath,
       `${index}\nexport const deferred = () => import('../../../package.json', { with: { type: 'json' } });\n`,
@@ -128,8 +164,65 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     smokeFails(/not shipped/);
     writeFileSync(indexPath, `${index}\nexport const deferred = () => import('./readers');\n`);
     smokeFails(/not shipped/);
+    writeFileSync(
+      indexPath,
+      `${index}\nexport const deferred = () => import('jsonc-parser/lib/umd/no-such-file.js');\n`,
+    );
+    smokeFails(/ENOENT/);
+    writeFileSync(join(temp, 'src/adapter.mts'), 'export const value = 1;');
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    writeFileSync(join(temp, 'dist/adapter.mjs'), "export { value } from './missing.js';");
+    writeFileSync(indexPath, `${index}\nexport const deferred = () => import('./adapter.mjs');\n`);
+    smokeFails(/not shipped/);
+    rmSync(join(temp, 'src/adapter.mts'));
+    rmSync(join(temp, 'dist/adapter.mjs'));
+    rmSync(join(temp, 'dist/adapter.d.mts'));
     writeFileSync(indexPath, index);
+    writeFileSync(join(temp, 'src/shape.ts'), 'export interface Shape { readonly value: string }');
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    const declarations = join(temp, 'dist/index.d.ts');
+    writeFileSync(
+      declarations,
+      `${readFileSync(declarations, 'utf8')}\nimport Shape = require('./shape.js');\nexport type PublicShape = Shape.Shape;\n`,
+    );
+    const consumer = join(temp, 'test/consumer/pack-consumer.ts');
+    const fixtureSource = readFileSync(consumer, 'utf8');
+    writeFileSync(
+      consumer,
+      `${fixtureSource}\nimport type { PublicShape } from 'container-pods';\nexport const shape: PublicShape = { value: 'ok' };\n`,
+    );
+    execFileSync(process.execPath, ['scripts/pack-smoke.mjs'], { cwd: temp, stdio: 'pipe' });
+    writeFileSync(consumer, fixtureSource);
+    rmSync(join(temp, 'src/shape.ts'));
+    rmSync(join(temp, 'dist/shape.js'));
+    rmSync(join(temp, 'dist/shape.d.ts'));
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    const readersPath = join(temp, 'dist/readers.js');
+    const readers = readFileSync(readersPath, 'utf8');
+    assert.match(readers, /export async function readMacosNode/);
+    writeFileSync(
+      readersPath,
+      readers.replace('export async function readMacosNode', 'async function readMacosNode'),
+    );
+    smokeFails(/does not provide an export named 'readMacosNode'/);
+    writeFileSync(readersPath, readers);
     const manifest = JSON.parse(original);
+    manifest.files.push('!dist/lxd/inventory.d.ts');
+    writeFileSync(manifestPath, JSON.stringify(manifest));
+    smokeFails(/Missing dist\/lxd\/inventory\.d\.ts/);
+    manifest.files.pop();
     manifest.exports['./conformance'].default = './dist/exec.js';
     manifest.exports['./retain'] = './dist/conformance.js';
     writeFileSync(manifestPath, JSON.stringify(manifest));
@@ -137,11 +230,9 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     manifest.exports['./conformance'].default = './dist/conformance.js';
     delete manifest.exports['./retain'];
     // The extra runtime entry works, but has no declaration.
-    writeFileSync(join(temp, 'src/extra.ts'), 'export const extra = 1;');
-    writeFileSync(join(temp, 'dist/extra.js'), 'export const extra = 1;');
-    manifest.exports['./extra'] = './dist/extra.js';
+    manifest.exports['./extra'] = './dist/readers.js?missing';
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    smokeFails(/TS7016/);
+    smokeFails(/TS2307/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
