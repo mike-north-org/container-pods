@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec } from '../../src/exec.js';
 import { hasPendingOperation } from '../../src/lxd/operations.js';
+import { LxdOperationObservationError } from '../../src/index.js';
 
 describe('pending LXD operations', () => {
   function driver(output: unknown) {
@@ -31,19 +32,56 @@ describe('pending LXD operations', () => {
 describe('operation URL target scope', () => {
   const output = (url: string): string =>
     JSON.stringify([{ status_code: 103, metadata: { entity_url: url } }]);
-  it('rejects malformed resource URLs even on completed operations', () => {
+  it('ignores resource fields on completed operations', () => {
     const completed = JSON.stringify([
       { status_code: 200, metadata: { entity_url: 'https://example.com/1.0/instances/ctr-1' } },
     ]);
-    expect(() => hasPendingOperation(completed, 'ctr-1', 'default')).toThrow();
+    expect(hasPendingOperation(completed, 'ctr-1', 'default')).toBe(false);
     const original = JSON.stringify([
       { status_code: 200, metadata: { original_entity_url: 'relative/path' } },
     ]);
-    expect(() => hasPendingOperation(original, 'ctr-1', 'default')).toThrow();
+    expect(hasPendingOperation(original, 'ctr-1', 'default')).toBe(false);
     const resources = JSON.stringify([
       { status_code: 200, resources: { instances: ['https://example.com/1.0/instances/ctr-1'] } },
     ]);
-    expect(() => hasPendingOperation(resources, 'ctr-1', 'default')).toThrow();
+    expect(hasPendingOperation(resources, 'ctr-1', 'default')).toBe(false);
+  });
+  it('validates later active rows after a match', () => {
+    expect(() =>
+      hasPendingOperation(
+        JSON.stringify([
+          { status_code: 103, metadata: { entity_url: '/1.0/instances/ctr-1' } },
+          { status_code: 103, resources: { instances: [42] } },
+        ]),
+        'ctr-1',
+        'default',
+      ),
+    ).toThrow();
+  });
+  it('accepts absolute references only at the supplied origin', () => {
+    expect(
+      hasPendingOperation(output('https://example.com/1.0/instances/ctr-1'), 'ctr-1', 'default', {
+        resourceOrigin: 'https://example.com',
+      }),
+    ).toBe(true);
+    expect(() =>
+      hasPendingOperation(output('https://other.example/1.0/instances/ctr-1'), 'ctr-1', 'default', {
+        resourceOrigin: 'https://example.com',
+      }),
+    ).toThrow();
+  });
+  it.each([
+    '/1.0/instances/ctr-1#fragment',
+    '/1.0/instances/ctr-1?project=',
+    'https://user@example.com/1.0/instances/ctr-1',
+    '/1.0/instances/ctr-1?project=%zz',
+    '/1.0/instances/ctr-1?project=%ff',
+  ])('rejects unsafe reference %s', (url) => {
+    expect(() =>
+      hasPendingOperation(output(url), 'ctr-1', 'default', {
+        resourceOrigin: 'https://example.com',
+      }),
+    ).toThrow(LxdOperationObservationError);
   });
   it('distinguishes projects and treats a missing project as default', () => {
     expect(

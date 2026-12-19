@@ -46,17 +46,23 @@ export function parseSample(output: string): PodSample {
   const memoryValue = counter(memory['usage']);
   const swapValue = counter(memory['swap_usage']);
   const stopped = state['status'] === 'Stopped' || state['status_code'] === 102;
+  const live =
+    status === 'Running' || status === 'Frozen' || statusCode === 103 || statusCode === 110;
   const diskBytes: Record<string, number> = {};
   for (const [name, data] of Object.entries(disk)) {
     const usage = counter(object(data)['usage']);
-    if (usage !== undefined && usage !== 0) diskBytes[name] = usage;
+    if (usage !== undefined && (usage > 0 || live)) diskBytes[name] = usage;
   }
   return {
-    ...(!stopped && cpuValue !== undefined && cpuValue > 0 ? { cpuNanoseconds: cpuValue } : {}),
-    ...(!stopped && memoryValue !== undefined && memoryValue > 0
+    ...(!stopped && cpuValue !== undefined && (cpuValue > 0 || live)
+      ? { cpuNanoseconds: cpuValue }
+      : {}),
+    ...(!stopped && memoryValue !== undefined && (memoryValue > 0 || live)
       ? { memoryBytes: memoryValue }
       : {}),
-    ...(!stopped && swapValue !== undefined && swapValue > 0 ? { swapBytes: swapValue } : {}),
+    ...(!stopped && swapValue !== undefined && (swapValue > 0 || live)
+      ? { swapBytes: swapValue }
+      : {}),
     ...(Object.keys(diskBytes).length ? { diskBytes } : {}),
   };
 }

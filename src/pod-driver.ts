@@ -31,11 +31,11 @@ export interface PodInfo {
 
 /** Resource counters; omitted values are unavailable, not zero. */
 export interface PodSample {
-  /** CPU time in nanoseconds since start; absence can mean unavailable or zero. */
+  /** CPU time in nanoseconds since start, when the provider can establish it. */
   readonly cpuNanoseconds?: number;
   /** Memory in use, in bytes. */
   readonly memoryBytes?: number;
-  /** Swap in use, in bytes; absence means not measured or zero. */
+  /** Swap in use, in bytes, when the provider can establish it. */
   readonly swapBytes?: number;
   /** Used bytes by disk device where measurable. */
   readonly diskBytes?: Readonly<Record<string, number>>;

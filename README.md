@@ -179,7 +179,14 @@ serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
 
-Resource samples omit unavailable counters. Capabilities describe controls
+Resource samples retain reported zero CPU, memory, swap and disk counters for
+running or frozen instances; missing, sentinel and ambiguous-state zeroes are
+unavailable. Stopped live counters are omitted. `pendingOperations(name, options)`
+checks exact instance and child snapshot or backup references in active operations.
+Absolute references are accepted only at the caller-confirmed `resourceOrigin`;
+they are never followed. Malformed observations and read failures throw
+`LxdOperationObservationError`. A false result is a point-in-time observation,
+not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
 import takes a caller-selected storage pool.
