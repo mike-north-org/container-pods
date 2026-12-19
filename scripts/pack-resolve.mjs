@@ -1,16 +1,26 @@
 /** Audit runtime imports from every shipped JavaScript module. */
-import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { createRequire, isBuiltin } from 'node:module';
-import { join, relative } from 'node:path';
+import { dirname, join, relative } from 'node:path';
 import process from 'node:process';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { auditSpecifiers } from './pack-audit.mjs';
+import { validateModules } from './pack-policy.mjs';
 
 const installed = realpathSync(process.argv[2]);
 const files = JSON.parse(process.argv[3]);
 const shipped = new Set(files);
 const manifest = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
 const dependencies = { ...manifest.dependencies, ...manifest.peerDependencies };
+validateModules(files, (file) => {
+  let dir = dirname(join(installed, file));
+  while (dir !== installed) {
+    const path = join(dir, 'package.json');
+    if (existsSync(path)) return JSON.parse(readFileSync(path, 'utf8')).type;
+    dir = dirname(dir);
+  }
+  return manifest.type;
+});
 for (const file of files.filter((name) => /\.(?:js|mjs|cjs)$/.test(name))) {
   const path = join(installed, file);
   const commonjs = createRequire(path).resolve;

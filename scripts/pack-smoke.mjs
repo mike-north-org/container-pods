@@ -7,6 +7,7 @@ import { join, relative, resolve } from 'node:path';
 import process from 'node:process';
 import { requiredEntries } from './pack-audit.mjs';
 import { validateContents } from './pack-contents.mjs';
+import { validateExports } from './pack-policy.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const temp = mkdtempSync(join(tmpdir(), 'container-pods-pack-'));
@@ -21,6 +22,7 @@ const run = (command, args, cwd = temp) =>
 
 try {
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
+  run(process.execPath, [join(root, 'scripts/check-source.mjs')], root);
   const output = join(temp, 'compiler-output');
   const emitted = run(
     process.execPath,
@@ -46,6 +48,7 @@ try {
   run('npm', ['install', '--omit=dev', join(temp, packed.filename)]);
   const installed = join(temp, 'node_modules', manifest.name);
   const published = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
+  validateExports(published.exports, files);
   requiredEntries(published.exports);
   run(process.execPath, [
     '--experimental-import-meta-resolve',

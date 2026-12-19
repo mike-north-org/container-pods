@@ -72,7 +72,7 @@ test('consumer-only dependency does not authorize a package import', () => {
           { stdio: 'pipe' },
         ),
       (error) => {
-        assert.match(String(error.stderr), /MODULE_NOT_FOUND/);
+        assert.match(String(error.stderr), /CommonJS/);
         return true;
       },
     );
@@ -96,6 +96,26 @@ test('audits every shipped module and rejects a missing declared subpath', () =>
     writeFileSync(
       join(temp, 'adapter.mjs'),
       "export const deferred = () => import('declared/missing.js');",
+    );
+    mkdirSync(join(temp, 'nested'));
+    writeFileSync(join(temp, 'nested/package.json'), JSON.stringify({ type: 'commonjs' }));
+    writeFileSync(join(temp, 'nested/adapter.js'), "module.require('missing-review-dependency');");
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [
+            '--experimental-import-meta-resolve',
+            join(root, 'scripts/pack-resolve.mjs'),
+            temp,
+            JSON.stringify(['nested/package.json', 'nested/adapter.js']),
+          ],
+          { stdio: 'pipe' },
+        ),
+      (error) => {
+        assert.match(String(error.stderr), /CommonJS archive module/);
+        return true;
+      },
     );
     assert.throws(
       () =>
@@ -152,6 +172,28 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     writeFileSync(fixture, 'export const sample = 1;');
     smokeFails(/Forbidden archive entry: dist\/host\.fixture\.js/);
     rmSync(fixture);
+    const sourceTest = join(temp, 'src/review-layout.test.ts');
+    writeFileSync(sourceTest, 'export const sample = 1;');
+    smokeFails(/Forbidden source path/);
+    rmSync(sourceTest);
+    writeFileSync(
+      join(temp, 'src/adapter.cts'),
+      "module.exports = () => module.require('missing-review-dependency');",
+    );
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    smokeFails(/CommonJS/);
+    rmSync(join(temp, 'src/adapter.cts'));
+    rmSync(join(temp, 'dist/adapter.cjs'));
+    rmSync(join(temp, 'dist/adapter.d.cts'));
+    const jsonManifest = JSON.parse(original);
+    jsonManifest.exports['./package.json'] = './dist/missing-review.json';
+    writeFileSync(manifestPath, JSON.stringify(jsonManifest));
+    smokeFails(/Missing export target/);
+    writeFileSync(manifestPath, original);
     writeFileSync(
       indexPath,
       `${index}\nexport const deferred = () => import('../../../package.json', { with: { type: 'json' } });\n`,
@@ -232,7 +274,7 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     // The extra runtime entry works, but has no declaration.
     manifest.exports['./extra'] = './dist/readers.js?missing';
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    smokeFails(/TS2307/);
+    smokeFails(/Missing export target/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
