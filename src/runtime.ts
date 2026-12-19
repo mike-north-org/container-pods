@@ -1,4 +1,7 @@
-/** Coordinates a caller-owned collector connection and its lifetime. */
+/** Coordinates bounded collector delivery. Queued identities are unique across connections;
+ * the current timeline's frontier suppresses replay. Delivery is not exactly once:
+ * consumers deduplicate using report provenance, and health counts overflow drops.
+ * Admitted readers receive reports before queueing or overflow. */
 import { WireDecoder } from './wire.js';
 
 type Series = Extract<ReturnType<WireDecoder['write']>[number], { kind: 'schema' }>['series'];
@@ -203,11 +206,18 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   // Furthest accepted report, independent of returned objects and queue retention.
   let frontier: { timeline: string; seq: string; subject: string } | null = null;
   const pending = new Set<{
-    resolve: (report: RuntimeReport) => void;
+    resolve: (report: IteratorResult<RuntimeReport, void>) => void;
     reject: (reason: Error) => void;
+    owner: object;
   }>();
   const queue: Entry[] = [];
+  // Only retained identities need membership; removal accompanies every dequeue or eviction.
+  const queued = new Set<string>();
+  const identity = (report: RuntimeReport): string =>
+    JSON.stringify([report.timeline, report.subject, report.seq]);
   const deliver = (entry: Entry): void => {
+    const key = identity(entry.report);
+    if (queued.has(key)) return;
     frontier = {
       timeline: entry.report.timeline,
       seq: entry.report.seq,
@@ -217,13 +227,15 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
     if (waiter) {
       pending.delete(waiter);
       delivered = entry.position;
-      waiter.resolve(entry.report);
+      waiter.resolve({ value: entry.report, done: false });
     } else {
       if (queue.length >= capacity) {
-        queue.shift();
+        const evicted = queue.shift();
+        if (evicted) queued.delete(identity(evicted.report));
         drops++;
       }
       queue.push(entry);
+      queued.add(key);
     }
   };
   const run = async (): Promise<void> => {
@@ -400,19 +412,18 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   };
   const running = run();
   let stopping: Promise<void> | undefined;
-  // Count queued iterator requests as well as reads already awaiting the transport.
-  let iteratorReads = 0;
   /** Take one report while maintaining the delivered resume cursor. */
-  function takeReport(): Promise<RuntimeReport> {
+  function takeReport(owner: object): Promise<IteratorResult<RuntimeReport, void>> {
     if (abort.signal.aborted) return Promise.reject(new RuntimeStoppedError());
     const entry = queue.shift();
     if (entry) {
+      queued.delete(identity(entry.report));
       delivered = entry.position;
-      return Promise.resolve(entry.report);
+      return Promise.resolve({ value: entry.report, done: false });
     }
     if (pending.size >= capacity) return Promise.reject(new RuntimeCapacityError());
-    const read = new Promise<RuntimeReport>((resolve, reject) => {
-      pending.add({ resolve, reject });
+    const read = new Promise<IteratorResult<RuntimeReport, void>>((resolve, reject) => {
+      pending.add({ resolve, reject, owner });
     });
     void read.catch(() => {});
     return read;
@@ -420,33 +431,31 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   return {
     /** Consume reports in delivery order without invoking caller code in the stream loop. */
     [Symbol.asyncIterator](): AsyncGenerator<RuntimeReport, void, unknown> {
-      const iterator = (async function* (): AsyncGenerator<RuntimeReport, void, unknown> {
-        for (;;) yield await takeReport();
-      })();
+      const owner = {};
+      let ended = false;
+      const end = (): void => {
+        ended = true;
+        for (const waiter of pending) {
+          if (waiter.owner === owner) {
+            pending.delete(waiter);
+            waiter.resolve({ value: undefined, done: true });
+          }
+        }
+      };
       return {
-        next(value?: unknown) {
-          if (stopped()) return Promise.reject(new RuntimeStoppedError());
-          if (iteratorReads >= capacity) return Promise.reject(new RuntimeCapacityError());
-          iteratorReads++;
-          const read = iterator.next(value).then(
-            (result) => {
-              iteratorReads--;
-              return result;
-            },
-            (error: unknown) => {
-              iteratorReads--;
-              throw error;
-            },
-          );
-          // Shutdown may precede the caller's observation of this returned promise.
-          void read.catch(() => {});
-          return read;
+        next() {
+          if (ended) return Promise.resolve({ value: undefined, done: true });
+          return takeReport(owner);
         },
-        return(value: void | PromiseLike<void>) {
-          return iterator.return(value);
+        return() {
+          end();
+          return Promise.resolve({ value: undefined, done: true });
         },
         throw(error: unknown) {
-          return iterator.throw(error);
+          end();
+          // Async iterator throw preserves the caller's rejection value.
+          // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+          return Promise.reject(error);
         },
         [Symbol.asyncIterator]() {
           return this;
@@ -472,6 +481,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
       for (const waiter of pending) waiter.reject(new RuntimeStoppedError());
       pending.clear();
       queue.length = 0;
+      queued.clear();
       delivered = null;
       frontier = null;
       const closed = closeConnection();

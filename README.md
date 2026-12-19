@@ -110,11 +110,20 @@ caller supplies the capacity and an abortable reconnect delay; the
 runtime does not open sockets or choose a schedule.
 Capacity independently bounds queued reports and pending reads. Further reads
 reject with `RuntimeCapacityError`.
+Runtime retention remains bounded by these configured capacities regardless of
+iterator calls or collector input. A waiting admitted reader receives a report
+before it is queued or an overflow drop is counted. Iterator return and throw
+end that iterator and settle its pending reads immediately.
 
 Async iteration receives reports with the collector subject, timeline, sequence,
 replay status, completeness and readings. Raw values are decimal strings;
 missing values are null. Report time is the checkpoint wall anchor advanced by
 the elapsed boot milliseconds carried by ticks.
+Queued report identities (timeline, subject, sequence) are unique across
+reconnections, including returns to an earlier collector. The current timeline's
+frontier also suppresses replay. Delivery across time is not exactly once;
+consumers must deduplicate delivered reports using their provenance. Overflow
+evicts the oldest queued report and increments `health().drops`.
 `health().events` holds recent timeline changes, gap ranges, and terminal
 reasons even when no sample is produced. The history is bounded by capacity;
 `health().eventDrops` counts events evicted from it.
