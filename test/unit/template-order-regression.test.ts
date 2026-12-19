@@ -5,6 +5,35 @@ import { parseApplyResult } from '../../src/settings.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { templateExec } from '../support/template-exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
+
+it('persists LXD CPU weight before starting when live enforcement is unavailable', async () => {
+  const fake = new FakeLxd('scope');
+  const driver = createLxdDriver({ project: 'scope', canStart: () => true, exec: fake.exec });
+  const parsed = parseTemplate(
+    JSON.stringify({
+      image: 'image',
+      customizations: {
+        'container-pods': { settings: { cpuWeight: { action: 'set', value: 500 } } },
+      },
+    }),
+  );
+  if (!parsed.ok) throw new Error(parsed.error);
+  const result = await launchTemplate(driver, parsed.value, 'pod');
+  const apply = result.steps.find((step) => step.kind === 'apply');
+  expect(apply).toMatchObject({
+    status: 'ok',
+    applyResult: { cpuWeight: { status: 'configured-only' } },
+  });
+  expect(result.steps.at(-1)?.kind).toBe('start');
+  const response = await fake.exec({
+    command: 'env',
+    args: ['LXC_ALIASES=1', 'lxc', 'query', '/1.0/instances/pod?project=scope'],
+  });
+  expect(
+    (JSON.parse(response.stdout) as { config: Record<string, string> }).config['raw.lxc'],
+  ).toBe('lxc.cgroup2.cpu.weight = 500');
+});
 
 it('writes a literal dash as structured project-scoped environment', async () => {
   const calls: ExecRequest[] = [];

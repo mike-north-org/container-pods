@@ -1,5 +1,10 @@
 /** An isolated LXD command double for portable driver cases. */
 import type { Exec, ExecResult } from '../../src/exec.js';
+import { createHash } from 'node:crypto';
+import { createLocalExec } from '../../src/exec.js';
+import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import type { ConformanceScenario } from '../../src/conformance.js';
 
 interface Instance {
@@ -25,6 +30,23 @@ export class FakeLxd {
   memoryEnforcement: string | undefined;
   /** A profile-provided limit to expose when a local override is cleared. */
   profileMemory: string | undefined;
+  /** Profile-provided raw LXC configuration, independent of local overrides. */
+  profileRawLxc: string | undefined;
+  /** Project policy controlling low-level container options. */
+  restricted = false;
+  /** Allow low-level configuration in an otherwise restricted project. */
+  allowLowLevel = false;
+  /** Refuse local raw LXC writes when set. */
+  rawLxcRefusal: string | undefined;
+  /** Live cgroup value and fault controls for host observations. */
+  cpuWeight = '100';
+  /** Count attempts to invoke the host-side CPU weight helper. */
+  cpuWeightWriteAttempts = 0;
+  cpuWeightWriteRefusal: string | undefined;
+  /** Model init in a nested namespace whose root repeats the payload name. */
+  nestedCpuNamespace = false;
+  /** Model a static mount shadowing the payload or one of its descendants. */
+  cpuMountShadow: string | undefined;
   /** Override effective guest memory independently of stored configuration. */
   memoryObservation: string | undefined;
   /** Refuse memory configuration writes when set. */
@@ -62,6 +84,81 @@ export class FakeLxd {
   private readonly pinnedAddresses = new Set<string>();
   private readonly runtimeMarkers = new Set<string>();
   private observation: ConformanceScenario | undefined;
+
+  /** Execute the host helper against an isolated representation of proc and cgroupfs. */
+  private async runWeightHelper(
+    script: string,
+    weight: string,
+    expected: string,
+  ): Promise<ExecResult> {
+    const root = await mkdtemp(join(tmpdir(), 'fake-lxd-weight-'));
+    try {
+      const proc = join(root, 'proc');
+      const init = join(proc, '1234');
+      const hierarchy = join(root, 'hierarchy');
+      const payload = this.nestedCpuNamespace
+        ? join(hierarchy, expected, 'child', expected)
+        : join(hierarchy, expected);
+      const fds = join(root, 'fds');
+      await mkdir(payload, { recursive: true });
+      await mkdir(init, { recursive: true });
+      await mkdir(fds);
+      await symlink(init, join(fds, '3'));
+      await symlink(join(payload, 'cpu.weight'), join(fds, '4'));
+      await symlink(join(payload, 'cpu.weight'), join(fds, '5'));
+      // Regular files retain trailing bytes on short writes, unlike cgroup controls.
+      const initial =
+        this.cpuWeight.length > weight.length ? '1'.repeat(weight.length) : this.cpuWeight;
+      await writeFile(join(payload, 'cpu.weight'), `${initial}\n`);
+      await writeFile(
+        join(init, 'cgroup'),
+        `0::/${this.nestedCpuNamespace ? `${expected}/child/${expected}` : expected}/init.scope\n`,
+      );
+      await writeFile(
+        join(init, 'mountinfo'),
+        `1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n${this.cpuMountShadow === undefined ? '' : `2 1 0:2 / /sys/fs/cgroup/${expected}${this.cpuMountShadow} rw - tmpfs tmpfs rw\n`}`,
+      );
+      const curl = join(root, 'curl');
+      await writeFile(
+        curl,
+        `#!/bin/sh\nprintf '%s\n' '{"metadata":{"status":"Running","pid":1234}}'\n`,
+      );
+      await chmod(curl, 0o700);
+      const nsenter = join(root, 'nsenter');
+      await writeFile(nsenter, '#!/bin/sh\nprintf "0::/init.scope\\n"\n');
+      await chmod(nsenter, 0o700);
+      if (this.cpuWeightWriteRefusal)
+        return { exitCode: 1, signal: null, stdout: '', stderr: this.cpuWeightWriteRefusal };
+      const result = await createLocalExec()({
+        command: 'sh',
+        args: [
+          '-c',
+          script,
+          'cpu-weight',
+          proc,
+          '1234',
+          'socket',
+          'http://lxd/state',
+          fds,
+          weight,
+          expected,
+          join(init, 'mountinfo'),
+          hierarchy,
+        ],
+        env: {
+          PATH: `${root}:${process.env.PATH ?? ''}`,
+          FIX_MOUNT: join(init, 'mountinfo'),
+          FIX_WEIGHT: join(payload, 'cpu.weight'),
+          FIX_FDS: fds,
+        },
+      });
+      this.cpuWeight = (await readFile(join(payload, 'cpu.weight'), 'utf8')).trim();
+      if (result.exitCode === 0) this.writes++;
+      return result;
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  }
 
   /** Arrange fabricated observations or change the instance state. */
   readonly prepare = (scenario: ConformanceScenario, name: string): void => {
@@ -106,7 +203,7 @@ export class FakeLxd {
       if (url.pathname === '/1.0/profiles/test-profile')
         return Promise.resolve(
           ok(
-            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory } } })}`,
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { config: { 'limits.memory': this.profileMemory, 'raw.lxc': this.profileRawLxc } } })}`,
           ),
         );
       const stateMatch = /^\/1\.0\/instances\/([^/]+)\/state$/.exec(url.pathname);
@@ -120,11 +217,23 @@ export class FakeLxd {
           });
         return Promise.resolve(
           ok(
-            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
+            `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status: current.status, pid: current.status === 'Running' ? 1234 : 0, memory: { total: Number(this.memoryObservation ?? current.config['limits.memory'] ?? 8589934592) } } })}`,
           ),
         );
       }
       const match = /^\/1\.0\/instances\/([^/]+)$/.exec(url.pathname);
+      if (!match && !args.includes('PATCH')) {
+        return this.exec({
+          command: 'env',
+          args: ['LXC_ALIASES=1', 'lxc', 'query', `${url.pathname}${url.search}`],
+        }).then((response) =>
+          response.exitCode === 0
+            ? ok(
+                `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: JSON.parse(response.stdout) as unknown })}`,
+              )
+            : { ...response, exitCode: 22, stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}' },
+        );
+      }
       const instance = match ? this.instances.get(decodeURIComponent(match[1] ?? '')) : undefined;
       if (!instance)
         return Promise.resolve({
@@ -132,7 +241,9 @@ export class FakeLxd {
           exitCode: 22,
           stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
         });
-      const etag = `"${JSON.stringify([instance.config, instance.devices]).replaceAll('"', '')}"`;
+      const etag = `"${createHash('sha256')
+        .update(JSON.stringify([instance.config, instance.devices]))
+        .digest('hex')}"`;
       if (args.includes('PATCH')) {
         const validator = args.find((arg) => arg.startsWith('If-Match: '));
         if (validator !== undefined && validator !== `If-Match: ${etag}`)
@@ -148,12 +259,15 @@ export class FakeLxd {
         };
         this.writes++;
         if (data.config) {
-          this.memoryWrites++;
-          if (this.memoryRefusal)
+          if (Object.hasOwn(data.config, 'limits.memory')) this.memoryWrites++;
+          const refusal =
+            (Object.hasOwn(data.config, 'limits.memory') && this.memoryRefusal) ||
+            (Object.hasOwn(data.config, 'raw.lxc') && this.rawLxcRefusal);
+          if (refusal)
             return Promise.resolve({
-              ...fail(this.memoryRefusal),
+              ...fail(refusal),
               exitCode: 22,
-              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: this.memoryRefusal })}`,
+              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: refusal })}`,
             });
           for (const [key, value] of Object.entries(data.config)) {
             if (value === '') Reflect.deleteProperty(instance.config, key);
@@ -173,15 +287,28 @@ export class FakeLxd {
         expanded_devices: { ...instance.expanded_devices, ...instance.devices },
         status: instance.status,
         type: this.instanceType,
+        config: instance.config,
         location: this.instanceLocation,
         expanded_config: {
+          ...(this.profileRawLxc === undefined ? {} : { 'raw.lxc': this.profileRawLxc }),
           ...instance.config,
           ...(this.memoryEnforcement ? { 'limits.memory.enforce': this.memoryEnforcement } : {}),
         },
-        profiles: this.profileMemory === undefined ? [] : ['test-profile'],
+        profiles:
+          this.profileMemory === undefined && this.profileRawLxc === undefined
+            ? []
+            : ['test-profile'],
       };
       return Promise.resolve(
         ok(`HTTP/1.1 200 OK\r\nETag: ${etag}\r\n\r\n${JSON.stringify({ metadata })}`),
+      );
+    }
+    if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
+      this.cpuWeightWriteAttempts++;
+      return this.runWeightHelper(
+        request.args[1] ?? '',
+        request.args[8] ?? '',
+        request.args[9] ?? '',
       );
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
@@ -212,7 +339,12 @@ export class FakeLxd {
           ok(
             JSON.stringify({
               name: this.project,
-              config: { 'features.networks': 'true', 'features.profiles': 'true' },
+              config: {
+                'features.networks': 'true',
+                'features.profiles': 'true',
+                restricted: String(this.restricted),
+                ...(this.allowLowLevel ? { 'restricted.containers.lowlevel': 'allow' } : {}),
+              },
             }),
           ),
         );
@@ -299,7 +431,11 @@ export class FakeLxd {
       args.length === 2
     )
       return Promise.resolve(
-        ok(JSON.stringify({ config: { 'limits.memory': this.profileMemory } })),
+        ok(
+          JSON.stringify({
+            config: { 'limits.memory': this.profileMemory, 'raw.lxc': this.profileRawLxc },
+          }),
+        ),
       );
     if (verb === 'query' && args[1] === '/1.0?project=default' && args.length === 2)
       return Promise.resolve(
@@ -382,6 +518,14 @@ export class FakeLxd {
         const instance = this.instances.get(decodeURIComponent(instancePath[1] as string));
         if (!instance) return Promise.resolve(fail('not found'));
         const data = JSON.parse(args[5] as string) as { config: Record<string, string | null> };
+        if (Object.keys(data.config).join() === 'raw.lxc') {
+          if (this.rawLxcRefusal) return Promise.resolve(fail(this.rawLxcRefusal));
+          const value = data.config['raw.lxc'];
+          if (value === '' || value === null) delete instance.config['raw.lxc'];
+          else if (typeof value === 'string') instance.config['raw.lxc'] = value;
+          else throw new Error('Invalid raw LXC value');
+          return Promise.resolve(ok());
+        }
         if (Object.keys(data.config).every((key) => key.startsWith('environment.'))) {
           for (const [key, value] of Object.entries(data.config)) {
             if (typeof value !== 'string') throw new Error('Invalid environment');
@@ -409,8 +553,15 @@ export class FakeLxd {
               expanded_devices: instance.expanded_devices,
               status: instance.status,
               type: instance.type,
-              expanded_config: instance.config,
-              profiles: this.profileMemory === undefined ? [] : ['test-profile'],
+              config: instance.config,
+              expanded_config: {
+                ...(this.profileRawLxc === undefined ? {} : { 'raw.lxc': this.profileRawLxc }),
+                ...instance.config,
+              },
+              profiles:
+                this.profileMemory === undefined && this.profileRawLxc === undefined
+                  ? []
+                  : ['test-profile'],
               ephemeral: this.ephemeral.has(instance.name),
             }),
           ),
@@ -438,6 +589,7 @@ export class FakeLxd {
           ok(
             JSON.stringify({
               status: instance.status,
+              pid: instance.status === 'Running' ? 1234 : 0,
               cpu: { usage: 5 },
               memory: {
                 usage: 8,
@@ -579,6 +731,8 @@ export class FakeLxd {
         if (probe?.[1])
           return Promise.resolve(ok(`${probe[1]}HOME=/root\0PATH=/usr/bin:/bin\0${probe[1]}`));
       }
+      if (guest.join(' ') === 'cat /sys/fs/cgroup/cpu.weight')
+        return Promise.resolve(ok(`${this.cpuWeight}\n`));
       if (guest.join(' ') === 'cat /sys/fs/cgroup/memory.max') {
         const instance = this.instances.get(args[1]);
         return Promise.resolve(

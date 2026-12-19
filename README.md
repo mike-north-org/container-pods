@@ -341,9 +341,22 @@ independently, without rounding or rescaling. Each set or clear has an outcome:
 observed in effect, `conflict` means the instance changed before the write,
 `failed` reports a write error, and `unsupported` means
 the driver cannot express the setting exactly and did not write it. Leave and
-omitted settings have no outcome. LXD supports memory limits; CPU weight,
-instance nice, and extensions are unsupported. Memory limits apply to containers
-with hard enforcement. Values must be multiples of 4096 bytes on x86_64 and
+omitted settings have no outcome. LXD supports memory limits and CPU weight;
+instance nice and extensions are unsupported. CPU weight uses the exact cgroup v2
+range 1–10000. An enforced result means the persistent configuration and live
+weight were observed at apply time. LXD may rewrite the live weight; callers
+must re-apply after changing instance CPU limits. CPU weight is unsupported if
+an attached profile supplies `raw.lxc`, if `limits.cpu.priority` is set, or if
+the project blocks low-level container configuration. Clear removes the local
+weight assignment and restores the live cgroup default of 100. Live CPU
+enforcement requires a local Unix-socket remote, util-linux `nsenter`, and permission to
+write host cgroup files. The helper enters only the pinned init's cgroup namespace
+to compare membership with host observations, and writes on the host cgroup mount.
+Container root can race init between cgroups during the four reads. The target is
+constrained to an ancestor or the current cgroup with the payload name, and the
+value written is always the caller's requested weight. A host
+root adversary racing the write is outside the threat model. Memory limits apply to containers with hard enforcement. Values
+must be multiples of 4096 bytes on x86_64 and
 s390x, and 65536 bytes on other or unknown architectures. Clear removes the
 local limit and is unsupported when an attached profile supplies a limit.
 After clear, LXD reports configured-only because its state API cannot distinguish

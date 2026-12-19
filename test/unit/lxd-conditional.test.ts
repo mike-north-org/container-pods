@@ -198,7 +198,7 @@ it('does not overwrite a concurrent change in the fake backend', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await driver.apply('pod', parsed.value);
   expect(result.memoryMax?.status).toBe('conflict');
-  expect(result.cpuWeight?.status).toBe('unsupported');
+  expect(result.cpuWeight?.status).toBe('conflict');
   expect(result.nice).toBeUndefined();
   expect(result.extensions?.['example']?.status).toBe('unsupported');
   expect(result.extensions?.['skip']).toBeUndefined();
