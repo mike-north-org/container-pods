@@ -474,8 +474,9 @@ carry read-back evidence; `conflict`, `failed` and `unverified` include a
 reason and whether the step may have changed the host. A lost worker response
 can leave multiple stages uncertain. Bootstrap does not replay uncertain writes
 or clean up. A later invocation makes new observations. Initialization is
-refused when the daemon's pristine state cannot be established; the current
-baseline table contains no recognized releases.
+refused when the daemon's pristine state cannot be established. Baselines cover
+the 5.21 and 6.10 series; a different series or a changed observed shape is
+refused. Patch versions within a supported series are accepted.
 
 An optional local account and its existing socket-access group authorize a
 membership append. That group can grant root-equivalent control over the host.

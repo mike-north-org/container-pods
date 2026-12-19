@@ -36,6 +36,7 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
         concurrent
           .map((outcomes) => outcomes.find((outcome) => outcome.step === step)?.status)
           .sort(),
+        JSON.stringify(concurrent),
       ).toEqual(['already-satisfied', 'changed']);
     }
     for (const outcomes of concurrent) {

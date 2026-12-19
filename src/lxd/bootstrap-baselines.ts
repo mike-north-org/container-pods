@@ -1,5 +1,10 @@
 /** Version-specific pristine observations accepted for initialization. */
-const baselines: Readonly<Record<string, unknown>> = Object.freeze({});
+import { pristine521, pristine610 } from './bootstrap-fixtures.js';
+
+const baselines: Readonly<Record<string, unknown>> = Object.freeze({
+  '5.21': pristine521,
+  '6.10': pristine610,
+});
 
 /** Return a trusted baseline only for an explicitly recognized daemon version. */
 export function selectBootstrapBaseline(observation: unknown): unknown {
@@ -10,5 +15,7 @@ export function selectBootstrapBaseline(observation: unknown): unknown {
     typeof observation.version !== 'string'
   )
     return undefined;
-  return Object.hasOwn(baselines, observation.version) ? baselines[observation.version] : undefined;
+  const match = /^(\d+\.\d+)\.\d+$/.exec(observation.version);
+  const series = match?.[1];
+  return series && Object.hasOwn(baselines, series) ? baselines[series] : undefined;
 }

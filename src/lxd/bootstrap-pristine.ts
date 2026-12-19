@@ -1,4 +1,5 @@
 /** Compare a complete daemon observation with a trusted version-specific baseline. */
+import { pristine521, pristine610 } from './bootstrap-fixtures.js';
 
 /** Writable configuration values must be present as string maps. */
 function stringMap(value: unknown): boolean {
@@ -11,7 +12,25 @@ function stringMap(value: unknown): boolean {
 }
 
 /** JSON structural equality preserves absence and distinguishes every array entry. */
-function equal(left: unknown, right: unknown): boolean {
+function equal(left: unknown, right: unknown, path = '', captured = false): boolean {
+  if (
+    captured &&
+    (path === 'version' ||
+      path === 'config.volatile.uuid' ||
+      /^(operations\.success\.\d+)\.(id|created_at|updated_at)$/.test(path))
+  ) {
+    if (typeof left !== 'string' || typeof right !== 'string') return false;
+    if (path === 'version')
+      return (
+        /^\d+\.\d+\.\d+$/.test(left) &&
+        left.split('.').slice(0, 2).join('.') === right.split('.').slice(0, 2).join('.')
+      );
+    if (path.endsWith('id') || path.endsWith('uuid'))
+      return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(left);
+    return (
+      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(left) && !Number.isNaN(Date.parse(left))
+    );
+  }
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object')
     return left === right;
   if (Array.isArray(left) || Array.isArray(right))
@@ -19,19 +38,23 @@ function equal(left: unknown, right: unknown): boolean {
       Array.isArray(left) &&
       Array.isArray(right) &&
       left.length === right.length &&
-      left.every((item, index) => equal(item, right[index]))
+      left.every((item, index) => equal(item, right[index], `${path}.${String(index)}`, captured))
     );
   const a = left as Record<string, unknown>;
   const b = right as Record<string, unknown>;
   const keys = Object.keys(a);
   return (
     keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && equal(a[key], b[key]))
+    keys.every(
+      (key) =>
+        Object.hasOwn(b, key) && equal(a[key], b[key], path ? `${path}.${key}` : key, captured),
+    )
   );
 }
 
 /** Exact equality is evidence only against a separately established, complete baseline. */
 export function isPristineObservation(observation: unknown, baseline: unknown): boolean {
+  const captured = baseline === pristine521 || baseline === pristine610;
   if (typeof baseline !== 'object' || baseline === null || Array.isArray(baseline)) return false;
   const expected = baseline as Record<string, unknown>;
   const keys = [
@@ -105,9 +128,10 @@ export function isPristineObservation(observation: unknown, baseline: unknown): 
     typeof expected.operations !== 'object' ||
     expected.operations === null ||
     Array.isArray(expected.operations) ||
-    Object.values(expected.operations).some(
-      (value: unknown) => !Array.isArray(value) || value.length !== 0,
-    )
+    (!captured &&
+      Object.values(expected.operations).some(
+        (value: unknown) => !Array.isArray(value) || value.length !== 0,
+      ))
   )
     return false;
   for (const key of ['projects', 'profiles']) {
@@ -133,5 +157,5 @@ export function isPristineObservation(observation: unknown, baseline: unknown): 
         return false;
     }
   }
-  return equal(observation, baseline);
+  return equal(observation, baseline, '', captured);
 }
