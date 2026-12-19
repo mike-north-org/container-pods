@@ -791,7 +791,7 @@ it('configures a loopback TCP proxy with identical ports', async () => {
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
   });
-  await driver.addProxyDevice('pod', 'port-3000', 3000);
+  await driver.addProxyDevice('pod', '42', 3000);
   expect(calls[0]).toEqual([
     'LXC_ALIASES=1',
     'lxc',
@@ -801,7 +801,7 @@ it('configures a loopback TCP proxy with identical ports', async () => {
     'device',
     'add',
     'pod',
-    'port-3000',
+    '42',
     'proxy',
     'listen=tcp:127.0.0.1:3000',
     'connect=tcp:127.0.0.1:3000',
