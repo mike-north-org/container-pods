@@ -88,6 +88,12 @@ export type StreamBytes = Assert<Exact<Parameters<StreamSink>[1], Uint8Array>>;
 export type StreamResult = Assert<
   Exact<Awaited<ReturnType<StreamMethod>>, Pick<ExecResult, 'exitCode' | 'signal'>>
 >;
+export type StreamExitCode = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['exitCode'], ExecResult['exitCode']>
+>;
+export type StreamSignal = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>['signal'], ExecResult['signal']>
+>;
 /** Exercise the packaged driver's complete streaming contract. */
 export async function streamFromPackage(driver: ReturnType<typeof createLxdDriver>) {
   const result = await driver.execStream(

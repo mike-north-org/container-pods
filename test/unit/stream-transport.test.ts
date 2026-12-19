@@ -2,6 +2,23 @@
 import { expect, it } from 'vitest';
 import { stream } from '../stream-transport.js';
 
+/** Bound synchronization failures so cleanup can release any outstanding callback. */
+async function within<T>(promise: Promise<T>, label: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([
+      promise,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error(`Timed out waiting for ${label}`));
+        }, 2000);
+      }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 it.each(['abort', 'shared abort', 'sink'] as const)(
   'settles pending callbacks before %s rejection',
   async (mode) => {
@@ -30,7 +47,7 @@ it.each(['abort', 'shared abort', 'sink'] as const)(
         command: process.execPath,
         args: [
           '-e',
-          "process.stdout.write('x'); setInterval(() => process.stderr.write('y'), 10); setTimeout(() => process.exit(0), 500)",
+          "setTimeout(() => process.stdout.write('x'), 100); setInterval(() => process.stderr.write('y'), 10); setTimeout(() => process.exit(0), 500)",
         ],
         signal: controller.signal,
       },
@@ -40,6 +57,7 @@ it.each(['abort', 'shared abort', 'sink'] as const)(
           observed();
           await gate;
         } else if (mode === 'sink') {
+          await ready;
           rejected();
           throw failure;
         }
@@ -50,9 +68,9 @@ it.each(['abort', 'shared abort', 'sink'] as const)(
       (error: unknown) => error,
     );
     try {
-      await ready;
+      await within(ready, 'stdout callback');
       if (mode !== 'sink') controller.abort(failure);
-      else await sinkRejected;
+      else await within(sinkRejected, 'sink rejection');
       const before = calls;
       await new Promise<void>((resolve) => setTimeout(resolve, 50));
       expect(calls).toBe(before);
@@ -62,10 +80,11 @@ it.each(['abort', 'shared abort', 'sink'] as const)(
       });
       await new Promise<void>((resolve) => setImmediate(resolve));
       expect(settled).toBe(false);
+      release();
+      expect(await within(outcome, 'transport outcome')).toBe(failure);
     } finally {
       release();
-      controller.abort(failure);
+      controller.abort(new Error('test cleanup'));
     }
-    expect(await outcome).toBe(failure);
   },
 );
