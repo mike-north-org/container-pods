@@ -518,6 +518,21 @@ export type ContainerMarkerEvidence =
       readonly values: readonly string[];
     };
 
+/** @internal Machine patterns whose Linux O_PATH flag uses the generic value. */
+export const genericAbiMachinePatterns: readonly string[] = [
+  'x86_64',
+  'i[3-6]86',
+  'arm',
+  'armv[4-8][a-z0-9]*',
+  'aarch64',
+  'aarch64_be',
+  'riscv32',
+  'riscv64',
+  's390',
+  's390x',
+  'loongarch64',
+];
+
 /**
  * Observe marker sources without transferring unrelated environment entries.
  * `environmentPids` selects positive process IDs in the executor's procfs view;
@@ -582,7 +597,7 @@ export async function readContainerEvidence(
         args: [
           '-MFcntl=:DEFAULT',
           '-e',
-          'require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && $uname[4] =~ /\\A(?:x86_64|i[3-6]86|arm(?:v[4-8][a-z0-9]*)?|aarch64(?:_be)?|riscv(?:32|64)|s390x?|loongarch64)\\z/; my $flags = $generic ? 010000000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
+          `require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && $uname[4] =~ /\\A(?:${genericAbiMachinePatterns.join('|')})\\z/; my $flags = $generic ? 010000000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;`,
           path,
         ],
       });

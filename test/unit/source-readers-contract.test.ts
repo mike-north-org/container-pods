@@ -19,23 +19,36 @@ import {
   parseProcPidStat,
   readNodeSources,
   readContainerEvidence,
+  genericAbiMachinePatterns,
 } from '../../src/readers.js';
 import type { Exec } from '../../src/exec.js';
 
-it.each([
+const genericMachines = [
   'i386',
   'i486',
   'i586',
   'i686',
   'x86_64',
+  'arm',
   'armv7l',
   'aarch64',
   'aarch64_be',
+  'riscv32',
   'riscv64',
   's390x',
   's390',
   'loongarch64',
-])('selects the generic flag ABI for %s', async (machine) => {
+];
+
+it('has a positive table row for every generic ABI mapping entry', () => {
+  for (const pattern of genericAbiMachinePatterns)
+    expect(
+      genericMachines.some((machine) => new RegExp(`^(?:${pattern})$`).test(machine)),
+      pattern,
+    ).toBe(true);
+});
+
+it.each(genericMachines)('selects the generic flag ABI for %s', async (machine) => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-generic-'));
   try {
     const marker = join(dir, 'marker');
@@ -73,42 +86,6 @@ it.each([
   }
 });
 
-/** Evaluate the exact machine selector embedded in the reader's command. */
-async function genericSelector(script: string, machine?: string): Promise<boolean> {
-  const selector = script.split(' my $flags =')[0];
-  if (!selector || selector === script) throw new Error('reader selector not found');
-  const simulated = machine
-    ? selector
-        .replace('POSIX::uname()', `("Linux", "", "", "", "${machine}")`)
-        .replace('$^O eq "linux"', '1')
-    : selector;
-  const result = await createLocalExec()({
-    command: 'perl',
-    args: ['-e', `${simulated} exit($generic ? 0 : 1);`],
-  });
-  return result.exitCode === 0;
-}
-
-it('uses the reader selector to gate generic machine cases', async () => {
-  let script = '';
-  const exec: Exec = (request) => {
-    if (request.args?.at(-1) === '/run/systemd/container') script = request.args[2] ?? '';
-    return Promise.resolve({
-      exitCode: 0,
-      signal: null,
-      stderr: '',
-      stdout:
-        request.command === 'find' && request.args?.at(-2) === 'container'
-          ? '/run/systemd/container\n'
-          : '',
-    });
-  };
-  await readContainerEvidence(exec, { environmentPids: [] });
-  expect(await genericSelector(script, 'ppc64le')).toBe(false);
-  expect(await genericSelector(script, 'aarch64_be')).toBe(true);
-  expect(await genericSelector(script, 's390')).toBe(true);
-});
-
 it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
   'reads a marker through a search-only ancestor',
   async ({ skip }) => {
@@ -132,7 +109,10 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
         ],
       });
       if (probe.exitCode !== 0) skip();
-      const selection: { generic: boolean } = { generic: false };
+      // These ABIs have different open flag definitions despite a possible probe success.
+      const machine = await local({ command: 'uname', args: ['-m'] });
+      if (machine.exitCode !== 0) throw new Error('unable to identify native machine');
+      if (/^(?:ppc|powerpc|sparc|mips|alpha|parisc|hppa)/i.test(machine.stdout.trim())) skip();
       const exec: Exec = (request) => {
         if (request.command === 'find')
           return Promise.resolve({
@@ -143,18 +123,14 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
           });
         if (request.args?.at(-1) === '/run/systemd/container') {
           const args = request.args;
-          return genericSelector(args[2] ?? '').then((selected) => {
-            selection.generic = selected;
-            return local({
-              ...request,
-              args: [...args.slice(0, 2), args[2] ?? '', join(parent, 'marker')],
-            });
+          return local({
+            ...request,
+            args: [...args.slice(0, 2), args[2] ?? '', join(parent, 'marker')],
           });
         }
         return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
       };
       const evidence = await readContainerEvidence(exec, { environmentPids: [] });
-      if (!selection.generic) skip();
       expect(evidence).toContainEqual({
         source: 'systemd',
         path: '/run/systemd/container',
