@@ -25,7 +25,7 @@ Requires Node.js 22.14 or later.
 
 ## Running commands
 
-The library reaches a node only through an `Exec` function, so a host
+The library runs buffered node commands through an `Exec` function, so a host
 process can supply its own (to add logging, run over SSH, or record calls
 in tests). `createLocalExec()` runs commands as local child processes.
 
@@ -170,6 +170,20 @@ to finish. Iterator reads reject with `RuntimeStoppedError` after stop. Reports 
 be lost when the queue fills, so consult `health().drops` when consuming them.
 
 ## LXD driver
+
+The concrete LXD driver accepts an optional `streamingExec` transport and
+exposes `execStream(name, argv, settings, sink)` for noninteractive guest
+commands. Both transports must preserve scoped requests and use the same node,
+default remote and LXD client configuration. The sink receives byte chunks from
+stdout and stderr; the transport awaits it and bounds buffering, preserving
+order within each channel. Callbacks on different channels may overlap, and
+their ordering is unspecified. Successful completion waits for output and
+callbacks. Cancellation rejects with its reason and sink rejection with its
+error, after pending callbacks settle. Either can leave guest effects; ending
+the client does not establish that the guest command stopped. The caller owns
+the transport, cancellation and recovery policy. Buffered `exec` also accepts
+binary stdin. Both select noninteractive LXD execution; lifecycle execution
+retains its terminal.
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
 `Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
@@ -491,16 +505,6 @@ exotic types detectable by Node. Any other native object is read only for
 the enumerable data it exposes.
 
 ## Development
-
-The concrete LXD driver accepts an optional `streamingExec` transport and
-exposes `execStream(name, argv, settings, sink)` for noninteractive guest
-commands. The sink receives byte chunks from stdout and stderr; the transport
-awaits it and bounds buffering, preserving order within each channel. Ordering
-between channels is unspecified. `exec` remains buffered and accepts binary
-stdin. Both select noninteractive LXD execution; lifecycle execution retains
-its terminal. A rejected sink or cancellation can leave guest effects, and
-ending the client does not establish that the guest command stopped. The
-caller supplies its own transport, cancellation and recovery policy.
 
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.

@@ -84,7 +84,7 @@ export interface ExecResult {
  * working directory does not exist), when the request is invalid, or when
  * the request was aborted.
  *
- * The library reaches the node only through an `Exec`, so a host process
+ * Buffered node commands use an `Exec`, so a host process
  * can substitute its own (to add logging, run over SSH, or record calls in
  * tests).
  */
@@ -93,8 +93,11 @@ export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 /**
  * Executes a command while delivering original output bytes to an awaited sink.
  * Implementations must preserve order within each channel and bound buffering
- * while the sink is pending. Cancellation and sink rejection abort observation;
- * neither establishes that a remote command has stopped.
+ * while the sink is pending. Callbacks on different channels may overlap.
+ * Successful completion waits for both output streams and all callbacks.
+ * Cancellation rejects with the abort reason; sink rejection rejects with the
+ * sink's error. Either stops observation and waits for pending callbacks to
+ * settle before rejecting. Neither establishes that a remote command stopped.
  */
 export type StreamingExec = (
   request: ExecRequest,
