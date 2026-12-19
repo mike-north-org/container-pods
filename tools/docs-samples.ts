@@ -1,11 +1,12 @@
 /** Check documentation fences and links against the published API and repository tree. */
 import {
-  existsSync,
+  cpSync,
   mkdtempSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
@@ -21,25 +22,36 @@ export interface Sample {
   file: string;
   line: number;
 }
-const markdown = new MarkdownIt();
+const markdown = new MarkdownIt({ html: true });
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
   return markdown.parse(text, {}).flatMap((token) => {
+    if (token.type === 'code_block')
+      throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];
     const language = token.info.trim().split(/\s+/)[0];
     const line = (token.map?.[0] ?? 0) + 1;
+    const last = text.split('\n')[(token.map?.[1] ?? 0) - 1] ?? '';
+    const closing = last.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
+    if (!new RegExp(`^${token.markup.charAt(0)}{${String(token.markup.length)},}$`).test(closing))
+      throw new Error(`${file}:${String(line)}: unclosed fence`);
+    if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
     if (language === 'ts' || language === 'typescript')
       return [{ source: token.content, file, line }];
-    if (language === 'sh' || language === 'text') return [];
-    throw new Error(`${file}:${String(line)}: unsupported or missing fence language`);
+    return [];
   });
 }
 
 /** Find relative Markdown link destinations, including reference-style links. */
 export function relativeLinks(text: string): string[] {
   return markdown.parse(text, {}).flatMap((token) =>
-    (token.children ?? []).flatMap((child) => {
+    [token, ...(token.children ?? [])].flatMap((child) => {
+      if (
+        (child.type === 'html_inline' || child.type === 'html_block') &&
+        /<(?:a|img)\b/i.test(child.content)
+      )
+        throw new Error('HTML links are not supported in documentation');
       if (child.type !== 'link_open' && child.type !== 'image') return [];
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
       return typeof href === 'string' && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href) ? [href] : [];
@@ -53,7 +65,10 @@ export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
   try {
     const modules = resolve(directory, 'node_modules');
     mkdirSync(modules);
-    symlinkSync(process.cwd(), resolve(modules, 'container-pods'), 'dir');
+    const packageDir = resolve(modules, 'container-pods');
+    mkdirSync(packageDir);
+    cpSync(resolve('package.json'), resolve(packageDir, 'package.json'));
+    cpSync(resolve('dist'), resolve(packageDir, 'dist'), { recursive: true });
     symlinkSync(resolve('node_modules/@types'), resolve(modules, '@types'), 'dir');
     writeFileSync(resolve(directory, 'package.json'), '{"type":"module"}');
     const files = samples.map((sample, index) => {
@@ -97,7 +112,26 @@ export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
           ts.getModeForUsageLocation(sourceFile, literal, compilerOptions),
         );
       });
-    const diagnostics = ts.getPreEmitDiagnostics(ts.createProgram(files, options, host));
+    const diagnostics = [...ts.getPreEmitDiagnostics(ts.createProgram(files, options, host))];
+    samples.forEach((sample) => {
+      const parsed = ts.createSourceFile(sample.file, sample.source, ts.ScriptTarget.Latest, true);
+      let forbidden = ts.preProcessFile(sample.source).referencedFiles.length > 0;
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && (node.text === 'require' || node.text === 'createRequire'))
+          forbidden = true;
+        ts.forEachChild(node, visit);
+      };
+      visit(parsed);
+      if (forbidden)
+        diagnostics.push({
+          category: ts.DiagnosticCategory.Error,
+          code: 90001,
+          file: undefined,
+          start: undefined,
+          length: undefined,
+          messageText: `${sample.file}:${String(sample.line)}: path references and require-style loading are forbidden`,
+        });
+    });
     return diagnostics.map((diagnostic) => {
       const index = files.indexOf(diagnostic.file?.fileName ?? '');
       const sample = samples[index];
@@ -131,7 +165,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     samples.push(...extractTypeScript(text, file));
     for (const link of relativeLinks(text)) {
       const target = decodeURIComponent(link.split(/[?#]/)[0] ?? '');
-      if (target && !existsSync(resolve(dirname(file), target))) {
+      let regular = false;
+      try {
+        regular = statSync(resolve(dirname(file), target)).isFile();
+      } catch {
+        /* Missing targets fail below. */
+      }
+      if (target && !regular) {
         console.error(`${file}: missing link ${link}`);
         failed = true;
       }

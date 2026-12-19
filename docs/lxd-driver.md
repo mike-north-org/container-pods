@@ -5,7 +5,8 @@
 On the machine running `Exec`, remote discovery uses `printenv`, `env`, `lxc`,
 `which`, `readlink -f`, `test`, and (for HTTPS) `cat`. Conditional HTTP
 requests use `curl` 7.76.0 or later with `--fail-with-body`. Live CPU weight
-enforcement uses `nsenter` and host cgroup write access. Export uses `sh`,
+enforcement uses `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux
+`nsenter`, and host cgroup write access. Export uses `sh`,
 `mktemp`, `rm`, and `mv` supporting `-fT`.
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
