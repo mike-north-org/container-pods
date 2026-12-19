@@ -38,6 +38,38 @@ import type {
   TemplateLaunchResult,
 } from 'container-pods';
 import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
+import {
+  observeProcStat as rootObserve,
+  readNodeSources as rootSources,
+  readContainerEvidence as rootEvidence,
+} from 'container-pods';
+import {
+  observeProcStat as subObserve,
+  readNodeSources as subSources,
+  readContainerEvidence as subEvidence,
+} from 'container-pods/readers';
+import type {
+  CpuRowObservation,
+  NodeSourceReading,
+  ProcPidStat,
+  ContainerMarkerEvidence,
+  SourceStatus,
+} from 'container-pods/readers';
+export type SourceContracts = [
+  CpuRowObservation,
+  NodeSourceReading,
+  ProcPidStat,
+  ContainerMarkerEvidence,
+  SourceStatus,
+];
+export const sourceReaders = [
+  rootObserve,
+  rootSources,
+  rootEvidence,
+  subObserve,
+  subSources,
+  subEvidence,
+];
 import { launchSystemdProcess, observeSystemdProcess } from 'container-pods/process';
 
 export const processFunctions = [launchSystemdProcess, observeSystemdProcess];

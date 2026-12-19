@@ -1,5 +1,14 @@
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
+import * as rootReaders from 'container-pods';
+import * as subReaders from 'container-pods/readers';
+
+it('exports source readers from both entry points', () => {
+  for (const name of ['observeProcStat', 'readNodeSources', 'readContainerEvidence'] as const) {
+    expect(rootReaders[name]).toBe(subReaders[name]);
+    expect(rootReaders[name]).toBeTypeOf('function');
+  }
+});
 import {
   bareMacosBackground,
   BareAdmissionError,

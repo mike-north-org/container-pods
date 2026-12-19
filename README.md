@@ -483,6 +483,22 @@ the enumerable data it exposes.
 
 ## Development
 
+The Linux source readers expose observations without choosing a sampling or
+classification policy. `observeProcStat` retains CPU-like rows, token positions,
+and row issues; `parseProcStat` remains strict. `readNodeSources` reads CPU and
+memory independently, preserving complete lines from failed reads and sampling
+the supplied wall and monotonic clocks immediately after CPU receipt. Compare
+monotonic timestamps only within the same clock domain. Memory can be malformed
+without discarding CPU observations.
+
+`parseProcPidStat` includes user and system ticks and, when present, signed RSS
+pages. Conversion to time or bytes requires caller-supplied system information.
+`readContainerEvidence` reports sentinel, systemd, selected process environment,
+PID 1 environment and cgroup, and selected mount namespace evidence in the executor's view. It
+filters environment entries on the executor before transport; the executor needs
+Perl for that probe. Unreadable sources remain distinguishable from empty ones.
+The caller selects process IDs and interprets the evidence.
+
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 
