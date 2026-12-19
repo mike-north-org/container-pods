@@ -55,13 +55,14 @@ except (FileNotFoundError, NotADirectoryError):
     exists, directory, owner = False, False, None
 except OSError:
     exists, directory, owner = None, None, None
-print(json.dumps({'version': '.'.join(map(str, sys.version_info[:3])), 'supported': ${barePythonSupported}, 'exists': exists, 'directory': directory, 'owner': owner, 'uid': os.geteuid()}))
+print(json.dumps({'version': '.'.join(map(str, sys.version_info[:3])), 'supported': ${barePythonSupported}, 'platform': sys.platform, 'exists': exists, 'directory': directory, 'owner': owner, 'uid': os.geteuid()}))
 `;
 
 /**
  * Check a bare host by creating and removing an `inspect-` pod and an empty
  * image under root. The caller must have exclusive use of root throughout.
- * A failed operation may leave those entries behind.
+ * A failed operation may leave those entries behind; an uncertain remove is
+ * not retried because its node-side lock may still be held.
  */
 export async function inspectBareNode({
   exec,
@@ -70,12 +71,12 @@ export async function inspectBareNode({
 }: BareInspectOptions): Promise<BareInspection> {
   let system: string | null = null;
   try {
-    const uname = await exec({ command: 'uname', args: ['-s'] });
+    const uname = await exec({ command: '/usr/bin/uname', args: ['-s'], env: bareEnvironment });
     if (uname.exitCode === 0 && uname.signal === null) system = uname.stdout.trim().toLowerCase();
   } catch (error) {
     if (!(error instanceof Error) || !('code' in error) || error.code !== 'ENOENT') throw error;
   }
-  const os: BareInspection['os'] = {
+  let os: BareInspection['os'] = {
     status:
       system === null
         ? 'unknown'
@@ -128,9 +129,10 @@ export async function inspectBareNode({
     if (
       !(error instanceof Error) ||
       !('code' in error) ||
-      !['ENOENT', 'ENOTDIR', 'EACCES'].includes(String(error.code))
+      !['ENOENT', 'ENOTDIR', 'EACCES', 'ENAMETOOLONG'].includes(String(error.code))
     )
       throw error;
+    if (error.code === 'ENAMETOOLONG') return unavailable('unsupported', error.message);
     let missing = false;
     try {
       const stat = await exec({
@@ -151,6 +153,7 @@ export async function inspectBareNode({
   let observed: {
     version: string;
     supported: boolean;
+    platform: string;
     exists: boolean | null;
     directory: boolean | null;
     owner: number | null;
@@ -164,6 +167,7 @@ export async function inspectBareNode({
       typeof data.version !== 'string' ||
       !/^\d+\.\d+\.\d+$/.test(data.version) ||
       typeof data.supported !== 'boolean' ||
+      typeof data.platform !== 'string' ||
       ![true, false, null].includes(data.exists as boolean | null) ||
       ![true, false, null].includes(data.directory as boolean | null) ||
       (data.owner !== null && typeof data.owner !== 'number') ||
@@ -174,6 +178,8 @@ export async function inspectBareNode({
   } catch {
     return unavailable('unsupported', 'Invalid interpreter observations');
   }
+  system = observed.platform;
+  os = { status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported', value: system };
   const rootStatus = !safeRoot
     ? 'unsupported'
     : observed.exists === false
@@ -191,9 +197,9 @@ export async function inspectBareNode({
       status: rootStatus,
       value: {
         ...rootValue,
-        exists: observed.exists,
-        directory: observed.directory,
-        owner: observed.owner,
+        exists: safeRoot ? observed.exists : null,
+        directory: safeRoot ? observed.directory : null,
+        owner: safeRoot ? observed.owner : null,
         uid: observed.uid,
       },
     },
@@ -216,6 +222,7 @@ export async function inspectBareNode({
       env: bareEnvironment,
     });
   let failure: unknown;
+  let failed = false;
   let made = false;
   try {
     const setup = await run('import os, sys; os.mkdir(sys.argv[1], 0o700)');
@@ -225,6 +232,7 @@ export async function inspectBareNode({
     await driver.create(image, name);
     await driver.remove(name);
   } catch (error) {
+    failed = true;
     failure = error;
   }
   if (made) {
@@ -233,21 +241,21 @@ export async function inspectBareNode({
       if (cleanup.exitCode !== 0 || cleanup.signal !== null)
         throw new Error(cleanup.stderr || 'Image cleanup failed');
     } catch (error) {
-      failure ??= error;
+      if (!failed) failure = error;
+      failed = true;
     }
   }
   return {
     ...current,
-    ready:
-      failure === undefined
-        ? { status: 'ok', value: { name } }
-        : {
-            status: 'unsupported',
-            value: {
-              name,
-              error: failure instanceof Error ? failure.name : 'Error',
-              message: `${name}: ${failure instanceof Error ? failure.message : 'Unknown failure'}`,
-            },
+    ready: !failed
+      ? { status: 'ok', value: { name } }
+      : {
+          status: 'unsupported',
+          value: {
+            name,
+            error: failure instanceof Error ? failure.name : 'Error',
+            message: `${name}: ${failure instanceof Error ? failure.message : 'Unknown failure'}`,
           },
+        },
   };
 }
