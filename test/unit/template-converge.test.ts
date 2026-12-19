@@ -835,28 +835,35 @@ it.each(['credentials', 'first probe'] as const)(
   },
 );
 
-it('reports a lost target after acknowledged shell startup without applying settings', async () => {
-  let disappeared = false;
-  const { driver, apply, writes } = fixture(() => (disappeared ? [] : [instance]), true, {
-    account: (argv) => {
-      if (argv.includes('-lc')) disappeared = true;
-    },
-  });
-  expect(
-    await convergeTemplate(
-      driver,
-      template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
-      'guest',
-      { ...options, steps: [templateRun] },
-    ),
-  ).toMatchObject({
-    status: 'partial',
-    shellProbe: { status: 'completed', dispatches: 1 },
-    steps: [{ step: [0], status: 'skipped', reason: 'Guest instance was not found' }],
-  });
-  expect(apply).not.toHaveBeenCalled();
-  expect(writes).toEqual([]);
-});
+it.each([false, true])(
+  'reports a lost target after acknowledged shell startup (settings declared: %s)',
+  async (withSettings) => {
+    let disappeared = false;
+    const { driver, apply, writes } = fixture(() => (disappeared ? [] : [instance]), true, {
+      account: (argv) => {
+        if (argv.includes('-lc')) disappeared = true;
+      },
+    });
+    expect(
+      await convergeTemplate(
+        driver,
+        template({
+          remoteUser: 'root',
+          userEnvProbe: 'loginShell',
+          ...(withSettings ? { customizations: settings } : {}),
+        }),
+        'guest',
+        { ...options, steps: [templateRun] },
+      ),
+    ).toMatchObject({
+      status: 'partial',
+      shellProbe: { status: 'completed', dispatches: 1 },
+      steps: [{ step: [0], status: 'skipped', reason: 'Guest instance was not found' }],
+    });
+    expect(apply).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
 
 it('verifies a template account with an absent home and passes its requested cwd to the supervisor', async () => {
   const { driver, calls, writes } = fixture(undefined, true, {
