@@ -38,6 +38,7 @@ export type {
   GuestFileInstall,
   GuestOutput,
   GuestRunStep,
+  GuestSystemdStep,
   GuestUpdateBlocker,
   GuestUpdateOptions,
   GuestUpdateOutcome,

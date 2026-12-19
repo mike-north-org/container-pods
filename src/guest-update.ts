@@ -45,10 +45,21 @@ export interface GuestRunStep {
   readonly output: 'buffered' | 'stream';
 }
 
+/** An explicit action on the guest system manager, outside any updater lock. @public */
+export type GuestSystemdStep =
+  | { readonly kind: 'systemd'; readonly action: 'daemon-reload' }
+  | {
+      readonly kind: 'systemd';
+      readonly action: 'enable' | 'disable' | 'start' | 'stop' | 'restart';
+      /** One literal unit name, including its type suffix and any instance. */
+      readonly unit: string;
+    };
+
 /** An ordered action or one file/run batch executed while holding a shared guest lock. @public */
 export type GuestUpdateStep =
   | GuestFileInstall
   | GuestRunStep
+  | GuestSystemdStep
   | {
       readonly kind: 'locked';
       /** Stable regular file whose inode remains in the guest after release. */
@@ -119,7 +130,7 @@ interface Phase {
   readonly index: number;
   readonly locked: boolean;
   readonly streaming: boolean;
-  readonly kinds: readonly ('install-file' | 'buffered' | 'stream')[];
+  readonly kinds: readonly ('install-file' | 'buffered' | 'stream' | 'systemd')[];
 }
 
 const supervisor = ['python3', '-I', '-c', guestUpdateSource];
@@ -169,9 +180,35 @@ function precondition(expected: unknown): object {
   throw new TypeError('Invalid guest file precondition');
 }
 
-/** Serialize file and command data once, before any asynchronous observation. */
-function serialize(step: GuestFileInstall | GuestRunStep, lockPaths: ReadonlySet<string>): object {
+// A literal unit name may contain systemd byte escapes and one concrete instance.
+// A suffix prevents systemctl from inferring a unit type from caller input.
+const unitName =
+  /^(?:[A-Za-z0-9:_.-]|\\x[0-9a-fA-F]{2})+(?:@(?:[A-Za-z0-9:_.-]|\\x[0-9a-fA-F]{2})+)?\.(?:service|socket|device|mount|automount|swap|target|path|timer|slice|scope)$/;
+
+/** Serialize action data once, before any asynchronous observation. */
+function serialize(
+  step: GuestFileInstall | GuestRunStep | GuestSystemdStep,
+  lockPaths: ReadonlySet<string>,
+  locked: boolean,
+): object {
   const maxId = 0xffff_fffe;
+  if (step.kind === 'systemd') {
+    if (locked) throw new TypeError('Systemd actions require a separate guest update phase');
+    if (step.action === 'daemon-reload') {
+      if ('unit' in step) throw new TypeError('Guest daemon-reload does not take a unit');
+      return { kind: step.kind, action: step.action };
+    }
+    if (
+      !['enable', 'disable', 'start', 'stop', 'restart'].includes(step.action) ||
+      !literal(step.unit) ||
+      step.unit.length > 255 ||
+      /\s/.test(step.unit) ||
+      !unitName.test(step.unit)
+    ) {
+      throw new TypeError('Invalid named guest systemd action');
+    }
+    return { kind: step.kind, action: step.action, unit: step.unit };
+  }
   if (step.kind === 'install-file') {
     const { path, bytes, uid, gid, mode, expected } = step;
     if (
@@ -254,7 +291,7 @@ function phases(steps: readonly GuestUpdateStep[]): Phase[] {
     const actions = locked ? [...step.steps] : [step];
     const wire = actions.map((action) => {
       if (!record(action)) throw new TypeError('Invalid guest update step');
-      return serialize(action, lockPaths);
+      return serialize(action, lockPaths, locked);
     });
     const kinds = actions.map((action) => (action.kind === 'run' ? action.output : action.kind));
     return {
@@ -369,14 +406,12 @@ async function dispatch(
         continue;
       }
       const status = frame.status;
-      if (
-        kind === 'install-file'
-          ? frame.exit !== undefined || status === 'completed'
-          : status === 'changed' ||
-            status === 'already-satisfied' ||
-            status === 'precondition-failed' ||
-            (status === 'completed' && frame.exit === undefined)
-      ) {
+      const valid =
+        kind === 'buffered' || kind === 'stream'
+          ? status === 'failed' || (status === 'completed' && frame.exit !== undefined)
+          : frame.exit === undefined &&
+            (kind === 'install-file' ? status !== 'completed' : status !== 'precondition-failed');
+      if (!valid) {
         throw new Error('Unexpected guest step acknowledgement');
       }
       const base = {
@@ -496,7 +531,10 @@ export async function updateGuest(
   if (plan.length === 0) return { status: 'completed', steps: [] };
   try {
     const probe = await driver.exec(name, supervisor, {
-      stdin: '{"probe":true}',
+      stdin: JSON.stringify({
+        probe: true,
+        ...(plan.some((phase) => phase.kinds.includes('systemd')) ? { systemd: true } : {}),
+      }),
       ...(signal ? { signal } : {}),
     });
     signal?.throwIfAborted();

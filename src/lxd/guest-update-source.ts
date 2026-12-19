@@ -186,11 +186,62 @@ def run(index, step):
         name = None
     return 'failed', None, name
 
+def systemctl(*args):
+    # Use the guest system manager and machine-readable properties. Keep
+    # diagnostics out of the protocol and never allow interactive prompts.
+    return subprocess.run(
+        ['systemctl', '--system', '--no-ask-password', '--no-pager', *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, 'LC_ALL': 'C'},
+    )
+
+def enablement(unit):
+    # is-enabled uses a nonzero status for a valid disabled observation.
+    result = systemctl('is-enabled', '--', unit)
+    state = result.stdout.strip()
+    if result.returncode == 0 and state == b'enabled':
+        return 'enabled'
+    if result.returncode > 0 and state == b'disabled':
+        return 'disabled'
+    return None
+
+def systemd(step):
+    action = step['action']
+    if action == 'daemon-reload':
+        if systemctl(action).returncode:
+            return 'failed', 'Guest systemd reload failed'
+        return 'completed',
+    unit = step['unit']
+    if action in ('enable', 'disable'):
+        desired = 'enabled' if action == 'enable' else 'disabled'
+        if enablement(unit) == desired:
+            return 'already-satisfied',
+        # Keep enablement, manager reload and activation independently ordered.
+        if systemctl('--no-reload', action, '--', unit).returncode:
+            return 'failed', 'Guest systemd enablement action failed'
+        return ('changed' if enablement(unit) == desired else 'completed'),
+    if action in ('start', 'stop'):
+        observed = systemctl('show', '--property=ActiveState', '--property=LoadState', '--', unit)
+        if observed.returncode or b'LoadState=not-found' in observed.stdout.splitlines():
+            return 'failed', 'Guest systemd could not observe the unit'
+        desired = b'ActiveState=active' if action == 'start' else b'ActiveState=inactive'
+        if desired in observed.stdout.splitlines():
+            return 'already-satisfied',
+    if systemctl(action, '--', unit).returncode:
+        return 'failed', 'Guest systemd job failed'
+    # A job can complete without leaving a unit active (for example a oneshot).
+    return 'completed',
+
 def execute(steps):
     # A failed acknowledgement terminates this phase before the next step.
     for index, step in enumerate(steps):
         try:
-            result = install(step) if step['kind'] == 'install-file' else run(index, step)
+            if step['kind'] == 'install-file':
+                result = install(step)
+            elif step['kind'] == 'systemd':
+                result = systemd(step)
+            else:
+                result = run(index, step)
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
             result = ('failed', 'Guest could not perform the step')
         emit('result', index, *result)
@@ -204,6 +255,8 @@ def main(plan):
     ):
         sys.exit(1)
     if plan.get('probe'):
+        if plan.get('systemd') and systemctl('show', '--property=Version').returncode:
+            sys.exit(1)
         print('container-pods-guest-update/1', flush=True)
         return
     if 'lock' in plan:

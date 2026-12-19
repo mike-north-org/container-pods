@@ -366,3 +366,99 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
   ).rejects.toBe(reason);
   expect(calls).toHaveLength(before);
 });
+
+it.each([
+  '*.timer',
+  '/etc/systemd/system/example.timer',
+  'worker@.service',
+  'worker',
+  'worker.timer\n',
+])('refuses ambiguous systemd target %s before dispatch', async (unit) => {
+  const { driver, calls } = fixture();
+  await expect(
+    updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [install, { kind: 'systemd', action: 'enable', unit }],
+    }),
+  ).rejects.toThrow(TypeError);
+  expect(calls).toEqual([]);
+});
+
+it('probes the system manager before earlier file steps and refuses if unavailable', async () => {
+  const { driver, probes, writes } = fixture({
+    probe: (request) => {
+      expect(body(request)).toMatchObject({ probe: true, systemd: true });
+      return Promise.resolve({ ...result(''), exitCode: 1 });
+    },
+  });
+  expect(
+    await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [install, { kind: 'systemd', action: 'daemon-reload' }],
+    }),
+  ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
+  expect(probes).toHaveLength(1);
+  expect(writes).toEqual([]);
+});
+
+it.each([true, false])(
+  'orders named systemd actions after lock scope completion (%s)',
+  async (released) => {
+    const service = 'worker@one.service';
+    const { driver, writes } = fixture({
+      write: (request) => {
+        switch (writes.length) {
+          case 1:
+            expect(body(request)).toMatchObject({
+              lock: { path: batch.path },
+              steps: [{ kind: 'install-file' }],
+            });
+            return Promise.resolve(
+              result(frames(['result', 0, 'changed'], ...(released ? [['done']] : []))),
+            );
+          case 2:
+            expect(body(request)).toEqual({
+              steps: [{ kind: 'systemd', action: 'start', unit: service }],
+            });
+            return Promise.resolve(result(frames(['result', 0, 'already-satisfied'], ['done'])));
+          case 3:
+            expect(body(request)).toEqual({
+              steps: [{ kind: 'systemd', action: 'restart', unit: service }],
+            });
+            return Promise.resolve(result(frames(['result', 0, 'completed'], ['done'])));
+          default:
+            throw new Error('Unexpected dispatch');
+        }
+      },
+    });
+    const outcome = await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [
+        { ...batch, steps: [install] },
+        { kind: 'systemd', action: 'start', unit: service },
+        { kind: 'systemd', action: 'restart', unit: service },
+      ],
+    });
+    expect(outcome).toMatchObject(
+      released
+        ? {
+            status: 'completed',
+            steps: [
+              { step: [0, 0], status: 'changed' },
+              { step: [1], status: 'already-satisfied' },
+              { step: [2], status: 'completed' },
+            ],
+          }
+        : {
+            status: 'indeterminate',
+            steps: [
+              { step: [0, 0], status: 'changed' },
+              { step: [0], status: 'indeterminate' },
+              { step: [1], status: 'skipped' },
+              { step: [2], status: 'skipped' },
+            ],
+          },
+    );
+    expect(writes).toHaveLength(released ? 3 : 1);
+  },
+);

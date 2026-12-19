@@ -6,6 +6,7 @@ import type {
   GuestFileInstall,
   GuestOutput,
   GuestRunStep,
+  GuestSystemdStep,
   GuestUpdateBlocker,
   GuestUpdateOptions,
   GuestUpdateOutcome,
@@ -96,6 +97,17 @@ export function guestUpdateFromPackage(
 
 // @ts-expect-error Standalone runs require explicit numeric credentials.
 export const invalidUpdateIdentity: GuestRunStep['as'] = 'template-user';
+
+export const guestReload: GuestSystemdStep = { kind: 'systemd', action: 'daemon-reload' };
+export const guestStart: GuestSystemdStep = {
+  kind: 'systemd',
+  action: 'start',
+  unit: 'example.timer',
+};
+export const invalidLockedAction: Extract<GuestUpdateStep, { kind: 'locked' }>['steps'] = [
+  // @ts-expect-error Named systemd actions cannot run inside a file/run lock batch.
+  guestReload,
+];
 export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
