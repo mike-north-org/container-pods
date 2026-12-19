@@ -1,8 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import { createLxdDriver, StartRefusedError } from '../../src/lxd-driver.js';
+import {
+  createLxdDriver,
+  LxdForceRemovePartialError,
+  StartRefusedError,
+} from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('reports a successful stop when deletion fails', async () => {
+    const cause = new Error('transport failed');
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      if (calls.length === 3) return Promise.reject(cause);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '{"status":"Running","ephemeral":false}',
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    const error: unknown = await driver.forceRemove('ctr-1').catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(LxdForceRemovePartialError);
+    expect(error).toMatchObject({ instanceName: 'ctr-1', cause });
+    expect(calls).toHaveLength(3);
+  });
   it('refuses a fenced start before executing a command', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {

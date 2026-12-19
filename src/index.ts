@@ -15,6 +15,7 @@ export {
 export {
   createLxdDriver,
   LxdConflictError,
+  LxdForceRemovePartialError,
   LxdCreateIndeterminateError,
   StartRefusedError,
   LxdInventoryError,

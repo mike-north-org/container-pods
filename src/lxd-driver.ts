@@ -39,6 +39,17 @@ export class LxdConflictError extends Error {
   }
 }
 
+/** Removal failed after this call successfully stopped the instance. */
+export class LxdForceRemovePartialError extends Error {
+  constructor(
+    readonly instanceName: string,
+    cause: unknown,
+  ) {
+    super(`LXD removal failed after stopping ${instanceName}`, { cause });
+    this.name = 'LxdForceRemovePartialError';
+  }
+}
+
 /** Configuration and cancellation scoped to the initial instance creation. */
 export interface LxdCreateOptions {
   /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
@@ -1282,6 +1293,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * view from that read, so if the caller loses view permission during the
      * call, an instance that survives looks the same to this check as one that
      * was removed.
+     * @throws LxdForceRemovePartialError if removal or its observation fails
+     * after this call stopped the instance; its cause contains the failure.
      */
     async forceRemove(name: string): Promise<void> {
       validateInstanceName(name);
@@ -1310,8 +1323,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
         ]);
       // An ephemeral instance may already have been deleted by the stop.
       // An observation failure is not proof of absence and must propagate.
-      if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
-      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
+      try {
+        if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
+        await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
+      } catch (error) {
+        if (stopped) throw new LxdForceRemovePartialError(name, error);
+        throw error;
+      }
     },
     /** Force an instance to stop. */
     async forceStop(name: string): Promise<void> {

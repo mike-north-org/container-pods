@@ -24,7 +24,7 @@ it('does not treat a replacement of another type as absence after stopping', asy
   };
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
   await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
-    name: 'LxdWrongInstanceTypeError',
+    cause: expect.objectContaining({ name: 'LxdWrongInstanceTypeError' }) as unknown,
   });
   expect(calls).toEqual(['read', 'stop', 'lookup']);
 });
@@ -60,7 +60,11 @@ it('propagates storage not-found when an ephemeral instance remains after stop',
   await driver.launch('image-a', 'ctr-1');
   host.markEphemeral('ctr-1');
   host.deferEphemeralRemoval('ctr-1');
-  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/Storage volume not found/);
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringMatching(/Storage volume not found/) as unknown,
+    }) as unknown,
+  });
   expect((await driver.get('ctr-1'))?.status).toBe('stopped');
 });
 
@@ -81,7 +85,11 @@ it('fails closed when absence cannot be confirmed after an ephemeral stop', asyn
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
   await driver.launch('image-a', 'ctr-1');
   host.markEphemeral('ctr-1');
-  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/inventory unavailable/);
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringMatching(/inventory unavailable/) as unknown,
+    }) as unknown,
+  });
   expect(deletes).toBe(0);
 });
 
@@ -114,7 +122,11 @@ it('rejects not-found on DELETE after stopping a persistent instance', async () 
           },
     );
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
-  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/not found/);
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringMatching(/not found/) as unknown,
+    }) as unknown,
+  });
 });
 
 it('rejects an observation with no ephemeral flag before stopping', async () => {
@@ -157,7 +169,11 @@ it('does not suppress unrelated deletion failures after a forced stop', async ()
           },
     );
   const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
-  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/permission denied/);
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    cause: expect.objectContaining({
+      message: expect.stringMatching(/permission denied/) as unknown,
+    }) as unknown,
+  });
 });
 
 it('does not continue to deletion after a failed forced stop', async () => {

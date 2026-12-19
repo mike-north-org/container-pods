@@ -1,5 +1,10 @@
 # container-pods
 
+LXD `forceRemove` stops a running instance before deleting it. If a later
+deletion or observation fails, it throws `LxdForceRemovePartialError`, whose
+`instanceName` identifies the stopped instance and whose `cause` is the
+underlying error. The driver does not restart the instance.
+
 Provision and run development workspaces ("pods") on nodes.
 
 A **pod** is a development workspace and the unit this library manages. A
