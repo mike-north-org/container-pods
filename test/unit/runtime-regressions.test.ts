@@ -69,6 +69,78 @@ it('retains only bounded error text after a connector rejection and stop', async
   expect((summary['message'] as string).length).toBeLessThanOrEqual(1024);
 });
 
+it('reads an error message once before bounding it', async () => {
+  const failure = new Error();
+  let reads = 0;
+  Object.defineProperty(failure, 'message', {
+    get() {
+      return ++reads === 1 ? 'first' : { slice: () => 'x'.repeat(1024 * 1024) };
+    },
+  });
+  const runtime = createNodeRuntime({
+    capacity: 1,
+    connect: () => Promise.reject(failure),
+    delay: untilAbort,
+  });
+  await vi.waitFor(() => {
+    expect(runtime.health().lastError).toBeDefined();
+  });
+  await runtime.stop();
+  expect(runtime.health().lastError).toEqual({ name: 'Error', message: 'first' });
+  expect(reads).toBe(1);
+});
+
+it('releases a decoding failure before waiting for iterator cleanup', async () => {
+  setFlagsFromString('--expose_gc');
+  const gc = runInNewContext('gc') as () => void;
+  let reference!: WeakRef<ArrayBuffer>;
+  let release!: () => void;
+  let entered!: () => void;
+  const gate = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const cleanup = new Promise<void>((resolve) => {
+    entered = resolve;
+  });
+  const runtime = createNodeRuntime({
+    capacity: 1,
+    connect: () =>
+      Promise.resolve({
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              const buffer = new ArrayBuffer(8 * 1024 * 1024);
+              reference = new WeakRef(buffer);
+              class BadChunk extends Uint8Array {
+                override subarray(): Uint8Array<ArrayBuffer> {
+                  throw new Error('decode failed', { cause: buffer });
+                }
+              }
+              return Promise.resolve({ done: false as const, value: new BadChunk(1) });
+            },
+            async return() {
+              entered();
+              await gate;
+              return { done: true as const, value: undefined };
+            },
+          };
+        },
+        close() {},
+      }),
+    delay: untilAbort,
+  });
+  try {
+    await cleanup;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    gc();
+    expect(reference.deref()).toBeUndefined();
+    expect(runtime.health().lastError).toEqual({ name: 'Error', message: 'decode failed' });
+  } finally {
+    release();
+    await runtime.stop();
+  }
+});
+
 it('releases a decoded transport chunk before the next read', async () => {
   setFlagsFromString('--expose_gc');
   const gc = runInNewContext('gc') as () => void;

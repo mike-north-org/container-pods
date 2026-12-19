@@ -130,7 +130,7 @@ evicts the oldest queued report and increments `health().drops`.
 reasons even when no sample is produced. The history is bounded by capacity;
 `health().eventDrops` counts events evicted from it.
 `health()` reports observed
-connection state, the last error and the number of reports dropped when the
+connection state, `lastError` as a bounded name/message string summary, and the number of reports dropped when the
 queue was full. Node reachability is unknown; the runtime does not perform a
 reachability probe. Lifecycle and settings operations remain with the caller's driver.
 `stop()` aborts the

@@ -9,12 +9,15 @@ import { WireDecoder } from './wire.js';
 /** Bound diagnostic text independently of arbitrary caller-owned failures. */
 function summarizeError(error: unknown): { name: string; message: string } {
   try {
-    const name = error instanceof Error && typeof error.name === 'string' ? error.name : 'Error';
-    const message =
-      error instanceof Error && typeof error.message === 'string' ? error.message : 'Unknown error';
+    const name = error instanceof Error ? error.name : undefined;
+    const message = error instanceof Error ? error.message : undefined;
     // Copy the prefix so a sliced string cannot retain a much larger backing string.
-    const copy = (value: string): string => Buffer.from(value.slice(0, 1024)).toString();
-    return Object.freeze({ name: copy(name), message: copy(message) });
+    const copy = (value: string): string =>
+      Buffer.from(String.prototype.slice.call(value, 0, 1024)).toString();
+    return Object.freeze({
+      name: copy(typeof name === 'string' ? name : 'Error'),
+      message: copy(typeof message === 'string' ? message : 'Unknown error'),
+    });
   } catch {
     return Object.freeze({ name: 'Error', message: 'Unknown error' });
   }
@@ -130,7 +133,7 @@ export interface RuntimeHealth {
   readonly connected: boolean;
   /** Total reports discarded because the queue was full. */
   readonly drops: number;
-  /** Most recently observed failure, if any. */
+  /** Bounded name and message summary of the most recently observed failure, if any. */
   readonly lastError: unknown;
 }
 
@@ -406,9 +409,13 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
               }
             } catch (error) {
               // Iterator cleanup may itself wait for transport closure.
-              if (!stopped()) lastError = summarizeError(error);
+              const summary = summarizeError(error);
+              if (!stopped()) lastError = summary;
+              chunk = new Uint8Array(0);
               void closeConnection();
-              throw error;
+              const failure = new Error(summary.message);
+              failure.name = summary.name;
+              throw failure;
             }
             // A transport may resolve successive reads without yielding to the host.
             await new Promise<void>((resolve) => setImmediate(resolve));
