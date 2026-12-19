@@ -5,16 +5,18 @@ import {
   mkdirSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
   statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, resolve } from 'node:path';
+import { dirname, relative, resolve, isAbsolute } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import GithubSlugger from 'github-slugger';
+import { Parser } from 'htmlparser2';
 import ts from 'typescript';
 
 /** A standalone example and the location of its opening fence. */
@@ -24,7 +26,23 @@ export interface Sample {
   line: number;
   tsx?: boolean;
 }
-const markdown = new MarkdownIt({ html: true });
+const markdown = new MarkdownIt({ html: true, linkify: true });
+
+/** Read element attributes from HTML tokens without interpreting comments as tags. */
+function htmlAttributes(text: string): { links: string[]; anchors: string[] } {
+  const links: string[] = [];
+  const anchors: string[] = [];
+  const parser = new Parser({
+    onopentag(name, attrs) {
+      if (attrs.id) anchors.push(attrs.id);
+      if (name === 'a' && attrs.name) anchors.push(attrs.name);
+      if (name === 'a' && attrs.href !== undefined) links.push(attrs.href);
+      if (name === 'img' && attrs.src !== undefined) links.push(attrs.src);
+    },
+  });
+  parser.end(text);
+  return { links, anchors };
+}
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
@@ -51,11 +69,8 @@ export function extractTypeScript(text: string, file: string): Sample[] {
 export function relativeLinks(text: string): string[] {
   return markdown.parse(text, {}).flatMap((token) =>
     [token, ...(token.children ?? [])].flatMap((child) => {
-      if (
-        (child.type === 'html_inline' || child.type === 'html_block') &&
-        (/<a\b[^>]*\bhref\s*=/i.test(child.content) || /<img\b/i.test(child.content))
-      )
-        throw new Error('HTML links are not supported in documentation');
+      if (child.type === 'html_inline' || child.type === 'html_block')
+        return htmlAttributes(child.content).links;
       if (child.type !== 'link_open' && child.type !== 'image') return [];
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
       return typeof href === 'string' ? [href] : [];
@@ -182,8 +197,7 @@ function anchors(text: string): Set<string> {
     const token = tokens[index];
     for (const item of [token, ...(token?.children ?? [])]) {
       if (item && (item.type === 'html_inline' || item.type === 'html_block')) {
-        for (const match of item.content.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi))
-          if (match[1]) result.add(match[1]);
+        for (const anchor of htmlAttributes(item.content).anchors) result.add(anchor);
       }
     }
   }
@@ -210,19 +224,32 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(link)) {
         try {
           const url = new URL(link);
-          if (url.protocol !== 'https:' || !url.hostname) throw new Error('Expected https');
+          if (!/^https:\/\/[^/\s?#]+/i.test(link) || url.protocol !== 'https:' || !url.hostname)
+            throw new Error('Expected https');
         } catch {
           console.error(`${file}: invalid external link ${link}`);
           failed = true;
         }
         continue;
       }
-      const [pathPart = '', fragment] = link.split('#');
+      const separator = link.indexOf('#');
+      const pathPart = separator < 0 ? link : link.slice(0, separator);
+      const fragment = separator < 0 ? '' : link.slice(separator + 1);
       const target = decodeURIComponent(pathPart.split('?')[0] ?? '');
-      const resolved = target ? resolve(dirname(file), target) : file;
+      const resolved = target
+        ? target.startsWith('/')
+          ? resolve(root, `.${target}`)
+          : resolve(dirname(file), target)
+        : file;
       let regular = false;
       try {
-        regular = statSync(resolved).isFile();
+        const real = realpathSync(resolved);
+        const fromRoot = relative(realpathSync(root), real);
+        regular =
+          !isAbsolute(fromRoot) &&
+          fromRoot !== '..' &&
+          !fromRoot.startsWith('../') &&
+          statSync(real).isFile();
       } catch {
         /* Missing targets fail below. */
       }

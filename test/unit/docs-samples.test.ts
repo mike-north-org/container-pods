@@ -135,8 +135,47 @@ describe('documentation checks', () => {
   }, 30000);
 
   it('does not ignore raw HTML links', () => {
-    expect(() => relativeLinks('<a href="missing.ts">link</a>')).toThrow();
+    expect(relativeLinks('<a href="missing.ts">link</a>')).toEqual(['missing.ts']);
   });
+
+  it('validates GitHub link forms and repository boundaries', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      mkdirSync(resolve(root, 'docs'));
+      mkdirSync(resolve(root, 'guide'));
+      writeFileSync(resolve(root, 'guide/start.md'), '# Guide\n');
+      const run = (content: string) => {
+        writeFileSync(resolve(root, 'README.md'), `${content}\n\n\`\`\`ts\nexport {};\n\`\`\`\n`);
+        return spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+          { encoding: 'utf8' },
+        );
+      };
+      expect(run('# Title\n[jump](#title#absent)').status).toBe(1);
+      expect(run('<!-- id="ghost" -->\n[jump](#ghost)').status).toBe(1);
+      expect(run('<a name="custom"></a>\n\n[jump](#custom)').status).toBe(0);
+      expect(run('[guide](/guide/start.md)').status).toBe(0);
+      expect(run('[host](/etc/hosts)').status).toBe(1);
+      expect(run('[escape](../etc/hosts)').status).toBe(1);
+      expect(run('See http://example.com here.').status).toBe(1);
+      expect(run('See https://example.com here.').status).toBe(0);
+      expect(run('[bad](https:/example.com)').status).toBe(1);
+      const links =
+        '[inline](missing-inline.md) [ref][r] <https://example.com> ![image](missing-image.png) https://example.com <a href="missing-html.md">html</a>\n\n[r]: missing-reference.md';
+      const all = run(links);
+      expect(all.status).toBe(1);
+      for (const name of [
+        'missing-inline.md',
+        'missing-reference.md',
+        'missing-image.png',
+        'missing-html.md',
+      ])
+        expect(all.stderr).toContain(name);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
 
   it('accepts public imports and rejects checkout relative imports', () => {
     const samples = extractTypeScript(
