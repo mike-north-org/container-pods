@@ -299,6 +299,44 @@ pub fn state_pid(config: &Config, project: &str, name: &str, instance: &Value) -
 mod tests {
     use super::*;
 
+    /// Consume a bounded request header so server behavior does not depend on socket read boundaries.
+    fn read_request_headers(reader: &mut impl Read) -> io::Result<Vec<u8>> {
+        const LIMIT: usize = 1024;
+        let mut request = Vec::new();
+        while request.len() < LIMIT {
+            let mut byte = [0; 1];
+            if reader.read(&mut byte)? == 0 {
+                return Ok(request);
+            }
+            request.push(byte[0]);
+            if request.ends_with(b"\r\n\r\n") {
+                return Ok(request);
+            }
+        }
+        Err(invalid("request headers too large"))
+    }
+
+    #[test]
+    fn request_headers_handle_short_reads_eof_and_limit() {
+        struct OneByte<R>(R);
+        impl<R: Read> Read for OneByte<R> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                self.0.read(&mut buf[..1])
+            }
+        }
+
+        let request = b"GET / HTTP/1.0\r\nHost: local\r\n\r\n";
+        assert_eq!(
+            read_request_headers(&mut OneByte(&request[..])).unwrap(),
+            request
+        );
+        assert_eq!(
+            read_request_headers(&mut &b"incomplete"[..]).unwrap(),
+            b"incomplete"
+        );
+        assert!(read_request_headers(&mut &vec![b'x'; 1025][..]).is_err());
+    }
+
     #[test]
     fn recheck_uses_verified_identity() {
         let root = std::env::temp_dir().join(format!(
@@ -327,9 +365,8 @@ mod tests {
         let listener = UnixListener::bind(&config.socket).unwrap();
         let worker = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut request = [0; 1024];
-            let n = stream.read(&mut request).unwrap();
-            let request = String::from_utf8_lossy(&request[..n]);
+            let request = read_request_headers(&mut stream).unwrap();
+            let request = String::from_utf8_lossy(&request);
             assert!(request.starts_with("GET /1.0/instances/a/state?project=p "));
             stream.write_all(b"HTTP/1.0 404 Not Found\r\n\r\n").unwrap();
         });
@@ -453,8 +490,7 @@ mod tests {
             let listener = UnixListener::bind(&socket).unwrap();
             let server = std::thread::spawn(move || {
                 let (mut connection, _) = listener.accept().unwrap();
-                let mut request = [0; 2048];
-                let _ = connection.read(&mut request);
+                read_request_headers(&mut connection).unwrap();
                 match response {
                     0 => {
                         let _ = connection.write_all(b"garbage");
