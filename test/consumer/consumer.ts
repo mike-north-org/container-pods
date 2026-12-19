@@ -7,7 +7,13 @@ import type {
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
+  LxdBootstrapOptions,
+  BootstrapOutcome,
+  BootstrapStep,
+  BootstrapEvidence,
+  BootstrapReason,
 } from 'container-pods';
+import { bootstrapLxd } from 'container-pods';
 // The runtime observes collector streams and does not accept a driver capability.
 type AssertNoDriver<T extends false> = T;
 type RuntimeHasNoDriver = AssertNoDriver<'driver' extends keyof NodeRuntimeOptions ? true : false>;
@@ -45,6 +51,15 @@ export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type BootstrapArgument = Assert<
+  Equal<Parameters<typeof bootstrapLxd>[0], LxdBootstrapOptions>
+>;
+export type BootstrapReturn = Assert<
+  Equal<ReturnType<typeof bootstrapLxd>, Promise<readonly BootstrapOutcome[]>>
+>;
+export type BootstrapStepName = BootstrapStep;
+export type BootstrapEvidenceValue = BootstrapEvidence;
+export type BootstrapReasonValue = BootstrapReason;
 export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;

@@ -80,6 +80,73 @@ jobs:
       - run: npm ci
       - run: npm run test:systemd
 
+  lxd-baseline-observation:
+    name: LXD baseline observation (${{ matrix.channel }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ['5.21/stable', 'latest/stable']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Install a clean LXD snap without initialization
+        env:
+          LXD_CHANNEL: ${{ matrix.channel }}
+        run: |
+          if snap list lxd >/dev/null 2>&1; then
+            sudo snap remove --purge lxd
+          fi
+          sudo snap install lxd --channel="$LXD_CHANNEL"
+          sudo lxd waitready --timeout=300
+      - name: Capture observation
+        env:
+          CONTAINER_PODS_CAPTURE_PRISTINE: '1'
+          CONTAINER_PODS_PRISTINE_OUTPUT: ${{ runner.temp }}/lxd-pristine.json
+        run: npx vitest run --project lxd test/lxd/lxd-pristine-capture.test.ts
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: lxd-pristine-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/lxd-pristine.json
+          if-no-files-found: error
+
+  lxd-bootstrap:
+    name: Fresh LXD bootstrap (${{ matrix.channel }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        channel: ['5.21/stable', 'latest/stable']
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - run: npm ci
+      - name: Verify fresh host
+        run: |
+          snap version
+          if snap list lxd >/dev/null 2>&1; then
+            echo 'Fresh bootstrap requires a host without LXD installed' >&2
+            exit 1
+          fi
+      - name: Bootstrap and repeat
+        env:
+          CONTAINER_PODS_BOOTSTRAP_FRESH: '1'
+          CONTAINER_PODS_BOOTSTRAP_CHANNEL: ${{ matrix.channel }}
+        run: npx vitest run --project lxd test/lxd/lxd-bootstrap.test.ts
+
   lxd:
     name: LXD (${{ matrix.lxd }})
     # GitHub-hosted Linux runners are VMs, so LXD containers run directly

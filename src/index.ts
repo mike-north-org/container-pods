@@ -13,6 +13,14 @@ export {
   readContainerMarkers,
 } from './readers.js';
 export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
+export { bootstrapLxd } from './lxd/bootstrap.js';
+export type { LxdBootstrapOptions } from './lxd/bootstrap-options.js';
+export type {
+  BootstrapStep,
+  BootstrapOutcome,
+  BootstrapEvidence,
+  BootstrapReason,
+} from './lxd/bootstrap-outcome.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
