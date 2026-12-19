@@ -1,519 +1,71 @@
 # container-pods
 
-Provision and run development workspaces ("pods") on nodes.
+container-pods provisions and runs development workspaces (“pods”) in LXD
+containers or directories on bare macOS and Linux hosts. It provides mechanism
+and observation: it applies settings supplied by the caller and reports capacity,
+use and health. The embedding program decides what to run, where to run it,
+and what settings to apply. Bare pods do not isolate processes or impose resource
+limits.
 
-A **pod** is a development workspace and the unit this library manages. A
-pod lives somewhere: in a **container** (for example an LXD container), or
-as a plain folder on a bare host such as macOS, where the only control is
-the prioritization the operating system allows.
-
-container-pods is mechanism and observation only. It prepares nodes, drives
-the place a pod lives, applies limits and prioritization settings it is
-given, and reports capacity, use and health. It makes no decisions and has
-no policy defaults: the program that embeds it decides what to run where,
-and how much of the machine each pod may use.
-
-> **Status:** early. The public API is not stable yet.
+**Status:** early; the public API is not stable yet.
 
 ## Install
+
+Requires Node.js 22.14 or later on the machine running the embedding program.
 
 ```sh
 npm install container-pods
 ```
 
-Requires Node.js 22.14 or later.
+## Prerequisites
 
-## Running commands
+- **LXD:** an initialized LXD daemon and `lxc` client with access to the target
+  project. CI covers LXD 5.21 LTS and latest stable. Conditional instance writes
+  require 5.18 or later, or 5.0.3 on the 5.0 series. cgroup v2 is needed for
+  CPU weight enforcement; that operation also needs a local Unix-socket remote,
+  util-linux `nsenter`, and permission to write host cgroups. Template hooks
+  have additional [guest tool requirements](docs/templates.md).
+- **Bare macOS:** Python 3.12 or later with its standard library, installed on
+  the node. Obtain it from [python.org](https://www.python.org/downloads/) or
+  your package manager, and supply its absolute path. Use an existing dedicated
+  root directory and an absolute image directory.
+- **Bare Linux:** the same Python and directory requirements as macOS. Obtain
+  Python from your distribution or [python.org](https://www.python.org/downloads/).
 
-The library reaches a node only through an `Exec` function, so a host
-process can supply its own (to add logging, run over SSH, or record calls
-in tests). `createLocalExec()` runs commands as local child processes.
+## Quickstart
 
-```ts
-import { createLocalExec } from 'container-pods';
+The runnable examples are being developed in parallel. Their paths below will
+be available when that work lands. Until then, the driver references describe
+the required inputs and operations.
 
-const exec = createLocalExec();
-const result = await exec({ command: 'lxc', args: ['list', '--format', 'json'] });
-if (result.exitCode !== 0) throw new Error(result.stderr);
-```
+- **LXD:** configure a project and an `Exec`, construct `createLxdDriver` with
+  a caller-supplied start fence, then launch an image. See the forthcoming
+  [LXD example](examples/lxd) and [driver reference](docs/lxd-driver.md).
+- **Bare macOS:** choose a dedicated root, image directory and Python path;
+  construct `createBareMacosDriver` with an `Exec` and start fence, then launch
+  the image. See the forthcoming [bare example](examples/bare) and
+  [bare driver reference](docs/bare-drivers.md).
+- **Bare Linux:** supply the same inputs to `createBareLinuxDriver` and launch
+  the image. See the forthcoming [bare example](examples/bare) and
+  [bare driver reference](docs/bare-drivers.md).
 
-A non-zero exit status resolves the promise; it rejects only when the
-command cannot be started, the request is invalid, or it is aborted.
+## What is not supported yet
 
-`Exec` takes no timeouts of its own: pass an `AbortSignal` (for example
-`AbortSignal.timeout(ms)`). Two behaviours follow Node's own `spawn`
-rather than any choice of this library: an abort sends `SIGTERM` unless
-you pass `killSignal`, and a request without `env` inherits the host
-process's whole environment. Pass `env` to control exactly what a command
-sees.
+Docker, post-launch process control ([#8](https://github.com/mike-north-org/container-pods/issues/8)),
+and devcontainer templates on bare hosts are not supported. Templates target LXD
+only in the first release.
 
-## Launch-only processes
+## Reference
 
-`container-pods/process` launches a systemd transient service through the
-caller's `Exec`. The caller supplies the unit name, execution user, program,
-and any settings. Invalid or unsupported settings are refused before launch.
-CPU weight must be 1–10000, memory must be positive, and nice must be -20–19.
-Pass settings returned by `parseSettings`.
+- [LXD driver and node preparation](docs/lxd-driver.md)
+- [Bare drivers](docs/bare-drivers.md)
+- [Container templates](docs/templates.md)
+- [Settings](docs/settings.md)
+- [Node readers](docs/readers.md)
+- [Process launcher](docs/process-launcher.md)
+- [Node runtime](docs/node-runtime.md)
+- [Conformance suite](docs/conformance.md)
+- [Command execution, development and release reference](docs/overview.md)
 
-The node needs cgroup v2, systemd 254 or later, and the fixed paths `/bin/sh`,
-`/usr/bin/systemd-notify`, and `/usr/bin/env`. The service
-verifies each requested value in its own process before running the program;
-a mismatch or unreadable value prevents the program from running. A memory limit rounded to a
-page boundary fails verification. The verifier sends readiness with a status naming
-its invocation. Settings are `enforced` only when a read after launch finds both
-the captured invocation ID and the exact verifier status for that ID. Otherwise
-they are `configured-only`; for example, the payload may have changed the status
-before the read, or an execution condition may have skipped the verifier.
-The node's systemd configuration is trusted, like the LXD daemon's. Drop-ins,
-including name-prefix and `service.d` drop-ins, can add dependencies such as
-`Conflicts=`; choose a unit-name prefix that no drop-in targets.
-Control characters, ill-formed Unicode and trailing backslashes in launch data are refused, as is
-leading or trailing whitespace in the working directory. Environment keys must
-be portable names, and the executable cannot contain `=`. Oversized escaped command lines are refused. Environment entries
-are passed in the unit command line after readiness, rather than in its
-Environment. Arguments and environment values are visible to node administrators
-and can appear in unit status, D-Bus and logs.
-
-The verifier acknowledgement confirms settings were verified and readiness was sent. A drop-in that changes the service type can make launch return before verification, so the report is configured-only. Payload
-execution can still fail afterwards; observation may report an exit such as 127,
-or unknown if the unit has already been collected.
-
-Observation
-reports a running or exited state only for a matching invocation ID; missing
-or ambiguous information is unknown. Collected units become unknown. Exit
-`code` is the CLD discriminator and `exitStatus` is an exit code or signal;
-systemd's `Result` describes the service as a whole. The service is detached from the launch
-client. Serialize other lifecycle changes to the same unit during launch:
-systemd-run reads the invocation ID after starting the unit, so replacement
-can race that read. The library has no operation to stop, signal, restart or reconfigure
-it; graceful stop and process-level control are tracked in issue #8.
-
-## Node readers
-
-`container-pods/readers` provides Linux node readings through a supplied `Exec`
-and caller clock, pure parsers, raw CPU deltas between chosen readings, and
-container marker observations. Counters are bigint; unavailable fields are
-omitted and listed as unknowns. The clock is sampled after the last source read.
-Sentinel absence requires a successful parent directory listing; a failed or
-unexpected listing is unknown. Sentinel contents are never opened.
-Process start time is in clock ticks since boot. A guest-bound `Exec` sees the
-guest's procfs view, which may be virtualized (for example by LXCFS). Guest CPU
-ticks overlap user and nice ticks and must not be counted twice when summing.
-
-## Node runtime
-
-`createNodeRuntime` observes a caller-supplied collector connection. The
-connector receives the request bytes and an `AbortSignal` and
-returns an async iterable of bytes with a `close()` method. It is responsible
-for transmitting the request and releasing its transport when closed. The
-caller supplies the capacity and an abortable reconnect delay; the
-runtime does not open sockets or choose a schedule.
-Capacity independently bounds queued reports and pending reads. Further reads
-reject with `RuntimeCapacityError`.
-What the runtime retains after a call returns or across an await is bounded by
-configured capacities. Transient work within a synchronous call is excluded.
-A transport chunk supplied by the caller may
-remain referenced until decoded, as normal streaming backpressure, and is then
-released. A waiting admitted reader receives a report
-before it is queued or an overflow drop is counted. Iterator return and throw
-end that iterator and settle its pending reads immediately.
-
-Async iteration receives reports with the collector subject, timeline, sequence,
-replay status, completeness and readings. Raw values are decimal strings;
-missing values are null. Report time is the checkpoint wall anchor advanced by
-the elapsed boot milliseconds carried by ticks.
-Queued report identities (timeline, subject, sequence) are unique across
-reconnections, including returns to an earlier collector. The current timeline's
-frontier also suppresses replay. Delivery across time is not exactly once;
-consumers must deduplicate delivered reports using their provenance. Overflow
-evicts the oldest queued report and increments `health().drops`.
-`health().events` holds recent timeline changes, gap ranges, and terminal
-reasons even when no sample is produced. The history is bounded by capacity;
-`health().eventDrops` counts events evicted from it.
-`health()` reports observed
-connection state, `lastError` as a bounded name/message string summary, and the number of reports dropped when the
-queue was full. Node reachability is unknown; the runtime does not perform a
-reachability probe. Lifecycle and settings operations remain with the caller's driver.
-`stop()` aborts the
-connection and delay and ends pending reads. The
-connector and delay must cooperate with the supplied signal for stop to finish.
-Each connection and delay receives a separate signal and a registration function
-for one asynchronous cancellation action. The runtime awaits that action and
-records failures in health. Signal listeners must be removed when their work
-settles and must not throw or return rejected promises; register asynchronous
-cleanup instead.
-
-The embedding process supplies the transport it already owns:
-
-```ts
-import { createNodeRuntime } from 'container-pods';
-
-// connectCollector sends the supplied request and returns an async byte stream
-// with close(); waitBeforeReconnect resolves when its signal is aborted.
-const runtime = createNodeRuntime({
-  connect: connectCollector,
-  delay: waitBeforeReconnect,
-  capacity: reportCapacity,
-});
-
-for await (const report of runtime) {
-  console.log(report.subject, report.timeline, report.seq, report.values);
-  break;
-}
-await runtime.stop();
-```
-
-The example's `connectCollector`, `waitBeforeReconnect`, and
-`reportCapacity` are supplied by the embedding process. The connector and delay
-must settle after abort; the runtime cannot force an arbitrary caller promise
-to finish. Iterator reads reject with `RuntimeStoppedError` after stop. Reports can
-be lost when the queue fills, so consult `health().drops` when consuming them.
-
-## LXD driver
-
-`createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
-`Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
-restart and resume; it may be asynchronous. Pass a function returning `true`
-when no fence is needed. A refusal throws `StartRefusedError`. Callers must
-serialize lifecycle operations for each name, including across a resume
-state check and unfreeze request. Stop requires a timeout in seconds and does
-not force; force operations are separate methods.
-
-Resource samples omit unavailable counters. Capabilities describe controls
-the driver can configure, not whether a particular node can enforce them.
-Export writes an instance-only node-local archive through a staging directory;
-import takes a caller-selected storage pool.
-Archive publication stages in the destination's own directory so replacement
-uses a same-filesystem rename. IPv4 pinning takes
-the NIC device name from the caller, and inventory reports IPv4 by device.
-
-## Bare macOS and Linux drivers
-
-`createBareMacosDriver({ exec, python, root, startFence })` and
-`createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
-the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
-directory. The driver copies image data, modes and modification times into
-`<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
-and file flags are excluded. Admission state, settings and
-metadata live beside the workspace in `<root>/<name>/state.json`.
-
-A bare pod provides **no isolation or resource limits**. Commands run with
-the host user's normal access and the workspace as their working directory.
-Start opens admission through the fence. Stop and force-stop close admission
-without signalling or waiting for existing processes. Restart closes admission
-before attempting the fenced start, leaving admission closed if the fence
-refuses. Pause and resume are unsupported. A per-pod lock on the node orders
-lifecycle operations, state writes, archives and guest admission across driver
-instances. Admission holds the lock through guest exec. Existing guests can
-continue after stop. Each helper owns the lock for its mutation. Restart and
-import carry the same ownership token across the caller's fence decision. A
-lock still occupied after three seconds of contention or an uncertain reply
-raises `BareLockError` with its path. A crashed holder can leave the lock
-behind. Remove that lock only after confirming the holder and any in-flight
-node command are gone.
-
-The filesystem boundary covers inputs supplied to the library, including pod
-names, paths, archive contents and argv. A concurrent process running as the
-same host user already has that user's access. Races with changes that process
-makes to the filesystem layout are outside the threat model. Keep managed
-paths free of mounts. The launcher has its own environment. It reads the guest
-environment and a per-call nonce from a private stdin frame and passes the
-remaining stdin bytes through to the guest. Omit the guest environment to use
-the minimal node environment. The guest writes stdout and stderr directly to
-the executor. After observing termination, the supervisor writes a
-nonce-tagged line to stderr that the driver removes, preserving output on
-either side of that line. Bare drivers require a byte-capable executor such as
-`createLocalExec`; results include `stdoutBytes` and `stderrBytes` alongside the
-UTF-8 strings. If byte capture is unavailable, `BareExecutorError` carries the
-received text, including the admission trailer. The guest may already have run.
-
-Both drivers store exact absolute `nice` values from −20 to 19. macOS also
-supports the boolean `extensions.darwinBackground` setting
-(`bareMacosBackground`). The launcher sets and verifies the guest process's
-own internal Darwin background mark for `true`, or clears and verifies it for
-`false`. An externally imposed mark can still keep a guest backgrounded.
-The OS describes effects on scheduling, I/O throttling and efficiency-core
-placement on Apple Silicon. Effective policy also depends on other kernel
-inputs. An unapplied setting prevents guest exec and raises `BareSettingError`.
-A missing termination trailer raises `BareAdmissionError` with the output
-received. If the child recorded an exec attempt and died by signal, output
-establishes that the guest ran. A silent signal can arrive on either side of
-exec and also raises `BareAdmissionError`.
-See [taskpolicy(8)](https://keith.github.io/xcode-man-pages/taskpolicy.8.html)
-and [XNU task policy](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c).
-
-Create, launch and import stage in a named sibling directory under `root`.
-They publish via [macOS exclusive rename](https://keith.github.io/xcode-man-pages/rename.2.html)
-or [Linux no-replace rename](https://man7.org/linux/man-pages/man2/rename.2.html).
-The operation refuses if the destination exists or exclusive rename is
-unavailable. Export stages beside the absolute archive path and publishes via
-same-filesystem rename. The node records each reserved stage in a journal
-and verifies its name, type and ownership before recovery. An invalid
-journal raises `BareJournalError` with its path. Acknowledged publication
-succeeds even when stage cleanup fails. The next locked operation retries
-that cleanup. A confirmed export failure before publication leaves the old
-archive intact. A lost publication reply leaves the outcome unknown.
-
-Plain tar archives contain saved state and all workspace regular files, directories
-and symlinks as links, with permission bits and mtimes. Export writes POSIX PAX
-records with only `path`, `linkpath`, `size`, and `mtime` keys. Names and link
-targets are UTF-8 in both plain headers and PAX records.
-Times are POSIX decimal seconds, exported with nine fractional digits. Export
-uses zero numeric ownership and empty owner names. Import accepts plain tar
-headers with optional per-member PAX metadata using only those keys.
-It restores ordinary permissions and creates symlinks after writing file data, so even links pointing
-outside the workspace are preserved without writing through them. ACLs, xattrs
-and filesystem flags are excluded. Sockets, FIFOs and devices are refused before
-publication. Import requires complete member records and a two-block tar
-terminator.
-Keep the workspace stable during export. Admission can stay open and existing
-guest processes can still write. Import takes the configured `root` as storage
-and consults the fence before publishing running admission.
-
-The only node-side runtime requirement beyond the POSIX base system is Python
-3.12 or later, with the standard library. Pass its absolute path as `python`.
-Every management invocation uses `-I -S -B` and a fixed minimal environment.
-An older interpreter raises `BarePythonVersionError` with the path and detected
-version before a write. See the [Python command-line options](https://docs.python.org/3/using/cmdline.html).
-
-Python manages state, locks, staging and cleanup, and samples allocated workspace
-blocks without following symlinks. It writes plain tar and applies the `data`
-filter to archive data on extraction. See [tarfile extraction filters](https://docs.python.org/3/library/tarfile.html#extraction-filters).
-
-Guest admission sets and reads back absolute nice with `os.setpriority` and
-`os.getpriority`, and hands off with `os.execve`. Native exclusive rename and the
-macOS background mark use `ctypes` with the host's libc. See
-[`os.setpriority`](https://docs.python.org/3/library/os.html#os.setpriority),
-[`renameat2(2)`](https://man7.org/linux/man-pages/man2/rename.2.html),
-[`renamex_np(2)`](https://keith.github.io/xcode-man-pages/rename.2.html),
-[`setpriority(2)`](https://keith.github.io/xcode-man-pages/getpriority.2.html),
-and [XNU's `PRIO_DARWIN_PROCESS` handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c).
-
-## Conformance suite
-
-`container-pods/conformance` exports `podDriverConformance`, an array of
-runner-independent cases using Node assertions. Supply each case a fresh name,
-driver, image and timeout, and a scenario preparation hook where needed. Cases
-marked `fabricated` require observations a real backend cannot produce on
-demand; skip those when testing a live provider. Declare optional backend features
-and use `conformanceSkipReason` to explain unsupported cases.
-
-Declare `pause` for C6 and C22, and `fenced-restart-resume` for C29 if both
-restart and resume refuse a denied fence before issuing any command. Declare
-`archive-failure-injection` for C26 with an `archiveFailure` fixture, and
-`unsupported-apply-observation` for C28 with an `unsupportedApply` write
-counter. These two cases run on bare hosts. The other fabricated cases
-require injection of malformed inventory, unknown state, pending operation
-or graceful-stop failure observations.
-
-## Preparing an LXD node
-
-`parseNodeProfile` snapshots the projects, storage pools, networks and LXD
-profiles supplied by the caller. Pass its successful result to
-`driver.prepare`. Every object it creates is reported, including the default
-profile LXD implicitly creates with a project. Existing objects are never
-modified. An item is `created` or `present` only after a read-back shows a ready
-object of the requested kind, in the requested project, matching every listed
-key; otherwise it reports a conflict or failure. Acknowledged creates whose
-read-back differs or fails are reported as `created-mismatch` or
-`created-unverified`, respectively; `conflict` applies only to existing objects.
-Errors do not prevent later
-items from being attempted. Callers must serialize preparation with other
-changes to the same resources; reads and creates are separate requests.
-Networks and profiles use the driver's project; projects and pools are global.
-When a project feature would redirect a scoped resource to the default project,
-preparation fails that item without writing. Preparation's result must not
-misreport what exists: read-back establishes the result and `created-mismatch`
-identifies rewritten keys. Pre-write refusal of known generated values is
-best-effort and does not attempt to enumerate every LXD rewrite.
-
-## Container templates
-
-Templates use an LXD image booted by its own init. There is no local workspace,
-OCI image metadata or image user, or attaching editor. Consequently, implicit
-workspace mounts, OCI metadata labels and image user defaults, Docker's default
-command override, and UID or GID synchronization with a local user do not apply.
-The absent remote user is root. `updateRemoteUserUID` has no effect because
-there is no local user to synchronize with.
-
-`parseTemplate` accepts devcontainer JSONC with `image`, `containerEnv`, bind
-`mounts`, `remoteUser`, `remoteEnv`, `userEnvProbe`, `forwardPorts`, the
-`onCreateCommand`, `updateContentCommand`, `postCreateCommand`,
-`postStartCommand`, and `postAttachCommand` lifecycle stages, and
-`customizations.container-pods.settings`.
-Bind mounts accept standard strings or objects with `type: "bind"`, absolute node
-`source` and guest `target` paths, and an optional boolean `readonly`. Environment values must
-be nonempty; null remote environment values are refused because unsetting an
-inherited variable is not supported.
-
-Lifecycle commands run as `remoteUser`, defaulting to root. The guest must be
-able to resolve that account and initialize its supplementary groups. Hook
-execution requires GNU coreutils 8.28 or newer (`/usr/bin/env` with `--chdir`),
-`/usr/bin/setpriv`, `/usr/bin/cat`,
-`/bin/sh`, and `/bin/true` in the guest. The environment probe uses
-the selected user's shell, `/bin/cat` and, as a fallback, `/usr/bin/printenv`;
-`/usr/bin/hostname` is used if the guest environment has no hostname.
-GNU `env` uses `execvp`, which may run an executable text file without a shebang
-through `/bin/sh`; a container runtime using direct exec would reject it. An
-array command whose executable contains `=` is refused because `env` would
-interpret it as an assignment.
-`containerEnv` applies to the whole container, including root setup processes;
-probed environment and `remoteEnv` are applied only after switching users.
-GNU introduced `--chdir` in [coreutils 8.28](https://www.mail-archive.com/coreutils-announce@gnu.org/msg00076.html);
-the default Ubuntu 24.04 CI image provides [coreutils 9.4](https://packages.ubuntu.com/noble/coreutils).
-Hook environment values layer the container environment, the user's shell probe,
-and `remoteEnv`, in that order. `userEnvProbe` accepts `none`,
-`interactiveShell`, `loginShell`, and `loginInteractiveShell`; the default is
-`loginInteractiveShell`. A failed user lookup or probe stops the launch before
-any hook runs.
-
-The parser refuses `build`, `dockerFile`, `dockerComposeFile`, `features`,
-`overrideFeatureInstallOrder`, `service`, `runServices`, `workspaceMount`,
-`workspaceFolder`, `initializeCommand`, `runArgs`, `containerUser`,
-`overrideCommand`, `appPort`, `privileged`, `capAdd`, `securityOpt`, `init`,
-and `hostRequirements`, as well as unknown top-level keys and substitutions in
-supported values. It reports `name`, `shutdownAction`,
-`portsAttributes`, `otherPortsAttributes`, `waitFor`, `secrets`, and `$schema`
-in `ignoredKeys`. Other consumers' customizations are reported there as
-`customizations`, including when container-pods settings are also present.
-`portsAttributes` and `otherPortsAttributes` only guide an editor's automatic
-forwarding, labels and prompts; they do not change declared forwarded ports.
-
-`launchTemplate(driver, template, name)` creates a stopped instance, adds
-mounts, proxy devices and environment, applies settings, then starts through
-the driver's fence and executes lifecycle stages in order. Nothing runs in the
-instance before configuration. Proxy devices become active during start, so
-early guest boot code can run before their ports are bound. Failed, unsupported, conflict or missing apply outcomes stop before
-start. A configured-only outcome continues: on a stopped instance settings are
-stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
-commands pass through a shell `exec`. Named commands within a stage run in parallel; failures
-stop later stages, while interruptions are recorded and execution continues.
-The result records attempted steps, named hook
-exits and the apply result. A failure leaves the instance for the caller.
-Hooks run in the remote user's home directory; `workspaceFolder` is refused.
-`postStartCommand` and `postAttachCommand` run once during this invocation;
-ordinary driver starts do not replay them.
-
-`forwardPorts` accepts TCP ports from 1 through 65535 as integers, or as strings
-with a `localhost` or `127.0.0.1` host. Each uses the same port on node and
-guest loopback; duplicates and other hosts are refused. If a port is busy, LXD
-fails the instance start; the start step records the error and no hooks run.
-`appPort` is refused because Docker publishes to the guest network address,
-which a loopback proxy cannot reproduce; use `forwardPorts` instead.
-The caller retains the instance after the failure.
-
-## Settings data
-
-`driver.apply(name, request)` accepts a parsed request and applies each setting
-independently, without rounding or rescaling. Each set or clear has an outcome:
-`enforced` means observed in effect, `configured-only` means stored but not
-observed in effect, `conflict` means the instance changed before the write,
-`failed` reports a write error, and `unsupported` means
-the driver cannot express the setting exactly and did not write it. Leave and
-omitted settings have no outcome. LXD supports memory limits and CPU weight;
-instance nice and extensions are unsupported. CPU weight uses the exact cgroup v2
-range 1–10000. An enforced result means the persistent configuration and live
-weight were observed at apply time. LXD may rewrite the live weight; callers
-must re-apply after changing instance CPU limits. CPU weight is unsupported if
-an attached profile supplies `raw.lxc`, if `limits.cpu.priority` is set, or if
-the project blocks low-level container configuration. Clear removes the local
-weight assignment and restores the live cgroup default of 100. Live CPU
-enforcement requires a local Unix-socket remote, util-linux `nsenter`, and permission to
-write host cgroup files. The helper enters only the pinned init's cgroup namespace
-to compare membership with host observations, and writes on the host cgroup mount.
-Container root can race init between cgroups during the four reads. The target is
-constrained to an ancestor or the current cgroup with the payload name, and the
-value written is always the caller's requested weight. A host
-root adversary racing the write is outside the threat model. Memory limits apply to containers with hard enforcement. Values
-must be multiples of 4096 bytes on x86_64 and
-s390x, and 65536 bytes on other or unknown architectures. Clear removes the
-local limit and is unsupported when an attached profile supplies a limit.
-After clear, LXD reports configured-only because its state API cannot distinguish
-an unlimited cgroup from an unreadable one. An enforced result describes the
-instance's own observed limit; ancestor cgroups can impose a lower ceiling.
-LXD may also adjust the runtime swap limit when memory changes.
-Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
-transfer timeout; the client identity query has a 60-second deadline, and
-asynchronous operation waits ask the server for at most 45 seconds.
-Conditional instance writes require LXD 5.18 or later, or the 5.0.3 backport;
-the version is checked on the member hosting the instance.
-An uncertain write is not retried and may already have committed.
-The instance description is preserved from the read, but LXD's ETag excludes it;
-a concurrent description-only edit can therefore be lost.
-The conditional guarantee covers changes through LXD's instance and profile APIs
-that are fenced by the instance ETag. Profile data is included at check time, but
-profiles can change before the server reloads them for the update. LXD's internal
-writers can bypass the update lock and are outside this guarantee: for example,
-a concurrent DevLXD change to `volatile.last_state.ready` can be reverted by the
-library's write. See [LXD issue #18833](https://github.com/canonical/lxd/issues/18833),
-the [DevLXD handler](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142),
-the [instance PATCH check](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108),
-and [VolatileSet](https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367).
-Memory and NIC configuration are read back after a write.
-HTTPS requires a certificate valid for the configured remote authority; a remote
-whose certificate only matches a different DNS name is refused by TLS verification.
-
-The LXD instance write uses the ETag from the read. Conflicts are reported
-without retrying. Consumers may serialize per container as defence in depth.
-Continue to serialize
-lifecycle operations. A `failed` result can also mean a preflight
-read failed before any write.
-
-LXD's state API can substitute system MemTotal for an unreadable limit, while
-its resources total can include kernel-reserved memory. An enforced set must
-therefore match the post-write state, differ from the pre-write state, and be
-below the hosting member's resources total. An unchanged value is ambiguous,
-including when the requested limit was already in force. If host memory changes
-between observations, the fallback can itself change; callers should avoid
-concurrent host memory reconfiguration while applying limits. The state API can
-also change from a readable limit to its fallback if a later cgroup read fails;
-the before-and-after comparison cannot distinguish that case from a real change.
-
-Use `parseSettings`, `parseApplyRequest`, and `parseApplyResult` at the
-data boundary. Each returns either an error or a detached, frozen value;
-drivers and apply operations must act on that returned value. Extension
-values are finite JSON scalars, and extension requests and outcomes live
-in their respective `extensions` maps. Coverage and outcome lookup accept
-only values returned by the relevant parser.
-
-The parsers accept records with `Object.prototype` or a null prototype and
-read only enumerable own data properties. They reject enumerable accessors and the
-exotic types detectable by Node. Any other native object is read only for
-the enumerable data it exposes.
-
-## Development
-
-On macOS, the archive publisher unit test requires GNU `mv` available as
-`gmv`; on Linux it uses `mv`.
-
-```sh
-npm ci
-npm run check      # typecheck, lint, format check, unit tests
-npm run build
-npm run test:lxd   # needs a local LXD daemon and the lxc client
-BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-macos
-BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-linux
-```
-
-The LXD tests create and delete instances, projects, pools, networks and
-profiles. Run them only against an exclusive, disposable LXD daemon, such
-as a CI runner or a throwaway VM, never one that holds other work.
-
-CI runs the unit tests on Node 22.14.0 (the oldest supported), 22, 24
-and 26, and the LXD tests on GitHub-hosted Ubuntu runners against the
-LXD LTS and latest stable channels. Bare integration runs on macOS and Ubuntu
-in separate jobs. Run the bare tests as a user without permission to lower its
-nice value, with the ability to raise it and, on macOS, set Darwin task policy.
-
-## Releasing
-
-Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
-from `.github/workflows/release.yml` using npm trusted publishing (no
-stored token). The job runs in the `npm` environment, so required
-reviewers on that environment approve each publish. A tag with a
-prerelease part, such as `v0.1.0-alpha.1`, is published under the
-`next` dist-tag; others go to `latest`.
-
-## License
-
-MIT
+See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and [SECURITY.md](SECURITY.md)
+for vulnerability reporting. Licensed under the [MIT License](LICENSE).
