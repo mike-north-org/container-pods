@@ -54,7 +54,7 @@ export async function main(): Promise<void> {
   const { LXD_EXAMPLE_POOL: pool, LXD_EXAMPLE_IMAGE: image, LXD_EXAMPLE_SOCKET: socket, LXD_EXAMPLE_HELPER: helper } = process.env;
   if (!pool || !image || !socket || !['direct', 'sudo'].includes(helper ?? '')) throw new Error('Set LXD_EXAMPLE_POOL, LXD_EXAMPLE_IMAGE, LXD_EXAMPLE_SOCKET and LXD_EXAMPLE_HELPER (direct or sudo)');
   const config = await mkdtemp(join(tmpdir(), 'container-pods-lxd-'));
-  await withCleanup(async () => { await writeFile(join(config, 'config.yml'), 'default-remote: local\nremotes:\n  local:\n    addr: unix://\n', { mode: 0o600 });
+  await withCleanup(async () => { if (config.includes('$')) throw new Error('TMPDIR is incompatible: LXD_CONF cannot contain $'); await writeFile(join(config, 'config.yml'), 'default-remote: local\nremotes:\n  local:\n    addr: unix://\n', { mode: 0o600 });
   const local = localExec(createLocalExec(), socket, config);
   const lxc = async (args: string[]): Promise<string> => {
     const result = await local({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });

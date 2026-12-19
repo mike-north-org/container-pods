@@ -2,7 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { ExecRequest, ExecResult } from '../../src/index.js';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -16,6 +16,30 @@ afterEach(() => {
   vi.unstubAllEnvs();
   if (personalConfig) rmSync(personalConfig, { recursive: true, force: true });
   personalConfig = '';
+});
+
+it('rejects a dollar in TMPDIR before any LXD request and removes its directory', async () => {
+  const parent = mkdtempSync(join(tmpdir(), 'team$shared-'));
+  try {
+    vi.stubEnv('TMPDIR', parent);
+    vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
+    vi.stubEnv('LXD_EXAMPLE_IMAGE', 'dev');
+    vi.stubEnv('LXD_EXAMPLE_SOCKET', '/local/unix.socket');
+    vi.stubEnv('LXD_EXAMPLE_HELPER', 'direct');
+    fake.exec.mockClear();
+    const { main } = await import('../../examples/lxd.js');
+    const failure: unknown = await main().catch((error: unknown) => error);
+    expect(failure).toBeInstanceOf(AggregateError);
+    if (!(failure instanceof AggregateError)) throw new Error('Expected failure');
+    expect(failure.errors.map(String)).toEqual([
+      'Error: TMPDIR is incompatible: LXD_CONF cannot contain $',
+    ]);
+    expect(fake.exec).not.toHaveBeenCalled();
+    expect(readdirSync(parent)).toEqual([]);
+  } finally {
+    vi.unstubAllEnvs();
+    rmSync(parent, { recursive: true, force: true });
+  }
 });
 
 it('pins all writes and HTTP apply after the configured default changes', async () => {
