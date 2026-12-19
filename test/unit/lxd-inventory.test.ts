@@ -6,6 +6,8 @@ describe('LXD inventory', () => {
   function driver(output: string) {
     let listed = false;
     const exec: Exec = (request) => {
+      if (request.args?.[2] === 'remote')
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: 'local\n', stderr: '' });
       if (request.args?.[2] === 'query')
         return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"config":{}}', stderr: '' });
       let stdout = output;
@@ -84,7 +86,12 @@ describe('LXD inventory', () => {
     const requests: Parameters<Exec>[0][] = [];
     const exec: Exec = (request) => {
       requests.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: request.args?.[2] === 'remote' ? 'local\n' : '[]',
+        stderr: '',
+      });
     };
     const subject = createLxdDriver({ exec, project: 'chosen', canStart: () => true });
     await expect(subject.get('invalid-')).rejects.toThrow();
@@ -92,7 +99,7 @@ describe('LXD inventory', () => {
     await expect(subject.requireInstance('42')).rejects.toThrow();
     expect(requests).toHaveLength(0);
     await subject.get('ctr-1');
-    expect(requests[0]?.args).toEqual([
+    expect(requests[1]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       '--project',
@@ -101,6 +108,7 @@ describe('LXD inventory', () => {
       '--format',
       'json',
       '--',
+      'local:',
       '^ctr-1$',
     ]);
   });

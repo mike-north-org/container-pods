@@ -11,8 +11,12 @@ import {
   type LxdPendingOperationOptions,
 } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
-import { parseExactInventory, parseInventory } from './lxd/inventory.js';
-import { readRootVolumeIdentity } from './lxd/volume-identity.js';
+import { LxdWrongInstanceTypeError, parseExactInventory, parseInventory } from './lxd/inventory.js';
+import {
+  LxdVolumeObservationError,
+  readRootVolumeIdentity,
+  rootVolumePool,
+} from './lxd/volume-identity.js';
 import { configuredEnvironment, diskDefinition, proxyDefinition } from './lxd/template-config.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
@@ -202,6 +206,7 @@ export interface LxdDriverOptions {
 /**
  * Construct an LXD driver using the caller's node executor and start fence.
  * Replacement can occur between the final identity observation and the LXD request, so callers must serialize lifecycle operations.
+ * Explicit denial of root volume visibility omits the identity; an identity-conditional operation then refuses.
  */
 export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
@@ -234,17 +239,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
     const result = await run({ command: 'lxc', args });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
   }
-  async function fence(name: string, instanceId?: string): Promise<void> {
+  /** Capture the admission policy once so a pending call cannot change policies. */
+  function selectFence() {
+    const identity = options.canStartIdentity;
+    return identity ? { identity } : { legacy: options.canStart };
+  }
+  async function fence(name: string, instanceId?: string, selected = selectFence()): Promise<void> {
     validateInstanceName(name);
     const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
-    if (
-      !(await (options.canStartIdentity ? options.canStartIdentity(pod) : options.canStart(name)))
-    )
+    if (!(await (selected.identity ? selected.identity(pod) : selected.legacy(name))))
       throw new StartRefusedError(name);
-  }
-  /** Whether the caller opted into identity observation before admission. */
-  function optionsDriverCanStartIdentity(): boolean {
-    return options.canStartIdentity !== undefined;
   }
   /** A failed client call cannot establish whether the daemon committed creation. */
   async function createInstance(
@@ -315,7 +319,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     return 'written';
   }
   /** Read identity and provider fields together, optionally on a pinned remote. */
-  async function readExactInstance(name: string, signal?: AbortSignal, remote?: string) {
+  async function readInstanceRow(name: string, signal?: AbortSignal, remote?: string) {
     const result = await run({
       command: 'lxc',
       args: ['list', '--format', 'json', '--', ...(remote ? [`${remote}:`] : []), `^${name}$`],
@@ -323,17 +327,59 @@ export function createLxdDriver(options: LxdDriverOptions) {
     });
     if (result.exitCode !== 0 || result.signal !== null)
       throw new Error(`lxc failed: ${result.stderr}`);
-    const entry = parseExactInventory(result.stdout, name, project);
+    return parseExactInventory(result.stdout, name, project);
+  }
+  /** Bind the middle instance row to the same root-volume identity on both sides. */
+  async function readExactInstance(name: string, signal?: AbortSignal, remote?: string) {
+    const selectedRemote = remote ?? (await selectRemote(signal));
+    const entry = await readInstanceRow(name, signal, selectedRemote);
     if (!entry) return undefined;
-    const instanceId = await readRootVolumeIdentity(
-      run,
-      entry.fields,
-      name,
-      project,
-      remote,
-      signal,
-    );
-    return { ...entry, pod: { ...entry.pod, ...(instanceId === undefined ? {} : { instanceId }) } };
+    try {
+      const before = await readRootVolumeIdentity(
+        run,
+        entry.fields,
+        name,
+        project,
+        selectedRemote,
+        signal,
+      );
+      const current = await readInstanceRow(name, signal, selectedRemote);
+      if (!current) return undefined;
+      if (rootVolumePool(entry.fields) !== rootVolumePool(current.fields)) return current;
+      const after = await readRootVolumeIdentity(
+        run,
+        current.fields,
+        name,
+        project,
+        selectedRemote,
+        signal,
+      );
+      return {
+        ...current,
+        pod: {
+          ...current.pod,
+          ...(before !== undefined && before === after ? { instanceId: after } : {}),
+        },
+      };
+    } catch (error) {
+      if (!(error instanceof LxdVolumeObservationError)) throw error;
+      if (error.reason === 'denied') return entry;
+      return readInstanceRow(name, signal, selectedRemote);
+    }
+  }
+  /** Pin all reads of one observation to the same configured remote. */
+  async function selectRemote(signal?: AbortSignal): Promise<string> {
+    const selected = await options.exec({
+      command: 'env',
+      args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
+      ...(signal === undefined ? {} : { signal }),
+    });
+    const remote = selected.stdout.replace(/\n$/, '');
+    if (selected.exitCode !== 0 || selected.signal !== null)
+      throw new Error('Cannot identify the selected LXD remote');
+    if (remote.length === 0 || /[=:\0]/.test(remote))
+      throw new TypeError('Invalid LXD remote name');
+    return remote;
   }
   async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
     return (await readExactInstance(name, signal))?.pod;
@@ -344,7 +390,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
     validateInstanceName(name);
     const expected = options?.expectedInstanceId;
     if (expected === undefined) return;
-    const instance = await getInstance(name);
+    let instance: PodInfo | undefined;
+    try {
+      instance = await getInstance(name);
+    } catch (error) {
+      if (error instanceof LxdWrongInstanceTypeError)
+        throw new PodReplacedError(expected, undefined);
+      throw error;
+    }
     if (!instance) throw new LxdInstanceNotFoundError(name, project);
     if (instance.instanceId !== expected) throw new PodReplacedError(expected, instance.instanceId);
   }
@@ -1271,15 +1324,26 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string, options?: PodIdentityOptions): Promise<void> {
+      const selectedFence = selectFence();
       const expected = options?.expectedInstanceId;
       const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
-      if (!optionsDriverCanStartIdentity()) await fence(name);
+      if (!selectedFence.identity) await fence(name, undefined, selectedFence);
       await checkIdentity(name, captured);
-      const observed = optionsDriverCanStartIdentity()
+      const observed = selectedFence.identity
         ? (expected ?? (await getInstance(name))?.instanceId)
         : expected;
-      if (optionsDriverCanStartIdentity()) await fence(name, observed);
-      const current = await readExactInstance(name);
+      if (selectedFence.identity) await fence(name, observed, selectedFence);
+      let current;
+      try {
+        current =
+          observed === undefined && !selectedFence.identity
+            ? await readInstanceRow(name)
+            : await readExactInstance(name);
+      } catch (error) {
+        if (observed !== undefined && error instanceof LxdWrongInstanceTypeError)
+          throw new PodReplacedError(observed, undefined);
+        throw error;
+      }
       if (!current) throw new LxdInstanceNotFoundError(name, project);
       if (observed !== undefined && current.pod.instanceId !== observed)
         throw new PodReplacedError(observed, current.pod.instanceId);
@@ -1299,14 +1363,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
     /** Restart an instance only if the caller permits it to run. */
     async restart(name: string, options?: PodIdentityOptions): Promise<void> {
+      const selectedFence = selectFence();
       const expected = options?.expectedInstanceId;
       const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
-      if (!optionsDriverCanStartIdentity()) await fence(name);
+      if (!selectedFence.identity) await fence(name, undefined, selectedFence);
       await checkIdentity(name, captured);
-      const observed = optionsDriverCanStartIdentity()
+      const observed = selectedFence.identity
         ? (expected ?? (await getInstance(name))?.instanceId)
         : expected;
-      if (optionsDriverCanStartIdentity()) await fence(name, observed);
+      if (selectedFence.identity) await fence(name, observed, selectedFence);
       await checkIdentity(
         name,
         observed === undefined ? undefined : { expectedInstanceId: observed },
@@ -1324,14 +1389,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * for the instance while the state is checked and the request is made.
      */
     async resume(name: string, options?: PodIdentityOptions): Promise<void> {
+      const selectedFence = selectFence();
       const expected = options?.expectedInstanceId;
       const captured = expected === undefined ? undefined : { expectedInstanceId: expected };
-      if (!optionsDriverCanStartIdentity()) await fence(name);
+      if (!selectedFence.identity) await fence(name, undefined, selectedFence);
       await checkIdentity(name, captured);
-      const observed = optionsDriverCanStartIdentity()
+      const observed = selectedFence.identity
         ? (expected ?? (await getInstance(name))?.instanceId)
         : expected;
-      if (optionsDriverCanStartIdentity()) await fence(name, observed);
+      if (selectedFence.identity) await fence(name, observed, selectedFence);
       const selected = observed === undefined ? undefined : { expectedInstanceId: observed };
       await checkIdentity(name, selected);
       const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(project)}`;

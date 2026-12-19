@@ -6,6 +6,64 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it.each([
+    ['start', 'remove'],
+    ['start', 'swap'],
+    ['restart', 'remove'],
+    ['restart', 'swap'],
+    ['resume', 'remove'],
+    ['resume', 'swap'],
+  ] as const)(
+    'retains the selected identity fence when driver options %s %s',
+    async (operation, mutation) => {
+      const host = new FakeLxd('default');
+      const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+      await setup.launch('image', 'ctr-1');
+      const id = (await setup.get('ctr-1'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      let release!: () => void;
+      let reached!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const entered = new Promise<void>((resolve) => {
+        reached = resolve;
+      });
+      let denied = 0;
+      const options: {
+        project: string;
+        canStart: () => boolean;
+        canStartIdentity?: () => boolean;
+        exec: Exec;
+      } = {
+        project: 'default',
+        canStart: () => false,
+        exec: async (request: ExecRequest) => {
+          if (request.args?.includes('list')) {
+            reached();
+            await gate;
+          }
+          return host.exec(request);
+        },
+      };
+      options.canStartIdentity = () => {
+        denied++;
+        return false;
+      };
+      const driver = createLxdDriver(options);
+      const before = host.writes;
+      const pending = expect(
+        driver[operation]('ctr-1', { expectedInstanceId: id }),
+      ).rejects.toBeInstanceOf(StartRefusedError);
+      await entered;
+      if (mutation === 'remove') delete options.canStartIdentity;
+      else options.canStartIdentity = () => true;
+      release();
+      await pending;
+      expect(denied).toBe(1);
+      expect(host.writes).toBe(before);
+    },
+  );
   it('reports replacement before judging the observed resume state', async () => {
     const host = new FakeLxd('default');
     const setup = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
@@ -45,6 +103,8 @@ describe('LXD lifecycle boundaries', () => {
         canStart: () => true,
         exec: (request) => {
           calls.push(request);
+          if (request.args?.[2] === 'remote')
+            return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: 'local\n' });
           if (request.args?.includes('list'))
             return Promise.resolve({
               exitCode: 0,

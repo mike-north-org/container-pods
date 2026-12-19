@@ -1,6 +1,16 @@
 /** Decode the root volume association and its provider-assigned incarnation identity. */
 import type { Exec } from '../exec.js';
 
+/** The volume endpoint explicitly denied visibility or reported absence. */
+export class LxdVolumeObservationError extends Error {
+  constructor(
+    readonly reason: 'denied' | 'absent',
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
 /** Read the root volume on the same project and remote as the instance observation. */
 export async function readRootVolumeIdentity(
   exec: Exec,
@@ -17,6 +27,13 @@ export async function readRootVolumeIdentity(
     args: ['query', remote === undefined ? path : `${remote}:${path}`],
     ...(signal === undefined ? {} : { signal }),
   });
+  if (result.exitCode !== 0 && result.signal === null) {
+    const message = result.stderr.trim();
+    if (/^Error: (?:not authorized|permission denied|forbidden)$/i.test(message))
+      throw new LxdVolumeObservationError('denied', message);
+    if (/^Error: (?:not found|storage volume not found)$/i.test(message))
+      throw new LxdVolumeObservationError('absent', message);
+  }
   if (result.exitCode !== 0 || result.signal !== null)
     throw new Error(`LXD volume observation failed: ${result.stderr}`);
   return volumeIdentity(JSON.parse(result.stdout) as unknown);

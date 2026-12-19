@@ -74,6 +74,7 @@ function fixture(
   const writes: unknown[] = [];
   let reads = 0;
   let lastRows: unknown;
+  let bracket = false;
   const account = templateExec(() => Promise.reject(new Error('Unexpected lifecycle hook')));
   const driver = createLxdDriver({
     project: 'example',
@@ -86,6 +87,7 @@ function fixture(
       if (request.args?.[2] === 'remote') return ok('local\n');
       if (request.args?.[2] === 'query') {
         const rows = lastRows as { config?: Record<string, string> }[];
+        bracket = !bracket;
         return ok(
           JSON.stringify({ config: { 'volatile.uuid': rows[0]?.config?.['volatile.uuid'] } }),
         );
@@ -93,8 +95,10 @@ function fixture(
       expect(request.args?.slice(0, 4)).toEqual(['LXC_ALIASES=1', 'lxc', '--project', 'example']);
       if (request.args?.[4] === 'list') {
         expect(request.args.slice(8)).toEqual(['local:', '^guest$']);
-        events.push('observe');
-        lastRows = read(reads++);
+        if (!bracket) {
+          events.push('observe');
+          lastRows = read(reads++);
+        }
         return ok(JSON.stringify(lastRows));
       }
       expect(request.args?.[4]).toBe('exec');
@@ -530,6 +534,7 @@ it.each([false, true])(
     expect(seeded.exitCode).toBe(0);
     const observed = await driver.requireInstance('guest');
     if (!observed.instanceId) throw new Error('Missing fixture ID');
+    defaultReads = 0;
     const memory = { memoryMax: { action: 'set', value: 268435456 }, nice: { action: 'leave' } };
     const parsed = template({ customizations: { 'container-pods': { settings: memory } } });
     const result = await convergeTemplate(driver, parsed, 'guest', {
@@ -550,8 +555,9 @@ it.each([false, true])(
           },
     );
     expect(fake.memoryWrites).toBe(1);
-    expect((await driver.requireInstance('guest')).metadata['limits.memory']).toBe('268435456');
     expect(defaultReads).toBe(1);
+    defaultReads = 0;
+    expect((await driver.requireInstance('guest')).metadata['limits.memory']).toBe('268435456');
     expect(events).toEqual(
       lost ? ['probe', 'verify-remote', 'patch'] : ['probe', 'verify-remote', 'patch', 'run'],
     );
