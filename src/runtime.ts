@@ -400,6 +400,8 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   };
   const running = run();
   let stopping: Promise<void> | undefined;
+  // Count queued iterator requests as well as reads already awaiting the transport.
+  let iteratorReads = 0;
   /** Take one report while maintaining the delivered resume cursor. */
   function takeReport(): Promise<RuntimeReport> {
     if (abort.signal.aborted) return Promise.reject(new RuntimeStoppedError());
@@ -417,8 +419,39 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
   }
   return {
     /** Consume reports in delivery order without invoking caller code in the stream loop. */
-    async *[Symbol.asyncIterator](): AsyncGenerator<RuntimeReport, void, unknown> {
-      for (;;) yield await takeReport();
+    [Symbol.asyncIterator](): AsyncGenerator<RuntimeReport, void, unknown> {
+      const iterator = (async function* (): AsyncGenerator<RuntimeReport, void, unknown> {
+        for (;;) yield await takeReport();
+      })();
+      return {
+        next(value?: unknown) {
+          if (stopped()) return Promise.reject(new RuntimeStoppedError());
+          if (iteratorReads >= capacity) return Promise.reject(new RuntimeCapacityError());
+          iteratorReads++;
+          const read = iterator.next(value).then(
+            (result) => {
+              iteratorReads--;
+              return result;
+            },
+            (error: unknown) => {
+              iteratorReads--;
+              throw error;
+            },
+          );
+          // Shutdown may precede the caller's observation of this returned promise.
+          void read.catch(() => {});
+          return read;
+        },
+        return(value: void | PromiseLike<void>) {
+          return iterator.return(value);
+        },
+        throw(error: unknown) {
+          return iterator.throw(error);
+        },
+        [Symbol.asyncIterator]() {
+          return this;
+        },
+      };
     },
     /** Observe the runtime without probing the node; remains available after stop. */
     health(): RuntimeHealth {

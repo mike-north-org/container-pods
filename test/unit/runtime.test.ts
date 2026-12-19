@@ -80,6 +80,74 @@ function isPrivilegedImport(specifier: string): boolean {
 }
 
 describe('node runtime lifecycle', () => {
+  it('bounds concurrent reads submitted to the same iterator', async () => {
+    const runtime = createNodeRuntime({
+      capacity: 1,
+      connect: (_request, signal) =>
+        new Promise((_resolve, reject) => {
+          signal.addEventListener(
+            'abort',
+            () => {
+              reject(new Error('aborted'));
+            },
+            { once: true },
+          );
+        }),
+      delay: () => Promise.resolve(),
+    });
+    const iterator = runtime[Symbol.asyncIterator]();
+    const first = iterator.next();
+    const second = iterator.next();
+    const result = await Promise.race([
+      second.then(
+        () => 'accepted',
+        () => 'rejected',
+      ),
+      new Promise<string>((resolve) => {
+        setImmediate(() => {
+          resolve('pending');
+        });
+      }),
+    ]);
+    await runtime.stop();
+    await expect(first).rejects.toBeInstanceOf(RuntimeStoppedError);
+    expect(result).toBe('rejected');
+  });
+  it('observes an iterator read rejected before its caller awaits it', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'runtime-iterator-'));
+    try {
+      writeFileSync(join(directory, 'package.json'), '{"type":"module"}');
+      for (const name of ['runtime', 'wire']) {
+        const source = readFileSync(new URL(`../../src/${name}.ts`, import.meta.url), 'utf8');
+        const output = ts.transpileModule(source, {
+          compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+        });
+        writeFileSync(join(directory, `${name}.js`), output.outputText);
+      }
+      const runtimeUrl = pathToFileURL(join(directory, 'runtime.js')).href;
+      const script = `
+        import { createNodeRuntime } from ${JSON.stringify(runtimeUrl)};
+        const runtime = createNodeRuntime({ capacity: 1,
+          connect: (_request, signal) => new Promise((_resolve, reject) =>
+            signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })),
+          delay: () => Promise.resolve() });
+        const read = runtime[Symbol.asyncIterator]().next();
+        await runtime.stop();
+        await new Promise(resolve => setImmediate(resolve));
+        try { await read; throw new Error('expected rejection'); }
+        catch (error) { if (error.name !== 'RuntimeStoppedError') throw error; }
+      `;
+      expect(() =>
+        execFileSync(
+          process.execPath,
+          ['--unhandled-rejections=strict', '--input-type=module', '-e', script],
+          { timeout: 10000 },
+        ),
+      ).not.toThrow();
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  });
   it('does not invoke an event callback supplied by a JavaScript caller', async () => {
     const callback = vi.fn();
     const bytes = encodeStream(
@@ -914,11 +982,25 @@ describe('node runtime lifecycle', () => {
         });
         if (readDuringReconnect) expect((await readReport(runtime)).seq).toBe('2');
         const indexOf = vi.spyOn(Array.prototype, 'indexOf');
+        const some = vi.spyOn(Array.prototype, 'some');
         allowReplay();
         await replayReady;
         const subjectSearches = indexOf.mock.calls.filter(([value]) => value === 's').length;
+        const queueScans = some.mock.contexts.filter(
+          (value: unknown) =>
+            Array.isArray(value) &&
+            value.some(
+              (entry: unknown) =>
+                typeof entry === 'object' &&
+                entry !== null &&
+                'report' in entry &&
+                'position' in entry,
+            ),
+        ).length;
         indexOf.mockRestore();
+        some.mockRestore();
         expect(subjectSearches).toBe(0);
+        expect(queueScans).toBe(0);
         await vi.waitFor(() => {
           expect(runtime.health().drops).toBeGreaterThanOrEqual(1);
         });
