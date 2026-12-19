@@ -73,6 +73,42 @@ it.each([
   }
 });
 
+/** Evaluate the exact machine selector embedded in the reader's command. */
+async function genericSelector(script: string, machine?: string): Promise<boolean> {
+  const selector = script.split(' my $flags =')[0];
+  if (!selector || selector === script) throw new Error('reader selector not found');
+  const simulated = machine
+    ? selector
+        .replace('POSIX::uname()', `("Linux", "", "", "", "${machine}")`)
+        .replace('$^O eq "linux"', '1')
+    : selector;
+  const result = await createLocalExec()({
+    command: 'perl',
+    args: ['-e', `${simulated} exit($generic ? 0 : 1);`],
+  });
+  return result.exitCode === 0;
+}
+
+it('uses the reader selector to gate generic machine cases', async () => {
+  let script = '';
+  const exec: Exec = (request) => {
+    if (request.args?.at(-1) === '/run/systemd/container') script = request.args[2] ?? '';
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.command === 'find' && request.args?.at(-2) === 'container'
+          ? '/run/systemd/container\n'
+          : '',
+    });
+  };
+  await readContainerEvidence(exec, { environmentPids: [] });
+  expect(await genericSelector(script, 'ppc64le')).toBe(false);
+  expect(await genericSelector(script, 'aarch64_be')).toBe(true);
+  expect(await genericSelector(script, 's390')).toBe(true);
+});
+
 it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
   'reads a marker through a search-only ancestor',
   async ({ skip }) => {
@@ -96,6 +132,7 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
         ],
       });
       if (probe.exitCode !== 0) skip();
+      const selection: { generic: boolean } = { generic: false };
       const exec: Exec = (request) => {
         if (request.command === 'find')
           return Promise.resolve({
@@ -104,18 +141,21 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
             stderr: '',
             stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
           });
-        if (request.args?.at(-1) === '/run/systemd/container')
-          return local({
-            ...request,
-            args: [
-              ...(request.args ?? []).slice(0, 2),
-              request.args[2] ?? '',
-              join(parent, 'marker'),
-            ],
+        if (request.args?.at(-1) === '/run/systemd/container') {
+          const args = request.args;
+          return genericSelector(args[2] ?? '').then((selected) => {
+            selection.generic = selected;
+            return local({
+              ...request,
+              args: [...args.slice(0, 2), args[2] ?? '', join(parent, 'marker')],
+            });
           });
+        }
         return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
       };
-      expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      const evidence = await readContainerEvidence(exec, { environmentPids: [] });
+      if (!selection.generic) skip();
+      expect(evidence).toContainEqual({
         source: 'systemd',
         path: '/run/systemd/container',
         status: 'present',
@@ -234,64 +274,67 @@ it('reads only a regular systemd marker without following a symlink', async () =
   }
 });
 
-it('uses the checked readable-directory fallback for an executor with an unfamiliar Linux ABI', async () => {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-abi-'));
-  try {
-    const parent = join(dir, 'parent');
-    await mkdir(parent);
-    await writeFile(join(parent, 'marker'), 'readable');
-    const link = join(dir, 'link');
-    await symlink(parent, link);
-    let target = join(parent, 'marker');
-    const local = createLocalExec();
-    const exec: Exec = (request) => {
-      if (request.command === 'find')
-        return Promise.resolve({
-          exitCode: 0,
-          signal: null,
-          stderr: '',
-          stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
-        });
-      if (request.args?.at(-1) === '/run/systemd/container') {
-        const args = [...(request.args ?? [])];
-        // Simulate a different executor machine and make use of generic flags fail.
-        args[2] = (args[2] ?? '')
-          .replace('$^O eq "linux"', '1')
-          .replace('POSIX::uname()', '("Linux", "", "", "", "sparc64")')
-          .replace('010000000', 'O_WRONLY');
-        args[3] = target;
-        return local({ ...request, args });
-      }
-      return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
-    };
-    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
-      source: 'systemd',
-      path: '/run/systemd/container',
-      status: 'present',
-      value: 'readable',
-    });
-    target = join(link, 'marker');
-    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
-      source: 'systemd',
-      path: '/run/systemd/container',
-      status: 'unknown',
-    });
-    if (process.getuid?.() !== 0) {
-      target = join(parent, 'marker');
-      await chmod(parent, 0o311);
-      await expect(readdir(parent)).rejects.toThrow();
-      expect(await readFile(target, 'utf8')).toBe('readable');
+it.each(['sparc64', 'ppc64le'])(
+  'uses the checked readable-directory fallback for %s',
+  async (machine) => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-abi-'));
+    try {
+      const parent = join(dir, 'parent');
+      await mkdir(parent);
+      await writeFile(join(parent, 'marker'), 'readable');
+      const link = join(dir, 'link');
+      await symlink(parent, link);
+      let target = join(parent, 'marker');
+      const local = createLocalExec();
+      const exec: Exec = (request) => {
+        if (request.command === 'find')
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+          });
+        if (request.args?.at(-1) === '/run/systemd/container') {
+          const args = [...(request.args ?? [])];
+          // Simulate a different executor machine and make use of generic flags fail.
+          args[2] = (args[2] ?? '')
+            .replace('$^O eq "linux"', '1')
+            .replace('POSIX::uname()', `("Linux", "", "", "", "${machine}")`)
+            .replace('010000000', 'O_WRONLY');
+          args[3] = target;
+          return local({ ...request, args });
+        }
+        return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+      };
+      expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+        source: 'systemd',
+        path: '/run/systemd/container',
+        status: 'present',
+        value: 'readable',
+      });
+      target = join(link, 'marker');
       expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
         source: 'systemd',
         path: '/run/systemd/container',
         status: 'unknown',
       });
+      if (process.getuid?.() !== 0) {
+        target = join(parent, 'marker');
+        await chmod(parent, 0o311);
+        await expect(readdir(parent)).rejects.toThrow();
+        expect(await readFile(target, 'utf8')).toBe('readable');
+        expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+          source: 'systemd',
+          path: '/run/systemd/container',
+          status: 'unknown',
+        });
+      }
+    } finally {
+      await chmod(join(dir, 'parent'), 0o700);
+      await rm(dir, { recursive: true, force: true });
     }
-  } finally {
-    await chmod(join(dir, 'parent'), 0o700);
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+  },
+);
 
 it('captures the original node reader signal across asynchronous reads', async () => {
   const a = new AbortController();
