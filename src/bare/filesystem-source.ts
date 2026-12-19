@@ -18,6 +18,9 @@ journal = os.path.join(root, prefix + 'stage')
 class LockError(Exception):
     """The caller may need to account for a holder before operating again."""
 
+class LockRefused(LockError):
+    """A pre-existing lock prevented this invocation from claiming ownership."""
+
 class JournalError(Exception):
     """Recovery could not establish authority over the recorded stage."""
 
@@ -103,7 +106,7 @@ def acquire_lock():
             return
         except FileExistsError:
             if time.monotonic() >= deadline:
-                raise LockError()
+                raise LockRefused()
             time.sleep(.025)
         except OSError as error:
             raise LockError() from error
@@ -642,7 +645,11 @@ def run_management():
     if continuation:
         require_holder()
     else:
-        acquire_lock()
+        try:
+            acquire_lock()
+        except LockRefused:
+            print('lock-refused', flush=True)
+            sys.exit(1)
     retained = False
     try:
         if not continuation:

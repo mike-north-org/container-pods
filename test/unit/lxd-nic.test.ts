@@ -167,7 +167,10 @@ it.each([
         address: '203.0.113.7',
       },
     ),
-  ).rejects.toThrow('may have been committed');
+  ).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    message: expect.stringContaining('Post-write NIC') as string,
+  });
   expect(writes).toBe(1);
 });
 
@@ -258,44 +261,53 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
   });
 });
 
-it('reports a version conflict without retrying the NIC write', async () => {
-  let writes = 0;
-  let waits = 0;
-  const exec: Exec = (request) => {
-    const args = request.args ?? [];
-    const ok = (stdout: string) =>
-      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
-    if (args.includes('get-default')) return ok('local\n');
-    if (args.includes('remote'))
-      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
-    if (args.includes('PATCH')) {
-      writes++;
-      return Promise.resolve({
-        exitCode: 22,
-        signal: null,
-        stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
-        stderr: '',
-      });
-    }
-    if (args.some((arg) => arg.includes('/operations/'))) waits++;
-    return ok(
-      'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
-        JSON.stringify({
-          metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
-        }),
-    );
-  };
-  const driver = createLxdDriver({
-    exec: withServerVersion(exec),
-    project: 'project-a',
-    canStart: () => true,
-  });
-  await expect(
-    driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' }),
-  ).rejects.toBeInstanceOf(LxdConflictError);
-  expect(writes).toBe(1);
-  expect(waits).toBe(0);
-});
+it.each([true, false])(
+  'classifies a NIC version response with structured refusal=%s without retrying',
+  async (structured) => {
+    let writes = 0;
+    let waits = 0;
+    const exec: Exec = (request) => {
+      const args = request.args ?? [];
+      const ok = (stdout: string) =>
+        Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+      if (args.includes('get-default')) return ok('local\n');
+      if (args.includes('remote'))
+        return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+      if (args.includes('PATCH')) {
+        writes++;
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stdout: `HTTP/1.1 412 Precondition Failed\r\n\r\n${structured ? '{"type":"error","error_code":412,"error":"precondition failed"}' : '{}'}`,
+          stderr: '',
+        });
+      }
+      if (args.some((arg) => arg.includes('/operations/'))) waits++;
+      return ok(
+        'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+          JSON.stringify({
+            metadata: {
+              description: '',
+              devices: {},
+              expanded_devices: { uplink: { type: 'nic' } },
+            },
+          }),
+      );
+    };
+    const driver = createLxdDriver({
+      exec: withServerVersion(exec),
+      project: 'project-a',
+      canStart: () => true,
+    });
+    const error: unknown = await driver
+      .pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' })
+      .catch((caught: unknown) => caught);
+    if (structured) expect(error).toBeInstanceOf(LxdConflictError);
+    expect(error).toMatchObject({ outcome: structured ? 'failed' : 'indeterminate' });
+    expect(writes).toBe(1);
+    expect(waits).toBe(0);
+  },
+);
 
 it('reports that a NIC write may have committed when the operation fails', async () => {
   let writes = 0;
@@ -331,7 +343,10 @@ it('reports that a NIC write may have committed when the operation fails', async
         address: '203.0.113.7',
       },
     ),
-  ).rejects.toThrow('may have been committed');
+  ).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    message: expect.stringContaining('failed') as string,
+  });
   expect(writes).toBe(1);
 });
 

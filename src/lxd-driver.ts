@@ -2,10 +2,31 @@
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
 import { captureCreationConfig, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
-import { MutationError, isMutationError, mutationFailure } from './mutation-error.js';
+import {
+  MutationError,
+  failureMessage,
+  isCurrentMutationFailure,
+  isMutationError,
+  markProviderFailure,
+  mutationFailure,
+  recordMutationFailure,
+  withMutationContext,
+} from './mutation-error.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
 import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './lxd/name.js';
+
+/** Class checks on executor-provided values must not replace the original rejection. */
+function isErrorType<T extends Error>(
+  value: unknown,
+  type: new (...args: never[]) => T,
+): value is T {
+  try {
+    return value instanceof type;
+  } catch {
+    return false;
+  }
+}
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import {
@@ -25,7 +46,7 @@ export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js
 export { LxdAmbientWrongInstanceTypeError } from './lxd/inventory.js';
 export { LxdAmbientInstanceNotFoundError } from './lxd/ambient-driver.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
-import { LxdCompletedOperationError, requestLxd, waitLxdOperation } from './lxd/http.js';
+import { lxdRefusal, requestLxd, waitLxdOperation, writeLxd } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
 import { verifyLxdIdentity } from './lxd/identity.js';
 import { applyCpuWeight } from './lxd/cpu-weight.js';
@@ -85,7 +106,7 @@ export class LxdCreateIndeterminateError extends MutationError {
   ) {
     super(
       'indeterminate',
-      `LXD ${operation} outcome is indeterminate for ${instanceName} in project ${project}${cause instanceof Error ? `: ${cause.message}` : ''}`,
+      `LXD ${operation} outcome is indeterminate for ${instanceName} in project ${project}${cause === undefined ? '' : `: ${failureMessage(cause)}`}`,
       { cause },
     );
     this.name = 'LxdCreateIndeterminateError';
@@ -372,21 +393,45 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     try {
       return await options.exec(scopeRequest(request));
     } catch (error) {
-      if (isMutationError(error)) throw new Error(error.message, { cause: error });
+      if (isMutationError(error)) throw mutationFailure('not-applied', error);
       throw error;
     }
   };
   async function command(args: readonly string[]): Promise<void> {
+    if (args[0] === 'query' && args.includes('--wait')) {
+      const path = args[1];
+      const method = args[args.indexOf('--request') + 1];
+      const dataIndex = args.indexOf('--data');
+      if (!path || !['PUT', 'POST', 'PATCH', 'DELETE'].includes(method ?? ''))
+        throw mutationFailure('not-applied', new Error('Invalid LXD mutation request'));
+      let remote: LxdRemote;
+      try {
+        remote = await resolveLxdRemote(options.exec);
+        await verifyLxdIdentity(options.exec, remote, project);
+      } catch (error) {
+        throw mutationFailure('not-applied', error);
+      }
+      const scoped = path.includes('?') ? path : `${path}?project=${encodeURIComponent(project)}`;
+      await writeLxd(
+        options.exec,
+        remote,
+        project,
+        scoped,
+        method as 'PUT' | 'POST' | 'PATCH' | 'DELETE',
+        dataIndex < 0 ? undefined : args[dataIndex + 1],
+      );
+      return;
+    }
     let result: ExecResult;
     try {
-      result = await run({ command: 'lxc', args });
+      result = await options.exec(scopeRequest({ command: 'lxc', args }));
     } catch (error) {
       throw mutationFailure('indeterminate', error);
     }
     if (result.signal !== null)
       throw mutationFailure('indeterminate', new Error(`lxc interrupted: ${result.stderr}`));
     if (result.exitCode !== 0)
-      throw mutationFailure('failed', new Error(`lxc failed: ${result.stderr}`));
+      throw mutationFailure('indeterminate', new Error(`lxc failed: ${result.stderr}`));
   }
   /** Capture the admission policy once so a pending call cannot change policies. */
   function selectFence() {
@@ -501,24 +546,45 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       return;
     }
     const input = creationInput(config);
+    /** Only sanitized diagnostics may escape when creation carries private configuration. */
+    const diagnostic = (cause: unknown): unknown => {
+      if (input === undefined) return cause;
+      const parsed = JSON.parse(input) as { config: Record<string, string> };
+      let message = failureMessage(cause);
+      for (const value of Object.values(parsed.config)) {
+        message = message.replaceAll(value, '[redacted]');
+        const encoded = JSON.stringify(value).slice(1, -1);
+        if (encoded !== value) message = message.replaceAll(encoded, '[redacted]');
+      }
+      return new Error(message);
+    };
     let result: ExecResult;
     try {
-      result = await run({
-        command: 'lxc',
-        args: [operation === 'create' ? 'init' : 'launch', '--', image, name],
-        ...(input === undefined ? {} : { stdin: input }),
-        ...(signal === undefined ? {} : { signal }),
-      });
+      result = await options.exec(
+        scopeRequest({
+          command: 'lxc',
+          args: [operation === 'create' ? 'init' : 'launch', '--', image, name],
+          ...(input === undefined ? {} : { stdin: input }),
+          ...(signal === undefined ? {} : { signal }),
+        }),
+      );
     } catch (cause) {
-      throw new LxdCreateIndeterminateError(operation, name, project, cause);
+      throw recordMutationFailure(
+        new LxdCreateIndeterminateError(operation, name, project, diagnostic(cause)),
+      );
     }
     if (result.signal !== null)
-      throw new LxdCreateIndeterminateError(operation, name, project, new Error(result.stderr));
+      throw recordMutationFailure(
+        new LxdCreateIndeterminateError(
+          operation,
+          name,
+          project,
+          diagnostic(new Error(result.stderr)),
+        ),
+      );
     if (result.exitCode !== 0) {
-      const cause = new Error(`lxc failed: ${result.stderr}`);
-      if (operation === 'launch')
-        throw new LxdCreateIndeterminateError(operation, name, project, cause);
-      throw mutationFailure('failed', cause);
+      const cause = diagnostic(new Error(`lxc failed: ${result.stderr}`));
+      throw recordMutationFailure(new LxdCreateIndeterminateError(operation, name, project, cause));
     }
   }
   function instancePath(name: string, state = false): string {
@@ -559,19 +625,17 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     } catch (error) {
       throw mutationFailure('indeterminate', error);
     }
-    if (response.status === 412) return 'conflict';
+    const refusal = lxdRefusal(response);
+    if (response.status === 412 && refusal !== undefined) return 'conflict';
     if (response.status < 200 || response.status >= 300)
       throw mutationFailure(
-        'failed',
+        refusal === undefined ? 'indeterminate' : 'failed',
         new Error(`LXD write HTTP ${String(response.status)}: ${response.body}`),
       );
     try {
       await waitLxdOperation(options.exec, remote, project, response.body);
     } catch (error) {
-      throw mutationFailure(
-        error instanceof LxdCompletedOperationError ? 'failed' : 'indeterminate',
-        error,
-      );
+      throw mutationFailure('indeterminate', error);
     }
     return 'written';
   }
@@ -618,7 +682,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         },
       };
     } catch (error) {
-      if (!(error instanceof LxdVolumeObservationError)) throw error;
+      if (!isErrorType(error, LxdVolumeObservationError)) throw error;
       if (error.reason === 'denied') return entry;
       return readInstanceRow(name, signal, remote);
     }
@@ -630,13 +694,18 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   /** Compare the selected incarnation before a lifecycle request. */
   async function checkIdentity(name: string, options?: PodIdentityOptions): Promise<void> {
     validateInstanceName(name);
-    const expected = options?.expectedInstanceId;
+    let expected: string | undefined;
+    try {
+      expected = options?.expectedInstanceId;
+    } catch (error) {
+      throw mutationFailure('not-applied', error);
+    }
     if (expected === undefined) return;
     let instance: PodInfo | undefined;
     try {
       instance = await getInstance(name);
     } catch (error) {
-      if (error instanceof LxdWrongInstanceTypeError)
+      if (isErrorType(error, LxdWrongInstanceTypeError))
         throw new PodReplacedError(expected, undefined);
       throw error;
     }
@@ -790,7 +859,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       let cpuPromise: Promise<SettingResult> | undefined;
       if (request.cpuWeight && request.cpuWeight.action !== 'leave') {
         cpuPromise = applyCpuWeight(
-          run,
+          (request) => options.exec(scopeRequest(request)),
           project,
           name,
           request.cpuWeight,
@@ -1160,7 +1229,21 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
      * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
      */
     prepare(profile: ParsedNodeProfile) {
-      return prepareLxd(run, project, profile);
+      return prepareLxd(
+        async (request) => {
+          if (
+            request.command === 'lxc' &&
+            request.args?.includes('--request') &&
+            request.args.includes('POST')
+          ) {
+            await command(request.args);
+            return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+          }
+          return options.exec(scopeRequest(request));
+        },
+        project,
+        profile,
+      );
     },
     /** Apply settings conditionally and report observed enforcement. */
     apply: (name: string, request: ParsedApplyRequest) => settingsOperations.apply(name, request),
@@ -1340,6 +1423,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       )
         throw new Error('Invalid local LXD device');
       let response;
+      if (!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(result.etag)) throw new TypeError('Invalid ETag');
       try {
         response = await requestLxd(options.exec, remote, path, {
           etag: result.etag,
@@ -1352,13 +1436,16 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           }),
         });
       } catch (error) {
-        throw new Error(`Instance write may have been committed: ${String(error)}`, {
-          cause: error,
-        });
+        throw mutationFailure('indeterminate', error);
       }
-      if (response.status === 412) throw new LxdConflictError();
+      const refusal = lxdRefusal(response);
+      if (response.status === 412 && refusal !== undefined)
+        throw markProviderFailure(new LxdConflictError(), 'failed');
       if (response.status < 200 || response.status >= 300)
-        throw new Error(`Instance write may have been committed; HTTP ${String(response.status)}`);
+        throw mutationFailure(
+          refusal === undefined ? 'indeterminate' : 'failed',
+          new Error(`LXD write HTTP ${String(response.status)}: ${response.body}`),
+        );
       try {
         await waitLxdOperation(options.exec, remote, project, response.body);
         const observed = await requestLxd(options.exec, remote, path);
@@ -1389,9 +1476,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         )
           throw new Error('Post-write NIC address differs');
       } catch (error) {
-        throw new Error(`Instance write may have been committed: ${String(error)}`, {
-          cause: error,
-        });
+        throw mutationFailure('indeterminate', error);
       }
     },
     /** Read the configured address on a selected LXD NIC. */
@@ -1499,15 +1584,29 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      await command([
-        'query',
-        instancePath(name),
-        '--request',
-        'PATCH',
-        '--data',
-        JSON.stringify({ config }),
-        '--wait',
-      ]);
+      try {
+        await command([
+          'query',
+          instancePath(name),
+          '--request',
+          'PATCH',
+          '--data',
+          JSON.stringify({ config }),
+          '--wait',
+        ]);
+      } catch (error) {
+        let message = failureMessage(error);
+        for (const value of Object.values(config)) {
+          if (!value) continue;
+          message = message.replaceAll(value, '[redacted]');
+          const encoded = JSON.stringify(value).slice(1, -1);
+          if (encoded !== value) message = message.replaceAll(encoded, '[redacted]');
+        }
+        throw mutationFailure(
+          isMutationError(error) ? error.outcome : 'indeterminate',
+          new Error(message),
+        );
+      }
     },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -1618,7 +1717,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
             ? await readInstanceRow(name)
             : await readExactInstance(name);
       } catch (error) {
-        if (observed !== undefined && error instanceof LxdWrongInstanceTypeError)
+        if (observed !== undefined && isErrorType(error, LxdWrongInstanceTypeError))
           throw new PodReplacedError(observed, undefined);
         throw error;
       }
@@ -1656,7 +1755,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         name,
         observed === undefined ? undefined : { expectedInstanceId: observed },
       );
-      await command(['restart', '--', name]);
+      await command([
+        'query',
+        instancePath(name, true),
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"restart"}',
+        '--wait',
+      ]);
     },
     /** Freeze a running instance.
      * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
@@ -1664,7 +1771,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     async pause(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
       await checkIdentity(name, options);
-      await command(['pause', '--', name]);
+      await command([
+        'query',
+        instancePath(name, true),
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"freeze"}',
+        '--wait',
+      ]);
     },
     /**
      * Unfreeze a frozen instance. Callers must serialize lifecycle operations
@@ -1813,15 +1928,30 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   };
   /** Classify failures that occurred before a lifecycle mutation was dispatched. */
   function classify<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
-    return async (...args: A): Promise<R> => {
-      try {
-        return await fn(...args);
-      } catch (error) {
-        if (isMutationError(error)) throw error;
-        throw mutationFailure('not-applied', error);
-      }
-    };
+    return (...args: A): Promise<R> =>
+      withMutationContext(async () => {
+        try {
+          return await fn(...args);
+        } catch (error) {
+          if (isCurrentMutationFailure(error)) throw error;
+          let known = false;
+          try {
+            known =
+              error instanceof StartRefusedError ||
+              error instanceof PodReplacedError ||
+              error instanceof LxdInstanceNotFoundError ||
+              error instanceof LxdWrongInstanceTypeError ||
+              error instanceof TypeError;
+          } catch {
+            /* An opaque rejection remains the original cause. */
+          }
+          if (known && error instanceof Error) throw markProviderFailure(error, 'not-applied');
+          throw mutationFailure('not-applied', error);
+        }
+      });
   }
+  driver.create = classify(driver.create.bind(driver));
+  driver.createWithOptions = classify(driver.createWithOptions.bind(driver));
   driver.launch = classify(driver.launch.bind(driver));
   driver.start = classify(driver.start.bind(driver));
   driver.stop = classify(driver.stop.bind(driver));
@@ -1832,6 +1962,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   driver.remove = classify(driver.remove.bind(driver));
   driver.forceRemove = classify(driver.forceRemove.bind(driver));
   driver.apply = classify(driver.apply.bind(driver));
+  driver.setMetadata = classify(driver.setMetadata.bind(driver));
+  driver.addDiskDevice = classify(driver.addDiskDevice.bind(driver));
+  driver.addProxyDevice = classify(driver.addProxyDevice.bind(driver));
+  driver.addTunDevice = classify(driver.addTunDevice.bind(driver));
+  driver.setEnvironment = classify(driver.setEnvironment.bind(driver));
+  driver.pinIPv4 = classify(driver.pinIPv4.bind(driver));
+  driver.prepare = classify(driver.prepare.bind(driver));
+  driver.export = classify(driver.export.bind(driver));
+  driver.import = classify(driver.import.bind(driver));
   registerGuestUpdateDriver(driver, {
     canStream: typeof options.streamingExec === 'function',
     async open(name, signal) {

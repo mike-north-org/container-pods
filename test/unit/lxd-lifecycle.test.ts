@@ -8,6 +8,7 @@ import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 describe('LXD lifecycle boundaries', () => {
   it('treats a dash-prefixed explicit remote as an operand for operation listing', async () => {
@@ -697,7 +698,7 @@ describe('LXD lifecycle boundaries', () => {
       const driver = createLxdDriver({
         project: 'default',
         canStart: () => true,
-        exec: (request) => {
+        exec: lxdHttpFixture((request) => {
           calls.push(request);
           if (request.args?.[2] === 'remote')
             return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: 'local\n' });
@@ -724,8 +725,13 @@ describe('LXD lifecycle boundaries', () => {
               stderr: '',
               stdout: '{"config":{"volatile.uuid":"id"}}',
             });
-          return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
-        },
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: '{"type":"sync"}',
+          });
+        }, 'default'),
       });
       await driver.start('ctr-1', { expectedInstanceId: 'id' });
       expect(calls.at(-1)?.args).toEqual([
@@ -736,7 +742,7 @@ describe('LXD lifecycle boundaries', () => {
         'PUT',
         '--data',
         JSON.stringify({ action, stateful: restore }),
-        '--wait',
+        '--raw',
         '--',
         '/1.0/instances/ctr-1/state?project=default',
       ]);
@@ -835,9 +841,9 @@ describe('LXD lifecycle boundaries', () => {
     options.expectedInstanceId = 'other';
     release();
     await stopping;
-    expect(
-      requests.some((r) => r.args?.includes('{"action":"stop","timeout":12,"force":false}')),
-    ).toBe(true);
+    expect(requests.some((r) => r.stdin === '{"action":"stop","timeout":12,"force":false}')).toBe(
+      true,
+    );
   });
   it.each(['start', 'restart', 'resume'] as const)(
     'rejects an invalid name before the %s identity observation',
@@ -1024,9 +1030,13 @@ describe('LXD lifecycle boundaries', () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     };
-    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    const driver = createLxdDriver({
+      project: 'default',
+      exec: lxdHttpFixture(exec, 'default'),
+      canStart: () => true,
+    });
     await driver.stop('ctr-1', { timeoutSeconds: 12 });
     expect(calls[0]?.args).toEqual([
       'LXC_ALIASES=1',
@@ -1036,7 +1046,7 @@ describe('LXD lifecycle boundaries', () => {
       'PUT',
       '--data',
       '{"action":"stop","timeout":12,"force":false}',
-      '--wait',
+      '--raw',
       '--',
       '/1.0/instances/ctr-1/state?project=default',
     ]);
@@ -1077,11 +1087,17 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: '{"status":"Running","ephemeral":false}',
+        stdout: request.args?.includes('--request')
+          ? '{"type":"sync"}'
+          : '{"status":"Running","ephemeral":false}',
         stderr: '',
       });
     };
-    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    const driver = createLxdDriver({
+      project: 'default',
+      exec: lxdHttpFixture(exec, 'default'),
+      canStart: () => true,
+    });
     await driver.remove('ctr-1');
     await driver.forceRemove('ctr-1');
     await driver.forceStop('ctr-1');
@@ -1125,11 +1141,19 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: request.args?.includes('list') ? '[]' : JSON.stringify({ status: 'Frozen' }),
+        stdout: request.args?.includes('list')
+          ? '[]'
+          : request.args?.includes('--request')
+            ? '{"type":"sync"}'
+            : JSON.stringify({ status: 'Frozen' }),
         stderr: '',
       });
     };
-    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    const driver = createLxdDriver({
+      project: 'default',
+      exec: lxdHttpFixture(exec, 'default'),
+      canStart: () => true,
+    });
     await driver.resume('ctr-1');
     expect(calls[1]?.args).toEqual([
       'LXC_ALIASES=1',
@@ -1139,7 +1163,7 @@ describe('LXD lifecycle boundaries', () => {
       'PUT',
       '--data',
       '{"action":"unfreeze"}',
-      '--wait',
+      '--raw',
       '--',
       '/1.0/instances/ctr-1/state?project=default',
     ]);

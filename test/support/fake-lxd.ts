@@ -186,6 +186,22 @@ export class FakeLxd {
 
   /** Interpret a command as LXD would for the supported contract. */
   readonly exec: Exec = (request) => {
+    // Model a synchronous provider response while retaining the existing state transition logic.
+    if (
+      request.command === 'env' &&
+      request.args?.includes('--raw') &&
+      request.args.includes('--request')
+    ) {
+      const args = request.args.filter((arg) => arg !== '--raw');
+      const separator = args.indexOf('--');
+      if (separator < 0) throw new Error('Missing query separator');
+      args.splice(separator, 0, '--wait');
+      return this.exec({ ...request, args }).then((response) =>
+        response.exitCode === 0 && response.signal === null
+          ? { ...response, stdout: JSON.stringify({ type: 'sync', metadata: {} }) }
+          : response,
+      );
+    }
     const ok = (stdout = ''): ExecResult => ({ exitCode: 0, signal: null, stdout, stderr: '' });
     const fail = (stderr: string): ExecResult => ({
       exitCode: 1,
@@ -198,6 +214,29 @@ export class FakeLxd {
       const args = request.args ?? [];
       const url = new URL(args[args.length - 1] ?? '');
       if (url.searchParams.get('project') !== this.project) throw new Error('Unexpected project');
+      const methodIndex = args.indexOf('--request');
+      const method = methodIndex < 0 ? undefined : args[methodIndex + 1];
+      if (method === 'PUT' || method === 'DELETE' || method === 'POST') {
+        const query = [
+          'LXC_ALIASES=1',
+          'lxc',
+          'query',
+          `${url.pathname}${url.search}`,
+          '--request',
+          method,
+        ];
+        if (request.stdin !== undefined) query.push('--data', String(request.stdin));
+        query.push('--wait');
+        return this.exec({ command: 'env', args: query }).then((response) =>
+          response.exitCode === 0 && response.signal === null
+            ? ok('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}')
+            : {
+                ...response,
+                exitCode: 22,
+                stdout: `HTTP/1.1 400 Bad Request\r\n\r\n${JSON.stringify({ type: 'error', error_code: 400, error: response.stderr })}`,
+              },
+        );
+      }
       if (url.pathname === '/1.0')
         return Promise.resolve(
           ok(
@@ -258,7 +297,8 @@ export class FakeLxd {
           return Promise.resolve({
             ...fail('conflict'),
             exitCode: 22,
-            stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
+            stdout:
+              'HTTP/1.1 412 Precondition Failed\r\n\r\n{"type":"error","error_code":412,"error":"precondition failed"}',
           });
         const data = JSON.parse(String(request.stdin)) as {
           config?: Record<string, string>;
@@ -275,7 +315,7 @@ export class FakeLxd {
             return Promise.resolve({
               ...fail(refusal),
               exitCode: 22,
-              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ error: refusal })}`,
+              stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ type: 'error', error_code: 403, error: refusal })}`,
             });
           for (const [key, value] of Object.entries(data.config)) {
             if (value === '') Reflect.deleteProperty(instance.config, key);
@@ -652,6 +692,26 @@ export class FakeLxd {
       )
         throw new Error('Unexpected query arguments');
       const data: unknown = JSON.parse(args[5] ?? '');
+      if (
+        typeof data === 'object' &&
+        data !== null &&
+        'action' in data &&
+        data.action === 'restart'
+      ) {
+        this.runtimeMarkers.delete(instance.name);
+        instance.status = 'Running';
+        return Promise.resolve(ok());
+      }
+      if (
+        typeof data === 'object' &&
+        data !== null &&
+        'action' in data &&
+        data.action === 'freeze'
+      ) {
+        if (instance.status !== 'Running') return Promise.resolve(fail('invalid state'));
+        instance.status = 'Frozen';
+        return Promise.resolve(ok());
+      }
       if (
         typeof data === 'object' &&
         data !== null &&

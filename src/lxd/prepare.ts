@@ -1,5 +1,6 @@
 /** Create explicitly requested node resources without changing existing resources. */
 import type { Exec } from '../exec.js';
+import { failureMessage, isMutationError, type MutationOutcome } from '../mutation-error.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
 /** Resource categories used in preparation outcomes. */
@@ -29,6 +30,10 @@ export type PrepareOutcome =
       readonly name: string;
       readonly status: 'failed' | 'created-unverified';
       readonly error: string;
+      /** Dispatch evidence for this resource's attempted creation. */
+      readonly outcome: MutationOutcome;
+      /** Original error, when a creation or its verification did not complete. */
+      readonly cause: unknown;
       readonly alsoCreated?: readonly ImplicitResource[];
     };
 
@@ -81,6 +86,7 @@ export async function prepareLxd(
       const identity = { kind: collection.kind, name: item.name };
       let alsoCreated: readonly ImplicitResource[] | undefined;
       let acknowledged = false;
+      let dispatched = false;
       try {
         // These known generated values are refused before writes; read-back remains authoritative.
         // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/network/driver_bridge.go#L94-L165
@@ -157,7 +163,7 @@ export async function prepareLxd(
         if (matches.length > 1) throw new Error('Ambiguous resource listing');
         const isNew = matches.length === 0;
         if (isNew) {
-          const created = await exec({
+          const request = {
             command: 'lxc',
             args: [
               'query',
@@ -168,7 +174,9 @@ export async function prepareLxd(
               JSON.stringify(item),
               '--wait',
             ],
-          });
+          };
+          dispatched = true;
+          const created = await exec(request);
           if (created.exitCode !== 0) throw new Error(created.stderr || 'Resource creation failed');
           acknowledged = true;
           if (
@@ -229,11 +237,28 @@ export async function prepareLxd(
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
+        const values = Object.values(item.config).filter((value) => value !== '');
+        let diagnostic = failureMessage(error);
+        for (const value of values) {
+          diagnostic = diagnostic.replaceAll(value, '[redacted]');
+          const escaped = JSON.stringify(value).slice(1, -1);
+          if (escaped !== value) diagnostic = diagnostic.replaceAll(escaped, '[redacted]');
+        }
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),
           status: acknowledged ? 'created-unverified' : 'failed',
-          error: error instanceof Error ? error.message : String(error),
+          error: diagnostic,
+          outcome: dispatched
+            ? !acknowledged && isMutationError(error)
+              ? error.outcome
+              : 'indeterminate'
+            : 'not-applied',
+          cause: values.length
+            ? new Error(diagnostic)
+            : isMutationError(error) && error.cause !== undefined
+              ? error.cause
+              : error,
         });
       }
     }

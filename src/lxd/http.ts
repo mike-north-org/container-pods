@@ -2,6 +2,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Exec } from '../exec.js';
 import type { LxdRemote } from './remote.js';
+import { mutationFailure } from '../mutation-error.js';
 
 /** A single HTTP request exhausted its time budget. */
 class LxdRequestTimeoutError extends Error {
@@ -17,6 +18,62 @@ export interface LxdHttpResponse {
   readonly status: number;
   readonly etag: string | undefined;
   readonly body: string;
+}
+
+/** Return the daemon's refusal only when the complete envelope excludes an operation. */
+export function lxdRefusal(response: LxdHttpResponse): string | undefined {
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(response.body);
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof envelope === 'object' &&
+    envelope !== null &&
+    'type' in envelope &&
+    envelope.type === 'error' &&
+    'error_code' in envelope &&
+    envelope.error_code === response.status &&
+    'error' in envelope &&
+    typeof envelope.error === 'string' &&
+    (!('operation' in envelope) || envelope.operation === '')
+  )
+    return envelope.error;
+  return undefined;
+}
+
+/** Submit one mutation and confirm its operation, preserving uncertainty after acceptance. */
+export async function writeLxd(
+  exec: Exec,
+  remote: LxdRemote,
+  project: string,
+  path: string,
+  method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
+  body?: string,
+): Promise<void> {
+  let response: LxdHttpResponse;
+  try {
+    response = await requestLxd(exec, remote, path, {
+      method,
+      ...(body === undefined ? {} : { body }),
+    });
+  } catch (error) {
+    throw mutationFailure('indeterminate', error);
+  }
+  if (response.status < 200 || response.status >= 300) {
+    const refusal = lxdRefusal(response);
+    if (refusal !== undefined) throw mutationFailure('failed', new Error(refusal));
+    throw mutationFailure(
+      'indeterminate',
+      new Error(`LXD HTTP ${String(response.status)}: ${response.body}`),
+    );
+  }
+  try {
+    await waitLxdOperation(exec, remote, project, response.body);
+  } catch (error) {
+    throw mutationFailure('indeterminate', error);
+  }
 }
 
 /** Parse final headers, skipping informational responses and rejecting transport failures. */
@@ -43,7 +100,7 @@ export function parseLxdHttpResponse(output: string, exitCode: number | null): L
 /** Conditional updates require an exact version. Creation and lifecycle writes carry JSON only. */
 type LxdWrite =
   | { readonly method?: undefined; readonly etag: string; readonly body: string }
-  | { readonly method: 'POST' | 'PUT'; readonly body: string };
+  | { readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly body?: string };
 
 /** Send a project-scoped request using a previously resolved remote. */
 export async function requestLxd(
@@ -93,13 +150,12 @@ export async function requestLxd(
             ...(etag === undefined ? [] : ['--header', `If-Match: ${etag}`]),
             '--header',
             'Content-Type: application/json',
-            '--data-binary',
-            '@-',
+            ...(write.body === undefined ? [] : ['--data-binary', '@-']),
           ]
         : []),
       `${remote.baseUrl}${path}`,
     ],
-    ...(write ? { stdin: write.body } : {}),
+    ...(write?.body === undefined ? {} : { stdin: write.body }),
   }).catch((error: unknown) => {
     signal?.throwIfAborted();
     if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
@@ -176,8 +232,7 @@ export async function waitLxdOperation(
   if (
     response.type !== 'async' ||
     !('operation' in response) ||
-    typeof response.operation !== 'string' ||
-    !/^\/1\.0\/operations\/[A-Za-z0-9-]+$/.test(response.operation)
+    typeof response.operation !== 'string'
   )
     throw new Error('Invalid LXD operation');
   const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;

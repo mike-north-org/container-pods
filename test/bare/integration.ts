@@ -515,11 +515,68 @@ export function runBareIntegration(
       await expect(wrongOwner.restart('work')).rejects.toMatchObject({
         name: 'BareLockError',
         path: lock,
+        outcome: 'indeterminate',
       });
       expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
       expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
         status: 'stopped',
       });
+    });
+
+    it('reports an occupied lock as a structured refusal before closing admission', async () => {
+      await driver.launch(image, 'work');
+      const lock = join(root, '.container-pods-work.lock');
+      await writeFile(lock, 'another-holder');
+      const calls: string[] = [];
+      const guarded = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          calls.push(request.args?.[5] ?? '');
+          return exec(request);
+        },
+      });
+      await expect(guarded.forceStop('work')).rejects.toMatchObject({
+        outcome: 'failed',
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(calls).toEqual(['stop']);
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        status: 'running',
+      });
+    });
+
+    it('reports lock-release failure after closing admission as indeterminate', async () => {
+      await driver.launch(image, 'work');
+      const calls: string[] = [];
+      const guarded = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          calls.push(request.args?.[5] ?? '');
+          return exec(
+            injectBareSource(
+              request,
+              '            release_lock()',
+              '            raise LockError()',
+            ),
+          );
+        },
+      });
+      const lock = join(root, '.container-pods-work.lock');
+      await expect(guarded.forceStop('work')).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(calls).toEqual(['stop']);
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        status: 'stopped',
+      });
+      expect(await readFile(lock, 'utf8')).toBeTruthy();
     });
 
     it('refuses a journal naming a sibling pod without deleting either entry', async () => {

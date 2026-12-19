@@ -15,6 +15,7 @@ async function observeLive(
   query: (path: string) => Promise<unknown>,
   endpoint: { socket: string; baseUrl: string },
 ): Promise<SettingResult> {
+  let dispatched = false;
   try {
     const state = (await query(path.replace('?project=', '/state?project='))) as {
       status?: unknown;
@@ -27,6 +28,7 @@ async function observeLive(
       state.pid <= 1
     )
       throw new Error('Running instance PID unavailable');
+    dispatched = true;
     const live = await run({
       command: 'sh',
       signal: AbortSignal.timeout(60000),
@@ -58,7 +60,7 @@ async function observeLive(
       );
     return { status: 'enforced' };
   } catch (error) {
-    if (isMutationError(error)) throw error;
+    if (dispatched && isMutationError(error)) throw error;
     return {
       status: 'configured-only',
       reason: `Cannot observe live CPU weight: ${String(error)}`,
@@ -167,6 +169,7 @@ export async function applyCpuWeight(
       endpoint,
     );
   } catch (error) {
+    if (written && isMutationError(error) && error.outcome === 'indeterminate') throw error;
     if (written) throw mutationFailure('indeterminate', error);
     if (writing && isMutationError(error)) throw error;
     throw mutationFailure('not-applied', error);

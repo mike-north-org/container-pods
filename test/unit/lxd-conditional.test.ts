@@ -9,6 +9,34 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it.each([412, 500])(
+  'treats unstructured HTTP %i at a settings write as indeterminate',
+  async (status) => {
+    const fake = new FakeLxd('p');
+    let writes = 0;
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('PATCH')) {
+        writes++;
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 ${String(status)} Error\r\n\r\nproxy error`,
+        });
+      }
+      return fake.exec(request);
+    };
+    const driver = createLxdDriver({ exec, project: 'p', canStart: () => true });
+    await driver.create('image', 'pod');
+    const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(writes).toBe(1);
+  },
+);
+
 it('classifies an invalid write validator before dispatch', async () => {
   const fake = new FakeLxd('p');
   let writes = 0;
@@ -257,7 +285,8 @@ it('refuses to overwrite an instance changed after the read', async () => {
         return Promise.resolve({
           exitCode: 22,
           signal: null,
-          stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
+          stdout:
+            'HTTP/1.1 412 Precondition Failed\r\n\r\n{"type":"error","error_code":412,"error":"precondition failed"}',
           stderr: '',
         });
       }
@@ -411,7 +440,7 @@ it('reports a potentially committed memory write after an operation failure', as
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
   await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
-    outcome: 'failed',
+    outcome: 'indeterminate',
     message: expect.stringContaining('failed') as string,
   });
   expect(attempts).toBe(1);

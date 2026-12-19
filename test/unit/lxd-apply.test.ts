@@ -1,6 +1,7 @@
 /** Apply reports only observed enforcement and preserves independent outcomes. */
 import { describe, expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { MutationError } from '../../src/mutation-error.js';
 import { isApplyResultForRequest, parseApplyRequest } from '../../src/settings.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { ParsedApplyRequest } from '../../src/settings.js';
@@ -582,6 +583,22 @@ describe('LXD apply', () => {
       outcome: 'indeterminate',
       message: expect.stringContaining('live reply lost') as string,
     });
+  });
+  it('retains the exact live write rejection even if it already has an outcome', async () => {
+    const fake = new FakeLxd('apply-test');
+    const cause = new MutationError('failed', 'older failure');
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) => (request.command === 'sh' ? Promise.reject(cause) : fake.exec(request)),
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const error: unknown = await driver
+      .apply('pod', request.value)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ outcome: 'indeterminate', cause });
   });
   it.each(['', 'lxc.uts.name = example\n'])(
     'clears CPU weight while preserving other lines: %s',

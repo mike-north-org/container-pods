@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 it.each([
   ['bridge', { 'ipv4.nat': '' }],
@@ -16,9 +17,11 @@ it.each([
   if (!parsed.ok) throw new Error(parsed.error);
   expect(
     (
-      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-        parsed.value,
-      )
+      await createLxdDriver({
+        exec: lxdHttpFixture(exec, 'default'),
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value)
     )[0]?.status,
   ).toBe('failed');
   expect(calls).toHaveLength(0);
@@ -36,9 +39,11 @@ it('rejects an explicit empty fan NAT value that LXD fills', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   expect(
     (
-      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-        parsed.value,
-      )
+      await createLxdDriver({
+        exec: lxdHttpFixture(exec, 'default'),
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value)
     )[0]?.status,
   ).toBe('failed');
   expect(calls).toHaveLength(0);
@@ -47,6 +52,8 @@ it('rejects an explicit empty fan NAT value that LXD fills', async () => {
 it('reports an unverified creation when the implicit profile cannot be read', async () => {
   const exec: Exec = (request) => {
     const path = request.args?.at(-1) ?? '';
+    if (request.args?.includes('POST'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     if (path.startsWith('/1.0/profiles/default'))
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
@@ -55,9 +62,11 @@ it('reports an unverified creation when the implicit profile cannot be read', as
   if (!parsed.ok) throw new Error(parsed.error);
   expect(
     (
-      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-        parsed.value,
-      )
+      await createLxdDriver({
+        exec: lxdHttpFixture(exec, 'default'),
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value)
     )[0],
   ).toMatchObject({ status: 'created-unverified', error: 'unavailable' });
 });
@@ -78,9 +87,11 @@ it.each(['', 'auto'])('rejects generated fan underlay %s', async (value) => {
     ],
   });
   if (!parsed.ok) throw new Error(parsed.error);
-  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-    parsed.value,
-  );
+  const result = await createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  }).prepare(parsed.value);
   expect(result[0]?.status).toBe('failed');
   expect(calls).toHaveLength(0);
 });
@@ -114,6 +125,8 @@ it('does not report an implicit profile when its feature is explicitly empty', a
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
+    if (request.args?.includes('POST'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     const path = request.args?.at(-1) ?? '';
     const value = path.includes('recursion=1') ? [] : { name: 'entry', config: {} };
     return Promise.resolve({
@@ -127,9 +140,11 @@ it('does not report an implicit profile when its feature is explicitly empty', a
     projects: [{ name: 'entry', config: { 'features.profiles': '' } }],
   });
   if (!parsed.ok) throw new Error(parsed.error);
-  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-    parsed.value,
-  );
+  const result = await createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  }).prepare(parsed.value);
   expect(result[0]).toMatchObject({
     status: 'created-mismatch',
     differingKeys: ['config.features.profiles'],
@@ -156,9 +171,11 @@ it('uses the direct read even when the list matched', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   expect(
     (
-      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-        parsed.value,
-      )
+      await createLxdDriver({
+        exec: lxdHttpFixture(exec, 'default'),
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value)
     )[0],
   ).toMatchObject({ status: 'conflict', differingKeys: ['config.user.key'] });
   expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
@@ -211,9 +228,11 @@ it.each([
   if (!parsed.ok) throw new Error(parsed.error);
   expect(
     (
-      await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-        parsed.value,
-      )
+      await createLxdDriver({
+        exec: lxdHttpFixture(exec, 'default'),
+        project: 'default',
+        canStart: () => true,
+      }).prepare(parsed.value)
     )[0]?.status,
   ).toBe('present');
 });
@@ -226,6 +245,7 @@ it('reports an acknowledged create mismatch after list, post, and direct read', 
     if (args.includes('POST')) {
       operations.push('post');
       created = true;
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     } else operations.push(args.at(-1)?.includes('recursion=1') ? 'list' : 'read');
     const value = args.at(-1)?.includes('recursion=1')
       ? []
@@ -243,9 +263,11 @@ it('reports an acknowledged create mismatch after list, post, and direct read', 
     projects: [{ name: 'entry', config: { 'features.profiles': 'false', 'user.key': 'wanted' } }],
   });
   if (!parsed.ok) throw new Error(parsed.error);
-  const result = await createLxdDriver({ exec, project: 'default', canStart: () => true }).prepare(
-    parsed.value,
-  );
+  const result = await createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  }).prepare(parsed.value);
   expect(operations).toEqual(['list', 'post', 'read']);
   expect(result[0]).toMatchObject({
     status: 'created-mismatch',
@@ -324,7 +346,11 @@ it.each([
   };
   const parsed = parseNodeProfile({ [kind]: [item] });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   expect((await driver.prepare(parsed.value))[0]).toMatchObject({
     status: 'conflict',
     differingKeys: ['config.user.key'],
@@ -335,6 +361,8 @@ it.each([
 it('reports a post-create mismatch observed on read-back', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
+    if (args.includes('POST'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     const value = args.at(-1)?.includes('recursion=1')
       ? []
       : { name: 'entry', config: { 'user.key': 'normalized' } };
@@ -349,7 +377,11 @@ it('reports a post-create mismatch observed on read-back', async () => {
     projects: [{ name: 'entry', config: { 'user.key': 'wanted', 'features.profiles': 'false' } }],
   });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   const outcome = (await driver.prepare(parsed.value))[0];
   expect(outcome?.status).toBe('created-mismatch');
   if (outcome?.status === 'created-mismatch')
@@ -388,8 +420,10 @@ it('reports the implicit default profile created with a project', async () => {
         stderr: '',
         stdout: '{"name":"default"}',
       });
-    if (args.includes('POST'))
+    if (args.includes('POST')) {
       resources.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
+    }
     return Promise.resolve({
       exitCode: 0,
       signal: null,
@@ -399,7 +433,11 @@ it('reports the implicit default profile created with a project', async () => {
   };
   const parsed = parseNodeProfile({ projects: [{ name: 'work', config: {} }] });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   expect((await driver.prepare(parsed.value))[0]).toMatchObject({
     status: 'created',
     alsoCreated: [{ kind: 'profile', name: 'default' }],
@@ -440,7 +478,11 @@ it('refuses non-ready pools even when listed configuration matches', async () =>
   };
   const parsed = parseNodeProfile({ storagePools: [{ name: 'pool', driver: 'dir', config: {} }] });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   expect((await driver.prepare(parsed.value))[0]?.status).toBe('failed');
   expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
 });
@@ -466,7 +508,11 @@ it('reports an unmanaged interface as a conflict without writing', async () => {
   };
   const parsed = parseNodeProfile({ networks: [{ name: 'net', type: 'bridge', config: {} }] });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   expect((await driver.prepare(parsed.value))[0]).toMatchObject({
     status: 'conflict',
     differingKeys: ['managed'],
@@ -492,6 +538,6 @@ it('rejects an auto-generated network value before writing', async () => {
   const driver = createLxdDriver({ exec, project: 'isolated', canStart: () => true });
   const outcome = (await driver.prepare(parsed.value))[0];
   expect(outcome?.status).toBe('failed');
-  if (outcome?.status === 'failed') expect(outcome.error).toContain('auto');
+  if (outcome?.status === 'failed') expect(outcome.outcome).toBe('not-applied');
   expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
 });

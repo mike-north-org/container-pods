@@ -6,6 +6,7 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { templateExec } from '../support/template-exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 it('persists LXD CPU weight before starting when live enforcement is unavailable', async () => {
   const fake = new FakeLxd('scope');
@@ -40,10 +41,10 @@ it('writes a literal dash as structured project-scoped environment', async () =>
   const driver = createLxdDriver({
     project: 'scope',
     canStart: () => true,
-    exec: (request) => {
+    exec: lxdHttpFixture((request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-    },
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
+    }, 'scope'),
   });
   await driver.setEnvironment('pod', { VALUE: '-' });
   expect(calls[0]?.args).toEqual([
@@ -54,10 +55,24 @@ it('writes a literal dash as structured project-scoped environment', async () =>
     'PATCH',
     '--data',
     '{"config":{"environment.VALUE":"-"}}',
-    '--wait',
+    '--raw',
     '--',
     '/1.0/instances/pod?project=scope',
   ]);
+});
+
+it('does not include environment values in a failed write diagnostic', async () => {
+  const driver = createLxdDriver({
+    project: 'scope',
+    canStart: () => true,
+    exec: () => Promise.reject(new Error('provider rejected secret-token')),
+  });
+  const error: unknown = await driver
+    .setEnvironment('pod', { TOKEN: 'secret-token' })
+    .catch((caught: unknown) => caught);
+  expect(String(error)).toContain('provider rejected');
+  expect(String(error)).not.toContain('secret-token');
+  expect(String((error as Error).cause)).not.toContain('secret-token');
 });
 
 it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(

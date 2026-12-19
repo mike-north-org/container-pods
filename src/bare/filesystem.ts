@@ -17,6 +17,9 @@ export class BareExecError extends BareLockError {
   }
 }
 
+/** The helper reported that it could not acquire the lock before making changes. */
+export class BareLockRefusedError extends BareLockError {}
+
 /** Reserved path for ownership of all mutations and guest admission for one pod. */
 export function bareLockPath(root: string, name: string): string {
   return posix.join(root, `.container-pods-${name}.lock`);
@@ -24,6 +27,7 @@ export function bareLockPath(root: string, name: string): string {
 
 /** Map trusted node control receipts to the artifacts whose ownership needs attention. */
 export function bareControlError(root: string, name: string, receipt: string) {
+  if (receipt === 'lock-refused') return new BareLockRefusedError(bareLockPath(root, name));
   if (receipt === 'lock-error') return new BareLockError(bareLockPath(root, name));
   if (receipt === 'journal-error') {
     return new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));

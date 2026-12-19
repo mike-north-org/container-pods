@@ -12,8 +12,21 @@ import {
   BareStorageError,
   BareUnsupportedError,
 } from './bare/error.js';
-import { BareExecError, bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
-import { isMutationError, mutationFailure } from './mutation-error.js';
+import {
+  BareExecError,
+  BareLockRefusedError,
+  bareFilesystem,
+  bareLockPath,
+  bareNode,
+} from './bare/filesystem.js';
+import {
+  failureMessage,
+  isCurrentMutationFailure,
+  isMutationError,
+  markProviderFailure,
+  mutationFailure,
+  withMutationContext,
+} from './mutation-error.js';
 import { normalizeBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
@@ -176,26 +189,33 @@ function createBareDriver(
       'prepare-restart',
       'finish-restart',
       'setting',
+      'metadata',
+      'export',
+      'prepare-import',
+      'finish-import',
     ].includes(operation);
     try {
       return await rawFs(operation, ...args);
     } catch (error) {
       if (!mutating) throw error;
       if (error instanceof BareExecError) {
-        const classified = mutationFailure('indeterminate', error);
-        classified.message += `: ${String(error.rejection)}`;
-        throw classified;
+        error.message += `: ${failureMessage(error.rejection)}`;
+        throw markProviderFailure(error, 'indeterminate');
       }
-      if (error instanceof BareLockError && error.cause !== undefined)
-        throw mutationFailure('indeterminate', error);
       if (
         error instanceof BareLockError ||
         error instanceof BarePythonVersionError ||
         error instanceof BareJournalError ||
         error instanceof PodReplacedError
-      )
-        throw mutationFailure('not-applied', error);
-      throw mutationFailure('failed', error);
+      ) {
+        throw markProviderFailure(
+          error,
+          error instanceof BareLockRefusedError || error instanceof BarePythonVersionError
+            ? 'failed'
+            : 'indeterminate',
+        );
+      }
+      throw mutationFailure('indeterminate', error);
     }
   };
 
@@ -231,8 +251,15 @@ function createBareDriver(
     }
     await fs(operation, name, ['allow'], undefined, holder);
   };
-  const expectation = (options?: PodIdentityOptions): string[] =>
-    options?.expectedInstanceId === undefined ? [] : [`expected:${options.expectedInstanceId}`];
+  const expectation = (options?: PodIdentityOptions): string[] => {
+    let expected: string | undefined;
+    try {
+      expected = options?.expectedInstanceId;
+    } catch (error) {
+      throw mutationFailure('not-applied', error);
+    }
+    return expected === undefined ? [] : [`expected:${expected}`];
+  };
   const remove = async (
     name: string,
     force: boolean,
@@ -308,6 +335,9 @@ function createBareDriver(
           throw new TypeError('Invalid bare identity');
         await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
       } catch (error) {
+        if (error instanceof BareLockError || error instanceof StartRefusedError) {
+          throw markProviderFailure(error, 'indeterminate');
+        }
         throw mutationFailure('indeterminate', error);
       }
     },
@@ -382,14 +412,25 @@ function createBareDriver(
       if (storage !== suppliedRoot) throw new BareStorageError();
       const holder = randomUUID();
       const receipt = await fs('prepare-import', name, [source, randomUUID()], undefined, holder);
-      const [status, identity] = receipt.trimEnd().split('\n');
-      if (status !== 'running' && status !== 'stopped') {
-        throw new BareLockError(bareLockPath(root, name));
+      try {
+        const [status, identity] = receipt.trimEnd().split('\n');
+        if (status !== 'running' && status !== 'stopped') {
+          throw new BareLockError(bareLockPath(root, name));
+        }
+        const actual: unknown = identity === undefined ? undefined : JSON.parse(identity);
+        if (actual !== undefined && actual !== null && typeof actual !== 'string')
+          throw new TypeError('Invalid bare identity');
+        await finishFenced(
+          'finish-import',
+          name,
+          holder,
+          status === 'running',
+          actual ?? undefined,
+        );
+      } catch (error) {
+        if (error instanceof BareLockError) throw markProviderFailure(error, 'indeterminate');
+        throw mutationFailure('indeterminate', error);
       }
-      const actual: unknown = identity === undefined ? undefined : JSON.parse(identity);
-      if (actual !== undefined && actual !== null && typeof actual !== 'string')
-        throw new TypeError('Invalid bare identity');
-      await finishFenced('finish-import', name, holder, status === 'running', actual ?? undefined);
     },
     async apply(name, request) {
       validateInstanceName(name);
@@ -407,14 +448,24 @@ function createBareDriver(
   };
   /** Preflight errors occur before the management request. */
   function classify<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
-    return async (...args: A): Promise<R> => {
-      try {
-        return await fn(...args);
-      } catch (error) {
-        if (isMutationError(error)) throw error;
-        throw mutationFailure('not-applied', error);
-      }
-    };
+    return (...args: A): Promise<R> =>
+      withMutationContext(async () => {
+        try {
+          return await fn(...args);
+        } catch (error) {
+          if (isCurrentMutationFailure(error)) throw error;
+          if (error instanceof BareExecError) throw mutationFailure('not-applied', error.rejection);
+          if (
+            error instanceof StartRefusedError ||
+            error instanceof PodReplacedError ||
+            error instanceof BareUnsupportedError ||
+            error instanceof BareStorageError ||
+            error instanceof TypeError
+          )
+            throw markProviderFailure(error, 'not-applied');
+          throw mutationFailure('not-applied', error);
+        }
+      });
   }
   driver.create = classify(driver.create.bind(driver));
   driver.launch = classify(driver.launch.bind(driver));
@@ -427,6 +478,9 @@ function createBareDriver(
   driver.remove = classify(driver.remove.bind(driver));
   driver.forceRemove = classify(driver.forceRemove.bind(driver));
   driver.apply = classify(driver.apply.bind(driver));
+  driver.setMetadata = classify(driver.setMetadata.bind(driver));
+  driver.export = classify(driver.export.bind(driver));
+  driver.import = classify(driver.import.bind(driver));
   return driver;
 }
 

@@ -1,6 +1,37 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+/** Associate internal classifications with the public invocation that established them. */
+const invocation = new AsyncLocalStorage<object>();
+const origins = new WeakMap<object, object>();
+
+/** Establish a separate classification scope for a public mutation. */
+export function withMutationContext<T>(operation: () => T): T {
+  return invocation.run({}, operation);
+}
+
+/** Mark evidence created by this invocation. */
+export function recordMutationFailure<T extends Error>(error: T): T {
+  const current = invocation.getStore();
+  if (current) origins.set(error, current);
+  return error;
+}
+
+/** Test whether this invocation established the error's classification. */
+export function isCurrentMutationFailure(
+  error: unknown,
+): error is Error & { readonly outcome: MutationOutcome } {
+  const current = invocation.getStore();
+  return (
+    current !== undefined &&
+    typeof error === 'object' &&
+    error !== null &&
+    origins.get(error) === current
+  );
+}
+
 /**
  * Dispatch evidence: `not-applied` precedes the mutating executor call;
- * `failed` is a completed failure response; `indeterminate` leaves effects
+ * `failed` is a structured refusal before any effect; `indeterminate` leaves effects
  * uncertain, including a later failure after an earlier step succeeded.
  */
 export type MutationOutcome = 'not-applied' | 'failed' | 'indeterminate';
@@ -20,30 +51,39 @@ export class MutationError extends Error {
 
 /** Identify classified errors, including preserved provider-specific error types. */
 export function isMutationError(error: unknown): error is MutationError {
-  return (
-    error instanceof Error &&
-    'outcome' in error &&
-    (error.outcome === 'not-applied' ||
-      error.outcome === 'failed' ||
-      error.outcome === 'indeterminate')
-  );
+  try {
+    return (
+      error instanceof Error &&
+      'outcome' in error &&
+      (error.outcome === 'not-applied' ||
+        error.outcome === 'failed' ||
+        error.outcome === 'indeterminate')
+    );
+  } catch {
+    return false;
+  }
+}
+
+/** Render untrusted failure values without allowing formatting to replace the failure. */
+export function failureMessage(cause: unknown): string {
+  try {
+    const message: unknown = cause instanceof Error ? cause.message : String(cause);
+    return typeof message === 'string' ? message : 'Unrenderable failure';
+  } catch {
+    return 'Unrenderable failure';
+  }
 }
 
 /** Preserve the original diagnostic when classifying a failure. */
 export function mutationFailure(outcome: MutationOutcome, cause: unknown): MutationError {
-  if (cause instanceof Error && !(cause instanceof DOMException) && !isMutationError(cause)) {
-    const copy = Object.create(Object.getPrototypeOf(cause) as object | null) as MutationError;
-    Object.defineProperties(copy, Object.getOwnPropertyDescriptors(cause));
-    Object.defineProperty(copy, 'outcome', {
-      value: outcome,
-      enumerable: true,
-      configurable: true,
-    });
-    if (!('cause' in copy))
-      Object.defineProperty(copy, 'cause', { value: cause, configurable: true });
-    return copy;
-  }
-  return new MutationError(outcome, cause instanceof Error ? cause.message : String(cause), {
-    cause,
-  });
+  return recordMutationFailure(new MutationError(outcome, failureMessage(cause), { cause }));
+}
+
+/** Attach evidence to a locally constructed provider error without changing its identity. */
+export function markProviderFailure<T extends Error>(
+  error: T,
+  outcome: MutationOutcome,
+): T & { readonly outcome: MutationOutcome } {
+  Object.defineProperty(error, 'outcome', { value: outcome, configurable: true, enumerable: true });
+  return recordMutationFailure(error as T & { readonly outcome: MutationOutcome });
 }

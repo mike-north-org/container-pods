@@ -1,6 +1,6 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
-import { mutationFailure } from './mutation-error.js';
+import { failureMessage, markProviderFailure, mutationFailure } from './mutation-error.js';
 import type { LxdDriver } from './lxd-driver.js';
 import type { PodInfo } from './pod-driver.js';
 import {
@@ -424,6 +424,7 @@ async function dispatch(
   const decoder = new GuestUpdateFrames();
   const outcomes: GuestUpdateOutcome[] = [];
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  const transportStderr: Buffer[] = [];
   let failure: unknown;
   // Transport callbacks advance this state only after validating and delivering each record.
   const state = {
@@ -510,14 +511,24 @@ async function dispatch(
       ...(signal ? { signal } : {}),
     };
     if (phase.streaming) {
-      await scope.execStream(supervisor, settings, async (channel, chunk) => {
+      const result = await scope.execStream(supervisor, settings, async (channel, chunk) => {
         // Transport stderr is outside the supervisor protocol. Only framed
         // payload bytes are delivered to the caller's output sink.
         if (channel === 'stdout') await read(chunk);
+        else transportStderr.push(Buffer.from(chunk));
       });
+      if (result.exitCode !== 0 || result.signal !== null)
+        throw new Error(
+          `Guest client failed: ${Buffer.concat(transportStderr).toString('utf8') || String(result.signal ?? result.exitCode)}`,
+        );
     } else {
       const result = await scope.exec(supervisor, settings);
+      if (result.stderr) transportStderr.push(Buffer.from(result.stderr, 'utf8'));
       await read(Buffer.from(result.stdout, 'utf8'));
+      if (result.exitCode !== 0 || result.signal !== null)
+        throw new Error(
+          `Guest client failed: ${result.stderr || String(result.signal ?? result.exitCode)}`,
+        );
     }
     decoder.finish();
   } catch (error) {
@@ -529,16 +540,17 @@ async function dispatch(
 
   const { stopped, done, cursor } = state;
   const reason = state.sinkRejected
-    ? 'Guest output sink rejected delivery'
+    ? `Guest output sink rejected delivery${failure === undefined ? '' : `: ${failureMessage(failure)}`}`
     : signal?.aborted
-      ? `Guest update was cancelled after dispatch${failure instanceof Error ? `: ${failure.message}` : ''}`
-      : `Guest update acknowledgement was lost${failure instanceof Error ? `: ${failure.message}` : ''}`;
+      ? `Guest update was cancelled after dispatch${failure === undefined ? '' : `: ${failureMessage(failure)}`}`
+      : `Guest update acknowledgement was lost${failure === undefined ? '' : `: ${failureMessage(failure)}`}${transportStderr.length ? `: ${Buffer.concat(transportStderr).toString('utf8')}` : ''}`;
   // A refusal acknowledges that the supervisor never entered the lock scope.
   if (phase.locked && !state.lockRefused && !done && (stopped || cursor === phase.kinds.length)) {
     outcomes.push({
       step: [phase.index],
       status: 'indeterminate',
-      reason: 'Guest lock release was not acknowledged',
+      reason: `Guest lock release was not acknowledged${failure === undefined ? '' : `: ${failureMessage(failure)}`}${transportStderr.length ? `: ${Buffer.concat(transportStderr).toString('utf8')}` : ''}`,
+      ...(failure === undefined ? {} : { cause: failure }),
     });
   }
   for (let local = cursor; local < phase.kinds.length; local += 1) {
@@ -763,6 +775,9 @@ export async function updateGuest(
     const prerequisites = await probeGuestUpdate(plan);
     if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
   } catch (error) {
+    if (options.signal?.aborted && error === options.signal.reason)
+      throw mutationFailure('not-applied', error);
+    if (error instanceof TypeError) throw markProviderFailure(error, 'not-applied');
     throw mutationFailure('not-applied', error);
   }
   return executeGuestUpdate(plan);

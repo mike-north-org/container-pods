@@ -3,6 +3,126 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, LxdCreateIndeterminateError } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { LxdCreateIndeterminateError as RootError } from '../../src/index.js';
+import { MutationError } from '../../src/mutation-error.js';
+
+it.each(['create', 'launch'] as const)(
+  'classifies pre-dispatch cancellation for %s independently',
+  async (operation) => {
+    const controller = new AbortController();
+    const reason = new MutationError('failed', 'previous call');
+    controller.abort(reason);
+    let calls = 0;
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: () => {
+        calls++;
+        return Promise.reject(new Error('unexpected'));
+      },
+    });
+    await expect(
+      driver[operation]('image', 'pod', { signal: controller.signal }),
+    ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
+    expect(calls).toBe(0);
+  },
+);
+
+it('redacts supplied configuration from both the error message and cause', async () => {
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => Promise.reject(new Error('provider denied secret-value')),
+  });
+  const error: unknown = await driver
+    .create('image', 'pod', { config: { 'user.token': 'secret-value' } })
+    .catch((failure: unknown) => failure);
+  expect(error).toBeInstanceOf(Error);
+  expect(String(error)).toContain('provider denied');
+  expect(String(error)).not.toContain('secret-value');
+  expect(String((error as Error).cause)).not.toContain('secret-value');
+});
+
+it('retains an unrenderable create rejection without losing uncertainty', async () => {
+  const cause = new Error();
+  Object.defineProperty(cause, 'message', {
+    get: () => {
+      throw new Error('cannot render');
+    },
+  });
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => {
+      return Promise.reject(cause);
+    },
+  });
+  await expect(driver.create('image', 'pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause,
+  });
+});
+
+it('classifies a create rejection whose message is not a string', async () => {
+  const cause = new Error();
+  Object.defineProperty(cause, 'message', { value: Object.create(null) });
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => Promise.reject(cause),
+  });
+  await expect(
+    driver.create('image', 'pod', { config: { 'user.key': 'secret' } }),
+  ).rejects.toMatchObject({ outcome: 'indeterminate', name: 'LxdCreateIndeterminateError' });
+});
+
+it('does not inherit an outcome from a config getter before creation', async () => {
+  const reason = new MutationError('failed', 'unrelated failure');
+  let calls = 0;
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => {
+      calls++;
+      return Promise.reject(new Error('unexpected'));
+    },
+  });
+  const options = {
+    get config(): Readonly<Record<string, string>> {
+      throw reason;
+    },
+  };
+  await expect(driver.create('image', 'pod', options)).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: reason,
+  });
+  expect(calls).toBe(0);
+});
+
+it.each(['create', 'launch'] as const)(
+  'classifies a failing signal getter before %s dispatch',
+  async (operation) => {
+    const reason = new MutationError('failed', 'previous operation');
+    let calls = 0;
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: () => {
+        calls++;
+        return Promise.reject(new Error('unexpected'));
+      },
+    });
+    const options = {
+      get signal(): AbortSignal {
+        throw reason;
+      },
+    };
+    await expect(driver[operation]('image', 'pod', options)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: reason,
+    });
+    expect(calls).toBe(0);
+  },
+);
 
 it('preserves non-enumerable entries and escapes YAML line separators', async () => {
   let input = '';
@@ -42,7 +162,10 @@ it.each([
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.create('image', 'pod', { config })).rejects.toBeInstanceOf(TypeError);
+  await expect(driver.create('image', 'pod', { config })).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: expect.any(TypeError) as TypeError,
+  });
   expect(calls).toBe(0);
 });
 
@@ -110,7 +233,7 @@ it('validates config before the fence and never exposes input in failures', asyn
   });
   await expect(
     driver.launch('image', 'pod', { config: { bad: 2 } as unknown as Record<string, string> }),
-  ).rejects.toBeInstanceOf(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   expect(fences).toBe(0);
   await expect(
     driver.launch('image', 'pod', { config: { 'user.key': 'secret' } }),
@@ -123,7 +246,7 @@ it('validates config before the fence and never exposes input in failures', asyn
   });
   await expect(
     failure.create('image', 'pod', { config: { 'user.key': 'secret' } }),
-  ).rejects.toThrow('secret');
+  ).rejects.not.toThrow('secret');
 });
 
 it.each(['create', 'launch'] as const)(
