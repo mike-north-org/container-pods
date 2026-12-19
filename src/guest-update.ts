@@ -510,7 +510,11 @@ function commandFailure(exit: Pick<ExecResult, 'exitCode' | 'signal'> | undefine
   return 'Guest command did not complete successfully';
 }
 
-/** Apply ordered live updates, stopping at the first refusal, failure or uncertainty. @public */
+/**
+ * Apply ordered live updates, stopping at the first refusal, failure or uncertainty.
+ * The client's remote configuration must not change while an update runs.
+ * @public
+ */
 export async function updateGuest(
   driver: LxdDriver,
   name: string,

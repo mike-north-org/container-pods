@@ -221,6 +221,7 @@ The guest needs Python 3.9 or later with Linux directory-relative operations and
 The updater rechecks the exact instance before each dispatch. Callers must
 serialize lifecycle changes, configuration writes, and outer updates for that
 instance across the whole operation. The lookup is a point-in-time observation.
+The client's remote configuration must not change while an update runs.
 
 ```ts
 import { updateGuest } from 'container-pods';
