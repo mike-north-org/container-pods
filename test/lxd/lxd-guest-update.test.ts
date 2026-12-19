@@ -2,6 +2,7 @@
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createLocalExec, createLxdDriver, updateGuest } from '../../src/index.js';
+import { guestUpdateSource } from '../../src/lxd/guest-update-source.js';
 import { stream } from '../stream-transport.js';
 import { guestUpdateLatch } from '../support/guest-update.js';
 
@@ -124,6 +125,57 @@ else:
   } finally {
     expect((await reader).exitCode).toBe(0);
   }
+});
+
+it('acknowledges a real rename when staging cleanup fails', async () => {
+  const path = `${directory}/cleanup-published`;
+  const skipped = `${directory}/cleanup-skipped`;
+  await checked(['touch', path]);
+  const localExec = createLocalExec();
+  const fault = `
+import errno
+import os
+
+real_rmdir = os.rmdir
+def fail_stage_cleanup(path, *, dir_fd=None):
+    if path.startswith('.container-pods-'):
+        raise OSError(errno.EIO, 'injected staging cleanup failure')
+    return real_rmdir(path, dir_fd=dir_fd)
+os.rmdir = fail_stage_cleanup
+os.supports_dir_fd.add(fail_stage_cleanup)
+`;
+  const faultDriver = createLxdDriver({
+    project: 'default',
+    canStart: () => false,
+    exec: (request) =>
+      localExec({
+        ...request,
+        ...(request.args
+          ? { args: request.args.map((arg) => (arg === guestUpdateSource ? fault + arg : arg)) }
+          : {}),
+      }),
+  });
+  expect(
+    await updateGuest(faultDriver, name, {
+      expectedInstanceId,
+      steps: [
+        { ...install(path, Buffer.from('published')), mode: 0o640 },
+        install(skipped, Buffer.of(1)),
+      ],
+    }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      {
+        status: 'changed-with-cleanup-failure',
+        reason: 'Guest file was published but staging cleanup failed',
+      },
+      { status: 'skipped' },
+    ],
+  });
+  expect(await checked(['cat', path])).toBe('published');
+  expect(await checked(['stat', '-c', '%a %u %g', path])).toBe('640 0 0\n');
+  await checked(['test', '!', '-e', skipped]);
 });
 
 it('streams original bytes before exit and holds a lock against an independent process', async () => {

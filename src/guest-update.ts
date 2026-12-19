@@ -111,6 +111,11 @@ export type GuestUpdateOutcome = {
 } & (
   | { readonly status: 'changed' | 'already-satisfied' | 'completed' }
   | {
+      /** The replacement is visible and a staging cleanup error stopped the plan. */
+      readonly status: 'changed-with-cleanup-failure';
+      readonly reason: string;
+    }
+  | {
       readonly status: 'lock-busy' | 'precondition-failed' | 'failed' | 'indeterminate' | 'skipped';
       readonly reason: string;
     }
@@ -411,7 +416,9 @@ async function dispatch(
         kind === 'buffered' || kind === 'stream'
           ? status === 'failed' || (status === 'completed' && frame.exit !== undefined)
           : frame.exit === undefined &&
-            (kind === 'install-file' ? status !== 'completed' : status !== 'precondition-failed');
+            (kind === 'install-file'
+              ? status !== 'completed'
+              : status !== 'precondition-failed' && status !== 'changed-with-cleanup-failure');
       if (!valid) {
         throw new Error('Unexpected guest step acknowledgement');
       }
@@ -419,7 +426,10 @@ async function dispatch(
         step,
         ...(kind === 'buffered' && frame.exit ? { result: buffered(frame.exit, chunks) } : {}),
       };
-      const failed = status === 'failed' || status === 'precondition-failed';
+      const failed =
+        status === 'failed' ||
+        status === 'precondition-failed' ||
+        status === 'changed-with-cleanup-failure';
       outcomes.push(
         failed
           ? { ...base, status, reason: frame.reason ?? commandFailure(frame.exit) }

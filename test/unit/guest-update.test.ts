@@ -350,6 +350,28 @@ it.each(['lock-busy', 'failed'])(
   },
 );
 
+it('preserves publication evidence and stops after staging cleanup fails', async () => {
+  const reason = 'Guest file was published but staging cleanup failed';
+  const { driver, writes } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['result', 0, 'changed-with-cleanup-failure', reason], ['done'])),
+      ),
+  });
+  expect(
+    await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+  ).toMatchObject({
+    status: 'partial',
+    steps: [
+      { step: [0, 0], status: 'changed-with-cleanup-failure', reason },
+      { step: [0, 1], status: 'skipped' },
+      { step: [0, 2], status: 'skipped' },
+      { step: [1], status: 'skipped' },
+    ],
+  });
+  expect(writes).toHaveLength(1);
+});
+
 it('keeps the acknowledged prefix and marks a submitted batch suffix uncertain on disconnect', async () => {
   const { driver, writes } = fixture({
     write: () =>

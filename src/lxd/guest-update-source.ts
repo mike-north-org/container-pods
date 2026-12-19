@@ -61,14 +61,31 @@ def matches(file, expected):
             return False
     return not file.read(1)
 
-def publish(fd, name, contents, step):
-    # Stage privately on the destination filesystem. Ownership precedes mode
-    # because chown may clear special bits. Only the completed inode is visible.
+@contextmanager
+def staging(fd):
+    # A private directory on the destination filesystem contains any unpublished inode.
     stage = '.container-pods-' + secrets.token_hex(12)
     os.mkdir(stage, 0o700, dir_fd=fd)
     try:
         private = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
         try:
+            yield private
+        finally:
+            try:
+                os.unlink('file', dir_fd=private)
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(private)
+    finally:
+        os.rmdir(stage, dir_fd=fd)
+
+def publish(fd, name, contents, step):
+    # Ownership precedes mode because chown may clear special bits. The rename
+    # commits the change even if the private staging directory cannot be removed.
+    published = False
+    try:
+        with staging(fd) as private:
             created = os.open('file', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private)
             with os.fdopen(created, 'wb') as file:
                 file.write(contents)
@@ -81,15 +98,12 @@ def publish(fd, name, contents, step):
                 ):
                     raise OSError('staged metadata differs')
             os.rename('file', name, src_dir_fd=private, dst_dir_fd=fd)
-        finally:
-            try:
-                os.unlink('file', dir_fd=private)
-            except FileNotFoundError:
-                pass
-            finally:
-                os.close(private)
-    finally:
-        os.rmdir(stage, dir_fd=fd)
+            published = True
+    except OSError:
+        if not published:
+            raise
+        return 'changed-with-cleanup-failure', 'Guest file was published but staging cleanup failed'
+    return 'changed',
 
 def install(step):
     contents = base64.b64decode(step['bytes'])
@@ -111,8 +125,7 @@ def install(step):
                     step['mode'], step['uid'], step['gid']
                 ) and matches(current, contents):
                     return 'already-satisfied',
-        publish(fd, name, contents, step)
-    return 'changed',
+        return publish(fd, name, contents, step)
 
 @contextmanager
 def lock_file(step):
@@ -253,7 +266,7 @@ def execute(steps):
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
             result = ('failed', 'Guest could not perform the step')
         emit('result', index, *result)
-        if result[0] in ('failed', 'precondition-failed'):
+        if result[0] in ('failed', 'precondition-failed', 'changed-with-cleanup-failure'):
             break
 
 def main(plan):
