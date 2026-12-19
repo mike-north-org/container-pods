@@ -248,6 +248,10 @@ it('reports independent lock contention and preserves the lock inode for its nex
 
 it('applies numeric credentials, literal arguments, cwd and explicit environment', async () => {
   const as = { uid: 1234, gid: 1235, supplementaryGroups: [1236] };
+  // Search permission comes from the supplementary group alone.
+  const groupDir = '/opt/guest-update-group';
+  await checked(['mkdir', '-m', '0710', groupDir]);
+  await checked(['chgrp', '1236', groupDir]);
   const result = await updateGuest(driver, name, {
     expectedInstanceId,
     steps: [
@@ -261,7 +265,7 @@ it('applies numeric credentials, literal arguments, cwd and explicit environment
           'literal ; $value',
         ],
         as,
-        cwd: '/tmp',
+        cwd: groupDir,
         env: { LC_CTYPE: 'C', VALUE: 'line\nvalue' },
         output: 'buffered',
       },
@@ -269,7 +273,12 @@ it('applies numeric credentials, literal arguments, cwd and explicit environment
   });
   expect(result).toMatchObject({
     status: 'completed',
-    steps: [{ result: { stdout: '1234\n1235\n1235 1236\n/tmp\nC|line\nvalue|literal ; $value' } }],
+    steps: [
+      {
+        status: 'completed',
+        result: { stdout: `1234\n1235\n1235 1236\n${groupDir}\nC|line\nvalue|literal ; $value` },
+      },
+    ],
   });
   // The final directory is searchable but a parent denies the selected identity.
   const childDir = `${directory}/searchable`;

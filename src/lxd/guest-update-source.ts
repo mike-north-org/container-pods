@@ -160,12 +160,9 @@ def acquire(fd, wait):
 
 def run(index, step):
     identity = step['as']
-    # The supervisor is single-threaded. Set credentials before resolving the
-    # working directory in the child so inherited root access cannot admit it.
+    # Popen installs the credentials before invoking this hook in the child.
+    # Resolve the directory there so access is checked under those credentials.
     def enter():
-        os.setgroups(identity['supplementaryGroups'])
-        os.setgid(identity['gid'])
-        os.setuid(identity['uid'])
         os.chdir(step['cwd'])
 
     # A private seekable input lets the supervisor drain both output pipes
