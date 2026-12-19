@@ -11,21 +11,34 @@ vi.mock('container-pods', async (original) => ({
   createLxdDriver: () => driver,
 }));
 
-it('removes a matching owned profile after an uncertain create', async () => {
+it.each(['inventory', 'delete'])('checks absence after an uncertain %s', async (fault) => {
   let profileName = '';
   let removed = false;
   driver.get.mockResolvedValue(undefined);
   driver.prepare.mockImplementation((profile: { profiles: { name: string }[] }) => {
     profileName = profile.profiles[0]?.name ?? '';
-    return Promise.resolve([{ status: 'failed' }]);
+    return Promise.resolve([{ status: 'failed', error: 'permission denied' }]);
   });
+  let failedListing = false;
+  let lastWasInventory = false;
   exec.mockImplementation((request: { args: string[] }) => {
     const args = request.args;
+    lastWasInventory = args.some((arg) => arg.includes('recursion=1'));
     let stdout = '';
     if (args.includes('get-default')) stdout = 'local';
     else if (args.includes('list')) stdout = JSON.stringify({ local: { Addr: 'unix://' } });
-    else if (args.includes('DELETE')) removed = true;
-    else if (args.some((arg) => arg.includes('recursion=1')))
+    else if (args.includes('DELETE')) {
+      removed = true;
+      if (fault === 'delete') return Promise.reject(new Error('delete receipt lost'));
+    } else if (
+      fault === 'inventory' &&
+      profileName &&
+      !failedListing &&
+      args.some((arg) => arg.includes('recursion=1'))
+    ) {
+      failedListing = true;
+      return Promise.reject(new Error('inventory unavailable'));
+    } else if (args.some((arg) => arg.includes('recursion=1')))
       stdout = JSON.stringify(
         profileName && !removed
           ? [
@@ -40,6 +53,13 @@ it('removes a matching owned profile after an uncertain create', async () => {
     return Promise.resolve({ exitCode: 0, stdout, stderr: '' });
   });
   const { main } = await import('../../examples/lxd.js');
-  await expect(main()).rejects.toThrow('Pod lifecycle or cleanup failed');
+  const result = await main().catch((error: unknown) => error);
+  expect(result).toBeInstanceOf(AggregateError);
+  if (!(result instanceof AggregateError)) throw new Error('Expected lifecycle failure');
+  expect(String(result.errors[0])).toContain('permission denied');
   expect(removed).toBe(true);
+  expect(result.errors.map(String)).toContain(
+    fault === 'inventory' ? 'Error: inventory unavailable' : 'Error: delete receipt lost',
+  );
+  expect(lastWasInventory).toBe(true);
 });
