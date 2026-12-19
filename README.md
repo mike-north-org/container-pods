@@ -527,6 +527,8 @@ nice value, with the ability to raise it and, on macOS, set Darwin task policy.
 
 ## Releasing
 
+See [the release checklist](docs/releasing.md) for versioning and verification.
+
 Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
 from `.github/workflows/release.yml` using npm trusted publishing (no
 stored token). The job runs in the `npm` environment, so required
