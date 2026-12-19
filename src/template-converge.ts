@@ -90,6 +90,13 @@ export type TemplateConvergeResult =
       readonly lifecycleOnly: readonly string[];
     };
 
+/** Carries an identity refusal through the shared shell probe's executor callback. */
+class ShellProbeIdentityError extends Error {
+  constructor(readonly blocker: GuestUpdateBlocker) {
+    super(blocker.reason);
+  }
+}
+
 /** Full fingerprints represent base image identity independently of image aliases. */
 const fingerprintPattern = /^[0-9a-f]{64}$/i;
 
@@ -358,8 +365,11 @@ export async function convergeTemplate(
         ...configured,
       };
       const probed = await probeGuestEnvironment(
-        (guest, argv, settings) => {
+        async (guest, argv, settings) => {
+          // Each attempt can run startup files, including the fallback after a missing payload.
+          const blocker = await observeGuest(scope, id, signal);
           signal?.throwIfAborted();
+          if (blocker) throw new ShellProbeIdentityError(blocker);
           dispatches++;
           return exec(guest, argv, settings);
         },
@@ -378,7 +388,12 @@ export async function convergeTemplate(
         { uid: account.uid, gid: account.gid, supplementaryGroups: groups },
         mergeGuestEnvironment(baseline, probed, template.remoteEnv ?? {}),
       );
-    } catch {
+    } catch (error) {
+      if (error instanceof ShellProbeIdentityError) {
+        return dispatches === 0
+          ? refuse(error.blocker)
+          : stopped('indeterminate', error.blocker.reason);
+      }
       const reason = 'Template execution account or environment could not be prepared';
       if (dispatches > 0) {
         return stopped(probeStatus === 'completed' ? 'partial' : 'indeterminate', reason);

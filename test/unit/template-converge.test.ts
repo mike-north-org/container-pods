@@ -725,8 +725,55 @@ it('retains completed shell startup evidence when settings stop the guest plan',
   expect(writes).toEqual([]);
 });
 
+it.each(['credentials', 'first probe'] as const)(
+  'checks exact identity before shell startup after %s',
+  async (replacementAfter) => {
+    const replacement = { ...instance, config: { ...instance.config, 'volatile.uuid': 'new-id' } };
+    let replaced = false;
+    const { driver, apply, calls, writes } = fixture(
+      () => [replaced ? replacement : instance],
+      true,
+      {
+        account: (argv) => {
+          if (replacementAfter === 'credentials' && argv.at(-1) === '/bin/true') replaced = true;
+          if (replacementAfter === 'first probe' && argv.at(-1)?.includes('/proc/self/environ')) {
+            replaced = true;
+            return ok(); // The unmarked output requires the printenv fallback.
+          }
+        },
+      },
+    );
+    const result = await convergeTemplate(
+      driver,
+      template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
+      'guest',
+      { ...options, steps: [templateRun] },
+    );
+    expect(calls.filter((call) => call.args?.includes('-lc'))).toHaveLength(
+      replacementAfter === 'credentials' ? 0 : 1,
+    );
+    expect(result).toMatchObject(
+      replacementAfter === 'credentials'
+        ? { status: 'refused', blockers: [{ kind: 'wrong-instance' }] }
+        : {
+            status: 'indeterminate',
+            reason: 'Guest instance ID differs',
+            shellProbe: { status: 'indeterminate', dispatches: 1 },
+            steps: [{ step: [0], status: 'skipped', reason: 'Guest instance ID differs' }],
+          },
+    );
+    expect(apply).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
+
 it('reports a lost target after acknowledged shell startup without applying settings', async () => {
-  const { driver, apply, writes } = fixture((index) => (index < 2 ? [instance] : []));
+  let disappeared = false;
+  const { driver, apply, writes } = fixture(() => (disappeared ? [] : [instance]), true, {
+    account: (argv) => {
+      if (argv.includes('-lc')) disappeared = true;
+    },
+  });
   expect(
     await convergeTemplate(
       driver,
