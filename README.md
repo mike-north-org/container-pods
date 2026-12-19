@@ -25,6 +25,11 @@ npm install container-pods
   CPU weight enforcement; that operation also needs a local Unix-socket remote,
   util-linux `nsenter`, and permission to write host cgroups. Template hooks
   have additional [guest tool requirements](docs/templates.md).
+  Tools run where the supplied `Exec` runs: remote discovery needs `printenv`,
+  `env`, `which`, `readlink -f`, `test` and, for HTTPS, `cat`; conditional
+  requests need `curl` with `--fail-with-body` (7.76.0 or later). Export needs
+  `sh`, `mktemp`, `rm` and `mv` supporting `-fT`. See the
+  [LXD driver](docs/lxd-driver.md#host-tools) and [settings](docs/settings.md).
 - **Bare macOS:** Python 3.12 or later with its standard library, installed on
   the node. Obtain it from [python.org](https://www.python.org/downloads/) or
   your package manager, and supply its absolute path. Use an existing dedicated
@@ -34,19 +39,18 @@ npm install container-pods
 
 ## Quickstart
 
-The runnable examples are being developed in parallel. Their paths below will
-be available when that work lands. Until then, the driver references describe
-the required inputs and operations.
+From a repository checkout, run `npm ci` and `npm run build` first.
 
-- **LXD:** configure a project and an `Exec`, construct `createLxdDriver` with
-  a caller-supplied start fence, then launch an image. See the forthcoming
-  [LXD example](examples/lxd) and [driver reference](docs/lxd-driver.md).
-- **Bare macOS:** choose a dedicated root, image directory and Python path;
-  construct `createBareMacosDriver` with an `Exec` and start fence, then launch
-  the image. See the forthcoming [bare example](examples/bare) and
+- **LXD:** run `node --experimental-strip-types examples/lxd.ts`. The
+  [example](examples/lxd.ts) uses the initialized default project and profile,
+  `ubuntu-minimal:24.04`, and passwordless sudo for its CPU helper. It prints
+  `running` after verifying the pod, then stops and removes it.
+- **Bare macOS:** run `node --experimental-strip-types examples/bare.ts` with
+  the dedicated root directory, image directory and absolute Python path
+  configured as described in [the example](examples/bare.ts). See the
   [bare driver reference](docs/bare-drivers.md).
-- **Bare Linux:** supply the same inputs to `createBareLinuxDriver` and launch
-  the image. See the forthcoming [bare example](examples/bare) and
+- **Bare Linux:** run `node --experimental-strip-types examples/bare.ts` with
+  those same inputs on a Linux host; see [the example](examples/bare.ts) and
   [bare driver reference](docs/bare-drivers.md).
 
 ## What is not supported yet

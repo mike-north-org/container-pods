@@ -1,5 +1,13 @@
 ## LXD driver
 
+### Host tools
+
+On the machine running `Exec`, remote discovery uses `printenv`, `env`, `lxc`,
+`which`, `readlink -f`, `test`, and (for HTTPS) `cat`. Conditional HTTP
+requests use `curl` 7.76.0 or later with `--fail-with-body`. Live CPU weight
+enforcement uses `nsenter` and host cgroup write access. Export uses `sh`,
+`mktemp`, `rm`, and `mv` supporting `-fT`.
+
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
 `Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
 restart and resume; it may be asynchronous. Pass a function returning `true`

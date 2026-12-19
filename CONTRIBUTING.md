@@ -12,6 +12,7 @@ Integration projects run separately:
 - `npm run test:bare-macos` and `npm run test:bare-linux` need their respective
   bare host and `BARE_TEST_PYTHON` set to an absolute Python 3.12+ path. Run as a
   user able to raise nice, but not lower it; macOS also needs task policy access.
+  The macOS tests compile a native probe with `cc` from the Xcode Command Line Tools.
 
 CI runs these integration projects on their respective hosts. See the
 [development reference](docs/overview.md#development) for details.
