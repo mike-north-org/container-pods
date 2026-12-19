@@ -70,6 +70,42 @@ jobs:
       - name: Check package contents
         run: npm pack --dry-run
 
+  docker:
+    name: Docker (${{ matrix.store }}, Python ${{ matrix.python }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, store: classic, python: '3.10' }
+          - { os: ubuntu-24.04, store: containerd, python: '3.10' }
+          # Scripted Unix sockets only. No Engine or Desktop on macOS.
+          - { os: macos-latest, store: helper-only, python: '3.13' }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        id: python
+        with:
+          python-version: ${{ matrix.python }}
+      - run: npm ci
+      - name: Start verified disposable Engine and check image store
+        if: runner.os == 'Linux'
+        env:
+          IMAGE_STORE: ${{ matrix.store }}
+          DOCKER_TEST_SOCKET: /run/pod-engine.sock
+        run: bash .github/scripts/docker-engine.sh
+      - run: npm run test:docker
+        env:
+          DOCKER_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+          DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && '/run/pod-engine.sock' || '' }}
+
   systemd:
     name: systemd launch
     runs-on: ubuntu-24.04
