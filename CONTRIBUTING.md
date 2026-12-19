@@ -1,5 +1,9 @@
 # Contributing
 
+`npm run check:docs` checks Markdown links and heading anchors locally and
+typechecks TypeScript fences. External URLs must be well-formed HTTPS URLs;
+the check does not fetch them. Code fences require an allowed language label.
+
 Install dependencies with `npm ci`, then run `npm run check` for typechecking,
 lint, formatting and unit tests. On macOS the archive publisher unit test needs
 GNU `mv` installed as `gmv`.

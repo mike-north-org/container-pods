@@ -10,7 +10,7 @@ the prioritization the operating system allows.
 container-pods is mechanism and observation only. It prepares nodes, drives
 the place a pod lives, applies limits and prioritization settings it is
 given, and reports capacity, use and health. It makes no decisions and has
-no policy defaults: the program that embeds it decides what to run where,
+no placement or resource-setting policy defaults: the program that embeds it decides what to run where,
 and how much of the machine each pod may use.
 
 > **Status:** early. The public API is not stable yet.

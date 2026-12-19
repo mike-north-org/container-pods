@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os';
 import { dirname, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
+import GithubSlugger from 'github-slugger';
 import ts from 'typescript';
 
 /** A standalone example and the location of its opening fence. */
@@ -21,6 +22,7 @@ export interface Sample {
   source: string;
   file: string;
   line: number;
+  tsx?: boolean;
 }
 const markdown = new MarkdownIt({ html: true });
 
@@ -37,8 +39,10 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (!new RegExp(`^${token.markup.charAt(0)}{${String(token.markup.length)},}$`).test(closing))
       throw new Error(`${file}:${String(line)}: unclosed fence`);
     if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
-    if (language === 'ts' || language === 'typescript')
-      return [{ source: token.content, file, line }];
+    if (language === 'ts' || language === 'typescript' || language === 'tsx')
+      return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
+    if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
+      throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
     return [];
   });
 }
@@ -49,12 +53,12 @@ export function relativeLinks(text: string): string[] {
     [token, ...(token.children ?? [])].flatMap((child) => {
       if (
         (child.type === 'html_inline' || child.type === 'html_block') &&
-        /<(?:a|img)\b/i.test(child.content)
+        (/<a\b[^>]*\bhref\s*=/i.test(child.content) || /<img\b/i.test(child.content))
       )
         throw new Error('HTML links are not supported in documentation');
       if (child.type !== 'link_open' && child.type !== 'image') return [];
       const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
-      return typeof href === 'string' && !/^(?:[a-z][a-z\d+.-]*:|\/\/|#)/i.test(href) ? [href] : [];
+      return typeof href === 'string' ? [href] : [];
     }),
   );
 }
@@ -72,7 +76,7 @@ export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
     symlinkSync(resolve('node_modules/@types'), resolve(modules, '@types'), 'dir');
     writeFileSync(resolve(directory, 'package.json'), '{"type":"module"}');
     const files = samples.map((sample, index) => {
-      const file = resolve(directory, `sample-${String(index)}.ts`);
+      const file = resolve(directory, `sample-${String(index)}.${sample.tsx ? 'tsx' : 'ts'}`);
       writeFileSync(file, sample.source);
       return file;
     });
@@ -84,6 +88,7 @@ export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
       noEmit: true,
       skipLibCheck: true,
       types: ['node'],
+      jsx: ts.JsxEmit.Preserve,
     };
     const host = ts.createCompilerHost(options);
     host.resolveModuleNameLiterals = (
@@ -155,30 +160,86 @@ function pages(directory: string): string[] {
   });
 }
 
+/** Heading slugs follow GitHub's duplicate numbering; explicit HTML IDs are also anchors. */
+function anchors(text: string): Set<string> {
+  const tokens = markdown.parse(text, {});
+  const slugger = new GithubSlugger();
+  const result = new Set<string>();
+  for (let index = 0; index < tokens.length; index++) {
+    if (tokens[index]?.type === 'heading_open') {
+      const title = tokens[index + 1];
+      const value = (title?.children ?? [])
+        .map((child) =>
+          child.type === 'text' || child.type === 'code_inline'
+            ? child.content
+            : child.type === 'image'
+              ? child.content
+              : '',
+        )
+        .join('');
+      result.add(slugger.slug(value));
+    }
+    const token = tokens[index];
+    for (const item of [token, ...(token?.children ?? [])]) {
+      if (item && (item.type === 'html_inline' || item.type === 'html_block')) {
+        for (const match of item.content.matchAll(/\bid\s*=\s*["']([^"']+)["']/gi))
+          if (match[1]) result.add(match[1]);
+      }
+    }
+  }
+  return result;
+}
+
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = resolve(process.argv[2] ?? '.');
   const files = [
-    resolve(root, 'README.md'),
-    resolve(root, 'CHANGELOG.md'),
+    ...readdirSync(root, { withFileTypes: true })
+      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
+      .map((entry) => resolve(root, entry.name)),
     ...pages(resolve(root, 'docs')),
   ];
+  const seen = new Set<string>();
   const samples: Sample[] = [];
   let failed = false;
   for (const file of files) {
+    if (seen.has(file)) continue;
+    seen.add(file);
     const text = readFileSync(file, 'utf8');
     samples.push(...extractTypeScript(text, file));
     for (const link of relativeLinks(text)) {
-      const target = decodeURIComponent(link.split(/[?#]/)[0] ?? '');
+      if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(link)) {
+        try {
+          const url = new URL(link);
+          if (url.protocol !== 'https:' || !url.hostname) throw new Error('Expected https');
+        } catch {
+          console.error(`${file}: invalid external link ${link}`);
+          failed = true;
+        }
+        continue;
+      }
+      const [pathPart = '', fragment] = link.split('#');
+      const target = decodeURIComponent(pathPart.split('?')[0] ?? '');
+      const resolved = target ? resolve(dirname(file), target) : file;
       let regular = false;
       try {
-        regular = statSync(resolve(dirname(file), target)).isFile();
+        regular = statSync(resolved).isFile();
       } catch {
         /* Missing targets fail below. */
       }
-      if (target && !regular) {
+      if (!regular) {
         console.error(`${file}: missing link ${link}`);
         failed = true;
       }
+      if (
+        regular &&
+        fragment &&
+        (!resolved.endsWith('.md') ||
+          !anchors(readFileSync(resolved, 'utf8')).has(decodeURIComponent(fragment)))
+      ) {
+        console.error(`${file}: missing anchor ${link}`);
+        failed = true;
+      }
+      if (regular && resolved.endsWith('.md') && !seen.has(resolved)) files.push(resolved);
     }
   }
   if (!samples.length) throw new Error('No TypeScript documentation samples found');

@@ -34,9 +34,87 @@ describe('documentation checks', () => {
 
   it('rejects unlabelled and unsupported fences and ignores literal inner fences', () => {
     expect(() => extractTypeScript('```\nhello\n```\n', 'README.md')).toThrow('README.md:1');
-    expect(extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toEqual([]);
+    expect(() => extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toThrow();
     expect(extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'README.md')).toEqual([]);
   });
+
+  it('rejects invalid ts, typescript and tsx examples', () => {
+    for (const label of ['ts', 'typescript', 'tsx']) {
+      const samples = extractTypeScript(
+        `\`\`\`${label}\nconst value: number = "bad";\n\`\`\`\n`,
+        'README.md',
+      );
+      expect(checkSamples(samples).length).toBeGreaterThan(0);
+    }
+  }, 30000);
+
+  it('checks top-level pages and heading fragments offline', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      mkdirSync(resolve(root, 'docs'));
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '# Title\n\n[ok](#title)\n\n```ts\nexport {};\n```\n',
+      );
+      for (const page of ['CONTRIBUTING.md', 'SECURITY.md']) {
+        writeFileSync(resolve(root, page), '[bad](missing.md)\n');
+        const run = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+          { encoding: 'utf8' },
+        );
+        expect(run.status).toBe(1);
+        expect(run.stderr).toContain(page);
+        writeFileSync(resolve(root, page), '# Present\n');
+      }
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '# Title\n\n[bad](SECURITY.md#absent)\n\n```ts\nexport {};\n```\n',
+      );
+      const fragment = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(fragment.status).toBe(1);
+      expect(fragment.stderr).toContain('#absent');
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '# Title\n\n[bad](http://example.com)\n\n```ts\nexport {};\n```\n',
+      );
+      const external = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(external.status).toBe(1);
+      writeFileSync(
+        resolve(root, 'README.md'),
+        '# Hello!\n\n# Hello!\n\n<a id="custom"></a>\n\n[one](#hello) [two](#hello-1) [three](#custom)\n\n```ts\nexport {};\n```\n',
+      );
+      const valid = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(valid.status).toBe(0);
+      for (const label of ['ts', 'typescript', 'tsx']) {
+        writeFileSync(
+          resolve(root, 'README.md'),
+          `\`\`\`${label}\nconst value: number = "bad";\n\`\`\`\n`,
+        );
+        const bad = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+          { encoding: 'utf8' },
+        );
+        expect(bad.status).toBe(1);
+        expect(bad.stderr).toContain('README.md:2');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
 
   it('rejects indented code and unclosed fences', () => {
     expect(() => extractTypeScript('    const x = 1;\n', 'docs/a.md')).toThrow('docs/a.md:1');
@@ -82,6 +160,7 @@ describe('documentation checks', () => {
   it('finds relative links in nested Markdown and ignores web links', () => {
     expect(relativeLinks('[example](../../examples/lxd.ts) [web](https://example.com)')).toEqual([
       '../../examples/lxd.ts',
+      'https://example.com',
     ]);
   });
 

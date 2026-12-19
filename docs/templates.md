@@ -35,8 +35,10 @@ be nonempty; null remote environment values are refused because unsetting an
 inherited variable is not supported.
 
 Lifecycle commands run as `remoteUser`, defaulting to root. The guest must be
-able to resolve that account and initialize its supplementary groups. Hook
-execution requires GNU coreutils 8.28 or newer (`/usr/bin/env` with `--chdir`),
+able to resolve that account and initialize its supplementary groups. Callers
+can set `remoteUser` and `userEnvProbe` explicitly; the default login-interactive
+shell probe can execute the selected account's startup files. Hook execution
+requires GNU coreutils 8.28 or newer (`/usr/bin/env` with `--chdir`),
 `/usr/bin/setpriv`, `/usr/bin/cat`,
 `/bin/sh`, and `/bin/true` in the guest. The environment probe uses
 the selected user's shell, `/bin/cat` and, as a fallback, `/usr/bin/printenv`;

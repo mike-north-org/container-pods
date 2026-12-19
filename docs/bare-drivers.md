@@ -56,8 +56,11 @@ lifecycle operations, state writes, archives and guest admission across driver
 instances. Admission holds the lock through guest exec. Existing guests can
 continue after stop. Each helper owns the lock for its mutation. Restart and
 import carry the same ownership token across the caller's fence decision. A
-lock still occupied after three seconds of contention or an uncertain reply
-raises `BareLockError` with its path. A crashed holder can leave the lock
+lock still occupied after three seconds of contention raises `BareLockError`
+with its path; management operations also report uncertain lock replies as
+`BareLockError`. An uncertain reply during guest admission raises
+`BareAdmissionError` with the lock error as its cause; the guest may have run.
+A crashed holder can leave the lock
 behind. Remove that lock only after confirming the holder and any in-flight
 node command are gone.
 

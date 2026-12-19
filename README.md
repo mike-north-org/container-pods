@@ -12,6 +12,7 @@ limits.
 ## Install
 
 Requires Node.js 22.14 or later on the machine running the embedding program.
+To install the library in your embedding program:
 
 ```sh
 npm install container-pods
@@ -21,8 +22,9 @@ npm install container-pods
 
 - **LXD:** an initialized LXD daemon and `lxc` client with access to the target
   project. CI covers LXD 5.21 LTS and latest stable. Conditional instance writes
-  require 5.18 or later, or 5.0.3 on the 5.0 series. cgroup v2 is needed for
-  CPU weight enforcement; that operation also needs a local Unix-socket remote,
+  require 5.18 or later, or 5.0.3 on the 5.0 series. The quickstart requires
+  guest-visible cgroup v2 memory enforcement and permission to apply instance
+  settings. Live CPU weight enforcement additionally needs a local Unix-socket remote,
   `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and
   permission to write host cgroups. Template hooks
   have additional [guest tool requirements](docs/templates.md).
@@ -43,7 +45,15 @@ npm install container-pods
 
 ## Quickstart
 
-From a repository checkout, run `npm ci` and `npm run build` first.
+The examples are repository files and are not included in the npm package.
+Obtain a checkout and build it before running them:
+
+```sh
+git clone https://github.com/mike-north-org/container-pods.git
+cd container-pods
+npm ci
+npm run build
+```
 
 **LXD:** choose an existing storage pool, local container image alias or
 fingerprint in the default project, and daemon socket. For example, import an
@@ -63,13 +73,17 @@ image-owned storage volumes and update image metadata.
 user, and select the absolute path to Python 3.12+. For example, substitute your
 own paths before running [the example](examples/bare.ts):
 
+The host user must be allowed to set nice to 19 and, on macOS, set and observe
+the Darwin background mark. Boot ID and memory readings must be accessible.
+
 ```sh
 BARE_EXAMPLE_ROOT=/absolute/path/to/dedicated-root BARE_EXAMPLE_PYTHON=/absolute/path/to/python3 node --experimental-strip-types examples/bare.ts
 ```
 
 The example inspects the node, creates a temporary image and pod, and prints
 `inspection=ok` and `running` when admission is running. It then stops and
-removes the pod and temporary files. See [bare node inspection](docs/bare-drivers.md).
+removes the pod and temporary files. `stopped` and `removed` followed by exit
+status zero confirm a complete run. See [bare node inspection](docs/bare-drivers.md).
 
 ## What is not supported yet
 

@@ -19,19 +19,22 @@ binary stdin. Both select noninteractive LXD execution; lifecycle execution
 retains its terminal.
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
-`Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
-restart and resume; it may be asynchronous. Pass a function returning `true`
+`Exec` against the specified project on the client's default remote. The required
+`canStart(name)` fence is consulted before launch, start, restart and resume
+unless `canStartIdentity` is supplied; it may be asynchronous. Pass a function returning `true`
 when no fence is needed. A refusal throws `StartRefusedError`. Callers must
 serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
 
-Lifecycle and removal calls accept `expectedInstanceId` in their options (alongside
+`start`, `stop`, `forceStop`, `pause`, `resume`, `restart`, `remove` and
+`forceRemove` accept `expectedInstanceId` in their options (alongside
 `timeoutSeconds` for stop). A different or unreported identity raises
-`PodReplacedError`, which carries the expected and actual identities. Both start
-fences retain their name-only behavior and refuse before executor calls; opt in to
-`startFenceIdentity` or `canStartIdentity` to receive `{ name, instanceId? }`,
-which may require an observation before the fence. LXD checks identity before dispatch, but replacement can still
+`PodReplacedError`, which carries the expected and actual identities. `launch`
+and `create` do not accept an expected identity. Opt in to `canStartIdentity`
+to receive `{ name, instanceId? }`; it replaces the name-only `canStart`
+callback when supplied and may require an observation before the fence.
+LXD checks identity before dispatch, but replacement can still
 occur between the check and request, so callers must serialize lifecycle changes.
 The driver addresses the daemon resolved by the caller's client configuration on
 each request; identity guarantees assume that configuration remains stable while
