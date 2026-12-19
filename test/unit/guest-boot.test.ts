@@ -41,3 +41,36 @@ it('reports the last observation when the deadline expires', async () => {
     /Guest boot timed out.*Failed to connect to bus/s,
   );
 });
+
+it('checks readiness at the deadline after the last polling interval', async () => {
+  const started = Date.now();
+  const exec = vi.fn<Exec>().mockImplementation(() =>
+    Promise.resolve({
+      stdout: Date.now() - started >= 40 ? 'running\n' : 'starting\n',
+      stderr: '',
+      exitCode: 0,
+      signal: null,
+    }),
+  );
+  await expect(waitForGuestBoot(exec, 'guest', 50, 100)).resolves.toBeUndefined();
+  expect(exec).toHaveBeenCalledTimes(2);
+});
+
+it('aborts an in-flight probe and reports the boot deadline', async () => {
+  let aborted = false;
+  const exec = vi.fn<Exec>().mockImplementation(
+    (request) =>
+      new Promise((_, reject) => {
+        const bound = setTimeout(() => {
+          reject(new Error('probe was not aborted'));
+        }, 500);
+        request.signal?.addEventListener('abort', () => {
+          clearTimeout(bound);
+          aborted = true;
+          reject(new Error('probe aborted'));
+        });
+      }),
+  );
+  await expect(waitForGuestBoot(exec, 'guest', 30, 5)).rejects.toThrow(/Guest boot timed out/);
+  expect(aborted).toBe(true);
+});
