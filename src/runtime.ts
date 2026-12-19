@@ -3,40 +3,6 @@ import { WireDecoder } from './wire.js';
 
 type Series = Extract<ReturnType<WireDecoder['write']>[number], { kind: 'schema' }>['series'];
 
-/** Driver operations exposed by the runtime; arbitrary commands and samples are excluded. */
-const driverKeys = [
-  'kind',
-  'capabilities',
-  'prepare',
-  'apply',
-  'export',
-  'import',
-  'list',
-  'get',
-  'pendingOperations',
-  'addDiskDevice',
-  'addTunDevice',
-  'listDevices',
-  'setEnvironment',
-  'setMetadata',
-  'launch',
-  'create',
-  'start',
-  'restart',
-  'pause',
-  'resume',
-  'remove',
-  'forceRemove',
-  'forceStop',
-  'stop',
-] as const;
-
-/** The caller's driver restricted to lifecycle, configuration and inventory operations. */
-export type RuntimeDriver<Driver> = Pick<
-  Driver,
-  Extract<keyof Driver, (typeof driverKeys)[number]>
->;
-
 /** One series reading with its schema and exact integer representation. */
 export interface RuntimeValue {
   /** Stable series identity within its lifetime. */
@@ -84,21 +50,17 @@ export interface CollectorConnection extends AsyncIterable<Uint8Array> {
 }
 
 /** Inputs required to connect and bound delivery. */
-export interface NodeRuntimeOptions<Driver extends object = object> {
-  /** Driver used for explicitly requested operations. */
-  readonly driver: Driver;
+export interface NodeRuntimeOptions {
   /** Open a collector connection and transmit the supplied request. Remove signal listeners when work settles; listeners must not throw or return rejected promises. */
   readonly connect: (
     request: Uint8Array,
     signal: AbortSignal,
     registerCleanup: RegisterCleanup,
   ) => Promise<CollectorConnection>;
-  /** Maximum queued reports, pending reads, and in-flight driver operations, each separately. */
+  /** Maximum queued reports and pending reads, each separately. */
   readonly capacity: number;
   /** Wait before reconnecting; resolve promptly on abort and remove listeners when settled. Signal listeners must not throw or return rejected promises. */
   readonly delay: (signal: AbortSignal, registerCleanup: RegisterCleanup) => Promise<void>;
-  /** Observe protocol events as they occur; callbacks must return promptly. */
-  readonly onEvent?: (event: RuntimeEvent) => void | Promise<void>;
 }
 
 /** Protocol observations independent of subject sample reports. */
@@ -137,7 +99,11 @@ export class RuntimeCapacityError extends Error {
 
 /** Observations about the connection and runtime lifetime. */
 export interface RuntimeHealth {
-  /** Last caller-supplied reachability observation; null means unknown. */
+  /** Most recent protocol events, retained up to the caller-selected capacity. */
+  readonly events: readonly RuntimeEvent[];
+  /** Protocol events evicted from the health history. */
+  readonly eventDrops: number;
+  /** Node reachability is unknown because the runtime does not probe the node. */
   readonly nodeReachable: boolean | null;
   /** Whether the runtime is still running. */
   readonly running: boolean;
@@ -150,19 +116,11 @@ export interface RuntimeHealth {
 }
 
 /** Construct a runtime around caller-supplied mechanisms. */
-export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOptions<Driver>) {
+export function createNodeRuntime(options: NodeRuntimeOptions) {
   if (!Number.isSafeInteger(options.capacity) || options.capacity < 1) {
     throw new RangeError('capacity must be a positive integer');
   }
   const capacity = options.capacity;
-  const capability: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  for (const key of driverKeys) {
-    if (key in options.driver) {
-      const value: unknown = Reflect.get(options.driver, key);
-      capability[key] = typeof value === 'function' ? value.bind(options.driver) : value;
-    }
-  }
-  const driver = Object.freeze(capability) as RuntimeDriver<Driver>;
   const abort = new AbortController();
   // The signal may change while an awaited caller operation is in flight.
   const stopped = (): boolean => abort.signal.aborted;
@@ -171,14 +129,20 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
     const controller = new AbortController();
     let cleanup: (() => void | Promise<void>) | undefined;
     let cleanupDone = Promise.resolve();
+    let cleanupStarted = false;
+    // Registration can race cancellation; run the action once in either order.
+    const runCleanup = (): void => {
+      if (!cleanup || cleanupStarted) return;
+      cleanupStarted = true;
+      cleanupDone = Promise.resolve()
+        .then(cleanup)
+        .catch((error: unknown) => {
+          lastError = error;
+        });
+    };
     const cancel = (): void => {
       controller.abort();
-      if (cleanup)
-        cleanupDone = Promise.resolve()
-          .then(cleanup)
-          .catch((error: unknown) => {
-            lastError = error;
-          });
+      runCleanup();
     };
     if (stopped()) cancel();
     else abort.signal.addEventListener('abort', cancel, { once: true });
@@ -187,6 +151,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
       register: (action: () => void | Promise<void>): void => {
         if (cleanup) throw new Error('cleanup already registered');
         cleanup = action;
+        if (controller.signal.aborted) runCleanup();
       },
       dispose: async (): Promise<void> => {
         abort.signal.removeEventListener('abort', cancel);
@@ -198,45 +163,23 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
   let connection: CollectorConnection | undefined;
   let lastError: unknown;
   let observedTimeline: string | null = null;
-  // A stream has at most one hello, gap and end before it must close.
-  const eventWork = new Set<Promise<void>>();
+  const events: RuntimeEvent[] = [];
+  let eventDrops = 0;
+  // Keep protocol observations bounded independently of the report queue.
   const notifyEvent = (event: RuntimeEvent): void => {
-    try {
-      const result = options.onEvent?.(event);
-      if (result) {
-        const work = Promise.resolve(result).catch((error: unknown) => {
-          lastError = error;
-        });
-        if (!stopped()) eventWork.add(work);
-        void work.then(() => {
-          eventWork.delete(work);
-        });
-      }
-    } catch (error) {
-      lastError = error;
+    if (events.length === capacity) {
+      events.shift();
+      eventDrops++;
     }
-  };
-  const waitForEvents = async (): Promise<void> => {
-    if (!eventWork.size || stopped()) return;
-    let cancel!: () => void;
-    const aborted = new Promise<void>((resolve) => {
-      cancel = resolve;
-    });
-    abort.signal.addEventListener('abort', cancel, { once: true });
-    try {
-      await Promise.race([Promise.all(eventWork), aborted]);
-    } finally {
-      abort.signal.removeEventListener('abort', cancel);
-    }
+    events.push(Object.freeze(event));
   };
   let drops = 0;
-  let nodeReachable: boolean | null = null;
-  const inFlight = new Set<Promise<void>>();
   let closing: Promise<void> = Promise.resolve();
   const closeConnection = (): Promise<void> => {
     const current = connection;
     connection = undefined;
     if (!current) return closing;
+    connected = false;
     try {
       closing = Promise.resolve(current.close()).catch((error: unknown) => {
         lastError = error;
@@ -257,23 +200,27 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
   };
   type Entry = { report: RuntimeReport; position: Position };
   let delivered: Position | null = null;
-  let lastDelivered: Entry | null = null;
-  let discarded: Entry | null = null;
+  // Furthest accepted report, independent of returned objects and queue retention.
+  let frontier: { timeline: string; seq: string; subject: string } | null = null;
   const pending = new Set<{
     resolve: (report: RuntimeReport) => void;
     reject: (reason: Error) => void;
   }>();
   const queue: Entry[] = [];
   const deliver = (entry: Entry): void => {
+    frontier = {
+      timeline: entry.report.timeline,
+      seq: entry.report.seq,
+      subject: entry.report.subject,
+    };
     const waiter = pending.values().next().value;
     if (waiter) {
       pending.delete(waiter);
       delivered = entry.position;
-      lastDelivered = entry;
       waiter.resolve(entry.report);
     } else {
       if (queue.length >= capacity) {
-        discarded = queue.shift() ?? null;
+        queue.shift();
         drops++;
       }
       queue.push(entry);
@@ -336,7 +283,9 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
                 frame.kind === 'checkpoint' ? BigInt(frame.wall) : time + BigInt(frame.elapsed);
               if (sample) {
                 const values = sample.values;
-                for (const subject of new Set(series.map((row) => row.subject))) {
+                const subjects = [...new Set(series.map((row) => row.subject))];
+                const subjectOrder = new Map(subjects.map((subject, index) => [subject, index]));
+                for (const subject of subjects) {
                   if (
                     request &&
                     timeline === request.timeline &&
@@ -344,39 +293,42 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
                   )
                     continue;
                   if (replay) {
-                    const beforeBoundary = (entry: Entry | null): boolean => {
-                      if (!entry || entry.report.timeline !== timeline) return false;
-                      const delta = BigInt(frame.seq) - BigInt(entry.report.seq);
+                    const beforeBoundary = (entry: typeof frontier): boolean => {
+                      if (!entry || entry.timeline !== timeline) return false;
+                      const delta = BigInt(frame.seq) - BigInt(entry.seq);
                       if (delta !== 0n) return delta < 0n;
-                      const subjects = [...new Set(series.map((row) => row.subject))];
-                      return subjects.indexOf(subject) <= subjects.indexOf(entry.report.subject);
+                      return (
+                        (subjectOrder.get(subject) ?? -1) <= (subjectOrder.get(entry.subject) ?? -1)
+                      );
                     };
-                    if (
-                      beforeBoundary(lastDelivered) ||
-                      beforeBoundary(discarded) ||
-                      queue.some(
-                        ({ report }) =>
-                          report.timeline === timeline &&
-                          report.seq === frame.seq &&
-                          report.subject === subject,
-                      )
-                    )
-                      continue;
+                    if (beforeBoundary(frontier)) continue;
                   }
                   const subjectValues = series.flatMap((row, i) => {
                     const value = values[i];
-                    return row.subject === subject && value ? [{ ...row, ...value }] : [];
+                    return row.subject === subject && value
+                      ? [
+                          Object.freeze({
+                            id: row.id,
+                            subject: row.subject,
+                            field: row.field,
+                            kind: row.kind,
+                            unit: row.unit,
+                            scale: row.scale,
+                            ...value,
+                          }),
+                        ]
+                      : [];
                   });
                   deliver({
-                    report: {
+                    report: Object.freeze({
                       subject,
                       timeline,
                       seq: frame.seq,
                       replay,
                       complete: subjectValues.every((value) => value.raw !== null),
                       time: time.toString(),
-                      values: subjectValues,
-                    },
+                      values: Object.freeze(subjectValues),
+                    }),
                     position: {
                       timeline,
                       seq: frame.seq,
@@ -407,10 +359,8 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
             }
             if (terminal.ended) {
               void closeConnection();
-              await waitForEvents();
               break;
             }
-            await waitForEvents();
           } catch (error) {
             // Iterator cleanup may itself wait for transport closure.
             if (!stopped()) lastError = error;
@@ -419,6 +369,7 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
           }
           // A transport may resolve successive reads without yielding to the host.
           await new Promise<void>((resolve) => setImmediate(resolve));
+          if (stopped()) break;
         }
         if (!stopped()) decoder.finish();
       } catch (error) {
@@ -427,7 +378,6 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
         connected = false;
         await closeConnection();
         await scope.dispose();
-        await waitForEvents();
       }
       if (!stopped()) {
         let waited = false;
@@ -450,57 +400,37 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
   };
   const running = run();
   let stopping: Promise<void> | undefined;
-  /** Invoke an operation while accounting for its lifetime and failure. */
-  function withDriver<T>(
-    action: (driver: RuntimeDriver<Driver>) => Promise<T>,
-  ): Promise<{ ok: true; value: T } | { ok: false; error: unknown }> {
-    if (stopped()) return Promise.reject(new RuntimeStoppedError());
-    if (inFlight.size >= capacity) return Promise.reject(new RuntimeCapacityError());
-    const result = Promise.resolve()
-      .then(() => action(driver))
-      .then(
-        (value) => ({ ok: true as const, value }),
-        (error: unknown) => {
-          lastError = error;
-          return { ok: false as const, error };
-        },
-      );
-    const tracked = result.then(() => {});
-    inFlight.add(tracked);
-    void tracked.then(() => {
-      inFlight.delete(tracked);
+  /** Take one report while maintaining the delivered resume cursor. */
+  function takeReport(): Promise<RuntimeReport> {
+    if (abort.signal.aborted) return Promise.reject(new RuntimeStoppedError());
+    const entry = queue.shift();
+    if (entry) {
+      delivered = entry.position;
+      return Promise.resolve(entry.report);
+    }
+    if (pending.size >= capacity) return Promise.reject(new RuntimeCapacityError());
+    const read = new Promise<RuntimeReport>((resolve, reject) => {
+      pending.add({ resolve, reject });
     });
-    return result;
+    void read.catch(() => {});
+    return read;
   }
   return {
-    /** Invoke a caller-selected driver operation and report failures as observations. */
-    withDriver,
-    /** Record the result of a caller-selected reachability probe. */
-    async observeReachability(probe: (driver: RuntimeDriver<Driver>) => Promise<boolean>) {
-      const result = await withDriver(probe);
-      nodeReachable = result.ok ? result.value : null;
-      return result;
-    },
-    /** Wait for a report, or reject when the runtime stops. */
-    next(): Promise<RuntimeReport> {
-      if (abort.signal.aborted) return Promise.reject(new RuntimeStoppedError());
-      const entry = queue.shift();
-      if (entry) {
-        delivered = entry.position;
-        lastDelivered = entry;
-        return Promise.resolve(entry.report);
-      }
-      if (pending.size >= capacity) return Promise.reject(new RuntimeCapacityError());
-      const read = new Promise<RuntimeReport>((resolve, reject) => {
-        pending.add({ resolve, reject });
-      });
-      // Observe shutdown rejection even if the caller awaits stop before awaiting the read.
-      void read.catch(() => {});
-      return read;
+    /** Consume reports in delivery order without invoking caller code in the stream loop. */
+    async *[Symbol.asyncIterator](): AsyncGenerator<RuntimeReport, void, unknown> {
+      for (;;) yield await takeReport();
     },
     /** Observe the runtime without probing the node; remains available after stop. */
     health(): RuntimeHealth {
-      return { running: !abort.signal.aborted, connected, drops, lastError, nodeReachable };
+      return {
+        running: !abort.signal.aborted,
+        connected,
+        drops,
+        lastError,
+        nodeReachable: null,
+        events: Object.freeze([...events]),
+        eventDrops,
+      };
     },
     /** Stop the loop and wait for its current operation to settle. */
     stop(): Promise<void> {
@@ -508,13 +438,11 @@ export function createNodeRuntime<Driver extends object>(options: NodeRuntimeOpt
       abort.abort();
       for (const waiter of pending) waiter.reject(new RuntimeStoppedError());
       pending.clear();
-      eventWork.clear();
       queue.length = 0;
       delivered = null;
-      lastDelivered = null;
-      discarded = null;
+      frontier = null;
       const closed = closeConnection();
-      stopping = Promise.all([running, closed, ...inFlight]).then(() => {});
+      stopping = Promise.all([running, closed]).then(() => {});
       return stopping;
     },
   };

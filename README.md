@@ -102,33 +102,28 @@ ticks overlap user and nice ticks and must not be counted twice when summing.
 
 ## Node runtime
 
-`createNodeRuntime` composes a caller-supplied driver with a collector
-connection. The connector receives the request bytes and an `AbortSignal` and
+`createNodeRuntime` observes a caller-supplied collector connection. The
+connector receives the request bytes and an `AbortSignal` and
 returns an async iterable of bytes with a `close()` method. It is responsible
 for transmitting the request and releasing its transport when closed. The
 caller supplies the capacity and an abortable reconnect delay; the
 runtime does not open sockets or choose a schedule.
-Capacity independently bounds queued reports, pending reads and in-flight driver
-operations. Further reads or driver operations reject with `RuntimeCapacityError`.
+Capacity independently bounds queued reports and pending reads. Further reads
+reject with `RuntimeCapacityError`.
 
-`next()` receives reports with the collector subject, timeline, sequence,
+Async iteration receives reports with the collector subject, timeline, sequence,
 replay status, completeness and readings. Raw values are decimal strings;
 missing values are null. Report time is the checkpoint wall anchor advanced by
 the elapsed boot milliseconds carried by ticks.
-The optional `onEvent` callback receives timeline changes, gap ranges, and
-terminal reasons even when no sample is produced. It must return promptly;
-callback failures are recorded in health. The runtime waits for asynchronous
-callbacks before reading the next chunk or reconnecting; stop interrupts that
-wait, and callbacks own any work they continue after stop.
+`health().events` holds recent timeline changes, gap ranges, and terminal
+reasons even when no sample is produced. The history is bounded by capacity;
+`health().eventDrops` counts events evicted from it.
 `health()` reports observed
 connection state, the last error and the number of reports dropped when the
-queue was full. `observeReachability` records a caller-supplied probe; until
-one succeeds, reachability is unknown. `withDriver` executes only a requested
-operation through a restricted lifecycle, settings and inventory capability and
-reports failures in its result and health. That capability omits sampling and
-arbitrary command execution; samples are available only from the collector.
+queue was full. Node reachability is unknown; the runtime does not perform a
+reachability probe. Lifecycle and settings operations remain with the caller's driver.
 `stop()` aborts the
-connection and delay, ends pending reads and waits for driver operations. The
+connection and delay and ends pending reads. The
 connector and delay must cooperate with the supplied signal for stop to finish.
 Each connection and delay receives a separate signal and a registration function
 for one asynchronous cancellation action. The runtime awaits that action and
@@ -136,7 +131,7 @@ records failures in health. Signal listeners must be removed when their work
 settles and must not throw or return rejected promises; register asynchronous
 cleanup instead.
 
-The embedding process can connect a driver and transport it already owns:
+The embedding process supplies the transport it already owns:
 
 ```ts
 import { createNodeRuntime } from 'container-pods';
@@ -144,23 +139,22 @@ import { createNodeRuntime } from 'container-pods';
 // connectCollector sends the supplied request and returns an async byte stream
 // with close(); waitBeforeReconnect resolves when its signal is aborted.
 const runtime = createNodeRuntime({
-  driver,
   connect: connectCollector,
   delay: waitBeforeReconnect,
   capacity: reportCapacity,
 });
 
-const inventory = await runtime.withDriver((lxd) => lxd.list());
-if (!inventory.ok) console.error(inventory.error);
-const report = await runtime.next();
-console.log(report.subject, report.timeline, report.seq, report.values);
+for await (const report of runtime) {
+  console.log(report.subject, report.timeline, report.seq, report.values);
+  break;
+}
 await runtime.stop();
 ```
 
-The example's `driver`, `connectCollector`, `waitBeforeReconnect`, and
+The example's `connectCollector`, `waitBeforeReconnect`, and
 `reportCapacity` are supplied by the embedding process. The connector and delay
 must settle after abort; the runtime cannot force an arbitrary caller promise
-to finish. `next()` rejects with `RuntimeStoppedError` after stop. Reports can
+to finish. Iterator reads reject with `RuntimeStoppedError` after stop. Reports can
 be lost when the queue fills, so consult `health().drops` when consuming them.
 
 ## LXD driver

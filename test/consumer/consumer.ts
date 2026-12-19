@@ -4,9 +4,18 @@ import type {
   ExecRequest,
   ExecResult,
   PodDriver,
+  NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
 } from 'container-pods';
+// The runtime observes collector streams and does not accept a driver capability.
+type AssertNoDriver<T extends false> = T;
+type RuntimeHasNoDriver = AssertNoDriver<'driver' extends keyof NodeRuntimeOptions ? true : false>;
+type RuntimeHasNoCallback = AssertNoDriver<
+  'onEvent' extends keyof NodeRuntimeOptions ? true : false
+>;
+export const runtimeHasNoDriver: RuntimeHasNoDriver = false;
+export const runtimeHasNoCallback: RuntimeHasNoCallback = false;
 import { cpuDeltas as rootDeltas, parseVmStat as rootVm } from 'container-pods';
 import { createLxdDriver, launchTemplate, parseNodeProfile, parseTemplate } from 'container-pods';
 import {

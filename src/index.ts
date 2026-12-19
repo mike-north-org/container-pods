@@ -21,7 +21,6 @@ export type {
   NodeRuntimeOptions,
   RegisterCleanup,
   RuntimeHealth,
-  RuntimeDriver,
   RuntimeEvent,
   RuntimeReport,
   RuntimeValue,
