@@ -50,6 +50,7 @@ export async function verifyLxdIdentity(
       'LXC_ALIASES=1',
       'lxc',
       'query',
+      '--',
       remoteName === undefined ? path : `${remoteName}:${path}`,
     ],
     signal: AbortSignal.timeout(60000),

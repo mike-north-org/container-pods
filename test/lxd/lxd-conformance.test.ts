@@ -1,6 +1,10 @@
 /** Run portable cases against LXD; fabricated observations are unit-only. */
 import { randomBytes } from 'node:crypto';
-import { afterAll, describe, it } from 'vitest';
+import { afterAll, describe, expect, it } from 'vitest';
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PodReplacedError } from '../../src/pod-driver.js';
 import {
   conformanceSkipReason,
   podDriverConformance,
@@ -33,6 +37,29 @@ const features: ConformanceFeature[] = [
 const names = new Set<string>();
 
 describe('LXD driver conformance', () => {
+  it('refuses an old identity after export, removal and import', async () => {
+    const name = `${prefix}-restore`;
+    names.add(name);
+    const directory = await mkdtemp(join(tmpdir(), 'ctp-identity-'));
+    try {
+      const archive = join(directory, 'pod.tar.gz');
+      await driver.create(image, name);
+      const old = (await driver.get(name))?.instanceId;
+      if (!old) throw new Error('Missing initial volume identity');
+      await driver.export(name, archive);
+      await driver.remove(name);
+      await tracker.track(() => driver.import(archive, name, 'default'));
+      const restored = (await driver.get(name))?.instanceId;
+      expect(restored).toBeTruthy();
+      expect(restored).not.toBe(old);
+      await expect(driver.forceRemove(name, { expectedInstanceId: old })).rejects.toBeInstanceOf(
+        PodReplacedError,
+      );
+      expect((await driver.get(name))?.instanceId).toBe(restored);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
   afterAll(async () => {
     await tracker.settle();
     await cleanupNames(names, async (name) => {

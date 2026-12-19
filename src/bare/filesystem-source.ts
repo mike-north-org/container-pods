@@ -70,7 +70,8 @@ def read_state(place):
     directory(os.path.join(place, 'workspace'))
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
-        or set(data) - {'status', 'metadata', 'nice', 'background'}
+        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId'}
+        or ('instanceId' in data and (not isinstance(data['instanceId'], str) or not data['instanceId']))
         or data.get('status') not in ('stopped', 'running')
         or not isinstance(data.get('metadata'), dict)
         or any(not isinstance(value, str) for value in data['metadata'].values())
@@ -539,14 +540,14 @@ def staged_operation():
     published = False
     try:
         if operation == 'create':
-            image, status = operands
+            image, status, instance_id = operands
             absent(pod)
             directory(image)
             if contains(image, root):
                 raise ValueError('Image contains the bare root')
             payload = create_stage('create')
             copy_image(image, os.path.join(payload, 'workspace'))
-            write_state(payload, {'status': status, 'metadata': {}})
+            write_state(payload, {'status': status, 'metadata': {}, 'instanceId': instance_id})
             publish_pod(payload)
         elif operation == 'export':
             read_state(pod)
@@ -556,11 +557,15 @@ def staged_operation():
             create_archive(payload)
             os.replace(payload, target)
         elif operation == 'prepare-import':
-            source, = operands
+            source, instance_id = operands
             absent(pod)
             payload = create_stage('import')
             extract_archive(source, payload)
-            print(read_state(payload)['status'], flush=True)
+            state = read_state(payload)
+            state['instanceId'] = instance_id
+            write_state(payload, state)
+            print(state['status'], flush=True)
+            print(json.dumps(state.get('instanceId')), flush=True)
             retained = True
             return True
         else:
@@ -580,6 +585,14 @@ def staged_operation():
 
 def manage():
     """Run one management operation, returning whether its continuation needs the lock."""
+    if operation in ('start', 'stop', 'prepare-restart', 'remove', 'identity-check') and operands and operands[0].startswith('expected:'):
+        expected = operands.pop(0)[len('expected:'):]
+        actual = read_state(pod).get('instanceId')
+        if actual != expected:
+            print('replaced:' + json.dumps([expected, actual]), flush=True)
+            sys.exit(2)
+    if operation == 'identity-check':
+        return False
     if operation in ('create', 'export', 'prepare-import', 'finish-import'):
         return staged_operation()
     if operation in ('start', 'stop', 'prepare-restart', 'finish-restart'):
@@ -587,6 +600,8 @@ def manage():
             change_admission('running')
         elif operation != 'finish-restart':
             change_admission('stopped')
+        if operation == 'prepare-restart':
+            print(json.dumps(read_state(pod).get('instanceId')), flush=True)
         return operation == 'prepare-restart'
     if operation == 'read':
         # Case-insensitive lookup must still use the name actually in inventory.

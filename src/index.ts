@@ -110,12 +110,15 @@ export type {
 } from './template.js';
 export type {
   GuestExecOptions,
+  PodIdentityOptions,
+  PodStartIdentity,
   PodDriver,
   PodInfo,
   PodSample,
   PodStatus,
   PodIPv4Address,
 } from './pod-driver.js';
+export { PodReplacedError } from './pod-driver.js';
 
 export type {
   Settings,

@@ -2,6 +2,7 @@
 import { randomUUID } from 'node:crypto';
 import { posix } from 'node:path';
 import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
+import { PodReplacedError } from '../pod-driver.js';
 import { runBareCommand, runBarePython } from './command.js';
 import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
@@ -71,6 +72,13 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
     holder?: string,
   ): Promise<string> => {
     const result = await node(filesystem, operation, name, operands, stdin, holder);
+    if (result.exitCode === 2 && result.stdout.startsWith('replaced:')) {
+      const [expected, actual] = JSON.parse(result.stdout.slice('replaced:'.length)) as [
+        string,
+        string | null,
+      ];
+      throw new PodReplacedError(expected, actual ?? undefined);
+    }
     if (
       ['create', 'export', 'finish-import'].includes(operation) &&
       result.stdout.startsWith('published\n')

@@ -29,7 +29,7 @@ it('creates absent resources, compares listed keys, and continues after failures
   const created: Record<string, unknown>[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const post = request.args?.includes('POST');
     if (path.startsWith('/1.0/profiles/default?project='))
       return Promise.resolve({
@@ -93,7 +93,7 @@ it('creates absent resources, compares listed keys, and continues after failures
   expect(writes.every((call) => call.command === 'env' && call.args?.[0] === 'LXC_ALIASES=1')).toBe(
     true,
   );
-  expect(writes.some((call) => call.args?.[3]?.includes('/profiles?project=scope'))).toBe(true);
+  expect(writes.some((call) => call.args?.at(-1)?.includes('/profiles?project=scope'))).toBe(true);
   const args = writes[0]?.args ?? [];
   expect(JSON.parse(args[args.indexOf('--data') + 1] ?? '')).toEqual({
     name: 'new',
@@ -105,7 +105,7 @@ it('is repeatable and reports a changed listed key without writing', async () =>
   const resources: Record<string, unknown>[] = [];
   let writes = 0;
   const exec: Exec = (request) => {
-    if (request.args?.[3]?.startsWith('/1.0/profiles/default?project='))
+    if (request.args?.at(-1)?.startsWith('/1.0/profiles/default?project='))
       return Promise.resolve({
         exitCode: 0,
         signal: null,
@@ -121,7 +121,7 @@ it('is repeatable and reports a changed listed key without writing', async () =>
       exitCode: 0,
       signal: null,
       stdout: JSON.stringify(
-        request.args?.[3]?.includes('/projects/work') ? resources[0] : resources,
+        request.args?.at(-1)?.includes('/projects/work') ? resources[0] : resources,
       ),
       stderr: '',
     });
