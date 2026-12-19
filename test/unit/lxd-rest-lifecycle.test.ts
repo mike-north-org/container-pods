@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { withLocalRemote } from '../support/lxd-remote.js';
 
 it('sends explicit non-forcing stop and delete REST requests', async () => {
   const calls: ExecRequest[] = [];
@@ -8,12 +9,16 @@ it('sends explicit non-forcing stop and delete REST requests', async () => {
     calls.push(request);
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
   };
-  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: withLocalRemote(exec),
+    project: 'project-a',
+    canStart: () => true,
+  });
   await driver.stop('ctr-1', { timeoutSeconds: 5 });
   await driver.remove('ctr-1');
-  expect(calls[0]?.args).toContain('/1.0/instances/ctr-1/state?project=project-a');
+  expect(calls[0]?.args).toContain('local:/1.0/instances/ctr-1/state?project=project-a');
   expect(calls[0]?.args).toContain('{"action":"stop","timeout":5,"force":false}');
-  expect(calls[1]?.args).toContain('/1.0/instances/ctr-1?project=project-a');
+  expect(calls[1]?.args).toContain('local:/1.0/instances/ctr-1?project=project-a');
   expect(calls[1]?.args).toContain('DELETE');
   expect(calls.every((call) => call.args?.[0] === 'LXC_ALIASES=1')).toBe(true);
 });
@@ -24,7 +29,11 @@ it('uses an explicit forced stop request', async () => {
     calls.push(request);
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
   };
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: withLocalRemote(exec),
+    project: 'default',
+    canStart: () => true,
+  });
   await driver.forceStop('ctr-1');
   expect(calls[0]?.args).toContain('{"action":"stop","force":true}');
 });

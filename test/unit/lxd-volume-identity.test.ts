@@ -7,6 +7,54 @@ import {
 import type { ExecRequest } from '../../src/exec.js';
 import { createLxdDriver as createDriver, type LxdDriverOptions } from '../../src/lxd-driver.js';
 
+it.each(['absent', 'replacement'] as const)('resolves a missing pool as %s', async (outcome) => {
+  const row = {
+    name: 'pod',
+    type: 'container',
+    status: 'Stopped',
+    config: {},
+    expanded_devices: { root: { type: 'disk', path: '/', pool: 'p' } },
+  };
+  let reads = 0;
+  const calls: ExecRequest[] = [];
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: (request) => {
+      calls.push(request);
+      if (request.args?.includes('list'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: JSON.stringify(
+            ++reads === 1
+              ? [row]
+              : outcome === 'replacement'
+                ? [{ ...row, expanded_devices: { root: { type: 'disk', path: '/', pool: 'q' } } }]
+                : [],
+          ),
+          stderr: '',
+        });
+      return Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'Error: Storage pool not found\n',
+      });
+    },
+  });
+  await expect(driver.remove('pod', { expectedInstanceId: 'old' })).rejects.toMatchObject({
+    name: outcome === 'absent' ? 'LxdInstanceNotFoundError' : 'PodReplacedError',
+  });
+  expect(reads).toBe(2);
+  expect(
+    calls
+      .filter((call) => call.args?.includes('list'))
+      .every((call) => call.args?.includes('local:')),
+  ).toBe(true);
+  expect(calls.some((call) => call.args?.includes('DELETE'))).toBe(false);
+});
+
 it('reports a replacement of another instance type after the volume disappears', async () => {
   let reads = 0;
   const row = {

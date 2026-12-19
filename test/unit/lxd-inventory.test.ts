@@ -19,7 +19,7 @@ describe('LXD inventory', () => {
             const name = request.args.at(-1)?.slice(1, -1);
             rows = rows.filter((row) => row.name === name);
           }
-          if (!request.args?.includes('--')) listed = true;
+          if (!request.args?.includes('--') || request.args.at(-1) === 'local:') listed = true;
           stdout = JSON.stringify(
             rows.map((row) => ({
               ...row,

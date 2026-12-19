@@ -31,7 +31,7 @@ export async function readRootVolumeIdentity(
     const message = result.stderr.trim();
     if (/^Error: (?:not authorized|permission denied|forbidden)$/i.test(message))
       throw new LxdVolumeObservationError('denied', message);
-    if (/^Error: (?:not found|storage volume not found)$/i.test(message))
+    if (/^Error: (?:not found|storage volume not found|storage pool not found)$/i.test(message))
       throw new LxdVolumeObservationError('absent', message);
   }
   if (result.exitCode !== 0 || result.signal !== null)

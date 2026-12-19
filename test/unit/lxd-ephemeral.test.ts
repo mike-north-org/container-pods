@@ -1,7 +1,13 @@
 import { expect, it } from 'vitest';
-import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createLxdDriver as createDriver, type LxdDriverOptions } from '../../src/lxd-driver.js';
+import { withLocalRemote } from '../support/lxd-remote.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
+
+/** Keep lifecycle doubles focused on their documented responses. */
+function createLxdDriver(options: LxdDriverOptions) {
+  return createDriver({ ...options, exec: withLocalRemote(options.exec) });
+}
 
 it('does not treat a replacement of another type as absence after stopping', async () => {
   const calls: string[] = [];
