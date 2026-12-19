@@ -59,6 +59,17 @@ try {
   if (applied.memoryMax?.status !== 'enforced' || applied.cpuWeight?.status !== 'enforced')
     throw new Error('Settings were not observed in effect');
 
+  // Read both live cgroup values independently of the driver's apply report.
+  for (const [file, expected] of [
+    ['memory.max', '268435456'],
+    ['cpu.weight', '500'],
+  ] as const) {
+    const observed = await driver.exec(name, ['cat', `/sys/fs/cgroup/${file}`]);
+    if (observed.exitCode !== 0 || observed.stdout.trim() !== expected)
+      throw new Error(`Unexpected ${file}: ${observed.stderr || observed.stdout}`);
+    console.log(`${file}=${observed.stdout.trim()}`);
+  }
+
   // Missing counters remain unknown; require the readings used here.
   const node = await readNode(local, { clock: Date.now });
   const usage = await driver.samples(name);

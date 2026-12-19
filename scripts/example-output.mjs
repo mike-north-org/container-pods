@@ -5,6 +5,8 @@ export function validateExampleOutput(output) {
     /^running$/,
     /^memory=enforced$/,
     /^cpu=enforced$/,
+    /^memory\.max=268435456$/,
+    /^cpu\.weight=500$/,
     /^node-memory=[1-9]\d*$/,
     /^pod-memory=[1-9]\d*$/,
     /^pod-cpu=\d+$/,
