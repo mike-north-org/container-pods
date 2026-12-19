@@ -20,6 +20,7 @@ import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { BareSettingError } from '../../src/bare/error.js';
+import { inspectBareNode } from '../../src/bare/inspect.js';
 import { createLocalExec } from '../../src/exec.js';
 import type { PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
@@ -85,6 +86,74 @@ export function runBareIntegration(
 
     afterEach(async () => {
       await rm(directory, { recursive: true, force: true });
+    });
+
+    it('inspects a usable node and removes its rename probe', async () => {
+      const report = await inspectBareNode({ exec, python, root });
+      expect(report.os).toEqual({ status: 'ok', value: platform });
+      expect(report.python.status).toBe('ok');
+      expect(report.python.value.path).toBe(python);
+      expect(report.python.value.version).toMatch(/^3\.\d+\.\d+$/);
+      expect(report.root).toEqual({
+        status: 'ok',
+        value: { path: root, exists: true, absolute: true, directory: true, owned: true },
+      });
+      expect(report.rename).toEqual({ status: 'ok', value: true });
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('reports a missing interpreter without writing a probe', async () => {
+      const missing = join(directory, 'no-python');
+      const report = await inspectBareNode({ exec, python: missing, root });
+      expect(report.python).toEqual({ status: 'missing', value: { path: missing, version: null } });
+      expect(report.root).toEqual({
+        status: 'ok',
+        value: { path: root, exists: true, absolute: true, directory: true, owned: true },
+      });
+      expect(report.rename).toEqual({ status: 'unsupported', value: null });
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('reports an executable that is not Python as unsupported', async () => {
+      const report = await inspectBareNode({ exec, python: '/bin/echo', root });
+      expect(report.python).toEqual({
+        status: 'unsupported',
+        value: { path: '/bin/echo', version: null },
+      });
+      expect(report.root.status).toBe('ok');
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it('reports missing and relative roots without creating them', async () => {
+      const missing = join(directory, 'absent');
+      const report = await inspectBareNode({ exec, python, root: missing });
+      expect(report.root).toEqual({
+        status: 'missing',
+        value: { path: missing, exists: false, absolute: true, directory: false, owned: false },
+      });
+      expect(report.rename).toEqual({ status: 'unsupported', value: null });
+      const relative = await inspectBareNode({ exec, python, root: '.' });
+      expect(relative.root.status).toBe('unsupported');
+      expect(relative.root.value.absolute).toBe(false);
+      expect(relative.rename.value).toBeNull();
+      await expect(lstat(missing)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it.skipIf(platform !== 'darwin')('reports the system interpreter version', async () => {
+      const systemPython = '/usr/bin/python3';
+      const observed = await exec({
+        command: systemPython,
+        args: ['-c', 'import sys; print(".".join(map(str, sys.version_info[:3])))'],
+      });
+      const version = observed.stdout.trim();
+      const parts = version.split('.').map(Number);
+      const supported = (parts[0] ?? 0) > 3 || ((parts[0] ?? 0) === 3 && (parts[1] ?? 0) >= 12);
+      const report = await inspectBareNode({ exec, python: systemPython, root });
+      expect(report.python).toEqual({
+        status: supported ? 'ok' : 'unsupported',
+        value: { path: systemPython, version },
+      });
+      expect(await readdir(root)).toEqual([]);
     });
 
     /** Apply settings through the same parsing boundary used by consumers. */
