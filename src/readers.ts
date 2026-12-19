@@ -574,14 +574,14 @@ export async function readContainerEvidence(
     if (path !== '/run/systemd/container') {
       evidence.push({ source: 'sentinel', path, status });
     } else if (status === 'present') {
-      // Linux O_PATH pins searchable directories without requiring permission to list them.
-      // Other systems retain the readable-directory fallback; neither follows symlinks.
+      // Only use generic Linux flag values on known ABIs. The executor's machine,
+      // rather than the caller's, determines those values. Both paths check inodes.
       const value = await run({
         command: 'perl',
         args: [
           '-MFcntl=:DEFAULT',
           '-e',
-          'my $O_PATH = $^O eq "linux" ? 010000000 | 0200000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $O_PATH | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
+          'require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && ($uname[4] eq "x86_64" || $uname[4] eq "aarch64"); my $flags = $generic ? 010000000 | 0200000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
           path,
         ],
       });

@@ -168,6 +168,53 @@ it('reads only a regular systemd marker without following a symlink', async () =
   }
 });
 
+it('uses the checked readable-directory fallback for an executor with an unfamiliar Linux ABI', async () => {
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-abi-'));
+  try {
+    const parent = join(dir, 'parent');
+    await mkdir(parent);
+    await writeFile(join(parent, 'marker'), 'readable');
+    const link = join(dir, 'link');
+    await symlink(parent, link);
+    let target = join(parent, 'marker');
+    const local = createLocalExec();
+    const exec: Exec = (request) => {
+      if (request.command === 'find')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+        });
+      if (request.args?.at(-1) === '/run/systemd/container') {
+        const args = [...(request.args ?? [])];
+        // Simulate a different executor machine and make use of generic flags fail.
+        args[2] = (args[2] ?? '')
+          .replace('$^O eq "linux"', '1')
+          .replace('POSIX::uname()', '("Linux", "", "", "", "sparc64")')
+          .replace('010000000', 'O_WRONLY');
+        args[3] = target;
+        return local({ ...request, args });
+      }
+      return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+    };
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'present',
+      value: 'readable',
+    });
+    target = join(link, 'marker');
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'unknown',
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 it('captures the original node reader signal across asynchronous reads', async () => {
   const a = new AbortController();
   const b = new AbortController();
