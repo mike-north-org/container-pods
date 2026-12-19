@@ -719,6 +719,12 @@ the supplied wall and monotonic clocks immediately after CPU receipt. Compare
 monotonic timestamps only within the same clock domain. Memory can be malformed
 without discarding CPU observations.
 
+`readNode` and `readMacosNode` report `bootId` as a lowercase UUID, or omit it
+and list `bootId` in `unknowns` when the source is unavailable or malformed.
+Linux reads the kernel's [boot_id](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/kernel.html#random);
+macOS reads `kern.bootsessionuuid` with sysctl. The identity describes the
+executor's view, which can be virtualized.
+
 `parseProcPidStat` includes user and system ticks and, when present, signed RSS
 pages. Conversion to time or bytes requires caller-supplied system information.
 `readContainerEvidence` reports sentinel, systemd, selected process environment,
