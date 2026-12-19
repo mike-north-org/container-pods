@@ -119,7 +119,7 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
   for (const line of text.split('\n').slice(1)) {
     if (!line.trim()) continue;
     const row = /^([^:\s](?:[^:]*[^:\s])?):\s*(\d+)\.\s*$/.exec(line);
-    if (!row || !row[1] || Object.hasOwn(result, row[1]))
+    if (!row || !row[1] || /\s{2}|[^\S ]/.test(row[1]) || Object.hasOwn(result, row[1]))
       throw new ReaderFormatError('Invalid vm_stat');
     if (
       !row[1].startsWith('Pages ') &&
@@ -206,6 +206,14 @@ const macosPageNames = [
   'Anonymous pages',
   'Pages stored in compressor',
   'Pages occupied by compressor',
+  'Pages tagged',
+  'Pages tagged resident',
+  'Pages tagged compressed',
+  'Pages tag-storage',
+  'Pages tag-storage holding tags',
+  'Pages tag-storage free',
+  'Pages tag-storage non-tag pageable',
+  'Pages tag-storage non-tag wired',
   'Decompressions',
   'Compressions',
   'Pageins',
@@ -255,7 +263,7 @@ export async function readMacosNode(
     vm?.exitCode === 0
       ? vm.stdout
       : (vm?.stdout ?? '').slice(0, (vm?.stdout ?? '').lastIndexOf('\n') + 1);
-  const pages = completeVm ? parseVmStat(completeVm) : Object.freeze({});
+  const pages = vm?.exitCode === 0 || completeVm ? parseVmStat(completeVm) : Object.freeze({});
   if (vm?.exitCode !== 0) unknowns.push('pages');
   for (const name of macosPageNames)
     if (!Object.hasOwn(pages, name)) unknowns.push(`pages.${name}`);

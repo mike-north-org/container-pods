@@ -159,6 +159,7 @@ jobs:
       - run: npm run test:bare-macos
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+          BARE_TEST_GITHUB_MACOS_RUNNER: '1'
 
   bare-linux:
     name: Bare Linux

@@ -136,6 +136,65 @@ it('retains documented paging counters and rejects padded labels', () => {
     ),
   ).toEqual({ Pageins: 12288n, Swapins: 0n, 'Tagged compressions': 8192n });
   expect(() => parseVmStat(header + 'Pages active : 3.\n')).toThrow(ReaderFormatError);
+  expect(() => parseVmStat(header + 'Pages  active: 3.\n')).toThrow(ReaderFormatError);
+  expect(() => parseVmStat(header + 'Pages active\tfoo: 3.\n')).toThrow(ReaderFormatError);
+});
+
+it.each([
+  { exitCode: 0, stdout: '' },
+  { exitCode: 1, stdout: 'Mach Virtual Memory' },
+])(
+  'validates successful output and handles a truncated failed header: $exitCode',
+  async ({ exitCode, stdout }) => {
+    let calls = 0;
+    const exec: Exec = () => {
+      calls++;
+      return Promise.resolve({
+        exitCode: calls === 4 ? exitCode : 0,
+        signal: null,
+        stderr: '',
+        stdout: calls === 4 ? stdout : calls === 3 ? '1 2 3 4' : '8',
+      });
+    };
+    const reading = readMacosNode(exec, { python: '/python', clock: () => 0 });
+    if (exitCode === 0) await expect(reading).rejects.toThrow(ReaderFormatError);
+    else {
+      const result = await reading;
+      expect(result.pages).toEqual({});
+      expect(result.unknowns).toContain('pages');
+    }
+  },
+);
+
+it('reports missing MTE rows after an interrupted read', async () => {
+  let calls = 0;
+  const exec: Exec = () => {
+    calls++;
+    return Promise.resolve({
+      exitCode: calls === 4 ? 1 : 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        calls === 4
+          ? 'Mach Virtual Memory Statistics: (page size of 4096 bytes)\nPages tagged: 2.\nPages tagged resident: 3'
+          : calls === 3
+            ? '1 2 3 4'
+            : '8',
+    });
+  };
+  const result = await readMacosNode(exec, { python: '/python', clock: () => 0 });
+  expect(result.pages['Pages tagged']).toBe(8192n);
+  expect(result.unknowns).not.toContain('pages.Pages tagged');
+  for (const name of [
+    'Pages tagged resident',
+    'Pages tagged compressed',
+    'Pages tag-storage',
+    'Pages tag-storage holding tags',
+    'Pages tag-storage free',
+    'Pages tag-storage non-tag pageable',
+    'Pages tag-storage non-tag wired',
+  ])
+    expect(result.unknowns).toContain(`pages.${name}`);
 });
 
 it('retains complete vm rows from a failed read', async () => {
