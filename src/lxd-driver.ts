@@ -1,5 +1,5 @@
 /** LXD command execution and lifecycle safety boundaries. */
-import type { Exec, ExecResult } from './exec.js';
+import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
 import { validateInstanceName } from './lxd/name.js';
@@ -107,6 +107,8 @@ function validateImage(image: string): void {
 export interface LxdDriverOptions {
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
+  /** Optional transport for byte output with backpressure. */
+  readonly streamingExec?: StreamingExec;
   /** LXD project on the client's default remote. */
   readonly project: string;
   /** Returns whether the named pod may be brought into a running state. */
@@ -127,21 +129,20 @@ export function createLxdDriver(options: LxdDriverOptions) {
     throw new TypeError('Invalid LXD project');
   // LXD uses this re-exec guard to suppress alias expansion. `env` preserves
   // the node's existing remote, certificate, and environment configuration.
-  const run: Exec = (request) =>
-    options.exec(
-      request.command === 'lxc'
-        ? {
-            ...request,
-            command: 'env',
-            args: [
-              'LXC_ALIASES=1',
-              'lxc',
-              ...(request.args?.[0] === 'query' ? [] : ['--project', project]),
-              ...(request.args ?? []),
-            ],
-          }
-        : request,
-    );
+  const scopeRequest = (request: Parameters<Exec>[0]): Parameters<Exec>[0] =>
+    request.command === 'lxc'
+      ? {
+          ...request,
+          command: 'env',
+          args: [
+            'LXC_ALIASES=1',
+            'lxc',
+            ...(request.args?.[0] === 'query' ? [] : ['--project', project]),
+            ...(request.args ?? []),
+          ],
+        }
+      : request;
+  const run: Exec = (request) => options.exec(scopeRequest(request));
   async function command(args: readonly string[]): Promise<void> {
     const result = await run({ command: 'lxc', args });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
@@ -1008,6 +1009,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         command: 'lxc',
         args: [
           'exec',
+          '--force-noninteractive',
           ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
           ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
             '--env',
@@ -1020,6 +1022,43 @@ export function createLxdDriver(options: LxdDriverOptions) {
         ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
         ...(settings.signal === undefined ? {} : { signal: settings.signal }),
       });
+    },
+    /** Stream a noninteractive guest command through the caller's transport. */
+    async execStream(
+      name: string,
+      argv: readonly string[],
+      settings: {
+        env?: Readonly<Record<string, string>>;
+        stdin?: string | Uint8Array;
+        signal?: AbortSignal;
+        cwd?: string;
+      },
+      sink: Parameters<StreamingExec>[1],
+    ): Promise<Pick<ExecResult, 'exitCode' | 'signal'>> {
+      validateInstanceName(name);
+      if (argv.length === 0) throw new TypeError('Guest command is empty');
+      if (!options.streamingExec || typeof sink !== 'function')
+        throw new TypeError('Streaming transport and sink are required');
+      return options.streamingExec(
+        scopeRequest({
+          command: 'lxc',
+          args: [
+            'exec',
+            '--force-noninteractive',
+            ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
+            ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
+              '--env',
+              `${key}=${value}`,
+            ]),
+            '--',
+            name,
+            ...argv,
+          ],
+          ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
+          ...(settings.signal === undefined ? {} : { signal: settings.signal }),
+        }),
+        sink,
+      );
     },
     /** Run a guest command with a pseudo-terminal for lifecycle execution. */
     async execTerminal(

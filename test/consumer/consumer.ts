@@ -3,6 +3,7 @@ import type {
   ApplyResult,
   ExecRequest,
   ExecResult,
+  StreamingExec,
   PodDriver,
   NodeRuntimeOptions,
   ParsedApplyRequest,
@@ -73,6 +74,9 @@ export type BareNoNodeOption = Assert<Equal<Extract<keyof BareDriverOptions, 'no
 export type ExecByteCapture = Assert<Equal<ExecRequest['captureOutputBytes'], boolean | undefined>>;
 export type ExecStdoutBytes = Assert<Equal<ExecResult['stdoutBytes'], Uint8Array | undefined>>;
 export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array | undefined>>;
+export type StreamingTransport = Assert<
+  Equal<NonNullable<import('container-pods').LxdDriverOptions['streamingExec']>, StreamingExec>
+>;
 export type BareAdmissionStderr = Assert<Equal<BareAdmissionError['stderr'], string>>;
 export const bareErrors = [
   BareAdmissionError,
