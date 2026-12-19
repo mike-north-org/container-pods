@@ -6,12 +6,17 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 ## Checklist
 
 1. Confirm CI passes on the commit to release. For every release, add a
-   `## VERSION` heading and user-facing notes to `CHANGELOG.md`; include the
+   `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md`; include the
    complete prerelease suffix when applicable. Commit and merge that entry
-   before tagging.
+   before tagging. Review the changes for breaking behavior and check the version
+   bump against the 0.x policy here; this classification is a maintainer judgment.
 2. Before the first release, configure the npm package's trusted publisher for
-   this repository, workflow `release.yml`, and environment `npm`. Configure
-   required reviewers for that GitHub environment. No npm token is needed.
+   this repository, workflow `release.yml`, and environment `npm`, with **Allow
+   npm publish** enabled in the [trusted publisher settings](https://docs.npmjs.com/trusted-publishers/#for-github-actions).
+   Configure required reviewers for that GitHub environment. Trusted publishing
+   is bound to that workflow and environment; maintainer approval gates every
+   publish, including releases from older tagged commits. Verify the commit and
+   workflow before approving. No npm token is needed.
 3. Create and publish a GitHub release targeting the intended commit with a tag
    such as `v0.1.0-rc.1` (mark it as a prerelease). Approve the waiting `npm`
    environment job. The workflow checks the exact changelog heading, tests the
@@ -20,7 +25,9 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 4. Confirm the workflow succeeded, the expected version and provenance appear
    on npm, and `next` points to the candidate. In a new empty directory on
    macOS or Linux, install the exact candidate and run the bare example below.
-   Use an absolute path to an installed Python 3 executable. The example creates
+   Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
+   Verify the interpreter with `"$PYTHON" --version` after setting `PYTHON`.
+   The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
 5. Fix any failure before the final release. Give each new candidate its own
