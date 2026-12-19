@@ -520,7 +520,12 @@ export async function launchTemplate(
         ...(device ? { device } : {}),
         ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
+        error:
+          kind === 'create' && options?.create !== undefined
+            ? 'Creation with options failed'
+            : error instanceof Error
+              ? error.message
+              : String(error),
       });
       return false;
     }

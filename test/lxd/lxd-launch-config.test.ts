@@ -10,7 +10,7 @@ it.each(['create', 'launch'] as const)(
   'retains initial literal config after lost %s reply',
   async (operation) => {
     const name = `ctp-config-${randomBytes(4).toString('hex')}`;
-    const config = { 'user.marker': 'line=one\n[true]: yes' };
+    const config = { 'user.marker': 'line=one\n[true]: yes\u0085next' };
     const driver = createLxdDriver({
       project: 'default',
       canStart: () => true,

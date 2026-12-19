@@ -42,9 +42,47 @@ it('forwards creation options to the explicit capability', async () => {
   const result = await launchTemplate(driver, template.value, 'pod', { create });
   expect(createWithOptions).toHaveBeenCalledWith('image', 'pod', create);
   expect(result.steps).toMatchObject([
-    { kind: 'create', status: 'failed', error: 'creation uncertain' },
+    { kind: 'create', status: 'failed', error: 'Creation with options failed' },
   ]);
   expect(driver.create).not.toHaveBeenCalled();
+});
+
+it('keeps config out of structural driver errors', async () => {
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  const driver = {
+    create: vi.fn(),
+    createWithOptions: () => Promise.reject(new Error('secret')),
+    start: vi.fn(),
+    addDiskDevice: vi.fn(),
+    setEnvironment: vi.fn(),
+    apply: vi.fn(),
+    exec: vi.fn(),
+  };
+  const result = await launchTemplate(driver, template.value, 'pod', {
+    create: { config: { 'user.key': 'secret' } },
+  });
+  expect(JSON.stringify(result)).not.toContain('secret');
+});
+
+it('sends template config in the first LXD request and stops after a lost reply', async () => {
+  const calls: ExecRequest[] = [];
+  const driver = createLxdDriver({
+    project: 'scope',
+    canStart: () => true,
+    exec: (request) => {
+      calls.push(request);
+      return Promise.reject(new Error('lost'));
+    },
+  });
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod', {
+    create: { config: { 'user.marker': 'value' } },
+  });
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(String(calls[0]?.stdin))).toEqual({ config: { 'user.marker': 'value' } });
+  expect(result.steps).toMatchObject([{ kind: 'create', status: 'failed' }]);
 });
 
 it('continues after a hook exits with the interrupt status', async () => {

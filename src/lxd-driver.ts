@@ -34,7 +34,7 @@ export class LxdConflictError extends Error {
 
 /** Configuration and cancellation scoped to the initial instance creation. */
 export interface LxdCreateOptions {
-  /** Instance configuration validated by the daemon. */
+  /** Nonempty instance configuration values; image metadata keys are reserved by LXD. */
   readonly config?: Readonly<Record<string, string>>;
   /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
   readonly signal?: AbortSignal;
@@ -62,12 +62,24 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
   const proto: unknown = Object.getPrototypeOf(input);
   if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid LXD config');
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
-    if (!descriptor.enumerable) continue;
-    if (!('value' in descriptor) || typeof descriptor.value !== 'string')
+    if (
+      !('value' in descriptor) ||
+      typeof descriptor.value !== 'string' ||
+      descriptor.value === '' ||
+      key.startsWith('image.')
+    )
+      throw new TypeError('Invalid LXD config');
+    // Unpaired surrogates cannot be represented as Unicode in YAML.
+    const unpaired = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+    if (unpaired.test(descriptor.value) || unpaired.test(key))
       throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
-  return JSON.stringify({ config });
+  // YAML treats these literal Unicode characters as line breaks even inside JSON strings.
+  return JSON.stringify({ config }).replace(
+    /[\u0085\u2028\u2029]/gu,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
 }
 
 // Staging beside the destination makes replacement atomic on the same filesystem.
@@ -1105,9 +1117,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
       validateImage(image);
       validateInstanceName(name);
       const input = creationInput(createOptions);
-      createOptions?.signal?.throwIfAborted();
+      const signal = createOptions?.signal;
+      signal?.throwIfAborted();
       await fence(name);
-      await createInstance('launch', image, name, input, createOptions?.signal);
+      await createInstance('launch', image, name, input, signal);
     },
     /** Create an instance without starting it. */
     async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
@@ -1122,10 +1135,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       name: string,
       createOptions: LxdCreateOptions,
     ): Promise<void> {
-      validateInstanceName(name);
-      validateImage(image);
-      const input = creationInput(createOptions);
-      await createInstance('create', image, name, input, createOptions.signal);
+      await this.create(image, name, createOptions);
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string): Promise<void> {
