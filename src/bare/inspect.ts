@@ -140,13 +140,26 @@ export async function inspectBareNode({
     };
   };
   if (!safePython) return unavailable('unsupported', 'Invalid interpreter path');
-  // The marker distinguishes shell-observed absence from a child exiting 127.
-  // POSIX Exit Status for Commands: https://pubs.opengroup.org/onlinepubs/9799919799/utilities/V3_chap02.html#tag_19_08_02
+  // POSIX test, getconf and pathname resolution govern the absence checks:
+  // https://pubs.opengroup.org/onlinepubs/9799919799/utilities/test.html
+  // https://pubs.opengroup.org/onlinepubs/9799919799/utilities/getconf.html
+  // https://pubs.opengroup.org/onlinepubs/9799919799/basedefs/V1_chap04.html#tag_04_16
   const result = await invokeExec(exec, {
     command: '/bin/sh',
     args: [
       '-c',
-      '[ -e "$0" ] || [ -L "$0" ] || { printf "container-pods:interpreter-missing\\n" >&2; exit 127; }; "$0" -I -S -B -c "$1" "$2"',
+      `dir=\${0%/*}; [ -n "$dir" ] || dir=/
+base=\${0##*/}
+if [ ! -d "$dir" ] || [ ! -x "$dir" ]; then printf 'interpreter parent is not searchable\n' >&2; exit 1; fi
+namemax=$(getconf NAME_MAX "$dir" 2>/dev/null) || { printf 'NAME_MAX unavailable\n' >&2; exit 1; }
+pathmax=$(getconf PATH_MAX "$dir" 2>/dev/null) || { printf 'PATH_MAX unavailable\n' >&2; exit 1; }
+case "$namemax:$pathmax" in *[!0-9:]*|:*|*:) printf 'path limits unavailable\n' >&2; exit 1;; esac
+if [ "\${#base}" -gt "$namemax" ]; then printf 'interpreter basename exceeds NAME_MAX\n' >&2; exit 1; fi
+if [ "\${#0}" -ge "$pathmax" ]; then printf 'interpreter path exceeds PATH_MAX\n' >&2; exit 1; fi
+if [ ! -e "$0" ] && [ ! -L "$0" ]; then exit 127; fi
+"$0" -I -S -B -c "$1" "$2"
+s=$?
+if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2; exit 1; fi`,
       safePython,
       facts,
       safeRoot ?? '',
@@ -155,11 +168,7 @@ export async function inspectBareNode({
   });
   if (result.exitCode !== 0 || result.signal !== null)
     return unavailable(
-      result.exitCode === 127 &&
-        result.signal === null &&
-        result.stderr === 'container-pods:interpreter-missing\n'
-        ? 'missing'
-        : 'unsupported',
+      result.exitCode === 127 && result.signal === null ? 'missing' : 'unsupported',
       termination(result),
     );
   let observed: {

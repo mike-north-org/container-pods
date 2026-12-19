@@ -130,9 +130,7 @@ it('reports shell 126 and 127, and keeps silent termination details', async () =
     root: '/root',
     exec: (request) =>
       Promise.resolve(
-        request.command === '/usr/bin/uname'
-          ? ok('Linux\n')
-          : { ...ok(), exitCode: 127, stderr: 'container-pods:interpreter-missing\n' },
+        request.command === '/usr/bin/uname' ? ok('Linux\n') : { ...ok(), exitCode: 127 },
       ),
   });
   expect(missing.python.status).toBe('missing');
@@ -143,12 +141,16 @@ it('reports shell 126 and 127, and keeps silent termination details', async () =
       Promise.resolve(
         request.command === '/usr/bin/uname'
           ? ok('Linux\n')
-          : { ...ok(), exitCode: 127, stderr: 'container-pods:interpreter-missing\nextra\n' },
+          : {
+              ...ok(),
+              exitCode: 1,
+              stderr: 'container-pods:interpreter-missing\n\ninterpreter exited with status 127\n',
+            },
       ),
   });
   expect(extra.python.status).toBe('unsupported');
   for (const item of [
-    { exitCode: 127, signal: null, status: 'unsupported', reason: 'exited with code 127' },
+    { exitCode: 127, signal: null, status: 'missing', reason: 'exited with code 127' },
     { exitCode: 126, signal: null, status: 'unsupported', reason: 'exited with code 126' },
     { exitCode: 42, signal: null, status: 'unsupported', reason: 'exited with code 42' },
     {
