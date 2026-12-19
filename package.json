@@ -60,6 +60,7 @@
     "format": "prettier --write .",
     "format:check": "prettier --check .",
     "test": "npm run build && vitest run --project unit",
+    "test:docker": "vitest run --project docker",
     "test:lxd": "vitest run --project lxd",
     "test:systemd": "vitest run --project systemd",
     "test:bare-macos": "vitest run --project bare-macos",
