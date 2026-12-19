@@ -11,7 +11,7 @@ import {
   symlink,
   writeFile,
 } from 'node:fs/promises';
-import { machine, tmpdir } from 'node:os';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
 import {
@@ -30,8 +30,10 @@ it.each([
   'x86_64',
   'armv7l',
   'aarch64',
+  'aarch64_be',
   'riscv64',
   's390x',
+  's390',
   'loongarch64',
 ])('selects the generic flag ABI for %s', async (machine) => {
   const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-generic-'));
@@ -71,52 +73,60 @@ it.each([
   }
 });
 
-it.skipIf(
-  process.platform !== 'linux' ||
-    process.getuid?.() === 0 ||
-    !/^(?:x86_64|i[3-6]86|arm(?:v[4-8][a-z0-9]*)?|aarch64|riscv(?:32|64)|s390x|loongarch64)$/.test(
-      machine(),
-    ),
-)('reads a marker through a search-only ancestor', async () => {
-  const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-search-'));
-  try {
-    const parent = join(dir, 'parent');
-    await mkdir(parent);
-    await writeFile(join(parent, 'marker'), 'accessible');
-    await chmod(parent, 0o311);
-    await expect(readdir(parent)).rejects.toThrow();
-    expect(await readFile(join(parent, 'marker'), 'utf8')).toBe('accessible');
-    const local = createLocalExec();
-    const exec: Exec = (request) => {
-      if (request.command === 'find')
-        return Promise.resolve({
-          exitCode: 0,
-          signal: null,
-          stderr: '',
-          stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
-        });
-      if (request.args?.at(-1) === '/run/systemd/container')
-        return local({
-          ...request,
-          args: [
-            ...(request.args ?? []).slice(0, 2),
-            (request.args[2] ?? '').replace('POSIX::uname()', '("Linux", "", "", "", "i686")'),
-            join(parent, 'marker'),
-          ],
-        });
-      return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
-    };
-    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
-      source: 'systemd',
-      path: '/run/systemd/container',
-      status: 'present',
-      value: 'accessible',
-    });
-  } finally {
-    await chmod(join(dir, 'parent'), 0o700);
-    await rm(dir, { recursive: true, force: true });
-  }
-});
+it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
+  'reads a marker through a search-only ancestor',
+  async ({ skip }) => {
+    const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-search-'));
+    try {
+      const parent = join(dir, 'parent');
+      await mkdir(parent);
+      await writeFile(join(parent, 'marker'), 'accessible');
+      await chmod(parent, 0o311);
+      await expect(readdir(parent)).rejects.toThrow();
+      expect(await readFile(join(parent, 'marker'), 'utf8')).toBe('accessible');
+      const local = createLocalExec();
+      // Verify the executor's flag ABI independently of the reader's machine selector.
+      const probe = await local({
+        command: 'perl',
+        args: [
+          '-MFcntl=:DEFAULT',
+          '-e',
+          'sysopen(my $d, $ARGV[0], 010000000) or exit 1; my $flags = fcntl($d, F_GETFL, 0); defined($flags) && ($flags & 010000000) or exit 1;',
+          parent,
+        ],
+      });
+      if (probe.exitCode !== 0) skip();
+      const exec: Exec = (request) => {
+        if (request.command === 'find')
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: request.args?.at(-2) === 'container' ? '/run/systemd/container\n' : '',
+          });
+        if (request.args?.at(-1) === '/run/systemd/container')
+          return local({
+            ...request,
+            args: [
+              ...(request.args ?? []).slice(0, 2),
+              request.args[2] ?? '',
+              join(parent, 'marker'),
+            ],
+          });
+        return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+      };
+      expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+        source: 'systemd',
+        path: '/run/systemd/container',
+        status: 'present',
+        value: 'accessible',
+      });
+    } finally {
+      await chmod(join(dir, 'parent'), 0o700);
+      await rm(dir, { recursive: true, force: true });
+    }
+  },
+);
 
 it('snapshots targets before the first asynchronous probe', async () => {
   let release: (() => void) | undefined;

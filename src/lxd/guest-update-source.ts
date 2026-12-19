@@ -1,0 +1,349 @@
+/** Fixed guest supervisor source. Plans and payloads enter exclusively through stdin. */
+
+/** Python owns the lock descriptor, file publication and synchronous child lifetime. @internal */
+export const guestUpdateSource = String.raw`
+import base64
+from contextlib import contextmanager
+import fcntl
+import json
+import os
+import secrets
+import selectors
+import signal
+import stat
+import subprocess
+import sys
+import tempfile
+import time
+
+def emit(*record):
+    # The supervisor is the sole writer of the protocol. Both child channels
+    # are data records, even when a child prints text that resembles control.
+    try:
+        print(json.dumps(record, separators=(',', ':')), flush=True)
+        return True
+    except BrokenPipeError:
+        return False
+
+@contextmanager
+def parent(path):
+    # Open each directory relative to the preceding inode. Trusted ownership
+    # and mode exclude changes by unprivileged writers between dirfd operations.
+    parts = path.split('/')[1:]
+    flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+    fd = os.open('/', flags)
+    try:
+        for part in [*parts[:-1], None]:
+            info = os.fstat(fd)
+            if info.st_uid != os.geteuid() or info.st_mode & 0o022:
+                raise PermissionError('untrusted parent')
+            if part is not None:
+                next_fd = os.open(part, flags, dir_fd=fd)
+                os.close(fd)
+                fd = next_fd
+        yield fd, parts[-1]
+    finally:
+        os.close(fd)
+
+def regular_info(fd, name):
+    # Test the inode type before opening so a special file cannot be used for I/O.
+    try:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISREG(info.st_mode):
+        raise OSError('not a regular file')
+    return info
+
+def matches(file, expected):
+    # Keep the observation tied to the opened inode and the byte count exact.
+    if os.fstat(file.fileno()).st_size != len(expected):
+        return False
+    for offset in range(0, len(expected), 65536):
+        part = expected[offset:offset + 65536]
+        if file.read(len(part)) != part:
+            return False
+    return not file.read(1)
+
+@contextmanager
+def staging(fd):
+    # A private directory on the destination filesystem contains any unpublished inode.
+    stage = '.container-pods-' + secrets.token_hex(12)
+    os.mkdir(stage, 0o700, dir_fd=fd)
+    try:
+        private = os.open(stage, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+        try:
+            yield private
+        finally:
+            try:
+                os.unlink('file', dir_fd=private)
+            except FileNotFoundError:
+                pass
+            finally:
+                os.close(private)
+    finally:
+        os.rmdir(stage, dir_fd=fd)
+
+def publish(fd, name, contents, step):
+    # Ownership precedes mode because chown may clear special bits. The rename
+    # commits the change even if the private staging directory cannot be removed.
+    published = False
+    try:
+        with staging(fd) as private:
+            created = os.open('file', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=private)
+            with os.fdopen(created, 'wb') as file:
+                file.write(contents)
+                file.flush()
+                os.fchown(file.fileno(), step['uid'], step['gid'])
+                os.fchmod(file.fileno(), step['mode'])
+                info = os.fstat(file.fileno())
+                if (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) != (
+                    step['mode'], step['uid'], step['gid']
+                ):
+                    raise OSError('staged metadata differs')
+            os.rename('file', name, src_dir_fd=private, dst_dir_fd=fd)
+            published = True
+    except OSError:
+        if not published:
+            raise
+        return 'changed-with-cleanup-failure', 'Guest file was published but staging cleanup failed'
+    return 'changed',
+
+def install(step):
+    contents = base64.b64decode(step['bytes'])
+    expected = step.get('expected')
+    with parent(step['path']) as (fd, name):
+        info = regular_info(fd, name)
+        if expected is not None and (info is None) != ('absent' in expected):
+            return 'precondition-failed', 'Guest file presence differs'
+        if info is not None:
+            opened = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=fd)
+            with os.fdopen(opened, 'rb') as current:
+                info = os.fstat(current.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise OSError('not a regular file')
+                if expected is not None and not matches(current, base64.b64decode(expected['bytes'])):
+                    return 'precondition-failed', 'Guest file contents differ'
+                current.seek(0)
+                if (stat.S_IMODE(info.st_mode), info.st_uid, info.st_gid) == (
+                    step['mode'], step['uid'], step['gid']
+                ) and matches(current, contents):
+                    return 'already-satisfied',
+        return publish(fd, name, contents, step)
+
+@contextmanager
+def lock_file(step):
+    # Keep the inode in place after release. O_EXCL distinguishes our creation
+    # from an existing lock whose metadata must remain untouched.
+    with parent(step['path']) as (fd, name):
+        flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+        if regular_info(fd, name) is None:
+            try:
+                opened = os.open(name, flags | os.O_CREAT | os.O_EXCL, step['createMode'], dir_fd=fd)
+            except FileExistsError:
+                opened = os.open(name, flags, dir_fd=fd)
+            else:
+                try:
+                    os.fchmod(opened, step['createMode'])
+                except OSError:
+                    os.close(opened)
+                    raise
+        else:
+            opened = os.open(name, flags, dir_fd=fd)
+        try:
+            info = os.fstat(opened)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or (
+                info.st_uid != os.geteuid() or info.st_mode & 0o022
+            ):
+                raise PermissionError('untrusted lock')
+            yield opened
+        finally:
+            os.close(opened)
+
+def acquire(fd, wait):
+    # A zero wait is one attempt. Only contention is eligible for waiting.
+    deadline = time.monotonic() + wait
+    while True:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            time.sleep(min(remaining, 0.05))
+            if time.monotonic() >= deadline:
+                return False
+
+def run(index, step):
+    identity = step['as']
+    # Popen installs the credentials before invoking this hook in the child.
+    # Resolve the directory there so access is checked under those credentials.
+    def enter():
+        os.chdir(step['cwd'])
+
+    # A private seekable input lets the supervisor drain both output pipes
+    # concurrently without deadlocking on a child that writes before reading.
+    with tempfile.TemporaryFile() as input_file:
+        input_file.write(base64.b64decode(step.get('stdin', '')))
+        input_file.seek(0)
+        with subprocess.Popen(
+            step['argv'], preexec_fn=enter, env={**os.environ, **step.get('env', {})},
+            user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
+            stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+        ) as child, selectors.DefaultSelector() as pipes:
+            # close_fds prevents the lock from leaking even to descendants that outlive the child.
+            pipes.register(child.stdout, selectors.EVENT_READ, 'stdout')
+            pipes.register(child.stderr, selectors.EVENT_READ, 'stderr')
+            connected = True
+            while pipes.get_map():
+                for key, _ in pipes.select():
+                    chunk = os.read(key.fd, 16384)
+                    if chunk:
+                        # Keep draining even after disconnect so the foreground
+                        # payload can finish under the supervisor's lock.
+                        if connected:
+                            connected = emit(key.data, index, base64.b64encode(chunk).decode('ascii'))
+                    else:
+                        pipes.unregister(key.fileobj)
+            code = child.wait()
+    if code >= 0:
+        return ('completed' if code == 0 else 'failed'), code, None
+    try:
+        name = signal.Signals(-code).name
+    except ValueError:
+        name = None
+    return 'failed', None, name
+
+def systemctl(*args):
+    # Use the guest system manager and machine-readable properties. Keep
+    # diagnostics out of the protocol and never allow interactive prompts.
+    return subprocess.run(
+        ['systemctl', '--system', '--no-ask-password', '--no-pager', *args],
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+        env={**os.environ, 'LC_ALL': 'C'},
+    )
+
+def enablement(unit):
+    # is-enabled uses a nonzero status for a valid disabled observation.
+    result = systemctl('is-enabled', '--', unit)
+    state = result.stdout.strip()
+    if result.returncode == 0 and state == b'enabled':
+        return 'enabled'
+    if result.returncode > 0 and state == b'disabled':
+        return 'disabled'
+    return None
+
+def systemd(step):
+    action = step['action']
+    if action == 'daemon-reload':
+        if systemctl(action).returncode:
+            return 'failed', 'Guest systemd reload failed'
+        return 'completed',
+    unit = step['unit']
+    if action in ('enable', 'disable'):
+        desired = 'enabled' if action == 'enable' else 'disabled'
+        if enablement(unit) == desired:
+            return 'already-satisfied',
+        # Keep enablement, manager reload and activation independently ordered.
+        if systemctl('--no-reload', action, '--', unit).returncode:
+            return 'failed', 'Guest systemd enablement action failed'
+        return ('changed' if enablement(unit) == desired else 'completed'),
+    if action in ('start', 'stop'):
+        observed = systemctl('show', '--property=ActiveState', '--property=LoadState', '--', unit)
+        if observed.returncode or b'LoadState=not-found' in observed.stdout.splitlines():
+            return 'failed', 'Guest systemd could not observe the unit'
+        desired = b'ActiveState=active' if action == 'start' else b'ActiveState=inactive'
+        if desired in observed.stdout.splitlines():
+            return 'already-satisfied',
+    if systemctl(action, '--', unit).returncode:
+        return 'failed', 'Guest systemd job failed'
+    # A job can complete without leaving a unit active (for example a oneshot).
+    return 'completed',
+
+def execute(steps):
+    # A failed acknowledgement terminates this phase before the next step.
+    for index, step in enumerate(steps):
+        try:
+            if step['kind'] == 'install-file':
+                result = install(step)
+            elif step['kind'] == 'systemd':
+                result = systemd(step)
+            else:
+                result = run(index, step)
+        except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+            result = ('failed', 'Guest could not perform the step')
+        if not emit('result', index, *result) or result[0] in (
+            'failed', 'precondition-failed', 'changed-with-cleanup-failure'
+        ):
+            break
+
+def execute_locked(plan):
+    # A lock refusal proves that no protected step started. A done record
+    # follows closure of the descriptor, including after a failing child.
+    acquired = False
+    try:
+        with lock_file(plan['lock']) as fd:
+            acquired = acquire(fd, plan['lock']['waitSeconds'])
+            if acquired:
+                execute(plan['steps'])
+    except OSError:
+        if acquired:
+            raise
+        emit('lock', 'failed')
+    else:
+        if not acquired:
+            emit('lock', 'lock-busy')
+    emit('done')
+
+def relay_locked(plan):
+    # LXD can kill the attached PID on disconnect. A separate session owns
+    # the lock and waits for its foreground payloads. Only the relay inherits
+    # the attachment streams; the supervisor reports through a private pipe.
+    reader, writer = os.pipe()
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.close(reader)
+            os.setsid()
+            with open(os.devnull, 'r+b', buffering=0) as null:
+                os.dup2(null.fileno(), 0)
+                os.dup2(null.fileno(), 2)
+            os.dup2(writer, 1)
+            os.close(writer)
+            execute_locked(plan)
+            os._exit(0)
+        finally:
+            os._exit(1)
+    os.close(writer)
+    try:
+        with os.fdopen(reader, 'rb', buffering=0) as records:
+            while chunk := records.read(32768):
+                sys.stdout.buffer.write(chunk)
+                sys.stdout.buffer.flush()
+    except BrokenPipeError:
+        # Closing the read end lets the supervisor detect loss of the relay.
+        pass
+    _, status = os.waitpid(pid, 0)
+    if status:
+        sys.exit(1)
+
+def main(plan):
+    if sys.version_info < (3, 9) or os.geteuid() != 0 or not (
+        hasattr(fcntl, 'flock') and hasattr(os, 'O_NOFOLLOW') and
+        {os.open, os.mkdir, os.rename, os.rmdir, os.stat, os.unlink} <= os.supports_dir_fd
+    ):
+        sys.exit(1)
+    if plan.get('probe'):
+        if plan.get('systemd') and systemctl('show', '--property=Version').returncode:
+            sys.exit(1)
+        print('container-pods-guest-update/1', flush=True)
+        return
+    if 'lock' in plan:
+        relay_locked(plan)
+    else:
+        execute(plan['steps'])
+        emit('done')
+
+main(json.load(sys.stdin))
+`;
