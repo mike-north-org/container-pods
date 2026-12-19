@@ -41,6 +41,8 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     }
     if (request.command !== 'env' || args[1] !== 'lxc') throw new Error('Unexpected command');
     if (switched && !args.includes('--force-local')) throw new Error('Nonlocal daemon selected');
+    if (request.env?.LXD_SOCKET !== '/var/snap/lxd/common/lxd/unix.socket')
+      throw new Error('Wrong local daemon socket');
     if (args.includes('remote') && args.includes('list'))
       return Promise.resolve(result(JSON.stringify({ local: { Addr: 'unix://' } })));
     if (args.some((arg) => arg.includes('recursion=1'))) {
@@ -65,11 +67,19 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     return host.exec({ ...request, args });
   });
   const { main } = await import('../../examples/lxd.js');
-  await expect(main()).rejects.toThrow();
+  const failure: unknown = await main().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(AggregateError);
+  if (!(failure instanceof AggregateError)) throw new Error('Expected lifecycle failure');
+  expect(failure.errors.map(String)).toEqual(['Error: Settings not enforced']);
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
   expect(cli.some((request) => request.args?.includes('POST'))).toBe(true);
   expect(cli.some((request) => request.args?.includes('init'))).toBe(true);
+  const init = cli.find((request) => request.args?.includes('init'));
+  const name = init?.args?.at(-1);
+  const ownedProfile = init?.args?.[init.args.indexOf('--profile') + 1];
+  expect(name).toMatch(/^example-/);
+  expect(ownedProfile).toBe(`${name ?? ''}-profile`);
   expect(cli.some((request) => request.args?.includes('start'))).toBe(true);
   expect(
     cli.some(
@@ -91,6 +101,44 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     ),
   ).toBe(false);
   expect(shared.devices['system-disk'].pool).toBe('fast');
+  expect(profile).toBeUndefined();
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes(`/1.0/profiles/${ownedProfile ?? ''}?project=default`) &&
+        request.args.includes('DELETE'),
+    ),
+  ).toBe(true);
+  const instancePath = `/1.0/instances/${name ?? ''}`;
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes(`${instancePath}/state?project=default`) &&
+        request.args.includes('{"action":"stop","force":true}'),
+    ),
+  ).toBe(true);
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes(`${instancePath}?project=default`) &&
+        request.args.includes('DELETE'),
+    ),
+  ).toBe(true);
+  const inventory = await host.exec({
+    command: 'env',
+    args: [
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'default',
+      'list',
+      '--format',
+      'json',
+      '--',
+      `^${name ?? ''}$`,
+    ],
+  });
+  expect(JSON.parse(inventory.stdout)).toEqual([]);
   const http = calls.find(
     (request) => request.command === 'curl' && request.args?.includes('PATCH'),
   );
