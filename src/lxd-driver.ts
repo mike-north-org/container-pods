@@ -1252,14 +1252,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
         args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
         ...(signal === undefined ? {} : { signal }),
       });
-      const remote = selected.stdout.trim();
-      if (
-        selected.exitCode !== 0 ||
-        selected.signal !== null ||
-        !remote ||
-        /[:\s\0]/.test(remote)
-      ) {
+      const remote = selected.stdout.replace(/\r?\n$/, '');
+      if (selected.exitCode !== 0 || selected.signal !== null) {
         throw new Error('Cannot identify the selected LXD remote');
+      }
+      // List treats equals signs as filters, while exec interprets a colon as
+      // a remote separator. Restrict both commands to one unambiguous token.
+      if (!/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(remote)) {
+        throw new TypeError('Invalid LXD remote name for guest update');
       }
       const target = `${remote}:${name}`;
       return {

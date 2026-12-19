@@ -191,6 +191,36 @@ it.each(['buffered', 'stream'] as const)('pins the remote through %s dispatch', 
   expect(defaultsRead).toBe(1);
 });
 
+it.each(['buffered', 'stream'] as const)(
+  'refuses ambiguous remote names before lookup or %s execution',
+  async (output) => {
+    for (const remote of ['user.fixture=blue', 'other:remote', '-filter', ' remote']) {
+      const calls: ExecRequest[] = [];
+      const driver = createLxdDriver({
+        project: 'example',
+        canStart: () => false,
+        exec: async (request) => {
+          calls.push(request);
+          return result(`${remote}\n`);
+        },
+        streamingExec: async (request) => {
+          calls.push(request);
+          return { exitCode: 0, signal: null };
+        },
+      });
+      expect(
+        await updateGuest(driver, 'guest', {
+          expectedInstanceId: id,
+          steps: [{ ...run, output }],
+          onOutput: () => {},
+        }),
+      ).toMatchObject({ status: 'refused', blockers: [{ kind: 'uncertain-observation' }] });
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.args?.[2]).toBe('remote');
+    }
+  },
+);
+
 it('probes before mutating and rechecks identity after the probe and before every phase', async () => {
   const unavailable = fixture({ probe: () => Promise.resolve({ ...result(''), exitCode: 1 }) });
   expect(
