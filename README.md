@@ -212,14 +212,13 @@ Python version, root properties and support for exclusive directory rename.
 Ownership is reported with the owner and effective user IDs as an observation;
 the driver does not require them to match. The inspection does not choose or
 install anything. The inspection creates an empty image under the root and uses
-the driver to create and remove a 63-character throwaway pod name beginning
-`inspect-` and containing a UUID. The driver creates its usual lock, stage,
-and pod entries under the root. Keep the root path and its target stable for
-the inspection; a changed identity prevents safe attribution and cleanup.
-Cleanup reports known residual entries; interruption or cleanup errors can
-leave entries behind. If
-the interpreter cannot run, root and rename observations are unknown. An older
-interpreter can report root facts, but directory publication remains unknown.
+the driver to create and remove a throwaway pod named `inspect-` followed by a
+UUID, then removes the image. The driver creates its usual lock, stage, and pod
+entries under the root. The caller must have exclusive use of the root during
+inspection; concurrent changes are outside its scope. A failure or interruption
+may leave entries behind. If the interpreter cannot run, root and readiness
+observations are unknown. An older interpreter can report root facts, but the
+lifecycle remains unchecked.
 
 Python 3.12 or newer is required. On macOS, install it from
 [python.org](https://www.python.org/downloads/), using
