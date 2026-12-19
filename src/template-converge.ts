@@ -119,12 +119,23 @@ function launchEvidence(
   const blockers: ConvergeBlocker[] = [];
   const configuredKeys: TemplateConfiguredKey[] = [];
   const config = fields['config'];
+  const expanded = fields['expanded_config'];
   const baseImage = configRecord(config) ? config['volatile.base_image'] : undefined;
+  const expandedImage = configRecord(expanded) ? expanded['volatile.base_image'] : undefined;
   if (typeof baseImage !== 'string' || !fingerprintPattern.test(baseImage)) {
     blockers.push({
       kind: 'unverified',
       key: 'image',
       reason: 'Base image fingerprint is unavailable',
+    });
+  } else if (
+    expandedImage !== undefined &&
+    (typeof expandedImage !== 'string' || expandedImage.toLowerCase() !== baseImage.toLowerCase())
+  ) {
+    blockers.push({
+      kind: 'unverified',
+      key: 'image',
+      reason: 'Instance and effective base image fingerprints disagree',
     });
   } else if (baseImage.toLowerCase() !== expectedImage) {
     blockers.push({
@@ -136,7 +147,7 @@ function launchEvidence(
 
   let environment: Readonly<Record<string, string>> | undefined;
   try {
-    environment = configuredEnvironment(fields['expanded_config']);
+    environment = configuredEnvironment(expanded);
   } catch {
     // An unavailable config is distinguishable from a verified missing variable.
   }

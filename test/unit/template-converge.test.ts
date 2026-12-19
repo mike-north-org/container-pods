@@ -7,6 +7,7 @@ import {
   parseTemplate,
 } from '../../src/index.js';
 import type { ExecRequest, ExecResult } from '../../src/exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
 const fingerprint = 'a'.repeat(64);
@@ -190,6 +191,20 @@ it('distinguishes unavailable launch evidence from confirmed drift', async () =>
   expect(apply).not.toHaveBeenCalled();
 });
 
+it('refuses conflicting observations of the recorded base image', async () => {
+  const { driver, events } = fixture(() => [
+    {
+      ...instance,
+      expanded_config: { ...instance.expanded_config, 'volatile.base_image': 'b'.repeat(64) },
+    },
+  ]);
+  expect(await convergeTemplate(driver, template(), 'guest', options)).toMatchObject({
+    status: 'refused',
+    blockers: [{ key: 'image', kind: 'unverified' }],
+  });
+  expect(events).toEqual(['observe']);
+});
+
 it('validates parser ownership, the full plan, caller-supplied omissions and streaming before mutation', async () => {
   const { driver, apply, calls } = fixture();
   const parsed = template({ customizations: settings });
@@ -248,6 +263,137 @@ it('preserves acknowledged settings when another outcome stops the guest plan', 
   });
   expect(apply).toHaveBeenCalledWith('guest', parsed.settings);
   expect(events).toEqual(['observe', 'probe', 'observe', 'settings']);
+});
+
+it.each([false, true])(
+  'dispatches one conditional settings write before guest execution (lost reply: %s)',
+  async (lost) => {
+    const fake = new FakeLxd('example');
+    const events: string[] = [];
+    const driver = createLxdDriver({
+      project: 'example',
+      canStart: () => true,
+      exec: async (request) => {
+        if (request.command === 'curl' && request.args?.includes('PATCH')) {
+          expect(request.args.some((arg) => arg.startsWith('If-Match: '))).toBe(true);
+          events.push('patch');
+          const applied = await fake.exec(request);
+          expect(applied.exitCode).toBe(0);
+          return lost ? { stdout: '', stderr: 'reply lost', exitCode: 1, signal: null } : applied;
+        }
+        if (request.args?.[4] === 'exec' && request.args[8] === 'python3') {
+          const probe = typeof request.stdin === 'string';
+          events.push(probe ? 'probe' : 'run');
+          return {
+            stdout: probe
+              ? 'container-pods-guest-update/1\n'
+              : '["result",0,"completed",0,null]\n["done"]\n',
+            stderr: '',
+            exitCode: 0,
+            signal: null,
+          };
+        }
+        return fake.exec(request);
+      },
+    });
+    await driver.launch('image', 'guest');
+    const seeded = await fake.exec({
+      command: 'env',
+      args: [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'example',
+        'config',
+        'set',
+        'guest',
+        `volatile.base_image=${fingerprint}`,
+      ],
+    });
+    expect(seeded.exitCode).toBe(0);
+    const observed = await driver.requireInstance('guest');
+    if (!observed.instanceId) throw new Error('Missing fixture ID');
+    const memory = { memoryMax: { action: 'set', value: 268435456 }, nice: { action: 'leave' } };
+    const parsed = template({ customizations: { 'container-pods': { settings: memory } } });
+    const result = await convergeTemplate(driver, parsed, 'guest', {
+      ...options,
+      expectedInstanceId: observed.instanceId,
+    });
+    expect(result).toMatchObject(
+      lost
+        ? {
+            status: 'indeterminate',
+            steps: [{ step: [0], status: 'skipped' }],
+            applyResult: { memoryMax: { status: 'failed' } },
+          }
+        : {
+            status: 'completed',
+            steps: [{ step: [0], status: 'completed' }],
+            applyResult: { memoryMax: { status: 'enforced' } },
+          },
+    );
+    expect(fake.memoryWrites).toBe(1);
+    expect((await driver.requireInstance('guest')).metadata['limits.memory']).toBe('268435456');
+    expect(events).toEqual(lost ? ['probe', 'patch'] : ['probe', 'patch', 'run']);
+  },
+);
+
+it('retains the settings acknowledgement when the target changes before guest dispatch', async () => {
+  const { driver, apply, events } = fixture((index) => (index < 2 ? [instance] : []));
+  const outcome = parseApplyResult({ memoryMax: { status: 'enforced' } });
+  if (!outcome.ok) throw new Error(outcome.error);
+  apply.mockResolvedValue(outcome.value);
+  const result = await convergeTemplate(
+    driver,
+    template({
+      customizations: {
+        'container-pods': { settings: { memoryMax: { action: 'set', value: 268435456 } } },
+      },
+    }),
+    'guest',
+    options,
+  );
+  expect(result).toMatchObject({
+    status: 'partial',
+    applyResult: outcome.value,
+    steps: [{ step: [0], status: 'skipped', reason: 'Guest instance was not found' }],
+  });
+  expect(events).toEqual(['observe', 'probe', 'observe', 'observe']);
+});
+
+it('preserves a known settings result when another outcome is missing', async () => {
+  const { driver, apply, writes } = fixture();
+  const outcome = parseApplyResult({ memoryMax: { status: 'enforced' } });
+  if (!outcome.ok) throw new Error(outcome.error);
+  apply.mockResolvedValue(outcome.value);
+  expect(
+    await convergeTemplate(driver, template({ customizations: settings }), 'guest', options),
+  ).toMatchObject({
+    status: 'indeterminate',
+    reason: 'Settings outcome is incomplete',
+    applyResult: outcome.value,
+    steps: [{ step: [0], status: 'skipped' }],
+  });
+  expect(writes).toEqual([]);
+});
+
+it('uses the caller probe only for an omitted declaration and forwards its signal', async () => {
+  for (const explicit of [false, true]) {
+    const { driver, calls } = fixture();
+    const signal = new AbortController().signal;
+    const parsed = template(explicit ? { userEnvProbe: 'none' } : {});
+    expect(
+      await convergeTemplate(driver, parsed, 'guest', {
+        ...options,
+        signal,
+        steps: [templateRun],
+        templateExecution: { userWhenOmitted: 'root', probeWhenOmitted: 'loginShell' },
+      }),
+    ).toMatchObject({ status: 'completed' });
+    const shellProbes = calls.filter((call) => call.args?.includes('-lc'));
+    expect(shellProbes).toHaveLength(explicit ? 0 : 1);
+    for (const probe of shellProbes) expect(probe.signal).toBe(signal);
+  }
 });
 
 it('reports declared keys and resolves explicit template execution without replaying hooks', async () => {

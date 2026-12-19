@@ -2,7 +2,9 @@ import {
   convergeTemplate,
   type ConvergeBlocker,
   type ConvergeTemplateOptions,
+  type TemplateConfiguredKey,
   type TemplateConvergeResult,
+  type UserEnvProbe,
 } from 'container-pods';
 import type {
   ApplyRequest,
@@ -11,6 +13,7 @@ import type {
   ExecResult,
   GuestFileInstall,
   GuestOutput,
+  GuestRunIdentity,
   GuestRunStep,
   GuestSystemdStep,
   GuestUpdateBlocker,
@@ -126,6 +129,21 @@ export type ConvergeArguments = Assert<
 >;
 export type ConvergeReturn = Assert<
   Equal<ReturnType<typeof convergeTemplate>, Promise<TemplateConvergeResult>>
+>;
+export type ConvergeSteps = Assert<
+  Equal<
+    ConvergeTemplateOptions['steps'],
+    readonly GuestUpdateStep<GuestRunIdentity | 'template-user'>[]
+  >
+>;
+export type ConvergeProbe = Assert<
+  Equal<NonNullable<ConvergeTemplateOptions['templateExecution']>['probeWhenOmitted'], UserEnvProbe>
+>;
+export type ConvergeConfiguredKeys = Assert<
+  Equal<
+    Exclude<TemplateConvergeResult, { status: 'refused' }>['configuredKeys'],
+    readonly TemplateConfiguredKey[]
+  >
 >;
 export type ConvergeRefusals = Assert<
   Equal<
