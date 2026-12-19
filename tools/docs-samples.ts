@@ -9,11 +9,12 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { execFileSync, spawnSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import ts from 'typescript';
+import { markdownFiles } from '../scripts/markdown-list.mjs';
 
 /** A standalone example and the location of its opening fence. */
 export interface Sample {
@@ -23,6 +24,28 @@ export interface Sample {
   tsx?: boolean;
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
+
+/** Refuse unstable local source-line links while leaving ordinary fragments to lychee. */
+export function rejectLineAnchors(text: string, file: string): void {
+  const check = (href: string): void => {
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return;
+    const fragment = href.includes('#') ? href.slice(href.indexOf('#') + 1) : '';
+    if (/^L\d+(?:-L\d+)?$/.test(decodeURIComponent(fragment)))
+      throw new Error(`${file}: local line anchor ${href}; link the file or a heading instead`);
+  };
+  for (const token of markdown.parse(text, {})) {
+    for (const child of [token, ...(token.children ?? [])]) {
+      if (child.type === 'link_open' || child.type === 'image') {
+        const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
+        if (typeof href === 'string') check(href);
+      }
+      if (child.type === 'html_block' || child.type === 'html_inline') {
+        for (const match of child.content.matchAll(/\b(?:href|src)\s*=\s*["']([^"']*)["']/gi))
+          if (match[1]) check(match[1]);
+      }
+    }
+  }
+}
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
@@ -143,18 +166,6 @@ export function lycheeResult(result: {
   return !result.error && result.status === 0 ? 'passed' : 'failed';
 }
 
-/** List tracked Markdown paths for both local and CI checks. */
-function markdownFiles(root: string): string[] {
-  const paths = execFileSync('git', ['-C', root, 'ls-files', '-z', '--cached', '--', '*.md'], {
-    encoding: 'utf8',
-  })
-    .split('\0')
-    .filter(Boolean);
-  if (paths.some((path) => /[\r\n]/.test(path)))
-    throw new Error('Markdown path contains a newline');
-  return paths.map((path) => `./${path}`);
-}
-
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = process.cwd();
   const files = markdownFiles(root);
@@ -163,9 +174,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
     if (!output) throw new Error('Missing list path');
     writeFileSync(output, files.join('\n') + '\n');
   } else {
-    const samples = files.flatMap((file) =>
-      extractTypeScript(readFileSync(resolve(root, file), 'utf8'), file),
-    );
+    const samples = files.flatMap((file) => {
+      const text = readFileSync(resolve(root, file), 'utf8');
+      rejectLineAnchors(text, file);
+      return extractTypeScript(text, file);
+    });
     if (!samples.length) throw new Error('No TypeScript documentation samples found');
     const diagnostics = checkSamples(samples);
     for (const diagnostic of diagnostics)
