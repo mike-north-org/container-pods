@@ -34,8 +34,11 @@ it('pins all writes and HTTP apply after the configured default changes', async 
       );
     if (request.command === 'which') return Promise.resolve(result('/usr/bin/lxc\n'));
     if (request.command === 'readlink') return Promise.resolve(result('/usr/bin/lxc\n'));
-    if (request.command === 'curl')
-      return Promise.resolve({ ...result('HTTP/1.1 500 Error\r\n\r\n{}'), exitCode: 22 });
+    if (request.command === 'curl') {
+      if (args.includes('PATCH'))
+        return Promise.resolve({ ...result('HTTP/1.1 500 Error\r\n\r\n{}'), exitCode: 22 });
+      return host.exec(request);
+    }
     if (request.command !== 'env' || args[1] !== 'lxc') throw new Error('Unexpected command');
     if (switched && !args.includes('--force-local')) throw new Error('Nonlocal daemon selected');
     if (args.includes('remote') && args.includes('list'))
@@ -88,6 +91,8 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     ),
   ).toBe(false);
   expect(shared.devices['system-disk'].pool).toBe('fast');
-  const http = calls.find((request) => request.command === 'curl');
+  const http = calls.find(
+    (request) => request.command === 'curl' && request.args?.includes('PATCH'),
+  );
   expect(http?.args).toContain('/var/snap/lxd/common/lxd/unix.socket');
 });
