@@ -21,7 +21,19 @@ import {
   BareUnsupportedError,
   createBareLinuxDriver,
   createBareMacosDriver,
+  LxdOperationObservationError,
+  LxdInventoryError,
+  LxdInstanceNotFoundError,
+  LxdWrongInstanceTypeError,
 } from 'container-pods';
+
+it('exports exact lookup errors', () => {
+  expect(new LxdInventoryError('ambiguous')).toBeInstanceOf(Error);
+  expect(new LxdInstanceNotFoundError('example', 'default')).toBeInstanceOf(Error);
+  expect(new LxdWrongInstanceTypeError('example', 'default', 'virtual-machine')).toBeInstanceOf(
+    Error,
+  );
+});
 
 it('publishes the portable conformance entrypoint', async () => {
   const manifest: unknown = JSON.parse(
@@ -33,6 +45,10 @@ it('publishes the portable conformance entrypoint', async () => {
       './process': { types: './dist/process.d.ts', default: './dist/process.js' },
     },
   });
+});
+
+it('exports operation observation errors', () => {
+  expect(new LxdOperationObservationError('read-failed')).toBeInstanceOf(Error);
 });
 
 it('exports both bare providers, their refusals and the background setting from the package root', () => {

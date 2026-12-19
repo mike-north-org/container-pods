@@ -1,4 +1,4 @@
-export type { Exec, ExecRequest, ExecResult } from './exec.js';
+export type { Exec, ExecRequest, ExecResult, StreamingExec } from './exec.js';
 export { createLocalExec } from './exec.js';
 export type {
   CpuCounter,
@@ -24,7 +24,17 @@ export {
   cpuDeltas,
   readContainerMarkers,
 } from './readers.js';
-export { createLxdDriver, LxdConflictError, StartRefusedError } from './lxd-driver.js';
+export {
+  createLxdDriver,
+  LxdConflictError,
+  LxdCreateIndeterminateError,
+  StartRefusedError,
+  LxdInventoryError,
+  LxdWrongInstanceTypeError,
+  LxdInstanceNotFoundError,
+} from './lxd-driver.js';
+export { LxdOperationObservationError } from './lxd/operations.js';
+export type { LxdPendingOperationOptions } from './lxd/operations.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
@@ -37,7 +47,7 @@ export type {
   RuntimeReport,
   RuntimeValue,
 } from './runtime.js';
-export type { LxdDriverOptions } from './lxd-driver.js';
+export type { LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
 export {
   createBareMacosDriver,
   createBareLinuxDriver,
@@ -73,8 +83,16 @@ export type {
   TemplateDriver,
   TemplateStep,
   TemplateLaunchResult,
+  TemplateLaunchOptions,
 } from './template.js';
-export type { GuestExecOptions, PodDriver, PodInfo, PodSample, PodStatus } from './pod-driver.js';
+export type {
+  GuestExecOptions,
+  PodDriver,
+  PodInfo,
+  PodSample,
+  PodStatus,
+  PodIPv4Address,
+} from './pod-driver.js';
 
 export type {
   Settings,

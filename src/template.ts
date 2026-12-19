@@ -415,6 +415,12 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
 /** Operations needed to materialize a template on an LXD instance. */
 export interface TemplateDriver {
   create(image: string, name: string): Promise<void>;
+  /** Explicit capability for initial create options; legacy drivers may omit it. */
+  createWithOptions?(
+    image: string,
+    name: string,
+    options: import('./lxd-driver.js').LxdCreateOptions,
+  ): Promise<void>;
   start(name: string): Promise<void>;
   addDiskDevice(name: string, device: string, mount: TemplateMount): Promise<void>;
   addProxyDevice?(name: string, device: string, port: number): Promise<void>;
@@ -431,6 +437,11 @@ export interface TemplateDriver {
     argv: readonly string[],
     options?: { cwd?: string },
   ): Promise<ExecResult>;
+}
+/** Options affecting the stopped creation step only. */
+export interface TemplateLaunchOptions {
+  /** Initial LXD configuration and cancellation. */
+  readonly create?: import('./lxd-driver.js').LxdCreateOptions;
 }
 /** Each entry records an attempted step, including a command's exit status. */
 export type TemplateStep =
@@ -480,8 +491,13 @@ export async function launchTemplate(
   driver: TemplateDriver,
   template: ParsedTemplate,
   name: string,
+  options?: TemplateLaunchOptions,
 ): Promise<TemplateLaunchResult> {
   if (!parsedTemplates.has(template)) throw new TypeError('Expected parsed template');
+  // Keep the dispatch and its disclosure boundary tied to the same options.
+  const createOptions = options?.create;
+  // Only this library-owned sentinel identifies a missing capability safely.
+  const unsupportedCreate = new Error('Create options are not supported by this driver');
   const steps: TemplateStep[] = [];
   let applyResult: ParsedApplyResult | undefined;
   const result = (): TemplateLaunchResult => ({
@@ -508,12 +524,28 @@ export async function launchTemplate(
         ...(device ? { device } : {}),
         ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
-        error: error instanceof Error ? error.message : String(error),
+        error:
+          kind === 'create' && createOptions !== undefined
+            ? error === unsupportedCreate
+              ? 'Create options are not supported by this driver'
+              : 'Creation with options failed'
+            : error instanceof Error
+              ? error.message
+              : String(error),
       });
       return false;
     }
   };
-  if (!(await run('create', () => driver.create(template.image, name)))) return result();
+  if (
+    !(await run('create', async () => {
+      if (createOptions !== undefined) {
+        const createWithOptions = driver.createWithOptions?.bind(driver);
+        if (!createWithOptions) throw unsupportedCreate;
+        await createWithOptions(template.image, name, createOptions);
+      } else await driver.create(template.image, name);
+    }))
+  )
+    return result();
   for (const port of template.forwardPorts ?? []) {
     const device = `template-port-${String(port)}`;
     if (

@@ -324,7 +324,7 @@ it('forwards a node loopback port to a guest loopback service', async () => {
       JSON.stringify({
         image: process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04',
         forwardPorts: [port],
-        onCreateCommand: `nohup systemd-socket-activate --accept --inetd --listen=127.0.0.1:${String(port)} /bin/cat </dev/null >/tmp/template-service.log 2>&1 & n=0; until grep -q 'Listening on' /tmp/template-service.log; do n=$((n + 1)); [ "$n" -lt 100 ] || exit 1; sleep 0.1; done`,
+        onCreateCommand: `nohup systemd-socket-activate --accept --inetd --listen=127.0.0.1:${String(port)} /bin/cat </dev/null >/ctp-template-service.log 2>&1 & n=0; until grep -q 'Listening on' /ctp-template-service.log; do n=$((n + 1)); [ "$n" -lt 100 ] || exit 1; sleep 0.1; done`,
       }),
     );
     if (!template.ok) throw new Error(template.error);

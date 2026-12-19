@@ -25,7 +25,7 @@ Requires Node.js 22.14 or later.
 
 ## Running commands
 
-The library reaches a node only through an `Exec` function, so a host
+The library runs buffered node commands through an `Exec` function, so a host
 process can supply its own (to add logging, run over SSH, or record calls
 in tests). `createLocalExec()` runs commands as local child processes.
 
@@ -110,6 +110,14 @@ provides NUL-framed filtering with checked I/O and an inode-checked nonblocking
 open without transferring unrelated environment values. A
 missing helper or unreadable source is reported as unknown or unavailable.
 
+`readMacosNode(exec, { python, clock })` reads a bare macOS host using stock
+`sysctl` and `vm_stat`, and the supplied Python interpreter for Mach host CPU
+statistics. It returns logical CPU count, physical memory bytes, cumulative
+CPU state ticks, and reported page counts converted to bytes. The 32-bit CPU
+ticks can wrap; page counters include cumulative events as well as current
+page quantities. Missing common page fields appear in `unknowns` as
+`pages.<reported name>`, and a failed page source also reports `pages`.
+
 ## Node runtime
 
 `createNodeRuntime` observes a caller-supplied collector connection. The
@@ -181,6 +189,20 @@ be lost when the queue fills, so consult `health().drops` when consuming them.
 
 ## LXD driver
 
+The concrete LXD driver accepts an optional `streamingExec` transport and
+exposes `execStream(name, argv, settings, sink)` for noninteractive guest
+commands. Both transports must preserve scoped requests and use the same node,
+default remote and LXD client configuration. The sink receives byte chunks from
+stdout and stderr; the transport awaits it and bounds buffering, preserving
+order within each channel. Callbacks on different channels may overlap, and
+their ordering is unspecified. Successful completion waits for output and
+callbacks. Cancellation rejects with its reason and sink rejection with its
+error, after pending callbacks settle. Either can leave guest effects; ending
+the client does not establish that the guest command stopped. The caller owns
+the transport, cancellation and recovery policy. Buffered `exec` also accepts
+binary stdin. Both select noninteractive LXD execution; lifecycle execution
+retains its terminal.
+
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
 `Exec` against the specified project on the client's default remote. The required `canStart(name)` fence is consulted before launch, start,
 restart and resume; it may be asynchronous. Pass a function returning `true`
@@ -189,13 +211,29 @@ serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
 
-Resource samples omit unavailable counters. Capabilities describe controls
+Resource samples omit zero CPU, memory, swap and disk counters because LXD may
+use zero when accounting is unavailable; missing and sentinel values are also
+unavailable. Stopped live counters are omitted. `pendingOperations(name, options)`
+checks exact instance and child snapshot or backup references in active operations.
+Absolute references are accepted only at the caller-confirmed `resourceOrigin`;
+they are never followed. Malformed observations and read failures throw
+`LxdOperationObservationError`. A false result is a point-in-time observation,
+not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
 import takes a caller-selected storage pool.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
+`get(name)` returns undefined for an absent exact instance and throws
+`LxdWrongInstanceTypeError` for another instance type; `requireInstance(name)`
+throws `LxdInstanceNotFoundError` on absence. Invalid or ambiguous inventory
+raises `LxdInventoryError`. Absence is a point-in-time observation subject to
+the caller's LXD permissions. `ipv4ByInterface` reports IPv4 addresses and
+scopes in source order for each observed guest interface, including interfaces
+without a device mapping and empty address lists. It is absent when network
+state is unavailable. Address selection and reachability remain caller choices;
+`ipv4ByDevice` continues to contain only mapped global addresses.
 
 ## Bare macOS and Linux drivers
 
@@ -338,6 +376,23 @@ identifies rewritten keys. Pre-write refusal of known generated values is
 best-effort and does not attempt to enumerate every LXD rewrite.
 
 ## Container templates
+
+LXD `launch` and stopped `create` accept optional initial `config` and an
+AbortSignal. Configuration is sent with creation, so an instance created even
+when the reply is lost has those entries, subject to LXD accepting the request.
+Only keys in LXD's `user.` namespace are accepted, and values must be nonempty:
+LXD stores these entries verbatim at creation. Keys and values must not contain NUL.
+The library's supported settings can be applied through `apply`; other LXD settings
+are outside this API. Config strings must be well-formed Unicode. A failed dispatched command raises
+`LxdCreateIndeterminateError`: creation may have succeeded. The caller chooses
+markers, recovery, retries and cleanup. The executor must provide non-terminal
+stdin for these commands and keep stdin out of request diagnostics. Config values are omitted from errors. Recovery reads
+are point-in-time observations, and a mismatched marker does not establish
+ownership. Callers relying on a marker must ensure later writers preserve it.
+`launchTemplate` accepts `{ create: options }` for the stopped creation step;
+structural drivers must provide `createWithOptions` to accept those options.
+Cancellation before dispatch prevents creation; later steps retain their
+existing behavior.
 
 Templates use an LXD image booted by its own init. There is no local workspace,
 OCI image metadata or image user, or attaching editor. Consequently, implicit
@@ -509,6 +564,9 @@ filters environment entries on the executor before transport; the executor needs
 Perl for that probe. Unreadable sources remain distinguishable from empty ones.
 The caller selects process IDs and interprets the evidence.
 
+Everything under `src/` is library source and is included in the package build.
+Keep tests and fixtures under `test/`.
+
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 
@@ -532,6 +590,8 @@ in separate jobs. Run the bare tests as a user without permission to lower its
 nice value, with the ability to raise it and, on macOS, set Darwin task policy.
 
 ## Releasing
+
+See [the release checklist](docs/releasing.md) for versioning and verification.
 
 Publishing a GitHub release tagged `vX.Y.Z` publishes that version to npm
 from `.github/workflows/release.yml` using npm trusted publishing (no
