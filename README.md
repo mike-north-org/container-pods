@@ -353,6 +353,23 @@ best-effort and does not attempt to enumerate every LXD rewrite.
 
 ## Container templates
 
+LXD `launch` and stopped `create` accept optional initial `config` and an
+AbortSignal. Configuration is sent with creation, so an instance created even
+when the reply is lost has those entries, subject to LXD accepting the request.
+Only keys in LXD's `user.` namespace are accepted, and values must be nonempty:
+LXD stores these entries verbatim at creation. Keys and values must not contain NUL.
+The library's supported settings can be applied through `apply`; other LXD settings
+are outside this API. Config strings must be well-formed Unicode. A failed dispatched command raises
+`LxdCreateIndeterminateError`: creation may have succeeded. The caller chooses
+markers, recovery, retries and cleanup. The executor must provide non-terminal
+stdin for these commands and keep stdin out of request diagnostics. Config values are omitted from errors. Recovery reads
+are point-in-time observations, and a mismatched marker does not establish
+ownership. Callers relying on a marker must ensure later writers preserve it.
+`launchTemplate` accepts `{ create: options }` for the stopped creation step;
+structural drivers must provide `createWithOptions` to accept those options.
+Cancellation before dispatch prevents creation; later steps retain their
+existing behavior.
+
 Templates use an LXD image booted by its own init. There is no local workspace,
 OCI image metadata or image user, or attaching editor. Consequently, implicit
 workspace mounts, OCI metadata labels and image user defaults, Docker's default

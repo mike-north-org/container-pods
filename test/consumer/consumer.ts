@@ -9,6 +9,8 @@ import type {
   NodeRuntimeOptions,
   ParsedApplyRequest,
   ParsedApplyResult,
+  LxdCreateOptions,
+  TemplateLaunchOptions,
   LxdPendingOperationOptions,
 } from 'container-pods';
 import { LxdOperationObservationError } from 'container-pods';
@@ -63,6 +65,12 @@ export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
 export type TemplateArgument = Assert<Equal<Parameters<typeof launchTemplate>[1], ParsedTemplate>>;
+export type CreateOptionsArgument = Assert<
+  Equal<Parameters<ReturnType<typeof createLxdDriver>['create']>[2], LxdCreateOptions | undefined>
+>;
+export type TemplateOptionsArgument = Assert<
+  Equal<Parameters<typeof launchTemplate>[3], TemplateLaunchOptions | undefined>
+>;
 export type PrepareReturn = Assert<
   Equal<ReturnType<ReturnType<typeof createLxdDriver>['prepare']>, Promise<PrepareOutcome[]>>
 >;

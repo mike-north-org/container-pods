@@ -15,6 +15,7 @@ export {
 export {
   createLxdDriver,
   LxdConflictError,
+  LxdCreateIndeterminateError,
   StartRefusedError,
   LxdInventoryError,
   LxdWrongInstanceTypeError,
@@ -34,7 +35,7 @@ export type {
   RuntimeReport,
   RuntimeValue,
 } from './runtime.js';
-export type { LxdDriverOptions } from './lxd-driver.js';
+export type { LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
 export {
   createBareMacosDriver,
   createBareLinuxDriver,
@@ -70,6 +71,7 @@ export type {
   TemplateDriver,
   TemplateStep,
   TemplateLaunchResult,
+  TemplateLaunchOptions,
 } from './template.js';
 export type {
   GuestExecOptions,

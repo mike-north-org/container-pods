@@ -37,6 +37,58 @@ export class LxdConflictError extends Error {
   }
 }
 
+/** Configuration and cancellation scoped to the initial instance creation. */
+export interface LxdCreateOptions {
+  /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
+  readonly config?: Readonly<Record<string, string>>;
+  /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
+  readonly signal?: AbortSignal;
+}
+
+/** A dispatched create may have succeeded despite the missing successful reply. */
+export class LxdCreateIndeterminateError extends Error {
+  constructor(
+    readonly operation: 'create' | 'launch',
+    readonly instanceName: string,
+    readonly project: string,
+  ) {
+    super(`LXD ${operation} outcome is indeterminate for ${instanceName} in project ${project}`);
+    this.name = 'LxdCreateIndeterminateError';
+  }
+}
+
+/** Detach configuration before any asynchronous fence can change the input. */
+function creationInput(options?: LxdCreateOptions): string | undefined {
+  if (options?.config === undefined) return undefined;
+  const config: Record<string, string> = Object.create(null) as Record<string, string>;
+  const input: unknown = options.config;
+  if (typeof input !== 'object' || input === null || Array.isArray(input))
+    throw new TypeError('Invalid LXD config');
+  const proto: unknown = Object.getPrototypeOf(input);
+  if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid LXD config');
+  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
+    if (
+      !('value' in descriptor) ||
+      typeof descriptor.value !== 'string' ||
+      descriptor.value === '' ||
+      descriptor.value.includes('\0') ||
+      key.includes('\0') ||
+      !key.startsWith('user.')
+    )
+      throw new TypeError('Invalid LXD config');
+    // Unpaired surrogates cannot be represented as Unicode in YAML.
+    const unpaired = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
+    if (unpaired.test(descriptor.value) || unpaired.test(key))
+      throw new TypeError('Invalid LXD config');
+    config[key] = descriptor.value;
+  }
+  // YAML folds some Unicode separators and rejects other literal code points.
+  return JSON.stringify({ config }).replace(
+    /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+}
+
 /** A successful exact inventory observation found no instance. */
 export class LxdInstanceNotFoundError extends Error {
   constructor(
@@ -166,6 +218,27 @@ export function createLxdDriver(options: LxdDriverOptions) {
     validateInstanceName(name);
     if (!(await options.canStart(name))) throw new StartRefusedError(name);
   }
+  /** A failed client call cannot establish whether the daemon committed creation. */
+  async function createInstance(
+    operation: 'create' | 'launch',
+    image: string,
+    name: string,
+    input: string | undefined,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    signal?.throwIfAborted();
+    try {
+      const result = await run({
+        command: 'lxc',
+        args: [operation === 'create' ? 'init' : 'launch', '--', image, name],
+        ...(input === undefined ? {} : { stdin: input }),
+        ...(signal === undefined ? {} : { signal }),
+      });
+      if (result.exitCode !== 0 || result.signal !== null) throw new Error('creation failed');
+    } catch {
+      throw new LxdCreateIndeterminateError(operation, name, project);
+    }
+  }
   function instancePath(name: string, state = false): string {
     return `/1.0/instances/${encodeURIComponent(name)}${state ? '/state' : ''}?project=${encodeURIComponent(project)}`;
   }
@@ -221,6 +294,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
     const entries = parseInventory(result.stdout, { name, project });
     return entries[0];
+  }
+  /** Both create capabilities share the stopped-create path regardless of receiver. */
+  async function createStopped(
+    image: string,
+    name: string,
+    options?: LxdCreateOptions,
+  ): Promise<void> {
+    validateInstanceName(name);
+    validateImage(image);
+    const input = creationInput(options);
+    await createInstance('create', image, name, input, options?.signal);
   }
   return {
     /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
@@ -1081,16 +1165,26 @@ export function createLxdDriver(options: LxdDriverOptions) {
       });
     },
     /** Launch an instance only if the caller permits it to run. */
-    async launch(image: string, name: string): Promise<void> {
+    async launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       validateImage(image);
+      validateInstanceName(name);
+      const input = creationInput(createOptions);
+      const signal = createOptions?.signal;
+      signal?.throwIfAborted();
       await fence(name);
-      await command(['launch', '--', image, name]);
+      await createInstance('launch', image, name, input, signal);
     },
     /** Create an instance without starting it. */
-    async create(image: string, name: string): Promise<void> {
-      validateInstanceName(name);
-      validateImage(image);
-      await command(['init', '--', image, name]);
+    async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
+      await createStopped(image, name, createOptions);
+    },
+    /** Create with explicit initial configuration for structural template drivers. */
+    async createWithOptions(
+      image: string,
+      name: string,
+      createOptions: LxdCreateOptions,
+    ): Promise<void> {
+      await createStopped(image, name, createOptions);
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string): Promise<void> {
