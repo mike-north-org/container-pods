@@ -1,9 +1,15 @@
 /** Bind the updater's preflight to the concrete driver's scoped transports. */
 import type { PodInfo } from '../pod-driver.js';
+import type { parseExactInventory } from './inventory.js';
 
 /** Exact inventory observation and streaming availability from a single client configuration. */
 interface GuestUpdateDriver {
   readonly observe: (name: string, signal?: AbortSignal) => Promise<PodInfo | undefined>;
+  /** Provider fields and portable identity from a single exact inventory row. */
+  readonly observeWithConfig: (
+    name: string,
+    signal?: AbortSignal,
+  ) => Promise<ReturnType<typeof parseExactInventory>>;
   readonly canStream: boolean;
 }
 

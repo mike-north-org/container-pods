@@ -1,3 +1,9 @@
+import {
+  convergeTemplate,
+  type ConvergeBlocker,
+  type ConvergeTemplateOptions,
+  type TemplateConvergeResult,
+} from 'container-pods';
 import type {
   ApplyRequest,
   ApplyResult,
@@ -112,6 +118,29 @@ export type PrepareArgument = Assert<
   Equal<Parameters<ReturnType<typeof createLxdDriver>['prepare']>[0], ParsedNodeProfile>
 >;
 export type TemplateArgument = Assert<Equal<Parameters<typeof launchTemplate>[1], ParsedTemplate>>;
+export type ConvergeArguments = Assert<
+  Equal<
+    Parameters<typeof convergeTemplate>,
+    [LxdDriver, ParsedTemplate, string, ConvergeTemplateOptions]
+  >
+>;
+export type ConvergeReturn = Assert<
+  Equal<ReturnType<typeof convergeTemplate>, Promise<TemplateConvergeResult>>
+>;
+export type ConvergeRefusals = Assert<
+  Equal<
+    Extract<TemplateConvergeResult, { status: 'refused' }>['blockers'],
+    readonly ConvergeBlocker[]
+  >
+>;
+export function convergeFromPackage(driver: LxdDriver, template: ParsedTemplate) {
+  return convergeTemplate(driver, template, 'example', {
+    expectedInstanceId: 'observed-id',
+    expectedImageFingerprint: 'a'.repeat(64),
+    templateExecution: { userWhenOmitted: 'worker', probeWhenOmitted: 'none' },
+    steps: [{ kind: 'run', as: 'template-user', output: 'buffered', argv: ['/bin/pwd'], cwd: '/' }],
+  });
+}
 export type PrepareReturn = Assert<
   Equal<ReturnType<ReturnType<typeof createLxdDriver>['prepare']>, Promise<PrepareOutcome[]>>
 >;

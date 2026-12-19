@@ -7,7 +7,8 @@ import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
-import { parseInventory } from './lxd/inventory.js';
+import { parseExactInventory, parseInventory } from './lxd/inventory.js';
+import { configuredEnvironment, diskDefinition, proxyDefinition } from './lxd/template-config.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
@@ -215,15 +216,19 @@ export function createLxdDriver(options: LxdDriverOptions) {
     }
     return 'written';
   }
-  async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
+  /** Read identity and provider fields on the same project-scoped client used for guest exec. */
+  async function readExactInstance(name: string, signal?: AbortSignal) {
     const result = await run({
       command: 'lxc',
       args: ['list', '--format', 'json', '--', `^${name}$`],
       ...(signal === undefined ? {} : { signal }),
     });
-    if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-    const entries = parseInventory(result.stdout, { name, project });
-    return entries[0];
+    if (result.exitCode !== 0 || result.signal !== null)
+      throw new Error(`lxc failed: ${result.stderr}`);
+    return parseExactInventory(result.stdout, name, project);
+  }
+  async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
+    return (await readExactInstance(name, signal))?.pod;
   }
   const driver = {
     /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
@@ -903,16 +908,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
         /\p{Cc}/u.test(mount.source + mount.target)
       )
         throw new TypeError('Invalid disk path');
+      const { type, ...fields } = diskDefinition(mount);
       await command([
         'config',
         'device',
         'add',
         name,
         device,
-        'disk',
-        `source=${mount.source}`,
-        `path=${mount.target}`,
-        `readonly=${mount.readonly === true ? 'true' : 'false'}`,
+        type,
+        ...Object.entries(fields).map(([key, value]) => `${key}=${value}`),
       ]);
     },
     /** Forward one node loopback TCP port to the same guest loopback port. */
@@ -921,15 +925,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
       validateInstanceName(device);
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         throw new TypeError('Invalid proxy port');
+      const { type, ...fields } = proxyDefinition(port);
       await command([
         'config',
         'device',
         'add',
         name,
         device,
-        'proxy',
-        `listen=tcp:127.0.0.1:${String(port)}`,
-        `connect=tcp:127.0.0.1:${String(port)}`,
+        type,
+        ...Object.entries(fields).map(([key, value]) => `${key}=${value}`),
       ]);
     },
     /** Attach the node's TUN character device to the instance. */
@@ -963,22 +967,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       const response = await run({ command: 'lxc', args: ['query', instancePath(name)] });
       if (response.exitCode !== 0) throw new Error(`lxc failed: ${response.stderr}`);
       const instance: unknown = JSON.parse(response.stdout);
-      if (
-        typeof instance !== 'object' ||
-        instance === null ||
-        !('expanded_config' in instance) ||
-        typeof instance.expanded_config !== 'object' ||
-        instance.expanded_config === null ||
-        Array.isArray(instance.expanded_config)
-      )
+      if (typeof instance !== 'object' || instance === null || !('expanded_config' in instance))
         throw new Error('Invalid instance configuration');
-      const environment: Record<string, string> = Object.create(null) as Record<string, string>;
-      for (const [key, value] of Object.entries(instance.expanded_config)) {
-        if (!key.startsWith('environment.')) continue;
-        if (typeof value !== 'string') throw new Error('Invalid configured environment');
-        environment[key.slice('environment.'.length)] = value;
-      }
-      return environment;
+      return configuredEnvironment(instance.expanded_config);
     },
     /** Persist literal guest environment values through the project-scoped API. */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -1241,6 +1232,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
   };
   registerGuestUpdateDriver(driver, {
     observe: getInstance,
+    observeWithConfig: readExactInstance,
     canStream: typeof options.streamingExec === 'function',
   });
   return driver;

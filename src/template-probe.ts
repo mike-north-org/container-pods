@@ -201,6 +201,7 @@ export async function prepareGuest(
   remote: Readonly<Record<string, string>>,
   marker: string,
   configured: Readonly<Record<string, string>> = {},
+  lifetime?: { readonly signal: AbortSignal | undefined },
 ): Promise<PreparedGuest> {
   const resolved = await resolveGuestAccount(exec, name, user);
   const groups = resolveGuestGroups(exec, name, resolved);
@@ -217,7 +218,7 @@ export async function prepareGuest(
   if (!Object.hasOwn(configured, 'LANG')) delete baseline.LANG;
   if (configured.TERM === undefined) delete baseline.TERM;
   else baseline.TERM = configured.TERM;
-  const probed = await probeGuestEnvironment(exec, name, account, mode, marker, baseline);
+  const probed = await probeGuestEnvironment(exec, name, account, mode, marker, baseline, lifetime);
   // System configuration is available, so a probed PATH replaces the container PATH.
   // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L864-L870
   return {
@@ -251,6 +252,7 @@ export async function probeGuestEnvironment(
   mode: UserEnvProbe,
   marker: string,
   environment?: Readonly<Record<string, string>>,
+  lifetime?: { readonly signal: AbortSignal | undefined },
 ): Promise<Record<string, string>> {
   if (mode === 'none') return {};
   if (!/^[a-zA-Z0-9-]+$/.test(marker)) throw new Error('Invalid probe marker');
@@ -271,25 +273,10 @@ export async function probeGuestEnvironment(
     const marked = powershell
       ? `if (!(Test-Path -LiteralPath '/bin/cat' -PathType Leaf)) { [Console]::Error.WriteLine('missing /bin/cat'); exit 127 }; if (!(Test-Path -LiteralPath '/usr/bin/printenv' -PathType Leaf)) { [Console]::Error.WriteLine('missing /usr/bin/printenv'); exit 127 }; [Console]::Out.Write('${marker}'); ${command}; [Console]::Out.Write('${marker}')`
       : `[ -x /bin/cat ] || { echo 'missing /bin/cat' >&2; exit 127; }; [ -x /usr/bin/printenv ] || { echo 'missing /usr/bin/printenv' >&2; exit 127; }; echo -n ${marker}; ${command}; echo -n ${marker}`;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    const controller = new AbortController();
-    const timeout = new Promise<never>((_resolve, reject) => {
-      timer = setTimeout(() => {
-        reject(new Error('Shell probe timed out after 10 seconds'));
-        controller.abort();
-      }, 10000);
-    });
-    let result: ExecResult;
-    try {
-      result = await Promise.race([
-        exec(name, guestCommand(account, [account.shell, ...args, marked], environment), {
-          signal: controller.signal,
-        }),
-        timeout,
-      ]);
-    } finally {
-      if (timer !== undefined) clearTimeout(timer);
-    }
+    const argv = guestCommand(account, [account.shell, ...args, marked], environment);
+    const result = lifetime
+      ? await exec(name, argv, lifetime.signal ? { signal: lifetime.signal } : {})
+      : await legacyProbe((signal) => exec(name, argv, { signal }));
     if (result.exitCode !== 0 || result.signal !== null)
       throw new Error(
         `Shell probe using ${account.shell}, /usr/bin/env and /usr/bin/setpriv failed: ${result.stderr || 'command failed'}`,
@@ -302,6 +289,25 @@ export async function probeGuestEnvironment(
     }
   }
   throw new Error('Invalid shell probe output from /bin/cat and /usr/bin/printenv');
+}
+
+/** Preserve the launch path's probe timeout. Live convergence supplies the caller's lifetime. */
+async function legacyProbe(
+  exec: (signal: AbortSignal) => Promise<ExecResult>,
+): Promise<ExecResult> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const controller = new AbortController();
+  const timeout = new Promise<never>((_resolve, reject) => {
+    timer = setTimeout(() => {
+      reject(new Error('Shell probe timed out after 10 seconds'));
+      controller.abort();
+    }, 10000);
+  });
+  try {
+    return await Promise.race([exec(controller.signal), timeout]);
+  } finally {
+    if (timer !== undefined) clearTimeout(timer);
+  }
 }
 
 /** Execute with resolved credentials; setpriv's execvp may run a non-shebang file with a shell.

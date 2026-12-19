@@ -1,0 +1,339 @@
+/** Verify an existing LXD guest against a template before applying explicitly requested changes. */
+import { randomUUID } from 'node:crypto';
+import type { LxdDriver } from './lxd-driver.js';
+import {
+  bindTemplateUser,
+  executeGuestUpdate,
+  guestIdentityBlocker,
+  guestObservationFailure,
+  observeGuest,
+  planGuestUpdate,
+  probeGuestUpdate,
+  skippedGuestUpdate,
+  usesTemplateUser,
+  type GuestRunIdentity,
+  type GuestUpdateBlocker,
+  type GuestUpdateOptions,
+  type GuestUpdateOutcome,
+} from './guest-update.js';
+import {
+  configuredEnvironment,
+  configRecord,
+  diskDefinition,
+  mountDevice,
+  portDevice,
+  proxyDefinition,
+} from './lxd/template-config.js';
+import { isApplyResultForRequest, type ParsedApplyResult } from './settings.js';
+import { templateDeclarations, templateHooks, type ParsedTemplate } from './template.js';
+import {
+  parseRemoteOptions,
+  prepareGuest,
+  readGuestEnvironment,
+  type UserEnvProbe,
+} from './template-probe.js';
+
+/** A live template plan for one exact running instance. The caller serializes other writers. @public */
+export interface ConvergeTemplateOptions extends GuestUpdateOptions<
+  GuestRunIdentity | 'template-user'
+> {
+  /** Full LXD image fingerprint resolved by the caller for the template's image declaration. */
+  readonly expectedImageFingerprint: string;
+  /** Supplies the account or probe mode when a template-user run needs an omitted declaration. */
+  readonly templateExecution?: {
+    readonly userWhenOmitted: string;
+    readonly probeWhenOmitted: UserEnvProbe;
+  };
+}
+
+/** Launch-time configuration keys that can be compared on the running instance. @public */
+export type TemplateConfiguredKey = 'containerEnv' | 'mounts' | 'forwardPorts';
+
+/** Evidence that prevented convergence from applying settings or dispatching the guest plan. @public */
+export type ConvergeBlocker =
+  | GuestUpdateBlocker
+  | {
+      readonly kind: 'requires-recreate' | 'requires-offline-change' | 'unverified';
+      readonly key: 'image' | TemplateConfiguredKey;
+      readonly reason: string;
+    };
+
+/** Preflight refusal or the evidence from applying settings and executing an ordered guest plan. @public */
+export type TemplateConvergeResult =
+  | { readonly status: 'refused'; readonly blockers: readonly ConvergeBlocker[] }
+  | {
+      readonly status: 'completed' | 'partial' | 'indeterminate';
+      readonly steps: readonly GuestUpdateOutcome[];
+      /** Outcomes returned by apply, including failures and configured-only acknowledgements. */
+      readonly applyResult?: ParsedApplyResult;
+      /** Setting-stage failure when settings prevent the guest plan from starting. */
+      readonly reason?: string;
+      /** Declared launch configuration observed to match. This is configuration evidence. */
+      readonly configuredKeys: readonly TemplateConfiguredKey[];
+      /** Accepted declarations that have no effect during convergence. */
+      readonly ignoredKeys: readonly string[];
+      /** Declared hook keys in launch order. Only explicit guest plan commands execute. */
+      readonly lifecycleOnly: readonly string[];
+    };
+
+/** Full fingerprints represent base image identity independently of image aliases. */
+const fingerprintPattern = /^[0-9a-f]{64}$/i;
+
+/** Compare declared devices by launch name. Extra devices are outside the declaration. */
+function deviceMatch(
+  expanded: unknown,
+  declared: readonly (readonly [string, Record<string, string>])[],
+): boolean | undefined {
+  if (declared.length === 0) return true;
+  if (!configRecord(expanded)) return undefined;
+  let matches = true;
+  for (const [name, expected] of declared) {
+    if (!Object.hasOwn(expanded, name)) {
+      matches = false;
+      continue;
+    }
+    const observed = expanded[name];
+    if (
+      !configRecord(observed) ||
+      Object.values(observed).some((value) => typeof value !== 'string')
+    )
+      return undefined;
+    // LXD can represent a device's default fields explicitly or by omission.
+    const defaults =
+      expected.type === 'disk' ? { readonly: 'false' } : { bind: 'host', nat: 'false' };
+    const canonical = { ...defaults, ...expected };
+    const effective: Readonly<Record<string, unknown>> = { ...defaults, ...observed };
+    matches &&=
+      Object.keys(effective).length === Object.keys(canonical).length &&
+      Object.entries(canonical).every(([key, value]) => effective[key] === value);
+  }
+  return matches;
+}
+
+/** A matching config is evidence about declarations, including inherited entries. */
+function launchEvidence(
+  template: ParsedTemplate,
+  fields: Readonly<Record<string, unknown>>,
+  expectedImage: string,
+) {
+  const blockers: ConvergeBlocker[] = [];
+  const configuredKeys: TemplateConfiguredKey[] = [];
+  const config = fields['config'];
+  const baseImage = configRecord(config) ? config['volatile.base_image'] : undefined;
+  if (typeof baseImage !== 'string' || !fingerprintPattern.test(baseImage)) {
+    blockers.push({
+      kind: 'unverified',
+      key: 'image',
+      reason: 'Base image fingerprint is unavailable',
+    });
+  } else if (baseImage.toLowerCase() !== expectedImage) {
+    blockers.push({
+      kind: 'requires-recreate',
+      key: 'image',
+      reason: 'Base image fingerprint differs',
+    });
+  }
+
+  let environment: Readonly<Record<string, string>> | undefined;
+  try {
+    environment = configuredEnvironment(fields['expanded_config']);
+  } catch {
+    // An unavailable config is distinguishable from a verified missing variable.
+  }
+  const recordMatch = (key: TemplateConfiguredKey, matches: boolean | undefined) => {
+    if (matches === true) configuredKeys.push(key);
+    else
+      blockers.push(
+        matches === undefined
+          ? { kind: 'unverified', key, reason: 'Effective launch configuration is unavailable' }
+          : {
+              kind: 'requires-offline-change',
+              key,
+              reason: 'Effective launch configuration differs',
+            },
+      );
+  };
+  if (template.containerEnv !== undefined) {
+    const entries = Object.entries(template.containerEnv);
+    recordMatch(
+      'containerEnv',
+      entries.length === 0
+        ? true
+        : environment &&
+            entries.every(
+              ([key, value]) => Object.hasOwn(environment, key) && environment[key] === value,
+            ),
+    );
+  }
+  if (template.mounts !== undefined)
+    recordMatch(
+      'mounts',
+      deviceMatch(
+        fields['expanded_devices'],
+        template.mounts.map((mount, index) => [mountDevice(index), diskDefinition(mount)]),
+      ),
+    );
+  if (template.forwardPorts !== undefined)
+    recordMatch(
+      'forwardPorts',
+      deviceMatch(
+        fields['expanded_devices'],
+        template.forwardPorts.map((port) => [portDevice(port), proxyDefinition(port)]),
+      ),
+    );
+  return { blockers, configuredKeys, environment };
+}
+
+/** Converge a verified running container through conditional settings and explicit guest steps. @public */
+export async function convergeTemplate(
+  driver: LxdDriver,
+  template: ParsedTemplate,
+  name: string,
+  options: ConvergeTemplateOptions,
+): Promise<TemplateConvergeResult> {
+  const declarations = templateDeclarations(template);
+  const { expectedImageFingerprint, templateExecution } = options;
+  if (
+    typeof expectedImageFingerprint !== 'string' ||
+    !fingerprintPattern.test(expectedImageFingerprint)
+  )
+    throw new TypeError('Expected a full LXD image fingerprint');
+  const planned = planGuestUpdate(driver, name, options, true);
+  const refuse = (...blockers: ConvergeBlocker[]): TemplateConvergeResult => ({
+    status: 'refused',
+    blockers,
+  });
+  if ('kind' in planned) return refuse(planned);
+  const { scope, id, signal } = planned;
+
+  // Resolve omissions from caller input before any observations or guest commands.
+  let execution: { user: string; mode: UserEnvProbe } | undefined;
+  if (usesTemplateUser(planned)) {
+    const user = template.remoteUser ?? templateExecution?.userWhenOmitted;
+    const mode = declarations.has('userEnvProbe')
+      ? template.userEnvProbe
+      : templateExecution?.probeWhenOmitted;
+    if (user === undefined || mode === undefined)
+      throw new TypeError(
+        'Template-user steps require a user and probe mode from the template or caller',
+      );
+    parseRemoteOptions({ remoteUser: user, userEnvProbe: mode });
+    execution = { user, mode };
+  }
+
+  let observed;
+  try {
+    observed = await scope.observeWithConfig(name, signal);
+  } catch (error) {
+    signal?.throwIfAborted();
+    return refuse(guestObservationFailure(error));
+  }
+  signal?.throwIfAborted();
+  if (!observed) return refuse({ kind: 'not-found', reason: 'Guest instance was not found' });
+  const identity = guestIdentityBlocker(observed.pod, id);
+  if (identity) return refuse(identity);
+  const evidence = launchEvidence(
+    template,
+    observed.fields,
+    expectedImageFingerprint.toLowerCase(),
+  );
+  if (evidence.blockers.length > 0) return refuse(...evidence.blockers);
+
+  const prerequisites = await probeGuestUpdate(planned);
+  if (prerequisites) return refuse(prerequisites);
+  let plan = planned;
+  if (execution) {
+    const configured = evidence.environment;
+    if (!configured)
+      return refuse({
+        kind: 'unverified',
+        key: 'containerEnv',
+        reason: 'Effective environment for template execution is unavailable',
+      });
+    const target = await observeGuest(scope, name, id, signal);
+    signal?.throwIfAborted();
+    if (target) return refuse(target);
+    const exec: typeof driver.exec = (guest, argv, settings) => {
+      signal?.throwIfAborted();
+      return driver.exec(guest, argv, { ...settings, ...(signal ? { signal } : {}) });
+    };
+    try {
+      const base = await readGuestEnvironment(exec, name);
+      const prepared = await prepareGuest(
+        exec,
+        name,
+        execution.user,
+        execution.mode,
+        { ...base, ...configured },
+        template.remoteEnv ?? {},
+        randomUUID(),
+        configured,
+        { signal },
+      );
+      signal?.throwIfAborted();
+      const { uid, gid, groups } = prepared.account;
+      if (!groups) throw new Error('Guest supplementary groups are unavailable');
+      plan = bindTemplateUser(
+        planned,
+        { uid, gid, supplementaryGroups: groups },
+        prepared.environment,
+      );
+    } catch {
+      signal?.throwIfAborted();
+      return refuse({
+        kind: 'uncertain-observation',
+        reason: 'Template execution account or environment could not be prepared',
+      });
+    }
+  }
+
+  const report = {
+    configuredKeys: evidence.configuredKeys,
+    ignoredKeys: declarations.has('updateRemoteUserUID')
+      ? [...template.ignoredKeys, 'updateRemoteUserUID']
+      : template.ignoredKeys,
+    lifecycleOnly: templateHooks.filter((key) => declarations.has(key)),
+  };
+  let applyResult: ParsedApplyResult | undefined;
+  if (template.settings) {
+    const target = await observeGuest(scope, name, id, signal);
+    signal?.throwIfAborted();
+    if (target) return refuse(target);
+    const stopped = (
+      status: 'partial' | 'indeterminate',
+      reason: string,
+    ): TemplateConvergeResult => ({
+      status,
+      reason,
+      ...report,
+      steps: skippedGuestUpdate(plan, reason),
+      ...(applyResult === undefined ? {} : { applyResult }),
+    });
+    try {
+      applyResult = await driver.apply(name, template.settings);
+      if (!isApplyResultForRequest(applyResult, template.settings))
+        return stopped('indeterminate', 'Settings outcome is incomplete');
+    } catch {
+      return stopped('indeterminate', 'Settings outcome could not be established');
+    }
+    const outcomes = [
+      applyResult.memoryMax,
+      applyResult.cpuWeight,
+      applyResult.nice,
+      ...Object.values(applyResult.extensions ?? {}),
+    ];
+    // Apply's failed outcomes can include writes whose acknowledgement or read-back was lost.
+    if (outcomes.some((outcome) => outcome?.status === 'failed'))
+      return stopped('indeterminate', 'A settings change failed or could not be confirmed');
+    if (
+      outcomes.some(
+        (outcome) => outcome?.status === 'unsupported' || outcome?.status === 'conflict',
+      )
+    )
+      return stopped('partial', 'A settings change was refused');
+  }
+  const updated = await executeGuestUpdate(plan, applyResult !== undefined);
+  return updated.status === 'refused'
+    ? updated
+    : { ...updated, ...report, ...(applyResult === undefined ? {} : { applyResult }) };
+}
