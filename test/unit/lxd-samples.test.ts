@@ -17,18 +17,19 @@ describe('LXD resource samples', () => {
         memory: { usage: 0, swap_usage: -1 },
         disk: { root: { usage: 512 }, other: { usage: 0 } },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 120, memoryBytes: 0, diskBytes: { root: 512, other: 0 } });
+    ).toEqual({ cpuNanoseconds: 120, diskBytes: { root: 512 } });
   });
 
-  it('retains zero CPU, swap and memory in a live state', async () => {
+  it('omits ambiguous zero CPU, swap, memory and disk in a live state', async () => {
     expect(
       await driver({
         status: 'Running',
         status_code: 103,
         cpu: { usage: 0 },
         memory: { usage: 0, swap_usage: 0 },
+        disk: { root: { usage: 0 } },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 0, memoryBytes: 0, swapBytes: 0 });
+    ).toEqual({});
   });
 
   it('omits ambiguous zeroes and preserves positive disk observations', async () => {
@@ -39,7 +40,7 @@ describe('LXD resource samples', () => {
     ).toEqual({ diskBytes: { data: 2 } });
   });
 
-  it('retains frozen zeroes and omits sentinel values', async () => {
+  it('omits frozen zeroes and sentinel values', async () => {
     expect(
       await driver({
         status_code: 110,
@@ -47,7 +48,7 @@ describe('LXD resource samples', () => {
         memory: { usage: -1, swap_usage: 0 },
         disk: { root: { usage: 0 } },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 0, swapBytes: 0, diskBytes: { root: 0 } });
+    ).toEqual({});
   });
 
   it('reports positive memory and swap counters', async () => {

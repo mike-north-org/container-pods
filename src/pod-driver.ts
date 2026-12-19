@@ -29,7 +29,7 @@ export interface PodInfo {
   readonly ipv4ByDevice?: Readonly<Record<string, readonly string[]>>;
 }
 
-/** Resource counters; omitted values are unavailable, not zero. */
+/** Resource counters; omitted values are unavailable. LXD also omits ambiguous zeroes. */
 export interface PodSample {
   /** CPU time in nanoseconds since start, when the provider can establish it. */
   readonly cpuNanoseconds?: number;

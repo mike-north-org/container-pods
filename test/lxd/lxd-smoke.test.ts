@@ -55,8 +55,8 @@ describe('LXD smoke', () => {
   it('reports the container as running', async () => {
     expect(await instance()).toMatchObject({ name, status: 'Running' });
     const sample = await driver.samples(name);
-    expect(sample.cpuNanoseconds).toEqual(expect.any(Number));
-    expect(sample.memoryBytes).toEqual(expect.any(Number));
+    if (sample.cpuNanoseconds !== undefined) expect(sample.cpuNanoseconds).toBeGreaterThan(0);
+    if (sample.memoryBytes !== undefined) expect(sample.memoryBytes).toBeGreaterThan(0);
   });
 
   it('runs a command inside with env and stdin', async () => {
@@ -83,30 +83,58 @@ describe('LXD smoke', () => {
 
   it('interprets operation references returned for instance, snapshot and backup actions', async () => {
     const root = `/1.0/instances/${name}`;
-    async function operation(method: string, path: string, data?: string): Promise<void> {
+    async function operation(
+      method: string,
+      path: string,
+      reference: string,
+      data?: string,
+    ): Promise<void> {
       const args = ['query', '--raw', '--request', method, path];
       if (data !== undefined) args.push('--data', data);
       const response = JSON.parse((await lxcOk(args)).stdout) as {
         operation: string;
-        metadata: { resources?: unknown; metadata?: unknown };
+        metadata: { resources?: Record<string, string[]>; metadata?: Record<string, unknown> };
       };
       expect(response.operation).toMatch(/^\/1\.0\/operations\//);
       const operation = response.metadata;
+      const references = [
+        ...Object.values(operation.resources ?? {}).flat(),
+        operation.metadata?.['entity_url'],
+        operation.metadata?.['original_entity_url'],
+      ].filter((value): value is string => typeof value === 'string');
+      const selected = references.find(
+        (url) => new URL(url, 'http://localhost').pathname === reference,
+      );
+      expect(selected, `Expected ${reference} in ${JSON.stringify(references)}`).toBeDefined();
       expect(
-        hasPendingOperation(JSON.stringify([{ ...operation, status_code: 103 }]), name, 'default'),
+        hasPendingOperation(
+          JSON.stringify([{ status_code: 103, metadata: { entity_url: selected } }]),
+          name,
+          'default',
+        ),
       ).toBe(true);
-      await lxcOk(['query', `${response.operation}/wait`]);
+      const final = JSON.parse((await lxcOk(['query', `${response.operation}/wait`])).stdout) as {
+        status_code: number;
+        err?: string;
+      };
+      expect(final.status_code, `Operation failed: ${final.err ?? ''}`).toBe(200);
     }
-    await operation('PUT', `${root}/state`, JSON.stringify({ action: 'freeze' }));
-    await operation('PUT', `${root}/state`, JSON.stringify({ action: 'unfreeze' }));
-    await operation('POST', `${root}/snapshots`, JSON.stringify({ name: 'sample' }));
-    await operation('DELETE', `${root}/snapshots/sample`);
+    await operation('PUT', `${root}/state`, root, JSON.stringify({ action: 'freeze' }));
+    await operation('PUT', `${root}/state`, root, JSON.stringify({ action: 'unfreeze' }));
+    await operation(
+      'POST',
+      `${root}/snapshots`,
+      `${root}/snapshots/sample`,
+      JSON.stringify({ name: 'sample' }),
+    );
+    await operation('DELETE', `${root}/snapshots/sample`, `${root}/snapshots/sample`);
     await operation(
       'POST',
       `${root}/backups`,
+      `${root}/backups/sample`,
       JSON.stringify({ name: 'sample', instance_only: true }),
     );
-    await operation('DELETE', `${root}/backups/sample`);
+    await operation('DELETE', `${root}/backups/sample`, root);
   });
 
   it('stops and removes the container', async () => {

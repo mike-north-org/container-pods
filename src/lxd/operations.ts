@@ -42,6 +42,7 @@ export function hasPendingOperation(
     try {
       const parsed = new URL(options.resourceOrigin);
       if (
+        /[\\\s\p{Cc}]/u.test(options.resourceOrigin) ||
         !['http:', 'https:'].includes(parsed.protocol) ||
         !/^https?:\/\/[^/?#@]+\/?$/i.test(options.resourceOrigin) ||
         parsed.username ||
@@ -100,6 +101,8 @@ export function hasPendingOperation(
     } catch {
       throw new LxdOperationObservationError('invalid-resource');
     }
+    // Go's query parser rejects raw semicolons rather than treating them as data.
+    if (parsed.search.includes(';')) throw new LxdOperationObservationError('invalid-resource');
     const projects = parsed.searchParams.getAll('project');
     if (projects.length > 1 || projects[0] === '')
       throw new LxdOperationObservationError('invalid-resource');

@@ -5,6 +5,62 @@ import { hasPendingOperation } from '../../src/lxd/operations.js';
 import { LxdOperationObservationError } from '../../src/index.js';
 
 describe('pending LXD operations', () => {
+  it('forwards the origin and reports typed observation failures', async () => {
+    const ref = (url: string) =>
+      JSON.stringify([{ status_code: 103, metadata: { entity_url: url } }]);
+    const make = (exec: Exec) =>
+      createLxdDriver({ project: 'default', exec, canStart: () => true });
+    const result = (
+      stdout: string,
+      exitCode: number | null = 0,
+      signal: NodeJS.Signals | null = null,
+    ) => ({ stdout, stderr: '', exitCode, signal });
+    const same = make(() =>
+      Promise.resolve(result(ref('https://example.com/1.0/instances/ctr-1'))),
+    );
+    expect(await same.pendingOperations('ctr-1', { resourceOrigin: 'https://example.com' })).toBe(
+      true,
+    );
+    const cases: [Exec, string, string?][] = [
+      [
+        () => Promise.resolve(result(ref('https://other.example/1.0/instances/ctr-1'))),
+        'untrusted-origin',
+        'https://example.com',
+      ],
+      [
+        () => Promise.resolve(result(ref('https://example.com/1.0/instances/ctr-1'))),
+        'untrusted-origin',
+        'https://example.com\\',
+      ],
+      [() => Promise.resolve(result('not json')), 'invalid-response'],
+      [() => Promise.reject(new Error('failed')), 'read-failed'],
+      [() => Promise.resolve(result('', 1)), 'read-failed'],
+      [() => Promise.resolve(result('', null, 'SIGTERM')), 'read-failed'],
+      [
+        () =>
+          Promise.resolve(
+            result(
+              JSON.stringify([
+                { status_code: 103, metadata: { entity_url: '/1.0/instances/ctr-1' } },
+                {
+                  status_code: 103,
+                  metadata: { entity_url: '/1.0/instances/ctr-1?project=default;broken=1' },
+                },
+              ]),
+            ),
+          ),
+        'invalid-resource',
+      ],
+    ];
+    for (const [exec, reason, resourceOrigin] of cases) {
+      const promise = make(exec).pendingOperations(
+        'ctr-1',
+        resourceOrigin ? { resourceOrigin } : undefined,
+      );
+      await expect(promise).rejects.toBeInstanceOf(LxdOperationObservationError);
+      await expect(promise).rejects.toMatchObject({ reason });
+    }
+  });
   function driver(output: unknown) {
     const exec: Exec = () =>
       Promise.resolve({ exitCode: 0, signal: null, stdout: JSON.stringify(output), stderr: '' });
