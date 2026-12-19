@@ -1,36 +1,7 @@
 /** Inline Python source for node-local management. It runs without writing helper files. */
 
-/** Root and control-file operations shared by bare lifecycle helpers. */
-export const exclusiveControlFile = String.raw`
-def require_root(path):
-    """Require the directory used as the node's management root."""
-    if not os.path.isdir(path):
-        raise ValueError('Invalid bare root')
-
-def root_entries(path):
-    """Enumerate directory entries using the same observation as inventory."""
-    with os.scandir(path) as entries:
-        return [item.name for item in entries if item.is_dir(follow_symlinks=False)]
-
-def make_stage(path):
-    """Create a private directory in the node's staging namespace."""
-    os.mkdir(path, 0o700)
-
-def write_exclusive(path, data):
-    """Create a private control or staging file without replacing an existing entry."""
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    try:
-        with os.fdopen(fd, 'wb') as stream:
-            stream.write(data)
-    except BaseException:
-        os.unlink(path)
-        raise
-`;
-
 /** Shared control paths, validation and lock ownership for management and admission. */
-export const podControl =
-  exclusiveControlFile +
-  String.raw`
+export const podControl = String.raw`
 import json
 import os
 import shutil
@@ -81,6 +52,16 @@ def read_private(path):
             raise ValueError('Invalid bare control file: ' + path)
         return stream.read()
 
+def write_exclusive(path, data):
+    """Create a private control or staging file without replacing an existing entry."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        with os.fdopen(fd, 'wb') as stream:
+            stream.write(data)
+    except BaseException:
+        os.unlink(path)
+        raise
+
 def read_state(place):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
@@ -112,7 +93,8 @@ def write_state(place, state):
 
 def acquire_lock():
     """Claim the pod on the node, even when the caller loses its connection."""
-    require_root(root)
+    if not os.path.isdir(root):
+        raise ValueError('Invalid bare root')
     deadline = time.monotonic() + 3
     while True:
         try:
@@ -206,7 +188,7 @@ def create_stage(kind, target=None):
     record = {'pod': name, 'operation': kind, 'target': target, 'token': str(uuid4())}
     stage, payload = stage_location(record)
     absent(stage)
-    make_stage(stage)
+    os.mkdir(stage, 0o700)
     stage_identity = os.lstat(stage)
     try:
         if kind == 'export':
@@ -282,31 +264,9 @@ def report_control_error(error):
     sys.exit(1)
 `;
 
-/** The kernel operation used to publish without replacing an existing destination. */
-export const exclusiveRename = String.raw`
-def exclusive_rename(source_path, target_path):
-    """Publish only when the destination is absent, or raise an OS error."""
-    import ctypes
-
-    libc = ctypes.CDLL(None, use_errno=True)
-    source, target = os.fsencode(source_path), os.fsencode(target_path)
-    if sys.platform == 'darwin':
-        rename = libc.renamex_np
-        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(source, target, 4)  # RENAME_EXCL
-    else:
-        rename = libc.renameat2
-        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
-        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
-    if result != 0:
-        error = ctypes.get_errno()
-        raise OSError(error, os.strerror(error), target_path)
-`;
-
 /** Perform management transactions and publish complete pod or archive payloads by rename. */
 export const filesystem =
   podControl +
-  exclusiveRename +
   String.raw`
 from contextlib import contextmanager
 
@@ -545,7 +505,21 @@ def extract_archive(source, stage):
 
 def publish_pod(stage):
     """Use the kernel's no-replace rename; a missing primitive is a refusal."""
-    exclusive_rename(stage, pod)
+    import ctypes
+
+    libc = ctypes.CDLL(None, use_errno=True)
+    source, target = os.fsencode(stage), os.fsencode(pod)
+    if sys.platform == 'darwin':
+        rename = libc.renamex_np
+        rename.argtypes = (ctypes.c_char_p, ctypes.c_char_p, ctypes.c_uint)
+        result = rename(source, target, 4)  # RENAME_EXCL
+    else:
+        rename = libc.renameat2
+        rename.argtypes = (ctypes.c_int, ctypes.c_char_p, ctypes.c_int, ctypes.c_char_p, ctypes.c_uint)
+        result = rename(-100, source, -100, target, 1)  # AT_FDCWD, RENAME_NOREPLACE
+    if result != 0:
+        error = ctypes.get_errno()
+        raise OSError(error, os.strerror(error), pod)
 
 def change_admission(status):
     """Transition admission under the lock, preserving metadata and settings."""
@@ -646,7 +620,8 @@ def manage():
 def run_management():
     """The helper that mutates also releases, except at a fenced transaction boundary."""
     if operation == 'list':
-        print(json.dumps(root_entries(root)))
+        with os.scandir(root) as entries:
+            print(json.dumps([item.name for item in entries if item.is_dir(follow_symlinks=False)]))
         return
     continuation = operation in ('finish-restart', 'finish-import')
     if continuation:

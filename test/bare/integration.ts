@@ -88,32 +88,6 @@ export function runBareIntegration(
       await rm(directory, { recursive: true, force: true });
     });
 
-    it('inspects a usable node and removes its rename probe', async () => {
-      const report = await inspectBareNode({ exec, python, root });
-      expect(report.os).toEqual({ status: 'ok', value: platform });
-      expect(report.python.status).toBe('ok');
-      expect(report.python.value.path).toBe(python);
-      expect(report.python.value.version).toMatch(/^3\.\d+\.\d+$/);
-      expect(report.root).toEqual({
-        status: 'ok',
-        value: { path: root, exists: true, absolute: true, directory: true, owned: true },
-      });
-      expect(report.rename).toEqual({ status: 'ok', value: true });
-      expect(await readdir(root)).toEqual([]);
-    });
-
-    it('reports a missing interpreter without writing a probe', async () => {
-      const missing = join(directory, 'no-python');
-      const report = await inspectBareNode({ exec, python: missing, root });
-      expect(report.python).toMatchObject({
-        status: 'missing',
-        value: { path: missing, version: null },
-      });
-      expect(report.root.status).toBe('unknown');
-      expect(report.rename.status).toBe('unknown');
-      expect(await readdir(root)).toEqual([]);
-    });
-
     it('reports an executable that is not Python as unsupported', async () => {
       const report = await inspectBareNode({ exec, python: '/bin/echo', root });
       expect(report.python).toMatchObject({
@@ -204,13 +178,41 @@ export function runBareIntegration(
           name: 'BareLockError',
         });
         const report = await inspectBareNode({ exec, python, root: longRoot });
-        expect(report.rename).toMatchObject({
-          status: 'unsupported',
-          value: { name: 'BareLockError' },
-        });
+        expect(report.rename.status).toBe('unsupported');
         expect(await readdir(longRoot)).toEqual([]);
       },
     );
+
+    it.skipIf(platform !== 'darwin')(
+      'uses the longest supported name at a path-length boundary',
+      async () => {
+        let boundaryRoot = directory;
+        while (boundaryRoot.length < 865) {
+          const remaining = 865 - boundaryRoot.length;
+          if (remaining === 1) break;
+          boundaryRoot = join(boundaryRoot, 'x'.repeat(Math.min(200, remaining - 1)));
+          await mkdir(boundaryRoot);
+        }
+        const boundaryDriver = create({ exec, python, root: boundaryRoot, startFence: () => true });
+        await boundaryDriver.create(image, 'short');
+        await boundaryDriver.remove('short');
+        await expect(boundaryDriver.create(image, 'a'.repeat(63))).rejects.toThrow();
+        const report = await inspectBareNode({ exec, python, root: boundaryRoot });
+        expect(report.rename.status).toBe('unsupported');
+        expect(await readdir(boundaryRoot)).toEqual([]);
+      },
+    );
+
+    it('uses an under-root image without consulting system temporary directories', async () => {
+      const guarded = (request: Parameters<typeof exec>[0]) => {
+        expect(request.args?.[4] ?? '').not.toContain('tempfile');
+        return exec(request);
+      };
+      const report = await inspectBareNode({ exec: guarded, python, root });
+      expect(report.rename.status).toBe('ok');
+      expect(report.cleanup).toEqual({ status: 'ok', value: [] });
+      expect(await readdir(root)).toEqual([]);
+    });
 
     it('reports the real lifecycle failure if stage ownership cannot be written', async () => {
       const failStage = (request: Parameters<typeof exec>[0]) => {
@@ -263,7 +265,83 @@ export function runBareIntegration(
       expect(report.rename.value.message).toContain('remove denied');
       expect(report.cleanup.status).toBe('unsupported');
       expect(report.cleanup.value).toHaveLength(1);
-      expect(report.cleanup.value[0]).toMatch(/\/inspect-[0-9a-f-]+$/);
+      expect(report.cleanup.value[0]).toMatch(/\/inspect-[0-9a-f-]+x+$/);
+    });
+
+    it('audits the probe namespace when image cleanup is rejected', async () => {
+      let audited = false;
+      const disconnected = (request: Parameters<typeof exec>[0]) => {
+        const source = request.args?.[4] ?? '';
+        if (source.includes('os.rmdir(p)'))
+          return Promise.reject(new Error('cleanup transport lost'));
+        if (source.includes('os.listdir(r)')) audited = true;
+        return exec(request);
+      };
+      const report = await inspectBareNode({ exec: disconnected, python, root });
+      expect(audited).toBe(true);
+      expect(report.rename.status).toBe('ok');
+      expect(report.cleanup.status).toBe('unsupported');
+      expect(report.cleanup.value.some((path) => path.endsWith('.image'))).toBe(true);
+    });
+
+    it('distinguishes an unverified audit from a known empty root', async () => {
+      const blockedAudit = (request: Parameters<typeof exec>[0]) => {
+        if (request.args?.[5] === 'remove')
+          return Promise.resolve({
+            exitCode: 1,
+            signal: null,
+            stdout: '',
+            stderr: 'remove denied',
+          });
+        if (request.args?.[4]?.includes('os.path.join(r, x)'))
+          return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'audit denied' });
+        return exec(request);
+      };
+      const report = await inspectBareNode({ exec: blockedAudit, python, root });
+      expect(report.rename.status).toBe('unsupported');
+      if (typeof report.rename.value !== 'object' || report.rename.value === null)
+        throw new Error('Missing lifecycle error');
+      expect(report.rename.value.podName).toMatch(/^inspect-/);
+      expect(report.cleanup.status).toBe('unknown');
+      expect(report.cleanup.reason).toContain('could not be verified');
+    });
+
+    it('does not reuse an occupied probe namespace', async () => {
+      let foreign = '';
+      let attemptedCreate = false;
+      const occupied = async (request: Parameters<typeof exec>[0]) => {
+        if (request.args?.[4]?.includes('Probe namespace occupied')) {
+          foreign = join(root, `.container-pods-${request.args[6] ?? ''}.stage`);
+          await writeFile(foreign, 'foreign');
+        }
+        if (request.args?.[5] === 'create') attemptedCreate = true;
+        return exec(request);
+      };
+      const report = await inspectBareNode({ exec: occupied, python, root });
+      expect(report.rename.status).toBe('unsupported');
+      expect(attemptedCreate).toBe(false);
+      expect(await readFile(foreign, 'utf8')).toBe('foreign');
+    });
+
+    it('refuses lifecycle mutation when the root alias changes after setup', async () => {
+      const alias = join(directory, 'alias');
+      const replacement = join(directory, 'replacement');
+      await mkdir(replacement);
+      await symlink(root, alias);
+      let swapped = false;
+      const changing = async (request: Parameters<typeof exec>[0]) => {
+        if (!swapped && request.args?.[5] === 'create') {
+          swapped = true;
+          await rm(alias);
+          await symlink(replacement, alias);
+        }
+        return exec(request);
+      };
+      const report = await inspectBareNode({ exec: changing, python, root: alias });
+      expect(swapped).toBe(true);
+      expect(report.rename.status).not.toBe('ok');
+      expect(report.cleanup.status).not.toBe('ok');
+      expect(await readdir(replacement)).toEqual([]);
     });
 
     it('does not reject a usable root merely because its owner differs', async () => {

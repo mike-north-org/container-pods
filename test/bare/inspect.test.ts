@@ -8,6 +8,7 @@ import { createLocalExec } from '../../src/exec.js';
 import { bareTestPython } from '../support/bare-python.js';
 
 it('observes a usable interpreter and a missing interpreter on the same root', async () => {
+  expect.assertions(9);
   const root = await mkdtemp(join(tmpdir(), 'bare-inspect-'));
   try {
     const exec = createLocalExec();

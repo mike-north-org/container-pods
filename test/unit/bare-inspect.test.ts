@@ -3,6 +3,31 @@ import { expect, it } from 'vitest';
 import { inspectBareNode } from '../../src/bare/inspect.js';
 import type { ExecRequest } from '../../src/exec.js';
 
+/** Encode only facts from a node observation, not lifecycle outcomes. */
+function facts(report: {
+  os: { value: string };
+  python: { value: { path: string; version: string | null }; status: string };
+  root: {
+    value: { path: string; exists: boolean | null; absolute: boolean; directory: boolean | null };
+  };
+  ownership: { value: { ownerUid: number | null; effectiveUid: number } };
+}) {
+  return {
+    python: report.python.value.path,
+    root: report.root.value.path,
+    os: report.os.value,
+    version: report.python.value.version ?? '3.9.0',
+    supported: report.python.status === 'ok',
+    exists: report.root.value.exists,
+    absolute: report.root.value.absolute,
+    directory: report.root.value.directory,
+    ownerUid: report.ownership.value.ownerUid,
+    effectiveUid: report.ownership.value.effectiveUid,
+    device: report.root.value.exists ? 1 : null,
+    inode: report.root.value.exists ? 2 : null,
+  };
+}
+
 it('returns each observation without selecting the interpreter or root', async () => {
   const calls: ExecRequest[] = [];
   const observations = {
@@ -12,7 +37,7 @@ it('returns each observation without selecting the interpreter or root', async (
       status: 'ok',
       value: { path: '/chosen/root', exists: true, absolute: true, directory: true, owned: true },
     },
-    rename: { status: 'unknown', value: null, reason: 'Not checked' },
+    rename: { status: 'unknown', value: null, reason: 'Lifecycle was not checked' },
     ownership: { status: 'ok', value: { ownerUid: 501, effectiveUid: 501, owned: true } },
     cleanup: { status: 'ok', value: [] },
   } as const;
@@ -24,7 +49,7 @@ it('returns each observation without selecting the interpreter or root', async (
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: 'bare-inspect-v1:' + JSON.stringify(observations),
+        stdout: 'bare-inspect-v2:' + JSON.stringify(facts(observations)),
         stderr: '',
       });
     },
@@ -38,7 +63,7 @@ it('returns each observation without selecting the interpreter or root', async (
 it('preserves missing and unsupported observations', async () => {
   const observations = {
     os: { status: 'unsupported', value: 'other' },
-    python: { status: 'missing', value: { path: '/absent', version: null } },
+    python: { status: 'unsupported', value: { path: '/absent', version: '3.9.0' } },
     root: {
       status: 'missing',
       value: {
@@ -49,7 +74,7 @@ it('preserves missing and unsupported observations', async () => {
         owned: false,
       },
     },
-    rename: { status: 'unsupported', value: null },
+    rename: { status: 'unknown', value: null, reason: 'Lifecycle was not checked' },
     ownership: {
       status: 'unsupported',
       value: { ownerUid: null, effectiveUid: 501, owned: false },
@@ -63,11 +88,81 @@ it('preserves missing and unsupported observations', async () => {
       Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: 'bare-inspect-v1:' + JSON.stringify(observations),
+        stdout: 'bare-inspect-v2:' + JSON.stringify(facts(observations)),
         stderr: '',
       }),
   });
   expect(result).toEqual(observations);
+});
+
+it('preserves observed facts when the node gate rejects a version', async () => {
+  const node = {
+    python: '/python',
+    root: '/root',
+    os: 'linux',
+    version: '3.12.0',
+    supported: false,
+    exists: true,
+    absolute: true,
+    directory: true,
+    ownerUid: 5,
+    effectiveUid: 5,
+    device: 1,
+    inode: 2,
+  };
+  const report = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: 'bare-inspect-v2:' + JSON.stringify(node),
+        stderr: '',
+      }),
+  });
+  expect(report.python).toEqual({
+    status: 'unsupported',
+    value: { path: '/python', version: '3.12.0' },
+  });
+  expect(report.root.status).toBe('ok');
+  expect(report.rename.status).toBe('unknown');
+});
+
+it('rejects facts for different operands and inconsistent root evidence', async () => {
+  const valid = {
+    python: '/python',
+    root: '/root',
+    os: 'linux',
+    version: '3.12.0',
+    supported: true,
+    exists: true,
+    absolute: true,
+    directory: true,
+    ownerUid: 5,
+    effectiveUid: 5,
+    device: 1,
+    inode: 2,
+  };
+  for (const facts of [
+    { ...valid, python: '/other' },
+    { ...valid, root: '/other' },
+    { ...valid, exists: false },
+  ]) {
+    const report = await inspectBareNode({
+      python: '/python',
+      root: '/root',
+      exec: () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: 'bare-inspect-v2:' + JSON.stringify(facts),
+          stderr: '',
+        }),
+    });
+    expect(report.root.status).toBe('unknown');
+    expect(report.rename.status).toBe('unknown');
+  }
 });
 
 it('propagates executor transport failures', async () => {
@@ -101,9 +196,9 @@ it('uses the public lifecycle to create and remove a unique probe pod', async ()
       calls.push(request);
       const stdout =
         calls.length === 1
-          ? 'bare-inspect-v1:' + JSON.stringify(observations)
+          ? 'bare-inspect-v2:' + JSON.stringify(facts(observations))
           : calls.length === 2
-            ? '/tmp/' + String(request.args?.[5]) + 'fixture\n'
+            ? '[1,2,1,3]\n'
             : request.args?.some((arg) => arg.includes('os.listdir(r)'))
               ? '[]'
               : '';
@@ -113,6 +208,13 @@ it('uses the public lifecycle to create and remove a unique probe pod', async ()
   expect(report.rename.status).toBe('ok');
   expect(calls.some((call) => call.args?.includes('create'))).toBe(true);
   expect(calls.some((call) => call.args?.includes('remove'))).toBe(true);
+  const create = calls.find((call) => call.args?.includes('create'));
+  const remove = calls.find((call) => call.args?.includes('remove'));
+  expect(create?.args?.[7]).toHaveLength(63);
+  expect(remove?.args?.[7]).toBe(create?.args?.[7]);
+  expect(
+    create?.args?.some((arg) => arg.startsWith('/root/.container-pods-') && arg.endsWith('.image')),
+  ).toBe(true);
 });
 
 it('propagates a transport failure during temporary image setup', async () => {
@@ -139,7 +241,7 @@ it('propagates a transport failure during temporary image setup', async () => {
           ? Promise.resolve({
               exitCode: 0,
               signal: null,
-              stdout: 'bare-inspect-v1:' + JSON.stringify(observations),
+              stdout: 'bare-inspect-v2:' + JSON.stringify(facts(observations)),
               stderr: '',
             })
           : Promise.reject(failure);
@@ -168,7 +270,7 @@ it('does not claim cleanup succeeded when image creation returns an unusable pat
       calls++;
       const stdout =
         calls === 1
-          ? 'bare-inspect-v1:' + JSON.stringify(observations)
+          ? 'bare-inspect-v2:' + JSON.stringify(facts(observations))
           : calls === 2
             ? 'invalid path\n'
             : '[]';
@@ -201,6 +303,35 @@ it('reports an absent interpreter without guessing node filesystem facts', async
   expect(report.root.status).toBe('unknown');
   expect(report.rename.status).toBe('unknown');
   expect(report.root.reason).toBeTruthy();
+});
+
+it('handles a missing path helper and remote launch failure without treating them as transport errors', async () => {
+  const launch = Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'spawn /python' });
+  const missingHelper = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: (request) =>
+      Promise.reject(
+        request.command === '/usr/bin/stat'
+          ? Object.assign(new Error('missing helper'), {
+              code: 'ENOENT',
+              syscall: 'spawn /usr/bin/stat',
+            })
+          : launch,
+      ),
+  });
+  expect(missingHelper.python.status).toBe('unknown');
+  const remote = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: (request) =>
+      Promise.resolve(
+        request.command === '/usr/bin/stat'
+          ? { exitCode: 1, signal: null, stdout: '', stderr: 'No such file or directory' }
+          : { exitCode: 127, signal: null, stdout: '', stderr: 'not found' },
+      ),
+  });
+  expect(remote.python.status).toBe('missing');
 });
 
 it('reports an interpreter that cannot run the probe as unsupported', async () => {
@@ -292,10 +423,10 @@ it('treats a foreign owner as an observation rather than a readiness failure', a
     root: '/root',
     exec: (request) => {
       const source = request.args?.[4] ?? '';
-      const stdout = source.includes('bare-inspect-v1:')
-        ? 'bare-inspect-v1:' + JSON.stringify(observations)
-        : source.includes('mkdtemp')
-          ? '/tmp/' + String(request.args?.[5]) + 'fixture\n'
+      const stdout = source.includes('bare-inspect-v2:')
+        ? 'bare-inspect-v2:' + JSON.stringify(facts(observations))
+        : source.includes('os.mkdir')
+          ? '[1,2,1,3]\n'
           : source.includes('os.listdir(r)')
             ? '[]'
             : '';
@@ -310,7 +441,7 @@ it('treats a foreign owner as an observation rather than a readiness failure', a
       Promise.resolve({
         exitCode: 1,
         signal: null,
-        stdout: 'bare-inspect-v1:' + JSON.stringify(observations),
+        stdout: 'bare-inspect-v2:' + JSON.stringify(facts(observations)),
         stderr: '',
       }),
   });
