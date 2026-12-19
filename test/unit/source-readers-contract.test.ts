@@ -19,8 +19,8 @@ import {
   parseProcPidStat,
   readNodeSources,
   readContainerEvidence,
-  genericAbiMachinePatterns,
 } from '../../src/readers.js';
+import { genericAbiMachinePatterns } from '../../src/reader-abi.js';
 import type { Exec } from '../../src/exec.js';
 
 const genericMachines = [
@@ -39,6 +39,10 @@ const genericMachines = [
   's390',
   'loongarch64',
 ];
+
+it('keeps the ABI selection mapping immutable at runtime', () => {
+  expect(Object.isFrozen(genericAbiMachinePatterns)).toBe(true);
+});
 
 it('has a positive table row for every generic ABI mapping entry', () => {
   for (const pattern of genericAbiMachinePatterns)
