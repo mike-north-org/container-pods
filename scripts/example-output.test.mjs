@@ -36,6 +36,7 @@ test('validates bare observations and rejects missing or incorrect values', () =
     bare.replace('command=19', 'command=20'),
     bare.replace('hello=hello from a bare pod\n', ''),
     bare.replace('hello=hello from a bare pod', 'hello=wrong'),
+    bare.replace('hello=hello from a bare pod\n', 'hello=hello from a bare pod\r\n'),
     bare.replace('boot-id=12345678-1234-1234-1234-123456789abc\n', ''),
     bare.replace('pod-disk=4096', 'pod-disk=unknown'),
     bare.replace('removed\n', ''),

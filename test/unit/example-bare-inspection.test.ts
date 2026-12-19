@@ -24,7 +24,8 @@ it('removes an inspection pod left after failed removal', async () => {
     await writeFile(join(root, 'existing'), 'keep');
     vi.stubEnv('BARE_EXAMPLE_ROOT', root);
     vi.stubEnv('BARE_EXAMPLE_PYTHON', '/python');
-    await expect(import('../../examples/bare.js')).rejects.toThrow('Bare example failed');
+    const { main } = await import('../../examples/bare.js');
+    await expect(main()).rejects.toThrow('Bare example failed');
     expect(await readdir(root)).toEqual(['existing']);
   } finally {
     vi.unstubAllEnvs();

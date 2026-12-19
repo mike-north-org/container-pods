@@ -1,6 +1,6 @@
 /** Install the packed package in an isolated consumer and verify its example. */
 import { execFileSync } from 'node:child_process';
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
@@ -8,7 +8,9 @@ import { validateExampleOutput } from './example-output.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const example = process.argv.includes('--bare') ? 'bare' : 'lxd';
-const temp = mkdtempSync(join(tmpdir(), 'container-pods-example-'));
+const retained = process.env.EXAMPLE_CONSUMER_DIR;
+const temp = retained ? resolve(retained) : mkdtempSync(join(tmpdir(), 'container-pods-example-'));
+if (retained) mkdirSync(temp, { recursive: true });
 const env = {
   ...process.env,
   NODE_PATH: '',
@@ -52,5 +54,5 @@ try {
     validateExampleOutput(output, example, process.platform);
   }
 } finally {
-  rmSync(temp, { recursive: true, force: true });
+  if (!retained) rmSync(temp, { recursive: true, force: true });
 }

@@ -764,11 +764,16 @@ requires `LXD_EXAMPLE_POOL` (existing pool), `LXD_EXAMPLE_IMAGE` (local image al
 or fingerprint), `LXD_EXAMPLE_SOCKET` (local daemon Unix socket), and
 `LXD_EXAMPLE_HELPER` (`direct` or `sudo`; the latter requires passwordless
 sudo). CPU weight may be reported as configured-only if the host cannot observe
-live enforcement. Before running, an image can be imported with:
+live enforcement. The image must be a compatible container image in the local
+daemon's `default` project. Import one into the selected socket with:
 
 ```sh
-lxc image copy ubuntu-minimal:24.04 local: --alias container-pods-example
+LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
 ```
+
+LXD may retain an optimized image volume in the selected pool and update image
+last-use metadata. These are shared image state, outside the example's cleanup;
+the example removes its instance and profile.
 
 The Linux source readers expose observations without choosing a sampling or
 classification policy. `observeProcStat` retains CPU-like rows, token positions,

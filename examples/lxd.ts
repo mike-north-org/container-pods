@@ -1,4 +1,4 @@
-/** Launch and clean up a pod on local LXD. Set LXD_EXAMPLE_POOL to an existing storage pool. */
+/** Run locally; LXD may retain image-owned pool volumes and update image metadata. */
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { Exec } from 'container-pods';
@@ -89,9 +89,9 @@ export async function main(): Promise<void> {
     // Attach the prepared profile during creation, before the template starts the pod.
     const template = parseTemplate(JSON.stringify({ image: `local:${fingerprint}` }));
     if (!template.ok) throw new Error(template.error);
-    const launch = await launchTemplate({ ...driver, create: async (image, pod) => {
-      attemptedPod = true;
-      await lxc(['--project', 'default', 'init', '--profile', profileName, '--', image, pod]);
+    const launch = await launchTemplate({ ...driver, create: async (_image, pod) => {
+      attemptedPod = true; await lxc(['query', '/1.0/instances?project=default', '--request', 'POST', '--data', JSON.stringify({ name: pod, profiles: [profileName], source: { type: 'image', fingerprint } }), '--wait']);
+      /* Exercise cleanup after acknowledged creation when requested by the caller. */ if (process.env.LXD_EXAMPLE_FAIL_AFTER_CREATE === '1') throw new Error('induced failure after instance creation');
     } }, template.value, name);
     const failed = launch.steps.find((step) => 'status' in step && step.status === 'failed');
     if (failed) throw new Error(`Template launch failed: ${JSON.stringify(failed)}`);

@@ -60,6 +60,16 @@ it('pins all writes and HTTP apply after the configured default changes', async 
       profile = JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>;
       return Promise.resolve(result());
     }
+    if (args.includes('POST') && args.includes('/1.0/instances?project=default')) {
+      const body = JSON.parse(args[args.indexOf('--data') + 1] ?? '{}') as {
+        name: string;
+        profiles: string[];
+      };
+      return host.exec({
+        ...request,
+        args: ['LXC_ALIASES=1', 'lxc', '--project', 'default', 'init', '--', 'image', body.name],
+      });
+    }
     if (args.includes('DELETE') && args.some((arg) => arg.includes('/1.0/profiles/'))) {
       profile = undefined;
       return Promise.resolve(result());
@@ -81,10 +91,16 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
   expect(cli.some((request) => request.args?.includes('POST'))).toBe(true);
-  expect(cli.some((request) => request.args?.includes('init'))).toBe(true);
-  const init = cli.find((request) => request.args?.includes('init'));
-  const name = init?.args?.at(-1);
-  const ownedProfile = init?.args?.[init.args.indexOf('--profile') + 1];
+  const init = cli.find(
+    (request) =>
+      request.args?.includes('/1.0/instances?project=default') && request.args.includes('POST'),
+  );
+  const body = JSON.parse(init?.args?.[init.args.indexOf('--data') + 1] ?? '{}') as {
+    name?: string;
+    profiles?: string[];
+  };
+  const name = body.name;
+  const ownedProfile = body.profiles?.[0];
   expect(name).toMatch(/^example-/);
   expect(ownedProfile).toBe(`${name ?? ''}-profile`);
   expect(cli.some((request) => request.args?.includes('start'))).toBe(true);
