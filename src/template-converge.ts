@@ -27,9 +27,13 @@ import {
 import { isApplyResultForRequest, type ParsedApplyResult } from './settings.js';
 import { templateDeclarations, templateHooks, type ParsedTemplate } from './template.js';
 import {
+  mergeGuestEnvironment,
+  observeGuestEnvironment,
   parseRemoteOptions,
-  prepareGuest,
-  readGuestEnvironment,
+  probeGuestEnvironment,
+  resolveGuestAccount,
+  resolveGuestGroups,
+  verifyGuestCredentials,
   type UserEnvProbe,
 } from './template-probe.js';
 
@@ -307,25 +311,34 @@ export async function convergeTemplate(
       return scope.exec(argv, { ...settings, ...(signal ? { signal } : {}) });
     };
     try {
-      const base = await readGuestEnvironment(exec, name);
-      const prepared = await prepareGuest(
+      const observedEnvironment = await observeGuestEnvironment(exec, name);
+      const resolved = await resolveGuestAccount(exec, name, execution.user);
+      const groups = resolveGuestGroups(exec, name, resolved);
+      const account = { ...resolved, groups, shell: configured.SHELL || resolved.shell };
+      // The supervisor checks each requested cwd after applying the run's credentials.
+      await verifyGuestCredentials(exec, name, account, '/');
+      const baseline = {
+        ...observedEnvironment,
+        HOME: account.home,
+        USER: account.name,
+        LOGNAME: account.name,
+        SHELL: account.shell,
+        ...configured,
+      };
+      const probed = await probeGuestEnvironment(
         exec,
         name,
-        execution.user,
+        account,
         execution.mode,
-        { ...base, ...configured },
-        template.remoteEnv ?? {},
         randomUUID(),
-        configured,
+        baseline,
         { signal },
       );
       signal?.throwIfAborted();
-      const { uid, gid, groups } = prepared.account;
-      if (!groups) throw new Error('Guest supplementary groups are unavailable');
       plan = bindTemplateUser(
         planned,
-        { uid, gid, supplementaryGroups: groups },
-        prepared.environment,
+        { uid: account.uid, gid: account.gid, supplementaryGroups: groups },
+        mergeGuestEnvironment(baseline, probed, template.remoteEnv ?? {}),
       );
     } catch {
       signal?.throwIfAborted();

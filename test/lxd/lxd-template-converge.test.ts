@@ -55,7 +55,9 @@ it('verifies launch configuration, applies a live setting and runs only the expl
     }
     const account = await driver.exec(name, [
       '/usr/sbin/useradd',
-      '-m',
+      '-M',
+      '-d',
+      '/nonexistent',
       '-u',
       '1234',
       '-g',

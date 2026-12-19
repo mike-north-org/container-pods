@@ -49,6 +49,9 @@ const settings = {
   },
 };
 
+/** Successful executor output, including optional NUL-delimited guest observations. */
+const ok = (stdout = ''): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
+
 /** Treat a parser failure as a broken fixture. */
 function template(fields: Record<string, unknown> = {}) {
   const parsed = parseTemplate(JSON.stringify({ image: 'example:image', ...fields }));
@@ -57,12 +60,18 @@ function template(fields: Record<string, unknown> = {}) {
 }
 
 /** Keep fake observations distinct from supervisor dispatches and unexpected commands. */
-function fixture(read: (index: number) => unknown = () => [instance], probeAvailable = true) {
+function fixture(
+  read: (index: number) => unknown = () => [instance],
+  probeAvailable = true,
+  behavior: {
+    readonly account?: (argv: readonly string[]) => ExecResult | undefined;
+    readonly run?: (input: unknown) => ExecResult;
+  } = {},
+) {
   const calls: ExecRequest[] = [];
   const events: string[] = [];
   const writes: unknown[] = [];
   let reads = 0;
-  const ok = (stdout = ''): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
   const account = templateExec(() => Promise.reject(new Error('Unexpected lifecycle hook')));
   const driver = createLxdDriver({
     project: 'example',
@@ -85,7 +94,7 @@ function fixture(read: (index: number) => unknown = () => [instance], probeAvail
       const argv = request.args?.slice(8) ?? [];
       if (argv[0] !== 'python3') {
         events.push('account');
-        return account('guest', argv);
+        return behavior.account?.(argv) ?? account('guest', argv);
       }
       const input: unknown = JSON.parse(Buffer.from(request.stdin ?? []).toString());
       if (JSON.stringify(input).includes('"probe":true')) {
@@ -94,7 +103,7 @@ function fixture(read: (index: number) => unknown = () => [instance], probeAvail
       }
       writes.push(input);
       events.push('guest');
-      return ok('["result",0,"completed",0,null]\n["done"]\n');
+      return behavior.run?.(input) ?? ok('["result",0,"completed",0,null]\n["done"]\n');
     },
   });
   const outcome = parseApplyResult({
@@ -534,6 +543,72 @@ it('uses the caller probe only for an omitted declaration and forwards its signa
     expect(shellProbes).toHaveLength(explicit ? 0 : 1);
     for (const probe of shellProbes) expect(probe.signal).toBe(signal);
   }
+});
+
+it('verifies a template account with an absent home and passes its requested cwd to the supervisor', async () => {
+  const { driver, calls, writes } = fixture(undefined, true, {
+    account: (argv) => {
+      if (argv.at(-1) === '/etc/passwd') return ok('worker:x:1234:1235::/nonexistent:/bin/sh\n');
+      if (argv.at(-1) === '/etc/group') return ok('extra:x:1236:worker\n');
+      if (argv.includes('--chdir=/nonexistent'))
+        return { ...ok(), exitCode: 1, stderr: 'No such file or directory' };
+    },
+  });
+  expect(
+    await convergeTemplate(
+      driver,
+      template({ remoteUser: 'worker', userEnvProbe: 'none' }),
+      'guest',
+      { ...options, steps: [templateRun] },
+    ),
+  ).toMatchObject({ status: 'completed' });
+  expect(calls.find((call) => call.args?.at(-1) === '/bin/true')?.args).toContain('--chdir=/');
+  expect(writes).toMatchObject([
+    { steps: [{ as: { uid: 1234, gid: 1235, supplementaryGroups: [1235, 1236] }, cwd: '/tmp' }] },
+  ]);
+});
+
+it('preserves the observed noninteractive environment and selects the account metadata', async () => {
+  const { driver, writes } = fixture(undefined, true, {
+    account: (argv) => {
+      if (argv[1] === '-0')
+        return ok(
+          'PATH=/observed/bin\0LANG=C.UTF-8\0HOME=/root\0USER=root\0LOGNAME=root\0SHELL=/bin/bash\0',
+        );
+      if (argv.at(-1) === '/etc/passwd') return ok('worker:x:1234:1235::/home/worker:/bin/sh\n');
+      if (argv.at(-1) === '/etc/group') return ok('worker:x:1235:\n');
+    },
+  });
+  expect(
+    await convergeTemplate(
+      driver,
+      template({ remoteUser: 'worker', userEnvProbe: 'none' }),
+      'guest',
+      { ...options, steps: [templateRun] },
+    ),
+  ).toMatchObject({ status: 'completed' });
+  expect(writes).toEqual([
+    {
+      steps: [
+        {
+          kind: 'run',
+          argv: templateRun.argv,
+          cwd: templateRun.cwd,
+          replaceEnv: true,
+          as: { uid: 1234, gid: 1235, supplementaryGroups: [1235] },
+          env: {
+            PATH: '/observed/bin',
+            LANG: 'C.UTF-8',
+            HOME: '/home/worker',
+            USER: 'worker',
+            LOGNAME: 'worker',
+            SHELL: '/bin/sh',
+            TEMPLATE_VALUE: 'configured',
+          },
+        },
+      ],
+    },
+  ]);
 });
 
 it('reports declared keys and resolves explicit template execution without replaying hooks', async () => {

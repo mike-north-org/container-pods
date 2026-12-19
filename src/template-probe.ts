@@ -161,8 +161,8 @@ export interface PreparedGuest {
   readonly implicitHome: boolean;
 }
 
-/** Read the environment supplied by the guest execution mechanism before user overrides. */
-export async function readGuestEnvironment(
+/** Read only the environment entries supplied by the guest execution mechanism. */
+export async function observeGuestEnvironment(
   exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
   name: string,
 ): Promise<Record<string, string>> {
@@ -176,6 +176,15 @@ export async function readGuestEnvironment(
     const separator = entry.indexOf('=');
     if (separator > 0) environment[entry.slice(0, separator)] = entry.slice(separator + 1);
   }
+  return environment;
+}
+
+/** Preserve launch's separate hostname lookup when the executor omits that variable. */
+export async function readGuestEnvironment(
+  exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
+  name: string,
+): Promise<Record<string, string>> {
+  const environment = await observeGuestEnvironment(exec, name);
   if (!Object.hasOwn(environment, 'HOSTNAME')) {
     const hostname = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/hostname']);
     if (hostname.exitCode !== 0 || hostname.signal !== null || !hostname.stdout.trim())
@@ -317,6 +326,7 @@ export function guestCommand(
   account: GuestAccount,
   argv: readonly string[],
   environment?: Readonly<Record<string, string>>,
+  cwd = account.home,
 ): readonly string[] {
   if (account.groups === undefined) throw new Error('Guest groups are unavailable');
   const groups = account.groups ?? [];
@@ -332,20 +342,21 @@ export function guestCommand(
     '--',
     '/usr/bin/env',
     '-i',
-    `--chdir=${account.home}`,
+    `--chdir=${cwd}`,
     '--',
     ...Object.entries(environment ?? {}).map(([key, value]) => `${key}=${value}`),
     ...argv,
   ];
 }
 
-/** Check that the guest can enter the requested credentials before running user hooks. */
+/** Verify credential setup. Launch also checks home access by default. */
 export async function verifyGuestCredentials(
   exec: (name: string, argv: readonly string[]) => Promise<ExecResult>,
   name: string,
   account: GuestAccount,
+  cwd = account.home,
 ): Promise<void> {
-  const result = await exec(name, guestCommand(account, ['/bin/true']));
+  const result = await exec(name, guestCommand(account, ['/bin/true'], undefined, cwd));
   if (result.exitCode !== 0 || result.signal !== null)
     throw new Error(
       `Guest credential setup using /usr/bin/env, /usr/bin/setpriv and /bin/true failed: ${result.stderr || 'command failed'}`,

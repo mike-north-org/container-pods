@@ -543,9 +543,12 @@ actions as `updateGuest`. A run can select explicit numeric credentials or
 `as: 'template-user'`. Only template-user runs use `remoteUser`,
 `userEnvProbe` and `remoteEnv`. Supply `templateExecution.userWhenOmitted` and
 `templateExecution.probeWhenOmitted` when those declarations are omitted. Run
-environment precedence is the guest's effective environment, the user's shell
-probe, `remoteEnv`, then the run's own `env`. Every run supplies its own `cwd`.
-A selected shell probe runs the account's shell startup files. Its lifetime is
+environment starts with the environment observed through guest exec. The selected
+account supplies `HOME`, `USER`, `LOGNAME` and `SHELL`. Effective instance
+environment settings, shell probe output, `remoteEnv` and the run's own `env`
+then apply in that order. Every run supplies its own `cwd`, which is checked
+under the requested credentials.
+A selected shell probe starts in the account's home and runs its shell startup files. Its lifetime is
 controlled by the caller's signal. Streaming uses the same awaited `onOutput`
 sink and step index paths as `updateGuest`.
 
