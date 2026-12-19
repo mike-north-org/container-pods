@@ -3,10 +3,8 @@ import { execFileSync } from 'node:child_process';
 import console from 'node:console';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, relative, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
-import ts from 'typescript';
-import { validateContents } from './pack-contents.mjs';
 import { requiredEntries } from './pack-audit.mjs';
 
 const root = resolve(import.meta.dirname, '..');
@@ -25,15 +23,6 @@ try {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', temp], root))[0];
   const files = packed.files.map((file) => file.path);
   console.log(`Tarball size: ${packed.size} bytes\n${files.join('\n')}`);
-  const config = ts.readConfigFile(join(root, 'tsconfig.build.json'), ts.sys.readFile);
-  const parsed = ts.parseJsonConfigFileContent(config.config, ts.sys, root);
-  if (config.error || parsed.errors.length) throw new Error('Invalid build configuration');
-  const expected = parsed.fileNames.flatMap((file) => {
-    const base = relative(join(root, 'src'), file).replace(/\.ts$/, '');
-    return [`dist/${base}.js`, `dist/${base}.d.ts`];
-  });
-  validateContents(files, expected);
-
   writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run('npm', ['install', '--omit=dev', join(temp, packed.filename)]);
   const installed = join(temp, 'node_modules', manifest.name);
@@ -43,7 +32,7 @@ try {
     '--experimental-import-meta-resolve',
     join(root, 'scripts/pack-resolve.mjs'),
     installed,
-    JSON.stringify(files.filter((name) => name.endsWith('.js'))),
+    JSON.stringify(files),
   ]);
   const entries = Object.keys(published.exports).filter((entry) => entry !== './package.json');
   const imports = entries.map((entry) =>

@@ -17,6 +17,52 @@ import process from 'node:process';
 
 const root = resolve(import.meta.dirname, '..');
 
+test('consumer-only dependency does not authorize a package import', () => {
+  const temp = mkdtempSync(join(tmpdir(), 'pack-consumer-dep-'));
+  try {
+    const installed = join(temp, 'node_modules/container-pods');
+    const dependency = join(temp, 'node_modules/consumer-only');
+    mkdirSync(installed, { recursive: true });
+    mkdirSync(dependency, { recursive: true });
+    writeFileSync(
+      join(temp, 'package.json'),
+      JSON.stringify({ dependencies: { 'consumer-only': '1.0.0' } }),
+    );
+    writeFileSync(
+      join(dependency, 'package.json'),
+      JSON.stringify({ name: 'consumer-only', version: '1.0.0', main: 'index.js' }),
+    );
+    writeFileSync(join(dependency, 'index.js'), 'module.exports = 1;');
+    writeFileSync(
+      join(installed, 'package.json'),
+      JSON.stringify({ type: 'module', exports: { '.': './index.js' } }),
+    );
+    writeFileSync(
+      join(installed, 'index.js'),
+      "export const deferred = () => import('consumer-only');",
+    );
+    assert.throws(
+      () =>
+        execFileSync(
+          process.execPath,
+          [
+            '--experimental-import-meta-resolve',
+            join(root, 'scripts/pack-resolve.mjs'),
+            installed,
+            JSON.stringify(['package.json', 'index.js']),
+          ],
+          { stdio: 'pipe' },
+        ),
+      (error) => {
+        assert.match(String(error.stderr), /Undeclared runtime dependency: consumer-only/);
+        return true;
+      },
+    );
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+});
+
 test('packed smoke rejects archive and consumer regressions', { timeout: 180000 }, () => {
   const temp = mkdtempSync(join(tmpdir(), 'pack-regression-'));
   try {
@@ -60,26 +106,42 @@ test('packed smoke rejects archive and consumer regressions', { timeout: 180000 
     smokeFails(/Forbidden archive entry: dist\/__fixtures__\/host/);
     rmSync(join(temp, 'src/__fixtures__'), { recursive: true });
     rmSync(join(temp, 'dist/__fixtures__'), { recursive: true });
+    mkdirSync(join(temp, 'src/pod-fixtures'));
+    writeFileSync(join(temp, 'src/pod-fixtures/host.ts'), 'export const sample = 1;');
+    execFileSync(
+      process.execPath,
+      ['node_modules/typescript/bin/tsc', '-p', 'tsconfig.build.json'],
+      { cwd: temp },
+    );
+    smokeFails(/Forbidden archive entry: dist\/pod-fixtures\/host/);
+    rmSync(join(temp, 'src/pod-fixtures'), { recursive: true });
+    rmSync(join(temp, 'dist/pod-fixtures'), { recursive: true });
+    writeFileSync(
+      indexPath,
+      `${index}\nexport const deferred = () => import('../../../package.json', { with: { type: 'json' } });\n`,
+    );
+    smokeFails(/outside|not shipped/i);
     writeFileSync(
       indexPath,
       `${index}\nexport const deferred = () => import('./.pack-resolver.mjs');\n`,
     );
-    smokeFails(/ENOENT/);
+    smokeFails(/not shipped/);
     writeFileSync(indexPath, `${index}\nexport const deferred = () => import('./readers');\n`);
-    smokeFails(/ENOENT/);
+    smokeFails(/not shipped/);
     writeFileSync(indexPath, index);
     const manifest = JSON.parse(original);
     manifest.exports['./conformance'].default = './dist/exec.js';
+    manifest.exports['./retain'] = './dist/conformance.js';
     writeFileSync(manifestPath, JSON.stringify(manifest));
     smokeFails(/does not provide an export named 'podDriverConformance'/);
     manifest.exports['./conformance'].default = './dist/conformance.js';
-    // The extra runtime entry works, but its declaration does not define a module.
+    delete manifest.exports['./retain'];
+    // The extra runtime entry works, but has no declaration.
     writeFileSync(join(temp, 'src/extra.ts'), 'export const extra = 1;');
     writeFileSync(join(temp, 'dist/extra.js'), 'export const extra = 1;');
-    writeFileSync(join(temp, 'dist/extra.d.ts'), '');
     manifest.exports['./extra'] = './dist/extra.js';
     writeFileSync(manifestPath, JSON.stringify(manifest));
-    smokeFails(/TS2306/);
+    smokeFails(/TS7016/);
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }

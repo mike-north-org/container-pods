@@ -16,13 +16,15 @@ export function auditSpecifiers(source, dependencies, resolve) {
     source,
     ts.ScriptTarget.Latest,
     true,
-    ts.ScriptKind.JS,
+    ts.ScriptKind.TS,
   );
   function check(node) {
     let specifier;
     let kind = 'import';
     if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node))
       specifier = node.moduleSpecifier;
+    if (ts.isImportTypeNode(node) && ts.isLiteralTypeNode(node.argument))
+      specifier = node.argument.literal;
     if (
       ts.isCallExpression(node) &&
       (node.expression.kind === ts.SyntaxKind.ImportKeyword ||
