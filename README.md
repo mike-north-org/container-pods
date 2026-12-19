@@ -477,6 +477,13 @@ or clean up. A later invocation makes new observations. Initialization is
 refused when the daemon's pristine state cannot be established. Baselines cover
 the 5.21 and 6.10 series; a different series or a changed observed shape is
 refused. Patch versions within a supported series are accepted.
+An `initialize` conflict with reason `existing-state` includes
+`evidence.kind = 'pristine-mismatch'` and a `differences` list. Each entry
+names a JSON Pointer path and the observed and expected shapes (`missing`,
+`null`, `array`, or a JavaScript primitive type). Equal shapes at a listed
+path mean the values differ. Host values are not included; paths can contain
+resource or configuration names. An occupied unmanaged network is reported
+separately at `/requested/networks`.
 
 An optional local account and its existing socket-access group authorize a
 membership append. That group can grant root-equivalent control over the host.

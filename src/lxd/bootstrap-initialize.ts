@@ -7,7 +7,7 @@ import {
 } from './bootstrap-observation.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 import type { BootstrapPreseed } from './bootstrap-preseed.js';
-import { isPristineObservation } from './bootstrap-pristine.js';
+import { isPristineObservation, pristineDifferences } from './bootstrap-pristine.js';
 
 /** Independent requested-state and full pristine observations from one ready daemon. */
 export interface InitializationObservation {
@@ -72,6 +72,21 @@ export async function ensureBootstrapInitialized(
         status: 'conflict',
         reason: 'existing-state',
         mayHaveChanged: false,
+        evidence: {
+          kind: 'pristine-mismatch',
+          differences: [
+            ...pristineDifferences(before.pristine, baseline),
+            ...(occupiedNetwork
+              ? [
+                  {
+                    path: '/requested/networks',
+                    observed: 'unmanaged name occupied',
+                    expected: 'unoccupied name',
+                  },
+                ]
+              : []),
+          ],
+        },
       };
     dispatched = true;
     const result = await exec({

@@ -40,19 +40,15 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       ).toEqual(['already-satisfied', 'changed']);
     }
     for (const outcomes of concurrent) {
-      expect(outcomes.map((outcome) => outcome.step)).toEqual([
-        'snapd',
-        'install',
-        'ready',
-        'initialize',
-        'membership',
-        'verify-access',
-      ]);
-      expect(outcomes[1]?.status).toBe(outcomes[3]?.status);
-      expect(outcomes[0]?.status).toBe('already-satisfied');
-      expect(outcomes[2]?.status).toBe('already-satisfied');
-      expect(outcomes[4]?.status).toBe('skipped');
-      expect(outcomes[5]?.status).toBe('skipped');
+      expect(
+        outcomes.map((outcome) => outcome.step),
+        JSON.stringify(outcomes),
+      ).toEqual(['snapd', 'install', 'ready', 'initialize', 'membership', 'verify-access']);
+      expect(outcomes[1]?.status, JSON.stringify(outcomes)).toBe(outcomes[3]?.status);
+      expect(outcomes[0]?.status, JSON.stringify(outcomes)).toBe('already-satisfied');
+      expect(outcomes[2]?.status, JSON.stringify(outcomes)).toBe('already-satisfied');
+      expect(outcomes[4]?.status, JSON.stringify(outcomes)).toBe('skipped');
+      expect(outcomes[5]?.status, JSON.stringify(outcomes)).toBe('skipped');
     }
     const poolBefore = await rootExec({
       command: 'lxc',
@@ -65,7 +61,10 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
     expect(poolBefore.exitCode).toBe(0);
     expect(profileBefore.exitCode).toBe(0);
     const second = await bootstrapLxd(options);
-    expect(second.map((outcome) => outcome.status)).toEqual([
+    expect(
+      second.map((outcome) => outcome.status),
+      JSON.stringify(second),
+    ).toEqual([
       'already-satisfied',
       'already-satisfied',
       'already-satisfied',
@@ -87,7 +86,10 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       ...options,
       preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\n    config:\n      user.note: different\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
     });
-    expect(conflicting.find((outcome) => outcome.step === 'initialize')).toMatchObject({
+    expect(
+      conflicting.find((outcome) => outcome.step === 'initialize'),
+      JSON.stringify(conflicting),
+    ).toMatchObject({
       status: 'conflict',
       reason: 'existing-state',
       mayHaveChanged: false,
@@ -138,10 +140,16 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
         membership: { account, group },
         accessExec,
       });
-      expect(outcomes.find((outcome) => outcome.step === 'membership')).toMatchObject({
+      expect(
+        outcomes.find((outcome) => outcome.step === 'membership'),
+        JSON.stringify(outcomes),
+      ).toMatchObject({
         status: 'changed',
       });
-      expect(outcomes.find((outcome) => outcome.step === 'verify-access')).toMatchObject({
+      expect(
+        outcomes.find((outcome) => outcome.step === 'verify-access'),
+        JSON.stringify(outcomes),
+      ).toMatchObject({
         status: 'already-satisfied',
       });
     } finally {

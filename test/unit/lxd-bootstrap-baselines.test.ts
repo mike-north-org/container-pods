@@ -1,7 +1,7 @@
 /** Captured series are accepted only when their complete state remains pristine. */
 import { expect, it } from 'vitest';
 import { selectBootstrapBaseline } from '../../src/lxd/bootstrap-baselines.js';
-import { isPristineObservation } from '../../src/lxd/bootstrap-pristine.js';
+import { isPristineObservation, pristineDifferences } from '../../src/lxd/bootstrap-pristine.js';
 import { pristine521, pristine610 } from '../../src/lxd/bootstrap-fixtures.js';
 
 const accepted = (value: unknown) => isPristineObservation(value, selectBootstrapBaseline(value));
@@ -38,4 +38,24 @@ it('requires valid variable fields', () => {
   expect(accepted(observation)).toBe(true);
   operation.created_at = 'invalid';
   expect(accepted(observation)).toBe(false);
+});
+
+it('reports only actual differences, including malformed variable values and missing fields', () => {
+  const observation = structuredClone(pristine610);
+  observation.config['volatile.uuid'] = 'private-invalid-value';
+  const operation = observation.operations.success[0];
+  if (!operation) throw new Error('Missing captured operation');
+  operation.created_at = 'another-private-value';
+  const altered = { ...observation, profiles: [], extra: ['private'] };
+  const differences = pristineDifferences(altered, pristine610);
+  expect(differences).toEqual(
+    expect.arrayContaining([
+      { path: '/config/volatile.uuid', observed: 'string', expected: 'string' },
+      { path: '/operations/success/0/created_at', observed: 'string', expected: 'string' },
+      { path: '/profiles/0', observed: 'missing', expected: 'object' },
+      { path: '/extra', observed: 'array', expected: 'missing' },
+    ]),
+  );
+  expect(JSON.stringify(differences)).not.toContain('private');
+  expect(pristineDifferences(pristine610, pristine610)).toEqual([]);
 });

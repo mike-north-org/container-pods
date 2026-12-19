@@ -1,5 +1,49 @@
 /** Compare a complete daemon observation with a trusted version-specific baseline. */
 import { pristine521, pristine610 } from './bootstrap-fixtures.js';
+import type { BootstrapPristineDifference } from './bootstrap-outcome.js';
+
+/** Describe mismatches without placing host-specific values in the report. Paths use JSON Pointer escaping. */
+export function pristineDifferences(
+  observation: unknown,
+  baseline: unknown,
+): BootstrapPristineDifference[] {
+  const differences: BootstrapPristineDifference[] = [];
+  const captured = baseline === pristine521 || baseline === pristine610;
+  const shape = (value: unknown, present: boolean): string =>
+    !present ? 'missing' : value === null ? 'null' : Array.isArray(value) ? 'array' : typeof value;
+  const visit = (
+    actual: unknown,
+    expected: unknown,
+    parts: string[],
+    actualPresent = true,
+    expectedPresent = true,
+  ): void => {
+    const path = parts.join('.');
+    if (actualPresent && expectedPresent && equal(actual, expected, path, captured)) return;
+    if (
+      actualPresent &&
+      expectedPresent &&
+      actual !== null &&
+      expected !== null &&
+      typeof actual === 'object' &&
+      typeof expected === 'object' &&
+      Array.isArray(actual) === Array.isArray(expected)
+    ) {
+      const a = actual as Record<string, unknown>;
+      const b = expected as Record<string, unknown>;
+      for (const key of new Set([...Object.keys(b), ...Object.keys(a)]))
+        visit(a[key], b[key], [...parts, key], Object.hasOwn(a, key), Object.hasOwn(b, key));
+      return;
+    }
+    differences.push({
+      path: `/${parts.map((part) => part.replace(/~/g, '~0').replace(/\//g, '~1')).join('/')}`,
+      observed: shape(actual, actualPresent),
+      expected: shape(expected, expectedPresent),
+    });
+  };
+  visit(observation, baseline, []);
+  return differences;
+}
 
 /** Writable configuration values must be present as string maps. */
 function stringMap(value: unknown): boolean {

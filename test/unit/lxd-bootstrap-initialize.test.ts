@@ -159,6 +159,30 @@ it('refuses a partial existing state without dispatch', async () => {
   });
 });
 
+it('reports every differing path without exposing observed values', async () => {
+  const exec: Exec = () => {
+    throw new Error('unexpected write');
+  };
+  const read = () =>
+    Promise.resolve({
+      requested: empty,
+      identity,
+      pristine: { ...baseline, clustered: true, config: { 'user.note': 'secret' } },
+    });
+  const result = await ensureBootstrapInitialized(exec, wanted, baseline, read);
+  expect(result).toMatchObject({
+    status: 'conflict',
+    evidence: {
+      kind: 'pristine-mismatch',
+      differences: [
+        { path: '/clustered', observed: 'boolean', expected: 'boolean' },
+        { path: '/config/user.note', observed: 'string', expected: 'missing' },
+      ],
+    },
+  });
+  expect(JSON.stringify(result)).not.toContain('secret');
+});
+
 it('does not initialize when a requested-state collection is malformed', async () => {
   let writes = 0;
   const exec: Exec = () => {

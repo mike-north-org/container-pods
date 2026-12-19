@@ -14,6 +14,7 @@ export {
 } from './readers.js';
 export { bootstrapLxd } from './lxd/bootstrap.js';
 export type { LxdBootstrapOptions } from './lxd/bootstrap-options.js';
+export type { BootstrapPristineDifference } from './lxd/bootstrap-outcome.js';
 export type {
   BootstrapStep,
   BootstrapOutcome,

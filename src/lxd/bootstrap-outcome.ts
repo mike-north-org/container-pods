@@ -13,6 +13,15 @@ export type BootstrapEvidence =
   | { readonly kind: 'membership'; readonly account: string; readonly group: string }
   | { readonly kind: 'access'; readonly account: string; readonly group: string };
 
+/** A JSON pointer and the types present on each side of a pristine comparison.
+ * Values are withheld; equal types at a listed path mean their values differ.
+ */
+export interface BootstrapPristineDifference {
+  readonly path: string;
+  readonly observed: string;
+  readonly expected: string;
+}
+
 /** Why a requested stage could not be confirmed. */
 export type BootstrapReason =
   | 'wrong-channel'
@@ -41,6 +50,11 @@ export type BootstrapOutcome =
       readonly status: 'conflict' | 'failed' | 'unverified';
       readonly reason: BootstrapReason;
       readonly mayHaveChanged: boolean;
+      /** Present for initialization conflicts; values are represented by shape only. */
+      readonly evidence?: {
+        readonly kind: 'pristine-mismatch';
+        readonly differences: readonly BootstrapPristineDifference[];
+      };
     }
   | {
       readonly step: BootstrapStep;

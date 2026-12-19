@@ -106,12 +106,37 @@ export function decodeBootstrapHostResult(text: string): BootstrapHostResult {
       if (
         stopped ||
         (index === 5 && membershipSkipped) ||
-        !only(row, ['step', 'status', 'reason', 'mayHaveChanged']) ||
+        !only(row, ['step', 'status', 'reason', 'mayHaveChanged', 'evidence']) ||
         typeof row.reason !== 'string' ||
         !reasons.includes(row.reason) ||
         typeof row.mayHaveChanged !== 'boolean'
       )
         throw new TypeError('Invalid bootstrap report');
+      if (row.evidence !== undefined) {
+        const evidence: unknown = row.evidence;
+        if (
+          index !== 3 ||
+          row.status !== 'conflict' ||
+          row.reason !== 'existing-state' ||
+          typeof evidence !== 'object' ||
+          evidence === null ||
+          Array.isArray(evidence) ||
+          !only(evidence as Record<string, unknown>, ['kind', 'differences']) ||
+          (evidence as Record<string, unknown>).kind !== 'pristine-mismatch' ||
+          !Array.isArray((evidence as Record<string, unknown>).differences) ||
+          !((evidence as Record<string, unknown>).differences as unknown[]).every(
+            (item: unknown) =>
+              typeof item === 'object' &&
+              item !== null &&
+              !Array.isArray(item) &&
+              only(item as Record<string, unknown>, ['path', 'observed', 'expected']) &&
+              ['path', 'observed', 'expected'].every(
+                (key) => typeof (item as Record<string, unknown>)[key] === 'string',
+              ),
+          )
+        )
+          throw new TypeError('Invalid bootstrap report');
+      }
       stopped = true;
     } else if (row.status === 'skipped') {
       if (!only(row, ['step', 'status', 'reason'])) throw new TypeError('Invalid bootstrap report');
