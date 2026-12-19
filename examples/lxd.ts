@@ -1,4 +1,4 @@
-/** Launch and clean up a pod on an initialized local LXD node. */
+/** Launch and clean up a pod on local LXD. Set LXD_EXAMPLE_POOL to an existing storage pool. */
 import { randomBytes } from 'node:crypto';
 import { pathToFileURL } from 'node:url';
 import type { Exec } from 'container-pods';
@@ -52,6 +52,8 @@ export function verifyProfile(status: string | undefined, observed: unknown): vo
 /** Run the example; serialize changes to the chosen resource names. */
 // prettier-ignore
 export async function main(): Promise<void> {
+  const pool = process.env.LXD_EXAMPLE_POOL;
+  if (!pool) throw new Error('Set LXD_EXAMPLE_POOL to an existing storage pool');
   // Select the local daemon socket used by this node's LXD snap installation.
   const local = localExec(createLocalExec(), '/var/snap/lxd/common/lxd/unix.socket');
   const lxc = async (args: string[]): Promise<string> => {
@@ -76,7 +78,7 @@ export async function main(): Promise<void> {
   let attemptedProfile = false, attemptedPod = false;
   await withCleanup(async () => {
     // Create a profile with a unique ownership marker and concrete guest configuration.
-    const profile = parseNodeProfile({ profiles: [{ name: profileName, config: { 'environment.EXAMPLE': 'ready', 'user.example-owner': name }, devices: { root: { type: 'disk', path: '/', pool: 'default' } } }] });
+    const profile = parseNodeProfile({ profiles: [{ name: profileName, config: { 'environment.EXAMPLE': 'ready', 'user.example-owner': name }, devices: { root: { type: 'disk', path: '/', pool } } }] });
     if (!profile.ok) throw new Error(profile.error);
     attemptedProfile = true;
     const prepared = await driver.prepare(profile.value);
@@ -87,7 +89,7 @@ export async function main(): Promise<void> {
     if (!template.ok) throw new Error(template.error);
     const launch = await launchTemplate({ ...driver, create: async (image, pod) => {
       attemptedPod = true;
-      await lxc(['--project', 'default', 'init', '--profile', 'default', '--profile', profileName, '--', image, pod]);
+      await lxc(['--project', 'default', 'init', '--profile', profileName, '--', image, pod]);
     } }, template.value, name);
     const failed = launch.steps.find((step) => 'status' in step && step.status === 'failed');
     if (failed) throw new Error(`Template launch failed: ${JSON.stringify(failed)}`);

@@ -1,5 +1,8 @@
 /** Creation must receive the prepared root disk profile before LXD initializes the pod. */
-import { expect, it, vi } from 'vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 const { exec, driver, launch } = vi.hoisted(() => ({
   exec: vi.fn(),
@@ -13,14 +16,16 @@ vi.mock('container-pods', async (original) => ({
   launchTemplate: launch,
 }));
 it('prepares a root disk and attaches its profile at init', async () => {
+  vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
   let profileName = '';
   const calls: string[][] = [];
+  const shared = { devices: { 'system-disk': { type: 'disk', path: '/', pool: 'fast' } } };
   driver.get.mockResolvedValue(undefined);
   driver.prepare.mockImplementation(
     (profile: { profiles: { name: string; devices: unknown }[] }) => {
       profileName = profile.profiles[0]?.name ?? '';
       expect(profile.profiles[0]?.devices).toEqual({
-        root: { type: 'disk', path: '/', pool: 'default' },
+        root: { type: 'disk', path: '/', pool: 'fast' },
       });
       return Promise.resolve([{ status: 'created' }]);
     },
@@ -43,10 +48,14 @@ it('prepares a root disk and attaches its profile at init', async () => {
   await expect(main()).rejects.toThrow();
   const init = calls.find((args) => args.includes('init'));
   expect(init).toContain(profileName);
-  expect(init).toContain('--profile');
+  expect(init?.filter((arg) => arg === '--profile')).toHaveLength(1);
+  expect(init?.[init.indexOf('--profile') + 1]).toBe(profileName);
+  expect(calls.some((args) => args.some((arg) => arg.includes('/profiles/default')))).toBe(false);
+  expect(shared.devices['system-disk'].pool).toBe('fast');
 });
 
 it('preserves the failed template step diagnostic', async () => {
+  vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
   driver.get.mockResolvedValue(undefined);
   driver.prepare.mockResolvedValue([{ status: 'created' }]);
   launch.mockResolvedValue({ steps: [{ kind: 'create', status: 'failed', error: 'disk denied' }] });

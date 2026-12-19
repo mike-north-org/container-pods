@@ -159,6 +159,8 @@ jobs:
           CONTAINER_PODS_LXD_PRIVILEGED: '1'
         run: npx vitest run --project lxd test/lxd/lxd-apply.test.ts -t 'LXD CPU weight apply'
       - name: Run packed LXD example
+        env:
+          LXD_EXAMPLE_POOL: default
         run: |
           npm run build
           node --test scripts/example-output.test.mjs scripts/run-lxd-example.test.mjs

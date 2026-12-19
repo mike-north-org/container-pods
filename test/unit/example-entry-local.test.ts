@@ -1,0 +1,93 @@
+/** The actual driver retains local targeting throughout the example. */
+import { afterEach, expect, it, vi } from 'vitest';
+import { FakeLxd } from '../support/fake-lxd.js';
+import type { ExecRequest, ExecResult } from '../../src/index.js';
+
+const fake = vi.hoisted(() => ({ exec: vi.fn() }));
+vi.mock('container-pods', async (original) => ({
+  ...(await original<typeof import('container-pods')>()),
+  createLocalExec: () => fake.exec,
+}));
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
+it('pins all writes and HTTP apply after the configured default changes', async () => {
+  vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
+  const host = new FakeLxd();
+  const calls: ExecRequest[] = [];
+  const result = (stdout = ''): ExecResult => ({ exitCode: 0, stdout, stderr: '', signal: null });
+  let switched = false;
+  let profile: Record<string, unknown> | undefined;
+  const shared = {
+    name: 'default',
+    devices: { 'system-disk': { type: 'disk', path: '/', pool: 'fast' } },
+  };
+  fake.exec.mockImplementation((request: ExecRequest) => {
+    calls.push(request);
+    const args = [...(request.args ?? [])];
+    if (request.command === 'printenv')
+      return Promise.resolve(
+        args[0] === 'LXD_SOCKET'
+          ? result(`${request.env?.LXD_SOCKET ?? ''}\n`)
+          : { ...result(), exitCode: 1 },
+      );
+    if (request.command === 'which') return Promise.resolve(result('/usr/bin/lxc\n'));
+    if (request.command === 'readlink') return Promise.resolve(result('/usr/bin/lxc\n'));
+    if (request.command === 'curl')
+      return Promise.resolve({ ...result('HTTP/1.1 500 Error\r\n\r\n{}'), exitCode: 22 });
+    if (request.command !== 'env' || args[1] !== 'lxc') throw new Error('Unexpected command');
+    if (switched && !args.includes('--force-local')) throw new Error('Nonlocal daemon selected');
+    if (args.includes('remote') && args.includes('list'))
+      return Promise.resolve(result(JSON.stringify({ local: { Addr: 'unix://' } })));
+    if (args.some((arg) => arg.includes('recursion=1'))) {
+      switched = true;
+      return Promise.resolve(result(JSON.stringify(profile ? [shared, profile] : [shared])));
+    }
+    if (args.includes('POST') && args.some((arg) => arg.includes('/1.0/profiles'))) {
+      profile = JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>;
+      return Promise.resolve(result());
+    }
+    if (args.includes('DELETE') && args.some((arg) => arg.includes('/1.0/profiles/'))) {
+      profile = undefined;
+      return Promise.resolve(result());
+    }
+    if (args.some((arg) => arg.includes('/1.0/profiles/')))
+      return Promise.resolve(result(JSON.stringify(profile)));
+    if (args.includes('exec')) return Promise.resolve(result('ready\n'));
+    const force = args.indexOf('--force-local');
+    if (force >= 0) args.splice(force, 1);
+    const init = args.indexOf('init');
+    if (init >= 0) args.splice(init + 1, 2);
+    return host.exec({ ...request, args });
+  });
+  const { main } = await import('../../examples/lxd.js');
+  await expect(main()).rejects.toThrow();
+  const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
+  expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
+  expect(cli.some((request) => request.args?.includes('POST'))).toBe(true);
+  expect(cli.some((request) => request.args?.includes('init'))).toBe(true);
+  expect(cli.some((request) => request.args?.includes('start'))).toBe(true);
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes('DELETE') && request.args.some((arg) => arg.includes('/instances/')),
+    ),
+  ).toBe(true);
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes('DELETE') && request.args.some((arg) => arg.includes('/profiles/')),
+    ),
+  ).toBe(true);
+  expect(
+    cli.some(
+      (request) =>
+        request.args?.includes('--request') &&
+        request.args.some((arg) => arg.includes('/profiles/default')),
+    ),
+  ).toBe(false);
+  expect(shared.devices['system-disk'].pool).toBe('fast');
+  const http = calls.find((request) => request.command === 'curl');
+  expect(http?.args).toContain('/var/snap/lxd/common/lxd/unix.socket');
+});

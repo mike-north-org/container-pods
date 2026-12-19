@@ -12,6 +12,7 @@ vi.mock('container-pods', async (original) => ({
 }));
 
 it.each(['inventory', 'delete'])('checks absence after an uncertain %s', async (fault) => {
+  vi.stubEnv('LXD_EXAMPLE_POOL', 'fast');
   let profileName = '';
   let removed = false;
   driver.get.mockResolvedValue(undefined);
