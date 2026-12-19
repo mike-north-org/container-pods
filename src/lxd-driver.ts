@@ -221,6 +221,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * LXD internal writers can bypass the update lock: for example, a DevLXD
      * update to volatile.last_state.ready can be reverted by this write. That
      * race is outside the guarantee. The ETag also excludes description.
+     * For CPU weight, container root can race init between cgroups during the
+     * membership reads; the target is constrained to an ancestor or self with
+     * the payload name, and the value written is the requested weight.
      * https://github.com/canonical/lxd/issues/18833
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108

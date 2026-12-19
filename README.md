@@ -350,11 +350,11 @@ an attached profile supplies `raw.lxc`, if `limits.cpu.priority` is set, or if
 the project blocks low-level container configuration. Clear removes the local
 weight assignment and restores the live cgroup default of 100. Live CPU
 enforcement requires a local Unix-socket remote, util-linux `nsenter`, and permission to
-write host cgroup files. The write enters the pinned init's mount and cgroup
-namespaces and reads back the same file through its open descriptor. Container
-root controls its mounts and procfs and can redirect the write within its own
-view, potentially making an enforced result misleading. Enforcement is truthful
-for a container that has not remounted its cgroup filesystem. A host
+write host cgroup files. The helper enters only the pinned init's cgroup namespace
+to compare membership with host observations, and writes on the host cgroup mount.
+Container root can race init between cgroups during the four reads. The target is
+constrained to an ancestor or the current cgroup with the payload name, and the
+value written is always the caller's requested weight. A host
 root adversary racing the write is outside the threat model. Memory limits apply to containers with hard enforcement. Values
 must be multiples of 4096 bytes on x86_64 and
 s390x, and 65536 bytes on other or unknown architectures. Clear removes the

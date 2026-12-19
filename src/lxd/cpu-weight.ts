@@ -9,6 +9,8 @@ async function observeLive(
   run: Exec,
   path: string,
   weight: number,
+  project: string,
+  name: string,
   query: (path: string) => Promise<unknown>,
   endpoint: { socket: string; baseUrl: string },
 ): Promise<SettingResult> {
@@ -39,6 +41,9 @@ async function observeLive(
         `${endpoint.baseUrl}${path.replace('?project=', '/state?project=')}`,
         '/proc/self/fd',
         String(weight),
+        `lxc.payload.${project === 'default' ? name : `${project}_${name}`}`,
+        '/proc/self/mountinfo',
+        '/sys/fs/cgroup',
       ],
     });
     if (live.exitCode !== 0)
@@ -142,6 +147,8 @@ export async function applyCpuWeight(
       run,
       path,
       request.action === 'set' ? request.value : 100,
+      project,
+      name,
       query,
       endpoint,
     );

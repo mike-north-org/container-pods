@@ -18,6 +18,30 @@ it.each([
     false,
   ],
   ['changed PID', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1235, 'pass', false],
+  ['host changes', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'hostchange', false],
+  [
+    'relative changes',
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+    1234,
+    'relativechange',
+    false,
+  ],
+  ['non-suffix', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'nonsuffix', false],
+  ['wrong payload', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'wrong', false],
+  [
+    'missing control',
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+    1234,
+    'missingcontrol',
+    false,
+  ],
+  [
+    'write open failure',
+    '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n',
+    1234,
+    'badwrite',
+    false,
+  ],
   ['failed entry', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'fail', false],
   ['missing nsenter', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'missing', false],
   ['zero', '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n', 1234, 'pass', false, '0'],
@@ -50,18 +74,25 @@ it.each([
   try {
     const init = join(root, 'proc', '1234');
     const fds = join(root, 'fds');
-    const weight = join(root, 'cpu.weight');
+    const hierarchy = join(root, 'hierarchy');
+    const payload = join(hierarchy, 'lxc.payload.pod');
+    const weight = join(payload, 'cpu.weight');
     const mount = join(root, 'mountinfo');
     await mkdir(init, { recursive: true });
+    await mkdir(payload, { recursive: true });
     await mkdir(fds);
     await symlink(init, join(fds, '3'));
-    await symlink(weight, join(fds, '4'));
+    await symlink(mode === 'badwrite' ? root : weight, join(fds, '4'));
     if (mode === 'mismatch' || mode === 'extra') {
       const readback = join(root, 'readback');
       await writeFile(readback, mode === 'mismatch' ? '99\n' : '500\n\n');
       await symlink(readback, join(fds, '5'));
     } else await symlink(weight, join(fds, '5'));
-    await writeFile(weight, '100\n');
+    if (mode !== 'missingcontrol') await writeFile(weight, '100\n');
+    await writeFile(
+      join(init, 'cgroup'),
+      mode === 'wrong' ? '0::/wrong/init.scope\n' : '0::/lxc.payload.pod/init.scope\n',
+    );
     await writeFile(mount, mountinfo);
     const curl = join(root, 'curl');
     await writeFile(
@@ -73,11 +104,19 @@ it.each([
     await symlink('/usr/bin/awk', awk);
     if (mode !== 'missing') {
       const nsenter = join(root, 'nsenter');
+      const action =
+        mode === 'hostchange'
+          ? 'printf "0::/lxc.payload.pod/other\\n" > "$FIX_FDS/3/cgroup"\nprintf "0::/init.scope\\n"'
+          : mode === 'relativechange'
+            ? 'if test -e "$FIX_FDS/seen"; then printf "0::/other\\n"; else : > "$FIX_FDS/seen"; printf "0::/init.scope\\n"; fi'
+            : mode === 'nonsuffix'
+              ? 'printf "0::/elsewhere\\n"'
+              : 'printf "0::/init.scope\\n"';
       await writeFile(
         nsenter,
         mode === 'fail'
           ? '#!/bin/sh\nexit 1\n'
-          : '#!/bin/sh\ntest "$1" = "--mount=$FIX_FDS/3/ns/mnt" || exit 1\ntest "$2" = "--cgroup=$FIX_FDS/3/ns/cgroup" || exit 1\ntest "$3" = -- || exit 1\nshift 3\nexec /bin/sh -c "$3" "$4" "$5" "$FIX_MOUNT" "$FIX_WEIGHT" "$FIX_FDS"\n',
+          : `#!/bin/sh\ntest "$1" = "--cgroup=$FIX_FDS/3/ns/cgroup" || exit 1\ntest "$2" = -- || exit 1\n${action}\n`,
       );
       await chmod(nsenter, 0o700);
     }
@@ -94,6 +133,9 @@ it.each([
       'http://lxd/state',
       fds,
       weightInput,
+      'lxc.payload.pod',
+      mount,
+      hierarchy,
     ];
     const result = await createLocalExec()({
       command,
@@ -104,10 +146,21 @@ it.each([
     else {
       expect(result.exitCode).not.toBe(0);
       expect(result.stderr.trim()).not.toBe('');
+      if (mode === 'missing') expect(result.stderr).toContain('nsenter unavailable');
+      if (mode === 'missingcontrol') expect(result.stderr).toContain('Cannot open cpu.weight');
+      if (mode === 'badwrite')
+        expect(result.stderr).toContain('Cannot open cpu.weight for writing');
+      if (mode === 'fail') expect(result.stderr).toContain('Cannot read namespace membership');
+      if (pid !== 1234) expect(result.stderr).toContain('Init changed or stopped');
+      if (['mount root', 'filesystem', 'multiple mounts'].includes(_label))
+        expect(result.stderr).toContain('Invalid host cgroup mount');
+      if (['hostchange', 'relativechange', 'nonsuffix', 'wrong'].includes(mode))
+        expect(result.stderr).toContain('Invalid or changed membership');
     }
-    expect(await readFile(weight, 'utf8')).toBe(
-      succeeds || mode === 'mismatch' || mode === 'extra' ? '500\n' : '100\n',
-    );
+    if (mode !== 'missingcontrol')
+      expect(await readFile(weight, 'utf8')).toBe(
+        succeeds || mode === 'mismatch' || mode === 'extra' ? '500\n' : '100\n',
+      );
   } finally {
     await rm(root, { recursive: true, force: true });
   }

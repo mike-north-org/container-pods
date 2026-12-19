@@ -82,14 +82,20 @@ export class FakeLxd {
   private observation: ConformanceScenario | undefined;
 
   /** Execute the host helper against an isolated representation of proc and cgroupfs. */
-  private async runWeightHelper(script: string, weight: string): Promise<ExecResult> {
+  private async runWeightHelper(
+    script: string,
+    weight: string,
+    expected: string,
+  ): Promise<ExecResult> {
     const root = await mkdtemp(join(tmpdir(), 'fake-lxd-weight-'));
     try {
       const proc = join(root, 'proc');
       const init = join(proc, '1234');
-      const payload = join(init, 'root', 'sys', 'fs', 'cgroup');
+      const hierarchy = join(root, 'hierarchy');
+      const payload = join(hierarchy, expected);
       const fds = join(root, 'fds');
       await mkdir(payload, { recursive: true });
+      await mkdir(init, { recursive: true });
       await mkdir(fds);
       await symlink(init, join(fds, '3'));
       await symlink(join(payload, 'cpu.weight'), join(fds, '4'));
@@ -98,6 +104,7 @@ export class FakeLxd {
       const initial =
         this.cpuWeight.length > weight.length ? '1'.repeat(weight.length) : this.cpuWeight;
       await writeFile(join(payload, 'cpu.weight'), `${initial}\n`);
+      await writeFile(join(init, 'cgroup'), `0::/${expected}/init.scope\n`);
       await writeFile(join(init, 'mountinfo'), '1 0 0:1 / /sys/fs/cgroup rw - cgroup2 cgroup rw\n');
       const curl = join(root, 'curl');
       await writeFile(
@@ -106,16 +113,26 @@ export class FakeLxd {
       );
       await chmod(curl, 0o700);
       const nsenter = join(root, 'nsenter');
-      await writeFile(
-        nsenter,
-        '#!/bin/sh\nshift 3\nexec /bin/sh -c "$3" "$4" "$5" "$FIX_MOUNT" "$FIX_WEIGHT" "$FIX_FDS"\n',
-      );
+      await writeFile(nsenter, '#!/bin/sh\nprintf "0::/init.scope\\n"\n');
       await chmod(nsenter, 0o700);
       if (this.cpuWeightWriteRefusal)
         return { exitCode: 1, signal: null, stdout: '', stderr: this.cpuWeightWriteRefusal };
       const result = await createLocalExec()({
         command: 'sh',
-        args: ['-c', script, 'cpu-weight', proc, '1234', 'socket', 'http://lxd/state', fds, weight],
+        args: [
+          '-c',
+          script,
+          'cpu-weight',
+          proc,
+          '1234',
+          'socket',
+          'http://lxd/state',
+          fds,
+          weight,
+          expected,
+          join(init, 'mountinfo'),
+          hierarchy,
+        ],
         env: {
           PATH: `${root}:${process.env.PATH ?? ''}`,
           FIX_MOUNT: join(init, 'mountinfo'),
@@ -276,7 +293,11 @@ export class FakeLxd {
     }
     if (request.command === 'sh' && request.args?.[2] === 'cpu-weight') {
       this.cpuWeightWriteAttempts++;
-      return this.runWeightHelper(request.args[1] ?? '', request.args[8] ?? '');
+      return this.runWeightHelper(
+        request.args[1] ?? '',
+        request.args[8] ?? '',
+        request.args[9] ?? '',
+      );
     }
     if (request.command !== 'env' || !request.args) throw new Error('Unexpected executable');
     const prefix = [...request.args];
