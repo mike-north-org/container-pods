@@ -7,6 +7,39 @@ import {
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('pins explicit connections without transport discovery', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+      exec,
+      canStart: () => true,
+    });
+    await driver.start('ctr-1');
+    await driver.remove('ctr-1');
+    expect(calls).toEqual([
+      {
+        command: 'env',
+        args: ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'start', '--', 'node:ctr-1'],
+      },
+      {
+        command: 'env',
+        args: [
+          'LXC_ALIASES=1',
+          'lxc',
+          'query',
+          'node:/1.0/instances/ctr-1?project=chosen',
+          '--request',
+          'DELETE',
+          '--wait',
+        ],
+      },
+    ]);
+  });
   it.each(['123', 'trailing-'])(
     'manages an existing name %s while refusing creation',
     async (name) => {

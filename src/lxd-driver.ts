@@ -196,6 +196,19 @@ export interface LxdDriverOptions {
   readonly streamingExec?: StreamingExec;
   /** LXD project on the client's default remote. */
   readonly project: string;
+  /** Explicit client alias and authenticated HTTP endpoint on the exec node. */
+  readonly connection?: {
+    readonly remote: string;
+    readonly endpoint:
+      | { readonly kind: 'unix'; readonly socketPath: string }
+      | {
+          readonly kind: 'https';
+          readonly url: string;
+          readonly clientCertPath: string;
+          readonly clientKeyPath: string;
+          readonly serverCertPath: string;
+        };
+  };
   /** Returns whether the named pod may be brought into a running state. */
   readonly canStart: (name: string) => boolean | Promise<boolean>;
 }
@@ -203,6 +216,71 @@ export interface LxdDriverOptions {
 /** Construct an LXD driver using the caller's node executor and start fence. */
 export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
+  const connection = options.connection;
+  if (connection && (!connection.remote || /[=:\0]/.test(connection.remote)))
+    throw new TypeError('Invalid LXD remote name');
+  const endpoint = connection?.endpoint;
+  let explicitRemote: LxdRemote | undefined;
+  if (endpoint) {
+    if (endpoint.kind === 'unix') {
+      if (!endpoint.socketPath.startsWith('/') || endpoint.socketPath.includes('\0'))
+        throw new TypeError('Invalid LXD socket');
+      explicitRemote = { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', endpoint.socketPath] };
+    } else {
+      const url = new URL(endpoint.url);
+      if (
+        url.protocol !== 'https:' ||
+        url.username ||
+        url.password ||
+        url.pathname !== '/' ||
+        url.search ||
+        url.hash ||
+        [endpoint.clientCertPath, endpoint.clientKeyPath, endpoint.serverCertPath].some(
+          (p) => !p.startsWith('/') || p.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid LXD HTTPS endpoint');
+      explicitRemote = {
+        baseUrl: url.origin,
+        curlArgs: [
+          '--cert',
+          endpoint.clientCertPath,
+          '--key',
+          endpoint.clientKeyPath,
+          '--cacert',
+          endpoint.serverCertPath,
+        ],
+      };
+    }
+  }
+  /** Bind all supported client operands to the caller-selected alias. */
+  function pinArgs(input: readonly string[]): readonly string[] {
+    if (!connection) return input;
+    const args = [...input];
+    const prefix = `${connection.remote}:`;
+    const pin = (index: number) => {
+      const value = args[index];
+      if (value === undefined) throw new Error('Missing LXD operand');
+      if (!value.startsWith(prefix)) args[index] = prefix + value;
+    };
+    const op = args[0];
+    if (op === 'query') pin(1);
+    else if (op === 'list') {
+      const separator = args.indexOf('--');
+      if (separator < 0) args.push('--', prefix);
+      else if (args[separator + 1]?.endsWith(':')) {
+        if (args[separator + 1] !== prefix) throw new Error('Conflicting LXD remote');
+      } else args.splice(separator + 1, 0, prefix);
+    } else if (op === 'operation') args.push(prefix);
+    else if (op === 'init' || op === 'launch' || op === 'import') pin(args.length - 1);
+    else if (op === 'config') {
+      const separator = args.indexOf('--');
+      pin(separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2);
+    } else if (['start', 'restart', 'pause', 'exec'].includes(op ?? ''))
+      pin(args.indexOf('--') + 1);
+    else throw new Error('Unsupported explicitly scoped LXD command');
+    return args;
+  }
   // LXD validates project names as ASCII entity names and excludes separators.
   // https://github.com/canonical/lxd/blob/main/lxd/project/project.go#L19-L58
   if (
@@ -223,7 +301,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
             'LXC_ALIASES=1',
             'lxc',
             ...(request.args?.[0] === 'query' ? [] : ['--project', project]),
-            ...(request.args ?? []),
+            ...pinArgs(request.args ?? []),
           ],
         }
       : request;
@@ -410,8 +488,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
-          const remote = await resolveLxdRemote(options.exec, remoteName);
-          await verifyLxdIdentity(options.exec, remote, project, remoteName);
+          const remote = explicitRemote ?? (await resolveLxdRemote(options.exec, remoteName));
+          await verifyLxdIdentity(options.exec, remote, project, connection?.remote ?? remoteName);
           return remote;
         })());
       const queryPinned = async (path: string): Promise<unknown> => {
@@ -845,7 +923,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           '-c',
           exportScript,
           'container-pods-export',
-          name,
+          connection ? `${connection.remote}:${name}` : name,
           archive,
           project,
           posix.dirname(archive),
@@ -944,8 +1022,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       )
         throw new TypeError('Invalid NIC or IPv4 address');
       const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
-      const remote = await resolveLxdRemote(options.exec);
-      await verifyLxdIdentity(options.exec, remote, project);
+      const remote = explicitRemote ?? (await resolveLxdRemote(options.exec));
+      await verifyLxdIdentity(options.exec, remote, project, connection?.remote);
       const result = await requestLxd(options.exec, remote, path);
       if (result.status !== 200 || !result.etag) throw new Error('Instance read lacks ETag');
       const envelope: unknown = JSON.parse(result.body);
@@ -1376,14 +1454,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async open(name, signal) {
       // Every fresh client invocation must address the same remote even if
       // another client changes the default after the final observation.
-      const selected = await options.exec({
-        command: 'env',
-        args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const selected = connection
+        ? undefined
+        : await options.exec({
+            command: 'env',
+            args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
+            ...(signal === undefined ? {} : { signal }),
+          });
       // The client appends one LF; any preceding character belongs to the alias.
-      const remote = selected.stdout.replace(/\n$/, '');
-      if (selected.exitCode !== 0 || selected.signal !== null) {
+      const remote = connection?.remote ?? selected?.stdout.replace(/\n$/, '') ?? '';
+      if (selected && (selected.exitCode !== 0 || selected.signal !== null)) {
         throw new Error('Cannot identify the selected LXD remote');
       }
       // List treats equals signs as filters; the first colon separates the

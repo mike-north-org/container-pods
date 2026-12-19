@@ -8,6 +8,12 @@ underlying error. The driver does not restart the instance.
 LXD guest `exec` and `execStream` default to `--force-noninteractive`;
 pass `forceNoninteractive: false` to omit that flag for a call.
 
+To avoid client configuration discovery, provide `connection` alongside the
+project: set `remote` to the lxc alias and `endpoint` to either a Unix socket
+path or an HTTPS URL and client certificate, key, and server certificate paths
+on the exec node. Conditional HTTP writes verify that the alias and endpoint
+identify the same daemon and principal before writing.
+
 Provision and run development workspaces ("pods") on nodes.
 
 A **pod** is a development workspace and the unit this library manages. A
