@@ -21,6 +21,7 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const calls: ExecRequest[] = [];
   const result = (stdout = ''): ExecResult => ({ exitCode: 0, stdout, stderr: '', signal: null });
   let switched = false;
+  let baseRead = false;
   let profile: Record<string, unknown> | undefined;
   const shared = {
     name: 'default',
@@ -76,6 +77,12 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     }
     if (args.some((arg) => arg.includes('/1.0/profiles/')))
       return Promise.resolve(result(JSON.stringify(profile)));
+    if (!baseRead && args.some((arg) => /^\/1\.0\/instances\/[^/]+\?project=default$/.test(arg))) {
+      baseRead = true;
+      return Promise.resolve(
+        result(JSON.stringify({ config: { 'volatile.base_image': 'a'.repeat(64) } })),
+      );
+    }
     if (args.includes('exec')) return Promise.resolve(result('ready\n'));
     const force = args.indexOf('--force-local');
     if (force >= 0) args.splice(force, 1);

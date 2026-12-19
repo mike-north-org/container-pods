@@ -167,10 +167,13 @@ jobs:
           LXD_EXAMPLE_HELPER: sudo
         run: |
           set -o pipefail
+          export LXD_SOCKET="$LXD_EXAMPLE_SOCKET"
           npm run clean
           npm run build
           node --test scripts/example-output.test.mjs scripts/run-lxd-example.test.mjs scripts/assert-lxd-failure.test.mjs scripts/lxd-snapshot.test.mjs
           lxc image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+          export LXD_EXAMPLE_EXPECTED_FINGERPRINT
+          LXD_EXAMPLE_EXPECTED_FINGERPRINT=$(lxc --force-local query "/1.0/images/aliases/$LXD_EXAMPLE_IMAGE?project=default" | jq -er '.target | select(test("^[a-f0-9]{64}$"))')
           snapshot() {
             local phase="$1"
             lxc image list local: --format=json | jq -e --arg alias "$LXD_EXAMPLE_IMAGE" 'any(.[]; any(.aliases[]?; .name == $alias))' > /dev/null

@@ -51,7 +51,12 @@ try {
   if (!process.argv.includes('--typecheck-only')) {
     const output = run(process.execPath, [`${example}.ts`]);
     process.stdout.write(output);
-    validateExampleOutput(output, example, process.platform);
+    validateExampleOutput(
+      output,
+      example,
+      process.platform,
+      process.env.LXD_EXAMPLE_EXPECTED_FINGERPRINT,
+    );
   }
 } finally {
   if (!retained) rmSync(temp, { recursive: true, force: true });

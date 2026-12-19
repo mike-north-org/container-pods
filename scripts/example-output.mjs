@@ -1,8 +1,14 @@
 /** Validate the observed line protocol emitted by the LXD example. */
 import process from 'node:process';
-export function validateExampleOutput(output, example = 'lxd', platform = process.platform) {
+export function validateExampleOutput(
+  output,
+  example = 'lxd',
+  platform = process.platform,
+  expectedFingerprint,
+) {
   const lines = output.trimEnd().split('\n');
   const lxd = [
+    /^base-image=[a-f0-9]{64}$/,
     /^running$/,
     /^memory=enforced$/,
     /^cpu=enforced$/,
@@ -28,6 +34,13 @@ export function validateExampleOutput(output, example = 'lxd', platform = proces
     /^removed$/,
   ];
   if (example !== 'lxd' && example !== 'bare') throw new Error('Unknown example');
+  if (
+    example === 'lxd' &&
+    expectedFingerprint !== undefined &&
+    (!/^[a-f0-9]{64}$/.test(expectedFingerprint) ||
+      lines[0] !== `base-image=${expectedFingerprint}`)
+  )
+    throw new Error('Unexpected base image');
   const expected = example === 'lxd' ? lxd : bare;
   if (
     lines.length !== expected.length ||

@@ -68,8 +68,7 @@ export async function main(): Promise<void> {
     exec: (request) => request.command === 'sh' && helper === 'sudo' ? local({ ...request, command: 'sudo', args: ['-n', 'sh', ...(request.args ?? [])] }) : local(request),
     project: 'default', canStart: () => true,
   });
-  const name = `example-${randomBytes(8).toString('hex')}`, profileName = `${name}-profile`;
-  const fingerprint = localImageFingerprint(JSON.parse(await lxc(['query', '/1.0/images?recursion=1'])) as unknown, image);
+  const name = `example-${randomBytes(8).toString('hex')}`, profileName = `${name}-profile`, fingerprint = localImageFingerprint(JSON.parse(await lxc(['query', '/1.0/images?recursion=1'])) as unknown, image);
   const listProfiles = async (): Promise<unknown[]> => {
     const list: unknown = JSON.parse(await lxc(['query', '/1.0/profiles?project=default&recursion=1']));
     if (!Array.isArray(list)) throw new Error('Invalid profile inventory');
@@ -92,6 +91,7 @@ export async function main(): Promise<void> {
     const launch = await launchTemplate({ ...driver, create: async (_image, pod) => {
       attemptedPod = true; await lxc(['query', '/1.0/instances?project=default', '--request', 'POST', '--data', JSON.stringify({ name: pod, profiles: [profileName], source: { type: 'image', fingerprint } }), '--wait']);
       /* Exercise cleanup after acknowledged creation when requested by the caller. */ if (process.env.LXD_EXAMPLE_FAIL_AFTER_CREATE === '1') throw new Error('induced failure after instance creation');
+      const observed: unknown = JSON.parse(await lxc(['query', `/1.0/instances/${pod}?project=default`])); if (typeof observed !== 'object' || observed === null || !('config' in observed) || typeof observed.config !== 'object' || observed.config === null || !('volatile.base_image' in observed.config) || observed.config['volatile.base_image'] !== fingerprint) throw new Error('Base image mismatch'); console.log(`base-image=${observed.config['volatile.base_image']}`);
     } }, template.value, name);
     const failed = launch.steps.find((step) => 'status' in step && step.status === 'failed');
     if (failed) throw new Error(`Template launch failed: ${JSON.stringify(failed)}`);

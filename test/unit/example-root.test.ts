@@ -25,9 +25,16 @@ it('prepares a root disk and attaches its profile at init', async () => {
   inputs();
   let profileName = '';
   let observedBase = '';
+  let exists = false;
+  let started = false;
+  let createdName = '';
   const calls: string[][] = [];
   const shared = { devices: { 'system-disk': { type: 'disk', path: '/', pool: 'fast' } } };
-  driver.get.mockResolvedValue(undefined);
+  driver.get.mockImplementation(() => Promise.resolve(exists ? { status: 'stopped' } : undefined));
+  driver.forceRemove.mockImplementation(() => {
+    exists = false;
+    return Promise.resolve();
+  });
   driver.prepare.mockImplementation(
     (profile: { profiles: { name: string; devices: unknown }[] }) => {
       profileName = profile.profiles[0]?.name ?? '';
@@ -41,21 +48,35 @@ it('prepares a root disk and attaches its profile at init', async () => {
     async (
       adapter: { create(image: string, name: string): Promise<void> },
       template: { image: string },
+      name: string,
     ) => {
       expect(template.image).toBe(`local:${'a'.repeat(64)}`);
-      await adapter.create(template.image, 'example');
-      throw new Error('stop test');
+      try {
+        await adapter.create(template.image, name);
+        started = true;
+        return { steps: [] };
+      } catch (error) {
+        return {
+          steps: [
+            { kind: 'create', status: 'failed', error: String(error).replace(/^Error: /, '') },
+          ],
+        };
+      }
     },
   );
   exec.mockImplementation((request: { args: string[] }) => {
     calls.push(request.args);
     if (request.args.includes('/1.0/instances?project=default') && request.args.includes('POST')) {
       const body = JSON.parse(request.args[request.args.indexOf('--data') + 1] ?? '{}') as {
+        name?: string;
         source?: { fingerprint?: string };
       };
-      observedBase = body.source?.fingerprint ?? '';
+      createdName = body.name ?? '';
+      exists = true;
+      // LXD 6.x resolves a local fingerprint-shaped alias before the fingerprint.
+      observedBase = body.source?.fingerprint === 'a'.repeat(64) ? 'b'.repeat(64) : '';
     }
-    if (request.args.includes('/1.0/instances/example?project=default'))
+    if (request.args.includes(`/1.0/instances/${createdName}?project=default`))
       return Promise.resolve({
         exitCode: 0,
         stdout: JSON.stringify({ config: { 'volatile.base_image': observedBase } }),
@@ -77,7 +98,13 @@ it('prepares a root disk and attaches its profile at init', async () => {
     return Promise.resolve({ exitCode: 0, stdout, stderr: '' });
   });
   const { main } = await import('../../examples/lxd.js');
-  await expect(main()).rejects.toThrow();
+  const failure: unknown = await main().catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(AggregateError);
+  if (!(failure instanceof AggregateError)) throw new Error('Expected failure');
+  expect(failure.errors.map(String).join('\n')).toContain('Base image mismatch');
+  expect(started).toBe(false);
+  expect(driver.forceRemove).toHaveBeenCalledWith(createdName);
+  expect(exists).toBe(false);
   const init = calls.find(
     (args) => args.includes('/1.0/instances?project=default') && args.includes('POST'),
   );
@@ -88,10 +115,10 @@ it('prepares a root disk and attaches its profile at init', async () => {
   });
   expect(init).toContain('--wait');
   const observed = (await exec({
-    args: ['query', '/1.0/instances/example?project=default'],
+    args: ['query', `/1.0/instances/${createdName}?project=default`],
   })) as { stdout: string };
   expect(JSON.parse(observed.stdout)).toEqual({
-    config: { 'volatile.base_image': 'a'.repeat(64) },
+    config: { 'volatile.base_image': 'b'.repeat(64) },
   });
   expect(calls.some((args) => args.some((arg) => arg.includes('/profiles/default')))).toBe(false);
   expect(shared.devices['system-disk'].pool).toBe('fast');

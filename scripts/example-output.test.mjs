@@ -3,12 +3,15 @@ import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { validateExampleOutput } from './example-output.mjs';
 
-const valid =
-  'running\nmemory=enforced\ncpu=enforced\nmemory.max=268435456\ncpu.weight=500\nnode-memory=1024\npod-memory=256\npod-cpu=5\nstopped\nremoved\n';
+const valid = `base-image=${'a'.repeat(64)}\nrunning\nmemory=enforced\ncpu=enforced\nmemory.max=268435456\ncpu.weight=500\nnode-memory=1024\npod-memory=256\npod-cpu=5\nstopped\nremoved\n`;
 test('accepts complete observations and rejects missing or invalid outcomes', () => {
   assert.doesNotThrow(() => validateExampleOutput(valid));
+  assert.doesNotThrow(() => validateExampleOutput(valid, 'lxd', 'linux', 'a'.repeat(64)));
+  assert.throws(() => validateExampleOutput(valid, 'lxd', 'linux', 'b'.repeat(64)));
   for (const invalid of [
     valid.replace('running\n', ''),
+    valid.replace(`base-image=${'a'.repeat(64)}\n`, ''),
+    valid.replace('base-image=', 'base-image=bad'),
     valid.replace('cpu=enforced', 'cpu=configured-only'),
     valid.replace('memory.max=268435456', 'memory.max=536870912'),
     valid.replace('cpu.weight=500', 'cpu.weight=100'),
