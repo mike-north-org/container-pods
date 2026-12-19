@@ -7,9 +7,10 @@ import MarkdownIt from 'markdown-it';
 
 const markdown = new MarkdownIt('commonmark');
 
-/** A release has its own exact level-two heading, including any prerelease suffix. */
+/** LF-only release notes have an exact level-two heading, including any prerelease suffix. */
 export function hasRelease(text, version) {
-  const lines = text.split(/\r?\n/);
+  if (text.includes('\r')) return false;
+  const lines = text.split('\n');
   let section = false;
   let list = false;
   for (const token of markdown.parse(text, {})) {

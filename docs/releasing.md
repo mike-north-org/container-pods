@@ -6,7 +6,7 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 ## Checklist
 
 1. Confirm CI passes on the commit to release. For every release, add a
-   `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md`; include the
+   `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md` using LF line endings; include the
    complete prerelease suffix when applicable. Commit and merge that entry
    before tagging. Review the changes for breaking behavior and check the version
    bump against the 0.x policy here; this classification is a maintainer judgment.
