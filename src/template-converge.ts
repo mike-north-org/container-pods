@@ -109,7 +109,8 @@ function deviceBoolean(value: unknown): unknown {
   return value;
 }
 
-/** Provider defaults for container binds to host paths.
+/** Defaults equivalent to omission for container binds to host paths.
+ * Explicit private propagation is excluded because omission can preserve incoming propagation.
  * @see https://canonical.com/lxd/docs/v5.21/reference/devices_disk/#device-options
  */
 const diskDefaults: Readonly<Partial<Record<string, string>>> = {
@@ -117,7 +118,6 @@ const diskDefaults: Readonly<Partial<Record<string, string>>> = {
   recursive: 'false',
   required: 'true',
   shift: 'false',
-  propagation: 'private',
 };
 
 /** Provider defaults for host TCP proxies. Unix socket ownership and mode do not apply.

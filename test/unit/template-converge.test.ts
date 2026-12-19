@@ -332,7 +332,7 @@ it.each([
   { device: 'template-mount-0', key: 'mounts', config: { recursive: 'true' }, matches: false },
   { device: 'template-mount-0', key: 'mounts', config: { shift: 'false' }, matches: true },
   { device: 'template-mount-0', key: 'mounts', config: { shift: 'true' }, matches: false },
-  { device: 'template-mount-0', key: 'mounts', config: { propagation: 'private' }, matches: true },
+  { device: 'template-mount-0', key: 'mounts', config: { propagation: 'private' }, matches: false },
   { device: 'template-mount-0', key: 'mounts', config: { propagation: 'shared' }, matches: false },
   { device: 'template-port-12345', key: 'forwardPorts', config: { bind: '' }, matches: true },
   {
