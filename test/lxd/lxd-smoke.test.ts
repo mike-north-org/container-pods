@@ -77,6 +77,18 @@ describe('LXD smoke', () => {
     );
   });
 
+  it('observes exact identity and guest interface state', async () => {
+    const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+    const observed = await driver.requireInstance(name);
+    expect(observed.name).toBe(name);
+    expect(observed.ipv4ByInterface).toBeDefined();
+    expect(observed.ipv4ByInterface?.['lo']).toContainEqual({
+      address: '127.0.0.1',
+      scope: 'local',
+    });
+    expect(await driver.get(name.slice(0, -1))).toBeUndefined();
+  });
+
   it('runs a command inside with env and stdin', async () => {
     const result = await lxcOk(
       [

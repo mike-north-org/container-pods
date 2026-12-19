@@ -160,7 +160,7 @@ it('adds a disk with the requested paths and readonly flag', async () => {
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     },
   });
-  await driver.addDiskDevice('example', 'data', {
+  await driver.addDiskDevice('example', '42', {
     source: '/srv/data',
     target: '/data',
     readonly: true,
@@ -174,7 +174,7 @@ it('adds a disk with the requested paths and readonly flag', async () => {
     'device',
     'add',
     'example',
-    'data',
+    '42',
     'disk',
     'source=/srv/data',
     'path=/data',
