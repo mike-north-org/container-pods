@@ -7,6 +7,38 @@ import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
+it.each([false, true])(
+  'guards lazy capability lookup when options supplied: %s',
+  async (withOptions) => {
+    const template = parseTemplate('{"image":"image"}');
+    if (!template.ok) throw new Error(template.error);
+    const driver = {
+      create: vi.fn(() => Promise.resolve()),
+      get createWithOptions(): never {
+        throw new Error('secret');
+      },
+      start: vi.fn(() => Promise.resolve()),
+      addDiskDevice: vi.fn(),
+      setEnvironment: vi.fn(),
+      apply: vi.fn(),
+      exec: vi.fn(),
+    };
+    const result = await launchTemplate(
+      driver,
+      template.value,
+      'pod',
+      withOptions ? { create: { config: { 'user.key': 'secret' } } } : undefined,
+    );
+    expect(result.steps[0]).toMatchObject(
+      withOptions
+        ? { kind: 'create', status: 'failed', error: 'Creation with options failed' }
+        : { kind: 'create', status: 'ok' },
+    );
+    expect(driver.create).toHaveBeenCalledTimes(withOptions ? 0 : 1);
+    expect(JSON.stringify(result)).not.toContain('secret');
+  },
+);
+
 it('refuses creation options when the driver cannot honor them', async () => {
   const driver = {
     create: vi.fn(() => Promise.resolve()),

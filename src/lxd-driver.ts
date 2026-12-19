@@ -34,7 +34,7 @@ export class LxdConflictError extends Error {
 
 /** Configuration and cancellation scoped to the initial instance creation. */
 export interface LxdCreateOptions {
-  /** Nonempty values in LXD's user. namespace, stored verbatim at creation. */
+  /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
   readonly config?: Readonly<Record<string, string>>;
   /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
   readonly signal?: AbortSignal;
@@ -66,6 +66,8 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
       !('value' in descriptor) ||
       typeof descriptor.value !== 'string' ||
       descriptor.value === '' ||
+      descriptor.value.includes('\0') ||
+      key.includes('\0') ||
       !key.startsWith('user.')
     )
       throw new TypeError('Invalid LXD config');

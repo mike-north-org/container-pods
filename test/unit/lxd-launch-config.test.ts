@@ -30,6 +30,8 @@ it.each([
   { 'volatile.uuid.generation': 'value' },
   { 'limits.cpu': '2' },
   { 'user.marker': '\ud800' },
+  { 'user.\u0000marker': 'value' },
+  { 'user.marker': 'a\u0000b' },
 ])('rejects unpersistable config before dispatch', async (config) => {
   let calls = 0;
   const driver = createLxdDriver({
