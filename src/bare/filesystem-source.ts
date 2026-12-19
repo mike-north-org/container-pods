@@ -561,7 +561,9 @@ def staged_operation():
             absent(pod)
             payload = create_stage('import')
             extract_archive(source, payload)
-            print(read_state(payload)['status'], flush=True)
+            state = read_state(payload)
+            print(state['status'], flush=True)
+            print(json.dumps(state.get('instanceId')), flush=True)
             retained = True
             return True
         else:
@@ -581,6 +583,14 @@ def staged_operation():
 
 def manage():
     """Run one management operation, returning whether its continuation needs the lock."""
+    if operation in ('start', 'stop', 'prepare-restart', 'remove', 'identity-check') and operands and operands[0].startswith('expected:'):
+        expected = operands.pop(0)[len('expected:'):]
+        actual = read_state(pod).get('instanceId')
+        if actual != expected:
+            print('replaced:' + json.dumps([expected, actual]), flush=True)
+            sys.exit(2)
+    if operation == 'identity-check':
+        return False
     if operation in ('create', 'export', 'prepare-import', 'finish-import'):
         return staged_operation()
     if operation in ('start', 'stop', 'prepare-restart', 'finish-restart'):
@@ -588,6 +598,8 @@ def manage():
             change_admission('running')
         elif operation != 'finish-restart':
             change_admission('stopped')
+        if operation == 'prepare-restart':
+            print(json.dumps(read_state(pod).get('instanceId')), flush=True)
         return operation == 'prepare-restart'
     if operation == 'read':
         # Case-insensitive lookup must still use the name actually in inventory.

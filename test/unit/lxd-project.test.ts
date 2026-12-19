@@ -26,14 +26,15 @@ it('targets the selected project for state reads and unfreeze', async () => {
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: '{"status":"Frozen"}',
+      stdout: request.args?.includes('list') ? '[]' : '{"status":"Frozen"}',
       stderr: '',
     });
   };
   const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
   await driver.resume('ctr-1');
-  expect(calls).toHaveLength(2);
-  for (const call of calls) {
+  expect(calls).toHaveLength(3);
+  expect(calls[0]?.args).toContain('project-a');
+  for (const call of calls.slice(1)) {
     expect(call.args).not.toContain('--project');
     expect(call.args).toContain('/1.0/instances/ctr-1/state?project=project-a');
   }
@@ -43,6 +44,8 @@ it('unfreezes only the selected project when names coincide', async () => {
   const states: Record<string, string> = { default: 'Frozen', 'project-a': 'Frozen' };
   const exec: Exec = (request) => {
     const args = request.args ?? [];
+    if (args.includes('list'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     const path = args[3] ?? '';
     const selected = new URL(path, 'http://localhost').searchParams.get('project') ?? 'default';
     if (args.includes('--project')) throw new Error('Query rejects --project');

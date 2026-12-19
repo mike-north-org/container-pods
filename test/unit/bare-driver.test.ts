@@ -1,12 +1,137 @@
 import { describe, expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { createBareLinuxDriver, createBareMacosDriver } from '../../src/bare-driver.js';
-import { StartRefusedError } from '../../src/pod-driver.js';
+import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import { BareStorageError, BareUnsupportedError } from '../../src/bare/error.js';
 import { parseApplyRequest } from '../../src/settings.js';
 
 const success = { exitCode: 0, signal: null, stdout: '', stderr: '' };
 const python = '/test/bin/python';
+
+it.each(['pause', 'resume'] as const)(
+  'rejects an invalid name before conditional %s',
+  async (operation) => {
+    const calls: ExecRequest[] = [];
+    const driver = createBareLinuxDriver({
+      python,
+      root: '/pods',
+      startFence: () => true,
+      exec: (call) => {
+        calls.push(call);
+        return Promise.resolve(success);
+      },
+    });
+    await expect(driver[operation]('../bad', { expectedInstanceId: 'old' })).rejects.toThrow();
+    expect(calls).toEqual([]);
+  },
+);
+
+it.each([
+  'start',
+  'stop',
+  'forceStop',
+  'restart',
+  'pause',
+  'resume',
+  'remove',
+  'forceRemove',
+] as const)('propagates the missing pod failure for conditional %s', async (operation) => {
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => true,
+    exec: () =>
+      Promise.resolve({ ...success, exitCode: 1, stderr: 'Bare pod does not exist: work' }),
+  });
+  const options = { expectedInstanceId: 'old' };
+  const action =
+    operation === 'stop'
+      ? driver.stop('work', { timeoutSeconds: 1, ...options })
+      : driver[operation]('work', options);
+  await expect(action).rejects.toThrow('Bare pod does not exist');
+});
+
+it.each([
+  'start',
+  'stop',
+  'forceStop',
+  'restart',
+  'pause',
+  'resume',
+  'remove',
+  'forceRemove',
+] as const)('sends the matching identity to the node for %s', async (operation) => {
+  const calls: ExecRequest[] = [];
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => true,
+    exec: (call) => {
+      calls.push(call);
+      return Promise.resolve({
+        ...success,
+        stdout: call.args?.[5] === 'prepare-restart' ? '"selected"\n' : '',
+      });
+    },
+  });
+  const options = { expectedInstanceId: 'selected' };
+  const action =
+    operation === 'stop'
+      ? driver.stop('work', { timeoutSeconds: 1, ...options })
+      : driver[operation]('work', options);
+  if (operation === 'pause' || operation === 'resume')
+    await expect(action).rejects.toBeInstanceOf(BareUnsupportedError);
+  else await expect(action).resolves.toBeUndefined();
+  expect(calls.some((call) => call.args?.includes('expected:selected'))).toBe(true);
+});
+
+it.each([
+  'start',
+  'stop',
+  'forceStop',
+  'restart',
+  'pause',
+  'resume',
+  'remove',
+  'forceRemove',
+] as const)('maps a locked identity refusal for %s to the public error', async (operation) => {
+  const calls: ExecRequest[] = [];
+  const driver = createBareLinuxDriver({
+    python,
+    root: '/pods',
+    startFence: () => true,
+    exec: (call) => {
+      calls.push(call);
+      return Promise.resolve({ ...success, exitCode: 2, stdout: 'replaced:["old",null]\n' });
+    },
+  });
+  const options = { expectedInstanceId: 'old' };
+  const action =
+    operation === 'stop'
+      ? driver.stop('work', { timeoutSeconds: 1, ...options })
+      : driver[operation]('work', options);
+  await expect(action).rejects.toMatchObject({
+    expectedInstanceId: 'old',
+    actualInstanceId: undefined,
+  });
+  await expect(action).rejects.toBeInstanceOf(PodReplacedError);
+  expect(calls[0]?.args).toContain('expected:old');
+});
+
+it('supplies the selected identity to the start fence', async () => {
+  const observed: unknown[] = [];
+  const driver = createBareLinuxDriver({
+    exec: () => Promise.resolve(success),
+    python,
+    root: '/pods',
+    startFence: (_name, pod) => {
+      observed.push(pod);
+      return true;
+    },
+  });
+  await driver.start('work', { expectedInstanceId: 'selected' });
+  expect(observed).toEqual([{ name: 'work', instanceId: 'selected' }]);
+});
 
 /** Return a parsed request so these tests exercise the public apply boundary. */
 function request(input: unknown) {
@@ -163,10 +288,8 @@ it('never removes a running workspace without force', async () => {
   expect(calls.map((call) => call.args?.[5])).toEqual(['remove']);
 });
 
-it('checks the start fence before any node command', async () => {
-  const exec: Exec = () => {
-    throw new Error('unexpected command');
-  };
+it('checks the start fence before opening admission', async () => {
+  const exec: Exec = () => Promise.resolve(success);
   const driver = createBareMacosDriver({ exec, python, root: '/pods', startFence: () => false });
   await expect(driver.start('work')).rejects.toBeInstanceOf(StartRefusedError);
   await expect(driver.pendingOperations('work')).resolves.toBe(false);

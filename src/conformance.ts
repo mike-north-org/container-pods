@@ -1,6 +1,6 @@
 /** Portable contract cases for pod driver implementations and their test backends. */
 import assert from 'node:assert/strict';
-import { StartRefusedError, type PodDriver } from './pod-driver.js';
+import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
@@ -94,6 +94,38 @@ async function prepare(context: ConformanceContext, scenario: ConformanceScenari
 
 /** Contract cases usable from any JavaScript test runner. */
 export const podDriverConformance: readonly ConformanceCase[] = [
+  {
+    id: 'C30',
+    requires: ['identity'],
+    title: 'stale lifecycle expectations never alter a replacement',
+    async run(c) {
+      await c.driver.create(c.image, c.name);
+      const first = (await c.driver.get(c.name))?.instanceId;
+      assert.ok(first);
+      await c.driver.start(c.name, { expectedInstanceId: first });
+      await c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds, expectedInstanceId: first });
+      assert.equal((await c.driver.get(c.name))?.instanceId, first);
+      await c.driver.remove(c.name, { expectedInstanceId: first });
+      await c.driver.create(c.image, c.name);
+      const second = (await c.driver.get(c.name))?.instanceId;
+      assert.ok(second);
+      assert.notEqual(second, first);
+      const options = { expectedInstanceId: first };
+      const calls = [
+        () => c.driver.start(c.name, options),
+        () => c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds, ...options }),
+        () => c.driver.forceStop(c.name, options),
+        () => c.driver.restart(c.name, options),
+        () => c.driver.pause(c.name, options),
+        () => c.driver.resume(c.name, options),
+        () => c.driver.remove(c.name, options),
+        () => c.driver.forceRemove(c.name, options),
+      ];
+      for (const call of calls) await assert.rejects(call, PodReplacedError);
+      assert.equal((await c.driver.get(c.name))?.instanceId, second);
+      assert.equal((await c.driver.get(c.name))?.status, 'stopped');
+    },
+  },
   {
     id: 'C27',
     title: 'apply covers set and clear but not leave',
@@ -302,27 +334,25 @@ export const podDriverConformance: readonly ConformanceCase[] = [
   },
   {
     id: 'C16',
-    title: 'start fence refuses before executing commands',
+    title: 'start fence refuses admission',
     async run(c) {
       if (!c.fenced) throw new Error('Backend cannot prepare a fenced driver');
       const { driver, commandCount } = c.fenced;
       const before = commandCount();
       await assert.rejects(() => driver.launch(c.image, c.name), StartRefusedError);
-      await assert.rejects(() => driver.start(c.name), StartRefusedError);
       assert.equal(commandCount(), before);
+      await assert.rejects(() => driver.start(c.name), StartRefusedError);
     },
   },
   {
     id: 'C29',
     requires: ['fenced-restart-resume'],
-    title: 'restart and resume fences refuse before executing commands',
+    title: 'restart and resume fences refuse admission',
     async run(c) {
       if (!c.fenced) throw new Error('Backend cannot prepare a fenced driver');
-      const { driver, commandCount } = c.fenced;
-      const before = commandCount();
+      const { driver } = c.fenced;
       await assert.rejects(() => driver.restart(c.name), StartRefusedError);
       await assert.rejects(() => driver.resume(c.name), StartRefusedError);
-      assert.equal(commandCount(), before);
     },
   },
   {

@@ -74,6 +74,12 @@ export class FakeLxd {
     if (!this.instances.has(name)) throw new Error('Instance not found');
     this.ephemeral.add(name);
   }
+  /** Simulate an instance whose provider does not report an identity. */
+  omitIdentity(name: string): void {
+    const instance = this.instances.get(name);
+    if (!instance) throw new Error('Instance not found');
+    delete instance.config['volatile.uuid'];
+  }
   /** Number of explicit forced stop requests observed. */
   forceStopAttempts = 0;
   private readonly instances = new Map<string, Instance>();

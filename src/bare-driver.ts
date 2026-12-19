@@ -23,6 +23,8 @@ import {
   type GuestExecOptions,
   type PodDriver,
   type PodInfo,
+  type PodIdentityOptions,
+  type PodStartIdentity,
 } from './pod-driver.js';
 import { isPodName } from './pod-name.js';
 import {
@@ -43,8 +45,8 @@ export interface BareDriverOptions {
   readonly python: string;
   /** Existing absolute directory. Ownership is observable but need not match the caller. Commands run in `<root>/<name>/workspace`. */
   readonly root: string;
-  /** Authorizes creating or reopening running admission for a name. */
-  readonly startFence: (name: string) => boolean | Promise<boolean>;
+  /** Authorizes admission; the second argument identifies the pod when known. */
+  readonly startFence: (name: string, pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
 /**
@@ -81,17 +83,17 @@ export interface BareDriver extends PodDriver {
   /** Copy and publish as in create, with the fence authorizing running admission. */
   launch(image: string, name: string): Promise<void>;
   /** Open command admission for a stopped bare pod after the start fence allows it. */
-  start(name: string): Promise<void>;
+  start(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Bare pods cannot freeze host processes. Reject with {@link BareUnsupportedError} before dispatch. */
-  pause(name: string): Promise<void>;
+  pause(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Bare pods have no frozen state to resume. Reject with {@link BareUnsupportedError} before dispatch. */
-  resume(name: string): Promise<void>;
+  resume(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission without signalling or waiting. Requires a positive integer timeout. */
-  stop(name: string, settings: { timeoutSeconds: number }): Promise<void>;
+  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
   /** Close admission without signalling or waiting. */
-  forceStop(name: string): Promise<void>;
+  forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission, then attempt the fenced reopen. Existing processes continue. */
-  restart(name: string): Promise<void>;
+  restart(name: string, options?: PodIdentityOptions): Promise<void>;
   /**
    * Run a guest with its output descriptors attached directly to the executor.
    * An observed signal after an exec attempt is attributed to the guest only
@@ -161,8 +163,9 @@ function createBareDriver(
   const node = bareNode(exec, interpreter, root, platform);
   const fs = bareFilesystem(node, root);
 
-  const fence = async (name: string): Promise<void> => {
-    if (!(await startFence(name))) throw new StartRefusedError(name);
+  const fence = async (name: string, instanceId?: string): Promise<void> => {
+    if (!(await startFence(name, { name, ...(instanceId === undefined ? {} : { instanceId }) })))
+      throw new StartRefusedError(name);
   };
   const read = async (name: string): Promise<BareState | undefined> => {
     const encoded = await fs('read', name);
@@ -176,18 +179,25 @@ function createBareDriver(
     name: string,
     holder: string,
     needsFence: boolean,
+    instanceId?: string,
   ): Promise<void> => {
     try {
-      if (needsFence) await fence(name);
+      if (needsFence) await fence(name, instanceId);
     } catch (failure) {
       await fs(operation, name, ['refuse'], undefined, holder);
       throw failure;
     }
     await fs(operation, name, ['allow'], undefined, holder);
   };
-  const remove = async (name: string, force: boolean): Promise<void> => {
+  const expectation = (options?: PodIdentityOptions): string[] =>
+    options?.expectedInstanceId === undefined ? [] : [`expected:${options.expectedInstanceId}`];
+  const remove = async (
+    name: string,
+    force: boolean,
+    options?: PodIdentityOptions,
+  ): Promise<void> => {
     validateInstanceName(name);
-    await fs('remove', name, [force ? 'force' : 'ordinary']);
+    await fs('remove', name, [...expectation(options), force ? 'force' : 'ordinary']);
   };
 
   return {
@@ -199,39 +209,62 @@ function createBareDriver(
     async launch(image, name) {
       validateInstanceName(name);
       const source = nodePath(image);
-      await fence(name);
-      await fs('create', name, [source, 'running', randomUUID()]);
+      const instanceId = randomUUID();
+      await fence(name, instanceId);
+      await fs('create', name, [source, 'running', instanceId]);
     },
-    async start(name) {
+    async start(name, options) {
       validateInstanceName(name);
-      await fence(name);
-      await fs('start', name);
+      if (options?.expectedInstanceId !== undefined)
+        await fs('identity-check', name, expectation(options));
+      const observed = options?.expectedInstanceId ?? (await read(name))?.instanceId;
+      await fence(name, observed);
+      await fs(
+        'start',
+        name,
+        observed === undefined ? [] : expectation({ expectedInstanceId: observed }),
+      );
     },
-    async stop(name, { timeoutSeconds }) {
+    async stop(name, { timeoutSeconds, expectedInstanceId }) {
       if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
       validateInstanceName(name);
-      await fs('stop', name);
+      await fs(
+        'stop',
+        name,
+        expectedInstanceId === undefined ? [] : expectation({ expectedInstanceId }),
+      );
     },
-    async forceStop(name) {
+    async forceStop(name, options) {
       validateInstanceName(name);
-      await fs('stop', name);
+      await fs('stop', name, expectation(options));
     },
-    pause() {
-      return Promise.reject(new BareUnsupportedError('pause'));
+    async pause(name, options) {
+      if (options?.expectedInstanceId !== undefined) {
+        validateInstanceName(name);
+        await fs('identity-check', name, expectation(options));
+      }
+      throw new BareUnsupportedError('pause');
     },
-    resume() {
-      return Promise.reject(new BareUnsupportedError('resume'));
+    async resume(name, options) {
+      if (options?.expectedInstanceId !== undefined) {
+        validateInstanceName(name);
+        await fs('identity-check', name, expectation(options));
+      }
+      throw new BareUnsupportedError('resume');
     },
-    async restart(name) {
+    async restart(name, options) {
       validateInstanceName(name);
       const holder = randomUUID();
-      await fs('prepare-restart', name, [], undefined, holder);
-      await finishFenced('finish-restart', name, holder, true);
+      const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
+      const actual: unknown = identity === '' ? undefined : JSON.parse(identity);
+      if (actual !== undefined && actual !== null && typeof actual !== 'string')
+        throw new TypeError('Invalid bare identity');
+      await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
     },
-    remove: (name) => remove(name, false),
-    forceRemove: (name) => remove(name, true),
+    remove: (name, options) => remove(name, false, options),
+    forceRemove: (name, options) => remove(name, true, options),
     async get(name) {
       validateInstanceName(name);
       const state = await read(name);
@@ -300,11 +333,15 @@ function createBareDriver(
       const source = archivePath(archive);
       if (storage !== suppliedRoot) throw new BareStorageError();
       const holder = randomUUID();
-      const status = await fs('prepare-import', name, [source], undefined, holder);
-      if (status !== 'running\n' && status !== 'stopped\n') {
+      const receipt = await fs('prepare-import', name, [source], undefined, holder);
+      const [status, identity] = receipt.trimEnd().split('\n');
+      if (status !== 'running' && status !== 'stopped') {
         throw new BareLockError(bareLockPath(root, name));
       }
-      await finishFenced('finish-import', name, holder, status === 'running\n');
+      const actual: unknown = identity === undefined ? undefined : JSON.parse(identity);
+      if (actual !== undefined && actual !== null && typeof actual !== 'string')
+        throw new TypeError('Invalid bare identity');
+      await finishFenced('finish-import', name, holder, status === 'running', actual ?? undefined);
     },
     async apply(name, request) {
       validateInstanceName(name);

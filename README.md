@@ -211,6 +211,13 @@ serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
 
+Lifecycle and removal calls accept `expectedInstanceId` in their options (alongside
+`timeoutSeconds` for stop). A different or unreported identity raises
+`PodReplacedError`, which carries the expected and actual identities. Both start
+fences retain the name as their first argument and receive `{ name, instanceId? }`
+as their second. LXD checks identity before dispatch, but replacement can still
+occur between the check and request, so callers must serialize lifecycle changes.
+
 Resource samples omit zero CPU, memory, swap and disk counters because LXD may
 use zero when accounting is unavailable; missing and sentinel values are also
 unavailable. Stopped live counters are omitted. `pendingOperations(name, options)`
@@ -363,6 +370,8 @@ directory. The driver copies image data, modes and modification times into
 `<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
 and file flags are excluded. Admission state, settings and
 metadata live beside the workspace in `<root>/<name>/state.json`.
+New bare pods receive an identity stored with their state and retained by
+export and import; existing state without an identity remains without one.
 
 A bare pod provides **no isolation or resource limits**. Commands run with
 the host user's normal access and the workspace as their working directory.

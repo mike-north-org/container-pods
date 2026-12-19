@@ -1,17 +1,188 @@
 import { describe, expect, it } from 'vitest';
 import { createLxdDriver, StartRefusedError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
+import { PodReplacedError } from '../../src/pod-driver.js';
+import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
-  it('refuses a fenced start before executing a command', async () => {
+  it.each(['start', 'restart', 'resume'] as const)(
+    'rejects an invalid name before the %s identity observation',
+    async (operation) => {
+      const calls: ExecRequest[] = [];
+      const driver = createLxdDriver({
+        project: 'default',
+        canStart: () => true,
+        exec: (request) => {
+          calls.push(request);
+          return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+        },
+      });
+      await expect(driver[operation]('../bad')).rejects.toThrow();
+      expect(calls).toEqual([]);
+    },
+  );
+  it.each(['restart', 'resume'] as const)(
+    'presents the observed identity when calling %s without an expectation',
+    async (operation) => {
+      const host = new FakeLxd('default');
+      const seen: unknown[] = [];
+      const driver = createLxdDriver({
+        project: 'default',
+        exec: host.exec,
+        canStart: (_name, pod) => {
+          seen.push(pod);
+          return true;
+        },
+      });
+      await driver.launch('image', 'ctr-1');
+      const id = (await driver.get('ctr-1'))?.instanceId;
+      if (operation === 'resume') await driver.pause('ctr-1');
+      seen.length = 0;
+      await driver[operation]('ctr-1');
+      expect(seen).toEqual([{ name: 'ctr-1', instanceId: id }]);
+    },
+  );
+  it('presents the observed identity when starting without an expectation', async () => {
+    const host = new FakeLxd('default');
+    const seen: unknown[] = [];
+    const driver = createLxdDriver({
+      project: 'default',
+      exec: host.exec,
+      canStart: (_name, pod) => {
+        seen.push(pod);
+        return true;
+      },
+    });
+    await driver.create('image', 'ctr-1');
+    const id = (await driver.get('ctr-1'))?.instanceId;
+    await driver.start('ctr-1');
+    expect(seen).toEqual([{ name: 'ctr-1', instanceId: id }]);
+  });
+  it.each([
+    'start',
+    'stop',
+    'forceStop',
+    'restart',
+    'pause',
+    'resume',
+    'remove',
+    'forceRemove',
+  ] as const)('allows %s with a matching identity', async (operation) => {
+    const host = new FakeLxd('default');
+    const driver = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    await driver.create('image', 'ctr-1');
+    const id = (await driver.get('ctr-1'))?.instanceId;
+    if (!id) throw new Error('Missing identity');
+    if (['stop', 'forceStop', 'restart', 'pause', 'resume'].includes(operation))
+      await driver.start('ctr-1');
+    if (operation === 'resume') await driver.pause('ctr-1');
+    const options = { expectedInstanceId: id };
+    const action =
+      operation === 'stop'
+        ? driver.stop('ctr-1', { timeoutSeconds: 1, ...options })
+        : driver[operation]('ctr-1', options);
+    await expect(action).resolves.toBeUndefined();
+  });
+  it.each([
+    'start',
+    'stop',
+    'forceStop',
+    'restart',
+    'pause',
+    'resume',
+    'remove',
+    'forceRemove',
+  ] as const)('refuses an identity expectation when %s observes no identity', async (operation) => {
+    const host = new FakeLxd('default');
+    const driver = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    await driver.create('image', 'ctr-1');
+    host.omitIdentity('ctr-1');
+    const before = host.writes;
+    const options = { expectedInstanceId: 'old' };
+    const action =
+      operation === 'stop'
+        ? driver.stop('ctr-1', { timeoutSeconds: 1, ...options })
+        : driver[operation]('ctr-1', options);
+    await expect(action).rejects.toMatchObject({
+      expectedInstanceId: 'old',
+      actualInstanceId: undefined,
+    });
+    expect(host.writes).toBe(before);
+  });
+  it.each([
+    'start',
+    'stop',
+    'forceStop',
+    'restart',
+    'pause',
+    'resume',
+    'remove',
+    'forceRemove',
+  ] as const)('reports absence for %s with an identity expectation', async (operation) => {
+    const host = new FakeLxd('default');
+    const driver = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    const options = { expectedInstanceId: 'old' };
+    const action =
+      operation === 'stop'
+        ? driver.stop('ctr-1', { timeoutSeconds: 1, ...options })
+        : driver[operation]('ctr-1', options);
+    await expect(action).rejects.toBeInstanceOf(LxdInstanceNotFoundError);
+    expect(host.writes).toBe(0);
+  });
+  it('supplies the selected identity to the start fence', async () => {
+    const host = new FakeLxd('default');
+    const observed: unknown[] = [];
+    const driver = createLxdDriver({
+      project: 'default',
+      exec: host.exec,
+      canStart: (_name, pod) => {
+        observed.push(pod);
+        return true;
+      },
+    });
+    await driver.create('image', 'ctr-1');
+    const id = (await driver.get('ctr-1'))?.instanceId;
+    if (!id) throw new Error('Missing identity');
+    await driver.start('ctr-1', { expectedInstanceId: id });
+    expect(observed).toEqual([{ name: 'ctr-1', instanceId: id }]);
+  });
+  it.each([
+    'start',
+    'stop',
+    'forceStop',
+    'restart',
+    'pause',
+    'resume',
+    'remove',
+    'forceRemove',
+  ] as const)('refuses a stale identity for %s', async (operation) => {
+    const host = new FakeLxd('default');
+    const driver = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
+    await driver.create('image', 'ctr-1');
+    const old = (await driver.get('ctr-1'))?.instanceId;
+    if (!old) throw new Error('Missing fixture identity');
+    await driver.remove('ctr-1');
+    await driver.create('image', 'ctr-1');
+    const actual = (await driver.get('ctr-1'))?.instanceId;
+    const options = { expectedInstanceId: old };
+    const action =
+      operation === 'stop'
+        ? driver.stop('ctr-1', { timeoutSeconds: 1, ...options })
+        : driver[operation]('ctr-1', options);
+    await expect(action).rejects.toBeInstanceOf(PodReplacedError);
+    expect((await driver.get('ctr-1'))?.instanceId).toBe(actual);
+  });
+  it('refuses a fenced start before changing state', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.start('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toContain('list');
   });
 
   it('passes a graceful stop timeout without forcing', async () => {
@@ -51,16 +222,17 @@ describe('LXD lifecycle boundaries', () => {
     },
   );
 
-  it('fences launch and restart before executing commands', async () => {
+  it('fences launch and restart before changing state', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.launch('image', 'ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
     await expect(driver.restart('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toContain('list');
   });
 
   it('uses explicit force only for the force operations', async () => {
@@ -84,15 +256,16 @@ describe('LXD lifecycle boundaries', () => {
     expect(calls[4]?.args).toContain('{"action":"stop","force":true}');
   });
 
-  it('does not query or unfreeze when resume is fenced', async () => {
+  it('does not unfreeze when resume is fenced', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => false });
     await expect(driver.resume('ctr-1')).rejects.toBeInstanceOf(StartRefusedError);
-    expect(calls).toHaveLength(0);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.args).toContain('list');
   });
 
   it('refuses to unfreeze an instance that is stopped', async () => {
@@ -102,13 +275,13 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: JSON.stringify({ status: 'Stopped' }),
+        stdout: request.args?.includes('list') ? '[]' : JSON.stringify({ status: 'Stopped' }),
         stderr: '',
       });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await expect(driver.resume('ctr-1')).rejects.toThrow();
-    expect(calls).toHaveLength(1);
+    expect(calls).toHaveLength(2);
   });
 
   it('unfreezes a frozen instance through its state endpoint', async () => {
@@ -118,13 +291,13 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: JSON.stringify({ status: 'Frozen' }),
+        stdout: request.args?.includes('list') ? '[]' : JSON.stringify({ status: 'Frozen' }),
         stderr: '',
       });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     await driver.resume('ctr-1');
-    expect(calls[1]?.args).toEqual([
+    expect(calls[2]?.args).toEqual([
       'LXC_ALIASES=1',
       'lxc',
       'query',

@@ -21,7 +21,14 @@ import { verifyLxdIdentity } from './lxd/identity.js';
 import { applyCpuWeight } from './lxd/cpu-weight.js';
 import { isLocalCgroupHost } from './lxd/cgroup-locality.js';
 import { registerGuestUpdateDriver } from './lxd/guest-update-driver.js';
-import { StartRefusedError, type PodInfo, type PodSample } from './pod-driver.js';
+import {
+  PodReplacedError,
+  StartRefusedError,
+  type PodIdentityOptions,
+  type PodStartIdentity,
+  type PodInfo,
+  type PodSample,
+} from './pod-driver.js';
 import {
   isApplyResultForRequest,
   parseApplyResult,
@@ -185,8 +192,8 @@ export interface LxdDriverOptions {
   readonly streamingExec?: StreamingExec;
   /** LXD project on the client's default remote. */
   readonly project: string;
-  /** Returns whether the named pod may be brought into a running state. */
-  readonly canStart: (name: string) => boolean | Promise<boolean>;
+  /** Authorizes starting the name; the second argument includes the identity when known. */
+  readonly canStart: (name: string, pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
 /** Construct an LXD driver using the caller's node executor and start fence. */
@@ -221,9 +228,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     const result = await run({ command: 'lxc', args });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
   }
-  async function fence(name: string): Promise<void> {
+  async function fence(name: string, instanceId?: string): Promise<void> {
     validateInstanceName(name);
-    if (!(await options.canStart(name))) throw new StartRefusedError(name);
+    if (
+      !(await options.canStart(name, { name, ...(instanceId === undefined ? {} : { instanceId }) }))
+    )
+      throw new StartRefusedError(name);
   }
   /** A failed client call cannot establish whether the daemon committed creation. */
   async function createInstance(
@@ -306,6 +316,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
   }
   async function getInstance(name: string, signal?: AbortSignal): Promise<PodInfo | undefined> {
     return (await readExactInstance(name, signal))?.pod;
+  }
+
+  /** Compare the selected incarnation before a lifecycle request. */
+  async function checkIdentity(name: string, options?: PodIdentityOptions): Promise<void> {
+    validateInstanceName(name);
+    if (options?.expectedInstanceId === undefined) return;
+    const instance = await getInstance(name);
+    if (!instance) throw new LxdInstanceNotFoundError(name, project);
+    if (instance.instanceId !== options.expectedInstanceId)
+      throw new PodReplacedError(options.expectedInstanceId, instance.instanceId);
   }
 
   /** Build identical byte-oriented exec requests for both transports. */
@@ -1227,26 +1247,35 @@ export function createLxdDriver(options: LxdDriverOptions) {
       await createStopped(image, name, createOptions);
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
-    async start(name: string): Promise<void> {
-      await fence(name);
+    async start(name: string, options?: PodIdentityOptions): Promise<void> {
+      await checkIdentity(name, options);
+      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
+      await fence(name, observed);
+      await checkIdentity(name, options);
       await command(['start', '--', name]);
     },
     /** Restart an instance only if the caller permits it to run. */
-    async restart(name: string): Promise<void> {
-      await fence(name);
+    async restart(name: string, options?: PodIdentityOptions): Promise<void> {
+      await checkIdentity(name, options);
+      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
+      await fence(name, observed);
+      await checkIdentity(name, options);
       await command(['restart', '--', name]);
     },
     /** Freeze a running instance. */
-    async pause(name: string): Promise<void> {
+    async pause(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
+      await checkIdentity(name, options);
       await command(['pause', '--', name]);
     },
     /**
      * Unfreeze a frozen instance. Callers must serialize lifecycle operations
      * for the instance while the state is checked and the request is made.
      */
-    async resume(name: string): Promise<void> {
-      await fence(name);
+    async resume(name: string, options?: PodIdentityOptions): Promise<void> {
+      await checkIdentity(name, options);
+      const observed = options?.expectedInstanceId ?? (await getInstance(name))?.instanceId;
+      await fence(name, observed);
       const path = `/1.0/instances/${encodeURIComponent(name)}/state?project=${encodeURIComponent(project)}`;
       const result = await run({ command: 'lxc', args: ['query', path] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
@@ -1259,6 +1288,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       ) {
         throw new Error('Instance is not frozen');
       }
+      await checkIdentity(name, options);
       await command([
         'query',
         path,
@@ -1270,8 +1300,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       ]);
     },
     /** Remove an instance without forcing it to stop. */
-    async remove(name: string): Promise<void> {
+    async remove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
+      await checkIdentity(name, options);
       await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /**
@@ -1283,8 +1314,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * call, an instance that survives looks the same to this check as one that
      * was removed.
      */
-    async forceRemove(name: string): Promise<void> {
+    async forceRemove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
+      await checkIdentity(name, options);
       const result = await run({ command: 'lxc', args: ['query', instancePath(name)] });
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       const state: unknown = JSON.parse(result.stdout);
@@ -1298,7 +1330,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       )
         throw new Error('Invalid LXD instance state');
       const stopped = state.status !== 'Stopped';
-      if (stopped)
+      if (stopped) {
+        await checkIdentity(name, options);
         await command([
           'query',
           instancePath(name, true),
@@ -1308,14 +1341,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
           '{"action":"stop","force":true}',
           '--wait',
         ]);
+      }
       // An ephemeral instance may already have been deleted by the stop.
       // An observation failure is not proof of absence and must propagate.
       if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
+      await checkIdentity(name, options);
       await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
     },
     /** Force an instance to stop. */
-    async forceStop(name: string): Promise<void> {
+    async forceStop(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
+      await checkIdentity(name, options);
       await command([
         'query',
         instancePath(name, true),
@@ -1327,11 +1363,15 @@ export function createLxdDriver(options: LxdDriverOptions) {
       ]);
     },
     /** Request a graceful stop with a caller-chosen timeout, without forcing. */
-    async stop(name: string, settings: { timeoutSeconds: number }): Promise<void> {
+    async stop(
+      name: string,
+      settings: { timeoutSeconds: number } & PodIdentityOptions,
+    ): Promise<void> {
       validateInstanceName(name);
       if (!Number.isSafeInteger(settings.timeoutSeconds) || settings.timeoutSeconds <= 0) {
         throw new TypeError('Invalid stop timeout');
       }
+      await checkIdentity(name, settings);
       await command([
         'query',
         instancePath(name, true),
