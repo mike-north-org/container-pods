@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import { randomBytes } from 'node:crypto';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 import { parseProcPidStat, readContainerEvidence } from '../../src/readers.js';
+import { markerProcessCommand } from '../support/source-reader-fixture.js';
 
 it('reads process counters and evidence from the local procfs view', async () => {
   const exec = createLocalExec();
@@ -36,14 +37,7 @@ it('observes the explicitly selected guest process and mount view', async () => 
   const lxc = (args: string[]) => local({ command: 'lxc', args });
   try {
     expect((await lxc(['launch', image, name])).exitCode).toBe(0);
-    const start = await lxc([
-      'exec',
-      name,
-      '--',
-      'sh',
-      '-c',
-      'container=reader-marker unrelated=private-value sleep 120 </dev/null >/dev/null 2>&1 & echo $!',
-    ]);
+    const start = await lxc(['exec', name, '--', 'sh', '-c', markerProcessCommand]);
     expect(start.exitCode).toBe(0);
     const pid = BigInt(start.stdout.trim());
     const rawMount = await lxc(['exec', name, '--', 'cat', `/proc/${String(pid)}/mountinfo`]);

@@ -1,6 +1,6 @@
 /** Source observations preserve evidence even when it cannot be used as a delta. */
 import { expect, it } from 'vitest';
-import { mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
@@ -60,7 +60,7 @@ it('propagates cancellation after the final source settles', async () => {
 });
 
 it('reads only a regular systemd marker without following a symlink', async () => {
-  const dir = await mkdtemp(join(tmpdir(), 'reader-marker-'));
+  const dir = await mkdtemp(join(await realpath(tmpdir()), 'reader-marker-'));
   try {
     const file = join(dir, 'marker');
     const link = join(dir, 'link');
@@ -92,6 +92,17 @@ it('reads only a regular systemd marker without following a symlink', async () =
       path: '/run/systemd/container',
       status: 'unknown',
     });
+    const parent = join(dir, 'parent');
+    await mkdir(parent);
+    await writeFile(join(parent, 'marker'), 'redirected');
+    const parentLink = join(dir, 'parent-link');
+    await symlink(parent, parentLink);
+    target = join(parentLink, 'marker');
+    expect(await readContainerEvidence(exec, { environmentPids: [] })).toContainEqual({
+      source: 'systemd',
+      path: '/run/systemd/container',
+      status: 'unknown',
+    });
     const fifo = join(dir, 'fifo');
     expect((await local({ command: 'mkfifo', args: [fifo] })).exitCode).toBe(0);
     target = fifo;
@@ -105,6 +116,46 @@ it('reads only a regular systemd marker without following a symlink', async () =
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+it('captures the original node reader signal across asynchronous reads', async () => {
+  const a = new AbortController();
+  const b = new AbortController();
+  const reason = new Error('original abort');
+  const options = { wallClockMs: () => 0, monotonicClockNs: () => 0n, signal: a.signal };
+  const exec: Exec = (request) => {
+    if (request.args?.at(-1) === '/proc/meminfo')
+      queueMicrotask(() => {
+        queueMicrotask(() => {
+          options.signal = b.signal;
+          a.abort(reason);
+        });
+      });
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  };
+  await expect(readNodeSources(exec, options)).rejects.toBe(reason);
+});
+
+it.each([
+  ['\0', 'unavailable', []],
+  ['container=known\0\0', 'partial', ['known']],
+  ['container=known\0other=x\0', 'partial', ['known']],
+  ['container=known\0tail', 'partial', ['known']],
+  ['container=\0', 'complete', ['']],
+])('validates each environment record in %j', async (stdout, status, values) => {
+  const exec: Exec = (request) =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout: request.args?.at(-1) === '/proc/42/environ' ? stdout : '',
+    });
+  expect(await readContainerEvidence(exec, { environmentPids: [42n] })).toContainEqual({
+    source: 'process-env',
+    path: '/proc/42/environ',
+    status,
+    values,
+  });
 });
 
 it('filters actual environment bytes and reports failed opens', async () => {

@@ -49,18 +49,19 @@ export async function readNodeSources(
   exec: Exec,
   clocks: { wallClockMs: () => number; monotonicClockNs: () => bigint; signal?: AbortSignal },
 ): Promise<NodeSourceReading> {
+  const signal = clocks.signal;
   let completedAt: { wallMs: number; monotonicNs: bigint } | undefined;
   const read = async (path: string): Promise<ExecResult | undefined> => {
-    clocks.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     let result: ExecResult | undefined;
     try {
-      result = await exec({ command: 'cat', args: ['--', path], signal: clocks.signal });
+      result = await exec({ command: 'cat', args: ['--', path], signal });
     } catch {
-      clocks.signal?.throwIfAborted();
+      signal?.throwIfAborted();
     }
     if (path === '/proc/stat')
       completedAt = { wallMs: clocks.wallClockMs(), monotonicNs: clocks.monotonicClockNs() };
-    clocks.signal?.throwIfAborted();
+    signal?.throwIfAborted();
     return result;
   };
   const content = (result: ExecResult | undefined): string =>
@@ -71,7 +72,7 @@ export async function readNodeSources(
     result?.exitCode === 0 ? 'complete' : content(result) ? 'partial' : 'unavailable';
   const stat = await read('/proc/stat');
   const mem = await read('/proc/meminfo');
-  clocks.signal?.throwIfAborted();
+  signal?.throwIfAborted();
   if (completedAt === undefined) throw new Error('CPU receipt clock was not sampled');
   let memory: NodeSourceReading['memory'];
   try {
@@ -573,13 +574,13 @@ export async function readContainerEvidence(
     if (path !== '/run/systemd/container') {
       evidence.push({ source: 'sentinel', path, status });
     } else if (status === 'present') {
-      // Verify the opened inode, with nonblocking open and no symlink traversal.
+      // Pin each directory before resolving its child, and refuse symlinks throughout.
       const value = await run({
         command: 'perl',
         args: [
           '-MFcntl=:DEFAULT',
           '-e',
-          'sysopen(my $f, $ARGV[0], O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
+          'my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, O_RDONLY | O_NOFOLLOW | O_NONBLOCK) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;',
           path,
         ],
       });
@@ -608,11 +609,11 @@ export async function readContainerEvidence(
     const separator = source === 'process-env' ? '\0' : '\n';
     const raw = result?.stdout ?? '';
     const text = raw.slice(0, raw.lastIndexOf(separator) + 1);
-    const records = text.split(separator).filter((line) => line !== '');
+    const records = text === '' ? [] : text.slice(0, -1).split(separator);
     const invalid =
       source === 'process-env' && records.some((line) => !line.startsWith('container='));
     const values = records
-      .filter((line) => source !== 'process-env' || line.startsWith('container='))
+      .filter((line) => (source === 'process-env' ? line.startsWith('container=') : line !== ''))
       .map((line) => (source === 'process-env' ? line.slice('container='.length) : line));
     evidence.push({
       source,
