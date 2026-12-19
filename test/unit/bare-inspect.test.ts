@@ -114,10 +114,41 @@ it('does not retry an uncertain removal or remove after a failed create', async 
     });
     expect(report.ready.status).toBe('unsupported');
     expect(report.ready.value?.message).toContain(report.ready.value?.name);
+    expect(report.ready.value?.error).toBe('BareLockError');
+    const setup = calls.find(
+      (request) => request.args?.[4] === 'import os, sys; os.mkdir(sys.argv[1], 0o700)',
+    );
+    const cleanup = calls.find(
+      (request) => request.args?.[4] === 'import os, sys; os.rmdir(sys.argv[1])',
+    );
+    expect(cleanup?.args?.[5]).toBe(setup?.args?.[5]);
+    expect(cleanup?.args?.[5]).toBeTruthy();
     expect(calls.filter((request) => request.args?.includes('remove'))).toHaveLength(
       fail === 'create' ? 0 : 1,
     );
   }
+});
+
+it('retains the interpreter error and fallback OS when diagnostic stat is denied', async () => {
+  const calls: string[] = [];
+  const report = await inspectBareNode({
+    python: '/missing',
+    root: '/root',
+    exec: (request) => {
+      calls.push(request.command);
+      if (request.command === '/usr/bin/uname') return Promise.resolve(ok('Darwin\n'));
+      return Promise.reject(
+        Object.assign(
+          new Error(request.command === '/usr/bin/stat' ? 'stat denied' : 'interpreter missing'),
+          { code: request.command === '/usr/bin/stat' ? 'EACCES' : 'ENOENT', syscall: 'spawn' },
+        ),
+      );
+    },
+  });
+  expect(calls).toEqual(['/missing', '/usr/bin/stat', '/usr/bin/uname']);
+  expect(report.python).toMatchObject({ status: 'unsupported', reason: 'interpreter missing' });
+  expect(report.os).toEqual({ status: 'ok', value: 'darwin' });
+  expect(report.ready.status).toBe('unknown');
 });
 
 it('reports a missing interpreter while retaining the fallback OS', async () => {
@@ -186,5 +217,26 @@ it('preserves transport errors instead of treating them as invalid input', async
   const failure = new Error('disconnected');
   await expect(
     inspectBareNode({ python: '/python', root: '/root', exec: () => Promise.reject(failure) }),
+  ).rejects.toBe(failure);
+});
+
+it('propagates diagnostic transport failure even when its code resembles a launch error', async () => {
+  const failure = Object.assign(new Error('connection denied'), {
+    code: 'EACCES',
+    syscall: 'connect',
+  });
+  await expect(
+    inspectBareNode({
+      python: '/missing',
+      root: '/root',
+      exec: (request) =>
+        request.command === '/python'
+          ? Promise.reject(failure)
+          : request.command === '/usr/bin/stat'
+            ? Promise.reject(failure)
+            : Promise.reject(
+                Object.assign(new Error('missing'), { code: 'ENOENT', syscall: 'spawn' }),
+              ),
+    }),
   ).rejects.toBe(failure);
 });

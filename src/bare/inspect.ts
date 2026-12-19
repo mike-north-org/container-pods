@@ -58,6 +58,26 @@ except OSError:
 print(json.dumps({'version': '.'.join(map(str, sys.version_info[:3])), 'supported': ${barePythonSupported}, 'platform': sys.platform, 'exists': exists, 'directory': directory, 'owner': owner, 'uid': os.geteuid()}))
 `;
 
+/** Distinguish an executor's command-start failure from a transport failure. */
+function isLaunchFailure(error: unknown): error is Error & { code: string } {
+  if (!(error instanceof Error) || !('code' in error) || typeof error.code !== 'string')
+    return false;
+  if ('syscall' in error)
+    return typeof error.syscall === 'string' && error.syscall.startsWith('spawn');
+  return [
+    'ENOENT',
+    'ENOTDIR',
+    'EACCES',
+    'ENAMETOOLONG',
+    'ELOOP',
+    'E2BIG',
+    'ENOEXEC',
+    'EISDIR',
+    'EPERM',
+    'ETXTBSY',
+  ].includes(error.code);
+}
+
 /**
  * Check a bare host by creating and removing an `inspect-` pod and an empty
  * image under root. The caller must have exclusive use of root throughout.
@@ -112,23 +132,15 @@ export async function inspectBareNode({
           status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported',
           value: system,
         };
-      }
+      } else
+        os = {
+          status: 'unknown',
+          value: null,
+          reason: uname.stderr || 'OS command did not complete successfully',
+        };
     } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !('code' in error) ||
-        ![
-          'ENOENT',
-          'EACCES',
-          'ENOTDIR',
-          'ELOOP',
-          'ENOEXEC',
-          'ENAMETOOLONG',
-          'E2BIG',
-          'EPERM',
-        ].includes(String(error.code))
-      )
-        throw error;
+      if (!isLaunchFailure(error)) throw error;
+      os = { status: 'unknown', value: null, reason: error.message };
     }
     return {
       os,
@@ -148,23 +160,7 @@ export async function inspectBareNode({
       });
       break;
     } catch (error) {
-      if (
-        !(error instanceof Error) ||
-        !('code' in error) ||
-        ![
-          'ENOENT',
-          'ENOTDIR',
-          'EACCES',
-          'ENAMETOOLONG',
-          'ELOOP',
-          'E2BIG',
-          'ENOEXEC',
-          'EISDIR',
-          'EPERM',
-          'ETXTBSY',
-        ].includes(String(error.code))
-      )
-        throw error;
+      if (!isLaunchFailure(error)) throw error;
       if (error.code === 'E2BIG' && safeRoot) {
         safeRoot = undefined;
         continue;
@@ -179,10 +175,11 @@ export async function inspectBareNode({
           env: bareEnvironment,
         });
         missing =
+          stat.signal === null &&
           stat.exitCode !== 0 &&
           /(?:No such file or directory|Not a directory)\s*$/.test(stat.stderr);
       } catch (cause) {
-        if (!(cause instanceof Error) || !('code' in cause) || cause.code !== 'ENOENT') throw cause;
+        if (!isLaunchFailure(cause)) throw cause;
       }
       return unavailable(missing ? 'missing' : 'unsupported', error.message);
     }
