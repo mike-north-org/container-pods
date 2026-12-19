@@ -5,7 +5,6 @@
  * races with such changes are outside the threat model.
  */
 import { randomUUID } from 'node:crypto';
-import { posix } from 'node:path';
 import {
   BareJournalError,
   BareLockError,
@@ -14,7 +13,7 @@ import {
   BareUnsupportedError,
 } from './bare/error.js';
 import { bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
-import { validateBarePath } from './bare/path.js';
+import { normalizeBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
 import { parseBareState, type BareState } from './bare/state.js';
@@ -131,8 +130,7 @@ function validateInstanceName(name: string): void {
 
 /** Resolve syntax on the caller without changing which node owns the path. */
 function nodePath(path: string): string {
-  validateBarePath(path);
-  return posix.normalize(path).replace(/\/$/, '') || '/';
+  return normalizeBarePath(path);
 }
 
 /** The archive operand names a file, including when the destination is absent. */

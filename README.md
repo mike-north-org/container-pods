@@ -208,10 +208,13 @@ state is unavailable. Address selection and reachability remain caller choices;
 
 Before using a bare node, call `inspectBareNode({ exec, python, root })` with
 the interpreter and root you intend to use. It reports the operating system,
-Python version, root properties and support for exclusive rename. It does not
-choose or install anything. The rename check creates a uniquely named probe
-file under the root, temporarily adds a second link, and removes both names
-afterward. An interrupted process or a cleanup error may leave a probe behind.
+Python version, root properties and support for exclusive directory rename.
+Ownership is reported with the owner and effective user IDs as an observation;
+the driver does not require them to match. The inspection does not choose or
+install anything. The rename check creates two uniquely named empty directories
+under the opened root, tests an occupied and an absent destination, and removes
+the probe directories afterward. The cleanup observation reports residual entries;
+an interrupted process or a cleanup error may leave them behind.
 
 Python 3.12 or newer is required. On macOS, install it from
 [python.org](https://www.python.org/downloads/), using

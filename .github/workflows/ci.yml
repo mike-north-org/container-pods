@@ -217,7 +217,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - name: Inspect bare macOS readiness
-        run: npx vitest run --project bare-macos -t 'inspects a usable node|reports a missing interpreter'
+        run: npx vitest run --project bare-macos test/bare/inspect.test.ts
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
       - run: npm run test:bare-macos
@@ -243,7 +243,7 @@ jobs:
           python-version: '3.12'
       - run: npm ci
       - name: Inspect bare Linux readiness
-        run: npx vitest run --project bare-linux -t 'inspects a usable node|reports a missing interpreter'
+        run: npx vitest run --project bare-linux test/bare/inspect.test.ts
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
       - run: npm run test:bare-linux
