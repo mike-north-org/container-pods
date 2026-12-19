@@ -34,7 +34,10 @@ export default defineConfig({
       ...['macos', 'linux'].map((platform) => ({
         test: {
           name: `bare-${platform}`,
-          include: [`test/bare/${platform}-conformance.test.ts`],
+          include: [
+            `test/bare/${platform}-conformance.test.ts`,
+            ...(platform === 'macos' ? ['test/bare/macos-reader.test.ts'] : []),
+          ],
           environment: 'node',
           testTimeout: 30_000,
         },

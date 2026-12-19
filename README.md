@@ -100,6 +100,14 @@ Process start time is in clock ticks since boot. A guest-bound `Exec` sees the
 guest's procfs view, which may be virtualized (for example by LXCFS). Guest CPU
 ticks overlap user and nice ticks and must not be counted twice when summing.
 
+`readMacosNode(exec, { python, clock })` reads a bare macOS host using stock
+`sysctl` and `vm_stat`, and the supplied Python interpreter for Mach host CPU
+statistics. It returns logical CPU count, physical memory bytes, cumulative
+CPU state ticks, and reported page counts converted to bytes. The 32-bit CPU
+ticks can wrap; page counters include cumulative events as well as current
+page quantities. Missing common page fields appear in `unknowns` as
+`pages.<reported name>`, and a failed page source also reports `pages`.
+
 ## Node runtime
 
 `createNodeRuntime` observes a caller-supplied collector connection. The

@@ -131,6 +131,121 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
   }
   return Object.freeze(result);
 }
+/** Cumulative Mach host CPU state counters, in ticks; counters can wrap. */
+export interface MacosCpuTicks {
+  readonly user: bigint;
+  readonly system: bigint;
+  readonly idle: bigint;
+  readonly nice: bigint;
+}
+
+/** Parse the four unsigned Mach HOST_CPU_LOAD_INFO state counters in kernel order. */
+export function parseMacosCpuTicks(text: string): MacosCpuTicks {
+  const fields = text.trim().split(/\s+/);
+  if (
+    fields.length !== 4 ||
+    fields.some((field) => !/^\d+$/.test(field) || BigInt(field) > 4294967295n)
+  )
+    throw new ReaderFormatError('Invalid host CPU ticks');
+  return Object.freeze({
+    user: integer(fields[0], 'CPU ticks'),
+    system: integer(fields[1], 'CPU ticks'),
+    idle: integer(fields[2], 'CPU ticks'),
+    nice: integer(fields[3], 'CPU ticks'),
+  });
+}
+
+/** A macOS host observation; missing source values are identified in unknowns. */
+export interface MacosNodeReading {
+  readonly at: number;
+  readonly logicalCpuCount?: bigint;
+  readonly totalMemory?: bigint;
+  readonly cpuTicks?: MacosCpuTicks;
+  readonly pages: Readonly<Partial<Record<string, bigint>>>;
+  readonly unknowns: readonly string[];
+}
+
+// HOST_CPU_LOAD_INFO returns four natural_t values in CPU_STATE order.
+const macosCpuProgram = `import ctypes
+lib = ctypes.CDLL('/usr/lib/libSystem.B.dylib')
+lib.mach_host_self.restype = ctypes.c_uint
+lib.host_statistics.argtypes = [ctypes.c_uint, ctypes.c_int, ctypes.POINTER(ctypes.c_int), ctypes.POINTER(ctypes.c_uint)]
+values = (ctypes.c_uint * 4)()
+count = ctypes.c_uint(4)
+result = lib.host_statistics(lib.mach_host_self(), 3, ctypes.cast(values, ctypes.POINTER(ctypes.c_int)), ctypes.byref(count))
+if result != 0 or count.value != 4:
+    raise RuntimeError('host_statistics failed')
+print(*values)
+`;
+
+// These vm_stat page counters are the common documented fields; additional
+// fields from newer systems are retained under their reported names.
+const macosPageNames = [
+  'Pages free',
+  'Pages active',
+  'Pages inactive',
+  'Pages speculative',
+  'Pages throttled',
+  'Pages wired down',
+  'Pages purgeable',
+  'Pages copy-on-write',
+  'Pages zero filled',
+  'Pages reactivated',
+  'Pages purged',
+  'File-backed pages',
+  'Anonymous pages',
+  'Pages stored in compressor',
+  'Pages occupied by compressor',
+] as const;
+
+/**
+ * Read macOS capacity and usage through the supplied executor. Stock sysctl and
+ * vm_stat report capacity and page counts; caller-supplied Python uses the Mach
+ * host_statistics HOST_CPU_LOAD_INFO interface for exact cumulative ticks.
+ * The caller clock is sampled after all four independent reads.
+ */
+export async function readMacosNode(
+  exec: Exec,
+  options: { python: string; clock: () => number },
+): Promise<MacosNodeReading> {
+  const cpuCount = await observe(exec, {
+    command: '/usr/sbin/sysctl',
+    args: ['-n', 'hw.logicalcpu'],
+  });
+  const memory = await observe(exec, { command: '/usr/sbin/sysctl', args: ['-n', 'hw.memsize'] });
+  const cpu = await observe(exec, {
+    command: options.python,
+    args: ['-I', '-S', '-B', '-c', macosCpuProgram],
+  });
+  const vm = await observe(exec, { command: '/usr/bin/vm_stat' });
+  const at = options.clock();
+  const unknowns: string[] = [];
+  const scalar = (result: ExecResult | undefined, name: string): bigint | undefined => {
+    if (result?.exitCode !== 0) {
+      unknowns.push(name);
+      return undefined;
+    }
+    const value = integer(result.stdout.trim(), name);
+    if (value === 0n) throw new ReaderFormatError(`Invalid ${name}`);
+    return value;
+  };
+  const logicalCpuCount = scalar(cpuCount, 'logicalCpuCount');
+  const totalMemory = scalar(memory, 'totalMemory');
+  const cpuTicks = cpu?.exitCode === 0 ? parseMacosCpuTicks(cpu.stdout) : undefined;
+  if (cpuTicks === undefined) unknowns.push('cpuTicks');
+  const pages = vm?.exitCode === 0 ? parseVmStat(vm.stdout) : Object.freeze({});
+  if (vm?.exitCode !== 0) unknowns.push('pages');
+  for (const name of macosPageNames)
+    if (!Object.hasOwn(pages, name)) unknowns.push(`pages.${name}`);
+  return Object.freeze({
+    at,
+    ...(logicalCpuCount === undefined ? {} : { logicalCpuCount }),
+    ...(totalMemory === undefined ? {} : { totalMemory }),
+    ...(cpuTicks === undefined ? {} : { cpuTicks }),
+    pages,
+    unknowns: Object.freeze(unknowns),
+  });
+}
 /** Read Linux sources separately, then sample the caller's clock after the last read. */
 export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
   const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });

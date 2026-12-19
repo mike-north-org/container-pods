@@ -159,6 +159,10 @@ jobs:
       - run: npm run test:bare-macos
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+      - name: Check macOS node capacity and usage
+        run: npx vitest run --project bare-macos test/bare/macos-reader.test.ts
+        env:
+          BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
 
   bare-linux:
     name: Bare Linux
