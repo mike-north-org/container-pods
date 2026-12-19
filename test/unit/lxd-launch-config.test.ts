@@ -14,31 +14,35 @@ it('preserves non-enumerable entries and escapes YAML line separators', async ()
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     },
   });
-  const config = { 'user.marker': 'left\u0085right\u2028end\u2029' };
+  const config = { 'user.marker': 'left\u007f\u0080\u009f\ufffe\uffff\u0085right\u2028end\u2029' };
   Object.defineProperty(config, 'user.marker', { enumerable: false });
   await driver.create('image', 'pod', { config });
-  expect(input).not.toMatch(/[\u0085\u2028\u2029]/u);
+  expect(input).not.toMatch(/[\u007f-\u009f\ufffe\uffff\u2028\u2029]/u);
   expect((JSON.parse(input) as { config: Record<string, string> }).config['user.marker']).toBe(
     config['user.marker'],
   );
 });
 
-it.each([{ 'user.marker': '' }, { 'image.os': 'value' }, { 'user.marker': '\ud800' }])(
-  'rejects unpersistable config before dispatch',
-  async (config) => {
-    let calls = 0;
-    const driver = createLxdDriver({
-      project: 'scope',
-      canStart: () => true,
-      exec: () => {
-        calls++;
-        return Promise.reject(new Error('unexpected'));
-      },
-    });
-    await expect(driver.create('image', 'pod', { config })).rejects.toBeInstanceOf(TypeError);
-    expect(calls).toBe(0);
-  },
-);
+it.each([
+  { 'user.marker': '' },
+  { 'image.os': 'value' },
+  { 'volatile.base_image': 'value' },
+  { 'volatile.uuid.generation': 'value' },
+  { 'limits.cpu': '2' },
+  { 'user.marker': '\ud800' },
+])('rejects unpersistable config before dispatch', async (config) => {
+  let calls = 0;
+  const driver = createLxdDriver({
+    project: 'scope',
+    canStart: () => true,
+    exec: () => {
+      calls++;
+      return Promise.reject(new Error('unexpected'));
+    },
+  });
+  await expect(driver.create('image', 'pod', { config })).rejects.toBeInstanceOf(TypeError);
+  expect(calls).toBe(0);
+});
 
 it('uses the original cancellation signal throughout the fence', async () => {
   const first = new AbortController();
@@ -62,19 +66,23 @@ it('uses the original cancellation signal throughout the fence', async () => {
 });
 
 it('reports a nonzero launch after a simulated creation as indeterminate', async () => {
-  let committed = false;
+  const calls: ExecRequest[] = [];
+  let committed: unknown;
   const driver = createLxdDriver({
     project: 'scope',
     canStart: () => true,
-    exec: () => {
-      committed = true;
+    exec: (request) => {
+      calls.push(request);
+      committed = JSON.parse(String(request.stdin));
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'start failed' });
     },
   });
   await expect(
     driver.launch('image', 'pod', { config: { 'user.marker': 'value' } }),
   ).rejects.toBeInstanceOf(LxdCreateIndeterminateError);
-  expect(committed).toBe(true);
+  expect(committed).toEqual({ config: { 'user.marker': 'value' } });
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.args).toContain('launch');
 });
 
 it('exports the indeterminate error at the package root', () => {

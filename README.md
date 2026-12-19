@@ -332,8 +332,9 @@ best-effort and does not attempt to enumerate every LXD rewrite.
 LXD `launch` and stopped `create` accept optional initial `config` and an
 AbortSignal. Configuration is sent with creation, so an instance created even
 when the reply is lost has those entries, subject to LXD accepting the request.
-Empty values and `image.*` keys are rejected because LXD can discard or replace
-them during creation. Config strings must be well-formed Unicode. A failed dispatched command raises
+Only keys in LXD's `user.` namespace are accepted, and values must be nonempty:
+LXD stores these entries verbatim at creation. Other instance settings belong in the
+settings/apply path. Config strings must be well-formed Unicode. A failed dispatched command raises
 `LxdCreateIndeterminateError`: creation may have succeeded. The caller chooses
 markers, recovery, retries and cleanup. The executor must provide non-terminal
 stdin for these commands and keep stdin out of request diagnostics. Config values are omitted from errors. Recovery reads

@@ -21,7 +21,9 @@ it('refuses creation options when the driver cannot honor them', async () => {
   const result = await launchTemplate(driver, template.value, 'pod', {
     create: { config: { 'user.marker': 'value' } },
   });
-  expect(result.steps).toMatchObject([{ kind: 'create', status: 'failed' }]);
+  expect(result.steps).toMatchObject([
+    { kind: 'create', status: 'failed', error: 'Create options are not supported by this driver' },
+  ]);
   expect(driver.create).not.toHaveBeenCalled();
 });
 
@@ -65,23 +67,57 @@ it('keeps config out of structural driver errors', async () => {
   expect(JSON.stringify(result)).not.toContain('secret');
 });
 
+it('keeps config private when options change while creation is pending', async () => {
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  let reject!: (error: Error) => void;
+  const driver = {
+    create: vi.fn(),
+    start: vi.fn(),
+    addDiskDevice: vi.fn(),
+    setEnvironment: vi.fn(),
+    apply: vi.fn(),
+    exec: vi.fn(),
+    createWithOptions: () =>
+      new Promise<void>((_resolve, fail) => {
+        reject = fail;
+      }),
+  };
+  const options: { create?: { config: Record<string, string> } } = {
+    create: { config: { 'user.key': 'secret' } },
+  };
+  const pending = launchTemplate(driver, template.value, 'pod', options);
+  delete options.create;
+  reject(new Error('secret'));
+  expect(JSON.stringify(await pending)).not.toContain('secret');
+});
+
 it('sends template config in the first LXD request and stops after a lost reply', async () => {
   const calls: ExecRequest[] = [];
-  const driver = createLxdDriver({
+  let committed: unknown;
+  let fences = 0;
+  const lxd = createLxdDriver({
     project: 'scope',
-    canStart: () => true,
+    canStart: () => {
+      fences++;
+      return true;
+    },
     exec: (request) => {
       calls.push(request);
+      committed = JSON.parse(String(request.stdin));
       return Promise.reject(new Error('lost'));
     },
   });
+  const driver = { ...lxd, create: (image: string, name: string) => lxd.create(image, name) };
   const template = parseTemplate('{"image":"image"}');
   if (!template.ok) throw new Error(template.error);
   const result = await launchTemplate(driver, template.value, 'pod', {
     create: { config: { 'user.marker': 'value' } },
   });
   expect(calls).toHaveLength(1);
-  expect(JSON.parse(String(calls[0]?.stdin))).toEqual({ config: { 'user.marker': 'value' } });
+  expect(committed).toEqual({ config: { 'user.marker': 'value' } });
+  expect(calls[0]?.args).toContain('init');
+  expect(fences).toBe(0);
   expect(result.steps).toMatchObject([{ kind: 'create', status: 'failed' }]);
 });
 

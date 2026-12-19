@@ -494,6 +494,9 @@ export async function launchTemplate(
   options?: TemplateLaunchOptions,
 ): Promise<TemplateLaunchResult> {
   if (!parsedTemplates.has(template)) throw new TypeError('Expected parsed template');
+  // Keep the dispatch and its disclosure boundary tied to the same options.
+  const createOptions = options?.create;
+  const createWithOptions = driver.createWithOptions?.bind(driver);
   const steps: TemplateStep[] = [];
   let applyResult: ParsedApplyResult | undefined;
   const result = (): TemplateLaunchResult => ({
@@ -521,7 +524,7 @@ export async function launchTemplate(
         ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
         error:
-          kind === 'create' && options?.create !== undefined
+          kind === 'create' && createOptions !== undefined && createWithOptions
             ? 'Creation with options failed'
             : error instanceof Error
               ? error.message
@@ -532,10 +535,9 @@ export async function launchTemplate(
   };
   if (
     !(await run('create', async () => {
-      if (options?.create !== undefined) {
-        if (!driver.createWithOptions)
-          throw new Error('Create options are not supported by this driver');
-        await driver.createWithOptions(template.image, name, options.create);
+      if (createOptions !== undefined) {
+        if (!createWithOptions) throw new Error('Create options are not supported by this driver');
+        await createWithOptions(template.image, name, createOptions);
       } else await driver.create(template.image, name);
     }))
   )

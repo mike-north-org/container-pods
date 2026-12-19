@@ -34,7 +34,7 @@ export class LxdConflictError extends Error {
 
 /** Configuration and cancellation scoped to the initial instance creation. */
 export interface LxdCreateOptions {
-  /** Nonempty instance configuration values; image metadata keys are reserved by LXD. */
+  /** Nonempty values in LXD's user. namespace, stored verbatim at creation. */
   readonly config?: Readonly<Record<string, string>>;
   /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
   readonly signal?: AbortSignal;
@@ -66,7 +66,7 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
       !('value' in descriptor) ||
       typeof descriptor.value !== 'string' ||
       descriptor.value === '' ||
-      key.startsWith('image.')
+      !key.startsWith('user.')
     )
       throw new TypeError('Invalid LXD config');
     // Unpaired surrogates cannot be represented as Unicode in YAML.
@@ -75,9 +75,9 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
       throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
-  // YAML treats these literal Unicode characters as line breaks even inside JSON strings.
+  // YAML folds some Unicode separators and rejects other literal code points.
   return JSON.stringify({ config }).replace(
-    /[\u0085\u2028\u2029]/gu,
+    /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
 }
@@ -278,6 +278,17 @@ export function createLxdDriver(options: LxdDriverOptions) {
     if (entries.length > 1 || entries.some((entry) => entry.name !== name))
       throw new Error('Ambiguous LXD inventory');
     return entries[0];
+  }
+  /** Both create capabilities share the stopped-create path regardless of receiver. */
+  async function createStopped(
+    image: string,
+    name: string,
+    options?: LxdCreateOptions,
+  ): Promise<void> {
+    validateInstanceName(name);
+    validateImage(image);
+    const input = creationInput(options);
+    await createInstance('create', image, name, input, options?.signal);
   }
   return {
     /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
@@ -1124,10 +1135,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
     /** Create an instance without starting it. */
     async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
-      validateInstanceName(name);
-      validateImage(image);
-      const input = creationInput(createOptions);
-      await createInstance('create', image, name, input, createOptions?.signal);
+      await createStopped(image, name, createOptions);
     },
     /** Create with explicit initial configuration for structural template drivers. */
     async createWithOptions(
@@ -1135,7 +1143,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       name: string,
       createOptions: LxdCreateOptions,
     ): Promise<void> {
-      await this.create(image, name, createOptions);
+      await createStopped(image, name, createOptions);
     },
     /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
     async start(name: string): Promise<void> {
