@@ -9,9 +9,12 @@ export const bareEnvironment = {
 } as const;
 
 /** Refuse before importing helper dependencies or touching managed paths. */
+export const barePythonSupported = 'sys.version_info[:2] >= (3, 12)';
+
+/** Interpreter version gate shared by bare operations. */
 const versionCheck = String.raw`
 import sys
-if sys.version_info[:2] < (3, 12):
+if not (${barePythonSupported}):
     print('python-version:' + '.'.join(map(str, sys.version_info[:3])))
     sys.exit(78)
 `;
