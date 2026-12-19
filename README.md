@@ -211,10 +211,12 @@ the interpreter and root you intend to use. It reports the operating system,
 Python version, root properties and support for exclusive directory rename.
 Ownership is reported with the owner and effective user IDs as an observation;
 the driver does not require them to match. The inspection does not choose or
-install anything. The rename check creates two uniquely named empty directories
-under the opened root, tests an occupied and an absent destination, and removes
-the probe directories afterward. The cleanup observation reports residual entries;
-an interrupted process or a cleanup error may leave them behind.
+install anything. The probe creates a unique lock file and two uniquely named
+empty directories under the opened root, tests an occupied and an absent
+destination, and removes those entries afterward. Cleanup reports every known
+residual entry; interruption or cleanup errors can leave entries behind. If
+the interpreter cannot run, root and rename observations are unknown. An older
+interpreter can report root facts, but directory publication remains unknown.
 
 Python 3.12 or newer is required. On macOS, install it from
 [python.org](https://www.python.org/downloads/), using
@@ -229,7 +231,7 @@ chosen interpreter's path explicitly to the inspection and driver.
 
 `createBareMacosDriver({ exec, python, root, startFence })` and
 `createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
-the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
+the node. Use an existing, dedicated absolute `root` and an absolute image
 directory. The driver copies image data, modes and modification times into
 `<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
 and file flags are excluded. Admission state, settings and

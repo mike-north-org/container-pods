@@ -14,7 +14,7 @@ it('returns each observation without selecting the interpreter or root', async (
     },
     rename: { status: 'ok', value: true },
     ownership: { status: 'ok', value: { ownerUid: 501, effectiveUid: 501, owned: true } },
-    cleanup: { status: 'ok', value: null },
+    cleanup: { status: 'ok', value: [] },
   } as const;
   const result = await inspectBareNode({
     python: '/chosen/python',
@@ -54,7 +54,7 @@ it('preserves missing and unsupported observations', async () => {
       status: 'unsupported',
       value: { ownerUid: null, effectiveUid: 501, owned: false },
     },
-    cleanup: { status: 'ok', value: null },
+    cleanup: { status: 'ok', value: [] },
   } as const;
   const result = await inspectBareNode({
     python: '/absent',
@@ -81,23 +81,36 @@ it('propagates executor transport failures', async () => {
   ).rejects.toBe(failure);
 });
 
+it('reports an absent interpreter without guessing node filesystem facts', async () => {
+  const missing = Object.assign(new Error('not found'), {
+    code: 'ENOENT',
+    syscall: 'spawn /missing',
+  });
+  const report = await inspectBareNode({
+    python: '/missing',
+    root: '/root',
+    exec: () => Promise.reject(missing),
+  });
+  expect(report.python.status).toBe('missing');
+  expect(report.root.status).toBe('unknown');
+  expect(report.rename.status).toBe('unknown');
+  expect(report.root.reason).toBeTruthy();
+});
+
 it('reports an interpreter that cannot run the probe as unsupported', async () => {
   const report = await inspectBareNode({
     python: '/bad-python',
     root: '/root',
     exec: () =>
-      Promise.resolve({
-        exitCode: 0,
-        signal: null,
-        stdout: 'bare-inspect-fallback-v1:unsupported\nLinux\nuid:501\nstat:501 directory\n',
-        stderr: '',
-      }),
+      Promise.reject(
+        Object.assign(new Error('denied'), { code: 'EACCES', syscall: 'spawn /bad-python' }),
+      ),
   });
-  expect(report.python).toEqual({
+  expect(report.python).toMatchObject({
     status: 'unsupported',
     value: { path: '/bad-python', version: null },
   });
-  expect(report.root.status).toBe('ok');
+  expect(report.root.status).toBe('unknown');
 });
 
 it('reports unavailable observations when the probe terminates without a receipt', async () => {
@@ -106,16 +119,16 @@ it('reports unavailable observations when the probe terminates without a receipt
     root: '/root',
     exec: () => Promise.resolve({ exitCode: null, signal: 'SIGTERM', stdout: '', stderr: '' }),
   });
-  expect(report.os).toEqual({ status: 'unsupported', value: null });
-  expect(report.python).toEqual({
+  expect(report.os).toMatchObject({ status: 'unknown', value: null });
+  expect(report.python).toMatchObject({
     status: 'unsupported',
     value: { path: '/python', version: null },
   });
-  expect(report.root).toEqual({
-    status: 'unsupported',
+  expect(report.root).toMatchObject({
+    status: 'unknown',
     value: { path: '/root', exists: null, absolute: true, directory: null, owned: null },
   });
-  expect(report.rename).toEqual({ status: 'unsupported', value: null });
+  expect(report.rename).toMatchObject({ status: 'unknown', value: null });
 });
 
 it('never dispatches invalid path spellings while preserving them in the result', async () => {
@@ -149,8 +162,8 @@ it('does not accept an incomplete or failed executor receipt', async () => {
       exec: () => Promise.resolve(result),
     });
     expect(report.python.status).toBe('unsupported');
-    expect(report.root.status).toBe('unsupported');
-    expect(report.rename.status).toBe('unsupported');
+    expect(report.root.status).toBe('unknown');
+    expect(report.rename.status).toBe('unknown');
   }
 });
 
@@ -164,7 +177,7 @@ it('treats a foreign owner as an observation rather than a readiness failure', a
     },
     ownership: { status: 'ok', value: { ownerUid: 23, effectiveUid: 42, owned: false } },
     rename: { status: 'ok', value: true },
-    cleanup: { status: 'ok', value: null },
+    cleanup: { status: 'ok', value: [] },
   } as const;
   const report = await inspectBareNode({
     python: '/python',
@@ -190,4 +203,38 @@ it('treats a foreign owner as an observation rather than a readiness failure', a
       }),
   });
   expect(failed.python.status).toBe('unsupported');
+  for (const rename of [
+    { status: ['ok'], value: true },
+    { status: 'ok', value: false },
+  ]) {
+    const malformed = await inspectBareNode({
+      python: '/python',
+      root: '/root',
+      exec: () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: 'bare-inspect-v1:' + JSON.stringify({ ...observations, rename }),
+          stderr: '',
+        }),
+    });
+    expect(malformed.rename.status).not.toBe('ok');
+  }
+  const malformedRoot = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout:
+          'bare-inspect-v1:' +
+          JSON.stringify({
+            ...observations,
+            root: { status: 'ok', value: { ...observations.root.value, directory: false } },
+          }),
+        stderr: '',
+      }),
+  });
+  expect(malformedRoot.root.status).toBe('unknown');
 });
