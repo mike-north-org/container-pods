@@ -4,6 +4,7 @@ import { afterAll, beforeAll, expect, it } from 'vitest';
 import { createLocalExec, createLxdDriver } from '../../src/index.js';
 import { stream } from '../stream-transport.js';
 import { StreamDiagnostics } from '../stream-diagnostics.js';
+import { waitForGuestBoot } from '../support/guest-boot.js';
 
 const exec = createLocalExec();
 const name = `ctp-stream-${randomBytes(4).toString('hex')}`;
@@ -15,12 +16,7 @@ const marker = `${markerDirectory}/release`;
 beforeAll(async () => {
   const result = await exec({ command: 'lxc', args: ['launch', image, name] });
   expect(result.exitCode).toBe(0);
-  // Degraded still means systemd has completed its startup jobs.
-  const boot = await exec({
-    command: 'lxc',
-    args: ['exec', name, '--', 'timeout', '120', 'systemctl', 'is-system-running', '--wait'],
-  });
-  expect(boot.stdout.trim(), `Guest boot failed: ${boot.stderr}`).toMatch(/^(running|degraded)$/);
+  await waitForGuestBoot(exec, name);
   const directory = await exec({
     command: 'lxc',
     args: ['exec', name, '--', 'mkdir', markerDirectory],
