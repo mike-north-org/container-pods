@@ -1,21 +1,17 @@
 /** Run locally; LXD may retain image-owned pool volumes and update image metadata. */
 import { randomBytes } from 'node:crypto';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { Exec } from 'container-pods';
-import {
-  createLocalExec,
-  createLxdDriver,
-  launchTemplate,
-  parseApplyRequest,
-  parseNodeProfile,
-  parseTemplate,
-  readNode,
-} from 'container-pods';
+// prettier-ignore
+import { createLocalExec, createLxdDriver, launchTemplate, parseApplyRequest, parseNodeProfile, parseTemplate, readNode } from 'container-pods';
 /** Preserve operation and cleanup failures together. */
 // prettier-ignore
 export async function withCleanup(work: () => Promise<void>, cleanup: () => Promise<unknown[]>): Promise<void> {
   const errors: unknown[] = [];
-  try { await work(); } catch (error) { errors.push(error); }
+  try { await work(); } catch (error) { errors.push(...(error instanceof AggregateError ? error.errors as unknown[] : [error])); }
   try { errors.push(...await cleanup()); } catch (error) { errors.push(error); }
   if (errors.length) throw new AggregateError(errors, 'Pod lifecycle or cleanup failed');
 }
@@ -29,14 +25,14 @@ export async function cleanupPod(driver: { get(name: string): Promise<unknown>; 
   try { if (await driver.get(name)) errors.push(new Error('Pod remains')); } catch (error) { errors.push(error); }
   return errors;
 }
-/** Pin CLI and HTTP discovery to the caller-selected local socket. */
+/** Pin discovery and CLI calls; force-local also covers Snap's LXD_CONF override. */
 // prettier-ignore
-export function localExec(exec: Exec, socket: string): Exec {
+export function localExec(exec: Exec, socket: string, config: string): Exec {
   return (request) => {
     const args = [...(request.args ?? [])];
     if (request.command === 'lxc') args.unshift('--force-local');
     if (request.command === 'env' && args[0] === 'LXC_ALIASES=1' && args[1] === 'lxc') args.splice(2, 0, '--force-local');
-    return exec({ ...request, args, env: { ...process.env, ...request.env, LXD_SOCKET: socket } });
+    return exec({ ...request, args, env: { ...process.env, ...request.env, LXD_SOCKET: socket, LXD_CONF: config } });
   };
 }
 /** Require acknowledged creation and independently observed configuration. */
@@ -57,7 +53,9 @@ export function localImageFingerprint(value: unknown, selected: string): string 
 export async function main(): Promise<void> {
   const { LXD_EXAMPLE_POOL: pool, LXD_EXAMPLE_IMAGE: image, LXD_EXAMPLE_SOCKET: socket, LXD_EXAMPLE_HELPER: helper } = process.env;
   if (!pool || !image || !socket || !['direct', 'sudo'].includes(helper ?? '')) throw new Error('Set LXD_EXAMPLE_POOL, LXD_EXAMPLE_IMAGE, LXD_EXAMPLE_SOCKET and LXD_EXAMPLE_HELPER (direct or sudo)');
-  const local = localExec(createLocalExec(), socket);
+  const config = await mkdtemp(join(tmpdir(), 'container-pods-lxd-'));
+  await withCleanup(async () => { await writeFile(join(config, 'config.yml'), 'default-remote: local\nremotes:\n  local:\n    addr: unix://\n', { mode: 0o600 });
+  const local = localExec(createLocalExec(), socket, config);
   const lxc = async (args: string[]): Promise<string> => {
     const result = await local({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });
     if (result.exitCode !== 0) throw new Error(result.stderr);
@@ -145,5 +143,6 @@ export async function main(): Promise<void> {
     }
     return errors;
   });
+  }, async () => { try { await rm(config, { recursive: true, force: true }); return []; } catch (error) { return [error]; } });
 }
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await main();

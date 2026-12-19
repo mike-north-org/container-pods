@@ -2,14 +2,20 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { ExecRequest, ExecResult } from '../../src/index.js';
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const fake = vi.hoisted(() => ({ exec: vi.fn() }));
+let personalConfig = '';
 vi.mock('container-pods', async (original) => ({
   ...(await original<typeof import('container-pods')>()),
   createLocalExec: () => fake.exec,
 }));
 afterEach(() => {
   vi.unstubAllEnvs();
+  if (personalConfig) rmSync(personalConfig, { recursive: true, force: true });
+  personalConfig = '';
 });
 
 it('pins all writes and HTTP apply after the configured default changes', async () => {
@@ -17,12 +23,16 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   vi.stubEnv('LXD_EXAMPLE_IMAGE', 'dev');
   vi.stubEnv('LXD_EXAMPLE_SOCKET', '/var/snap/lxd/common/lxd/unix.socket');
   vi.stubEnv('LXD_EXAMPLE_HELPER', 'sudo');
+  personalConfig = mkdtempSync(join(tmpdir(), 'personal-lxd-'));
+  writeFileSync(join(personalConfig, 'config.yml'), 'default-remote: local\n');
+  vi.stubEnv('LXD_CONF', personalConfig);
   const host = new FakeLxd();
   const calls: ExecRequest[] = [];
   const result = (stdout = ''): ExecResult => ({ exitCode: 0, stdout, stderr: '', signal: null });
   let switched = false;
   let baseRead = false;
   let profile: Record<string, unknown> | undefined;
+  let ownedConfig = '';
   const shared = {
     name: 'default',
     devices: { 'system-disk': { type: 'disk', path: '/', pool: 'fast' } },
@@ -32,8 +42,8 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     const args = [...(request.args ?? [])];
     if (request.command === 'printenv')
       return Promise.resolve(
-        args[0] === 'LXD_SOCKET'
-          ? result(`${request.env?.LXD_SOCKET ?? ''}\n`)
+        args[0] === 'LXD_SOCKET' || args[0] === 'LXD_CONF'
+          ? result(`${request.env?.[args[0]] ?? ''}\n`)
           : { ...result(), exitCode: 1 },
       );
     if (request.command === 'which') return Promise.resolve(result('/usr/bin/lxc\n'));
@@ -44,8 +54,13 @@ it('pins all writes and HTTP apply after the configured default changes', async 
       return host.exec(request);
     }
     if (request.command !== 'env' || args[1] !== 'lxc') throw new Error('Unexpected command');
+    if (!ownedConfig) ownedConfig = request.env?.LXD_CONF ?? '';
+    if (!ownedConfig || ownedConfig === personalConfig || request.env?.LXD_CONF !== ownedConfig)
+      throw new Error('Wrong client configuration');
+    if (!readFileSync(join(ownedConfig, 'config.yml'), 'utf8').includes('default-remote: local'))
+      throw new Error('Nonlocal configuration');
     if (switched && !args.includes('--force-local')) throw new Error('Nonlocal daemon selected');
-    if (request.env?.LXD_SOCKET !== '/var/snap/lxd/common/lxd/unix.socket')
+    if (request.env.LXD_SOCKET !== '/var/snap/lxd/common/lxd/unix.socket')
       throw new Error('Wrong local daemon socket');
     if (args.includes('remote') && args.includes('list'))
       return Promise.resolve(result(JSON.stringify({ local: { Addr: 'unix://' } })));
@@ -55,6 +70,7 @@ it('pins all writes and HTTP apply after the configured default changes', async 
       );
     if (args.some((arg) => arg.includes('recursion=1'))) {
       switched = true;
+      writeFileSync(join(personalConfig, 'config.yml'), 'default-remote: remote\n');
       return Promise.resolve(result(JSON.stringify(profile ? [shared, profile] : [shared])));
     }
     if (args.includes('POST') && args.some((arg) => arg.includes('/1.0/profiles'))) {
@@ -97,6 +113,9 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   expect(failure.errors.map(String)).toEqual(['Error: Settings not applied']);
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
+  expect(cli.every((request) => request.env?.LXD_CONF === ownedConfig)).toBe(true);
+  expect(existsSync(ownedConfig)).toBe(false);
+  expect(readFileSync(join(personalConfig, 'config.yml'), 'utf8')).toBe('default-remote: remote\n');
   expect(cli.some((request) => request.args?.includes('POST'))).toBe(true);
   const init = cli.find(
     (request) =>
@@ -110,7 +129,9 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const ownedProfile = body.profiles?.[0];
   expect(name).toMatch(/^example-/);
   expect(ownedProfile).toBe(`${name ?? ''}-profile`);
-  expect(cli.some((request) => request.args?.includes('start'))).toBe(true);
+  expect(cli.some((request) => request.args?.includes('{"action":"start","stateful":false}'))).toBe(
+    true,
+  );
   expect(
     cli.some(
       (request) =>

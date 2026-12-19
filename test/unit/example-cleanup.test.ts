@@ -35,6 +35,21 @@ describe('example cleanup', () => {
     });
     expect(cleanup).toHaveBeenCalledOnce();
   });
+  it('retains lifecycle and configuration cleanup failures across nested cleanup', async () => {
+    const lifecycle = new Error('lifecycle');
+    const pod = new Error('pod cleanup');
+    const configuration = new Error('configuration cleanup');
+    await expect(
+      withCleanup(
+        () =>
+          withCleanup(
+            () => Promise.reject(lifecycle),
+            () => Promise.resolve([pod]),
+          ),
+        () => Promise.resolve([configuration]),
+      ),
+    ).rejects.toMatchObject({ errors: [lifecycle, pod, configuration] });
+  });
   it('attempts removal after an indeterminate inventory and confirms absence', async () => {
     const get = vi
       .fn()
