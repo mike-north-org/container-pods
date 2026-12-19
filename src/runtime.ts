@@ -1,8 +1,24 @@
-/** Coordinates bounded collector delivery. Queued identities are unique across connections;
+/** Coordinates collector delivery with runtime allocations and retained state bounded by
+ * configured capacities. A caller's transport chunk may remain referenced until decoded,
+ * then is released. Queued identities are unique across connections;
  * the current timeline's frontier suppresses replay. Delivery is not exactly once:
  * consumers deduplicate using report provenance, and health counts overflow drops.
  * Admitted readers receive reports before queueing or overflow. */
 import { WireDecoder } from './wire.js';
+
+/** Bound diagnostic text independently of arbitrary caller-owned failures. */
+function summarizeError(error: unknown): { name: string; message: string } {
+  try {
+    const name = error instanceof Error && typeof error.name === 'string' ? error.name : 'Error';
+    const message =
+      error instanceof Error && typeof error.message === 'string' ? error.message : 'Unknown error';
+    // Copy the prefix so a sliced string cannot retain a much larger backing string.
+    const copy = (value: string): string => Buffer.from(value.slice(0, 1024)).toString();
+    return Object.freeze({ name: copy(name), message: copy(message) });
+  } catch {
+    return Object.freeze({ name: 'Error', message: 'Unknown error' });
+  }
+}
 
 type Series = Extract<ReturnType<WireDecoder['write']>[number], { kind: 'schema' }>['series'];
 
@@ -140,7 +156,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
       cleanupDone = Promise.resolve()
         .then(cleanup)
         .catch((error: unknown) => {
-          lastError = error;
+          lastError = summarizeError(error);
         });
     };
     const cancel = (): void => {
@@ -185,10 +201,10 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
     connected = false;
     try {
       closing = Promise.resolve(current.close()).catch((error: unknown) => {
-        lastError = error;
+        lastError = summarizeError(error);
       });
     } catch (error) {
-      lastError = error;
+      lastError = summarizeError(error);
       closing = Promise.resolve();
     }
     return closing;
@@ -356,36 +372,54 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
             }
           },
         );
-        for await (const chunk of connection) {
-          if (stopped()) break;
-          try {
-            // A frame cannot exceed this many bytes; yield between equally bounded
-            // portions so a coalesced transport read cannot monopolize the host.
-            const turnBytes = 65536 + 6;
-            for (let offset = 0; offset < chunk.byteLength; offset += turnBytes) {
-              if (stopped()) break;
-              decoder.consume(chunk.subarray(offset, offset + turnBytes));
-              if (offset + turnBytes < chunk.byteLength) {
-                await new Promise<void>((resolve) => setImmediate(resolve));
-              }
-            }
-            if (terminal.ended) {
-              void closeConnection();
+        const iterator = connection[Symbol.asyncIterator]();
+        let completed = false;
+        let reading = false;
+        try {
+          for (;;) {
+            reading = true;
+            let result: IteratorResult<Uint8Array> | undefined = await iterator.next();
+            reading = false;
+            if (result.done) {
+              completed = true;
               break;
             }
-          } catch (error) {
-            // Iterator cleanup may itself wait for transport closure.
-            if (!stopped()) lastError = error;
-            void closeConnection();
-            throw error;
+            let chunk = result.value;
+            result = undefined;
+            if (stopped()) break;
+            try {
+              // A frame cannot exceed this many bytes; yield between equally bounded
+              // portions so a coalesced transport read cannot monopolize the host.
+              const turnBytes = 65536 + 6;
+              for (let offset = 0; offset < chunk.byteLength; offset += turnBytes) {
+                if (stopped()) break;
+                decoder.consume(chunk.subarray(offset, offset + turnBytes));
+                if (offset + turnBytes < chunk.byteLength) {
+                  await new Promise<void>((resolve) => setImmediate(resolve));
+                }
+              }
+              // Drop the transport's backing storage before the fairness yield.
+              chunk = new Uint8Array(0);
+              if (terminal.ended) {
+                void closeConnection();
+                break;
+              }
+            } catch (error) {
+              // Iterator cleanup may itself wait for transport closure.
+              if (!stopped()) lastError = summarizeError(error);
+              void closeConnection();
+              throw error;
+            }
+            // A transport may resolve successive reads without yielding to the host.
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (stopped()) break;
           }
-          // A transport may resolve successive reads without yielding to the host.
-          await new Promise<void>((resolve) => setImmediate(resolve));
-          if (stopped()) break;
+        } finally {
+          if (!completed && !reading) await iterator.return?.();
         }
         if (!stopped()) decoder.finish();
       } catch (error) {
-        if (!stopped()) lastError = error;
+        if (!stopped()) lastError = summarizeError(error);
       } finally {
         connected = false;
         await closeConnection();
@@ -402,7 +436,7 @@ export function createNodeRuntime(options: NodeRuntimeOptions) {
             await options.delay(delayScope.signal, delayScope.register);
             waited = true;
           } catch (error) {
-            if (!stopped()) lastError = error;
+            if (!stopped()) lastError = summarizeError(error);
           } finally {
             await delayScope.dispose();
           }

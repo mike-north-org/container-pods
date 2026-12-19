@@ -1,5 +1,7 @@
 /** Delivery remains bounded and ordered across iterator and connection lifetimes. */
 import { expect, it, vi } from 'vitest';
+import { setFlagsFromString } from 'node:v8';
+import { runInNewContext } from 'node:vm';
 import { createNodeRuntime } from '../../src/runtime.js';
 import { encodeStream } from '../../collector/fixtures/wire.js';
 
@@ -47,6 +49,72 @@ function untilAbort(signal: AbortSignal): Promise<void> {
       );
   });
 }
+
+it('retains only bounded error text after a connector rejection and stop', async () => {
+  const failure = new Error('x'.repeat(10000), { cause: new Uint8Array(1024 * 1024) });
+  failure.name = 'n'.repeat(10000);
+  const runtime = createNodeRuntime({
+    capacity: 1,
+    connect: () => Promise.reject(failure),
+    delay: untilAbort,
+  });
+  await vi.waitFor(() => {
+    expect(runtime.health().lastError).toBeDefined();
+  });
+  await runtime.stop();
+  const summary = runtime.health().lastError as Record<string, unknown>;
+  expect(summary).not.toBe(failure);
+  expect(Object.keys(summary).sort()).toEqual(['message', 'name']);
+  expect((summary['name'] as string).length).toBeLessThanOrEqual(1024);
+  expect((summary['message'] as string).length).toBeLessThanOrEqual(1024);
+});
+
+it('releases a decoded transport chunk before the next read', async () => {
+  setFlagsFromString('--expose_gc');
+  const gc = runInNewContext('gc') as () => void;
+  let reference!: WeakRef<ArrayBuffer>;
+  let reads = 0;
+  let finish: ((value: IteratorResult<Uint8Array>) => void) | undefined;
+  let atYield!: () => void;
+  const yielded = new Promise<void>((resolve) => {
+    atYield = resolve;
+  });
+  const runtime = createNodeRuntime({
+    capacity: 1,
+    connect: () =>
+      Promise.resolve({
+        [Symbol.asyncIterator]() {
+          return {
+            next() {
+              if (reads++ === 0) {
+                const buffer = new ArrayBuffer(8 * 1024 * 1024);
+                reference = new WeakRef(buffer);
+                setImmediate(atYield);
+                return Promise.resolve({
+                  done: false as const,
+                  value: new Uint8Array(buffer, 0, 1),
+                });
+              }
+              return new Promise<IteratorResult<Uint8Array>>((resolve) => {
+                finish = resolve;
+              });
+            },
+          };
+        },
+        close() {
+          finish?.({ done: true, value: undefined });
+        },
+      }),
+    delay: untilAbort,
+  });
+  try {
+    await yielded;
+    gc();
+    expect(reference.deref() === undefined).toBe(true);
+  } finally {
+    await runtime.stop();
+  }
+});
 
 it('settles repeated iterator controls immediately even with a pending read', async () => {
   const runtime = createNodeRuntime({

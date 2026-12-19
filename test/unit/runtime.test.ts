@@ -263,7 +263,10 @@ describe('node runtime lifecycle', () => {
     expect(settled).toBe(false);
     release();
     await stopping;
-    expect(runtime.health().lastError).toBe(failure);
+    expect(runtime.health().lastError).toMatchObject({
+      name: failure.name,
+      message: failure.message,
+    });
   });
   it('delivers reports through an async iterator', async () => {
     const fixture = JSON.parse(
@@ -640,7 +643,7 @@ describe('node runtime lifecycle', () => {
         });
         await entered;
         await runtime.stop();
-        if (runtime.health().lastError !== failure) throw new Error('missing cleanup failure');
+        if (runtime.health().lastError?.message !== failure.message) throw new Error('missing cleanup failure');
         await new Promise(resolve => setImmediate(resolve));
       `;
       expect(() =>
@@ -832,7 +835,10 @@ describe('node runtime lifecycle', () => {
     });
     await entered;
     await runtime.stop();
-    expect(runtime.health().lastError).toBe(failure);
+    expect(runtime.health().lastError).toMatchObject({
+      name: failure.name,
+      message: failure.message,
+    });
   });
   it('uses a fresh cancellation signal for every completed connection attempt', async () => {
     const signals: AbortSignal[] = [];
@@ -1245,7 +1251,7 @@ describe('node runtime lifecycle', () => {
         }),
     });
     await vi.waitFor(() => {
-      expect(runtime.health().lastError).toBeInstanceOf(Error);
+      expect(runtime.health().lastError).toBeDefined();
     });
     expect(closes).toBe(1);
     await runtime.stop();
@@ -1324,7 +1330,10 @@ describe('node runtime lifecycle', () => {
     expect(stopped).toBe(false);
     release();
     await stopping;
-    expect(runtime.health().lastError).toBe(failure);
+    expect(runtime.health().lastError).toMatchObject({
+      name: failure.name,
+      message: failure.message,
+    });
   });
   it('does not redeliver samples before a cold fallback cursor', async () => {
     const series = [
@@ -1615,7 +1624,10 @@ describe('node runtime lifecycle', () => {
         }),
     });
     await vi.waitFor(() => {
-      expect(runtime.health().lastError).toBe(failure);
+      expect(runtime.health().lastError).toMatchObject({
+        name: failure.name,
+        message: failure.message,
+      });
     });
     expect(runtime.health().connected).toBe(false);
     const pending = readReport(runtime);
