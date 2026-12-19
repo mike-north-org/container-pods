@@ -2,10 +2,12 @@
 import { execFileSync } from 'node:child_process';
 import console from 'node:console';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import process from 'node:process';
 import { validateContents } from './pack-contents.mjs';
+import { auditSpecifiers, requiredEntries } from './pack-audit.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const temp = mkdtempSync(join(tmpdir(), 'container-pods-pack-'));
@@ -26,8 +28,16 @@ try {
   validateContents(files);
 
   writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
-  run('npm', ['install', '--omit=dev', '--ignore-scripts', join(temp, packed.filename)]);
-  const entries = Object.keys(manifest.exports).filter((entry) => entry !== './package.json');
+  run('npm', ['install', '--omit=dev', join(temp, packed.filename)]);
+  const installed = join(temp, 'node_modules', manifest.name);
+  const published = JSON.parse(readFileSync(join(installed, 'package.json'), 'utf8'));
+  requiredEntries(published.exports);
+  for (const file of files.filter((name) => name.endsWith('.js'))) {
+    const path = join(installed, file);
+    const resolveImport = createRequire(path).resolve;
+    auditSpecifiers(readFileSync(path, 'utf8'), published.dependencies ?? {}, resolveImport);
+  }
+  const entries = Object.keys(published.exports).filter((entry) => entry !== './package.json');
   const imports = entries.map((entry) =>
     entry === '.' ? manifest.name : `${manifest.name}/${entry.slice(2)}`,
   );
@@ -47,7 +57,7 @@ try {
   ]);
   writeFileSync(
     join(temp, 'consumer.ts'),
-    `${source}\n${imports.map((_, index) => `void entry${index};`).join('\n')}\n`,
+    readFileSync(join(root, 'test/consumer/pack-consumer.ts')),
   );
   for (const resolution of ['nodenext', 'bundler']) {
     run(process.execPath, [
