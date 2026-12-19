@@ -46,21 +46,37 @@ it('verifies launch configuration, applies a live setting and runs only the expl
     const instance = await driver.requireInstance(name);
     const fingerprint = instance.metadata['volatile.base_image'];
     if (!instance.instanceId || !fingerprint) throw new Error('Missing fixture identity');
-    const account = await driver.exec(name, ['/usr/sbin/useradd', '-m', '-u', '1234', 'worker']);
+    for (const [group, gid] of [
+      ['worker', '1235'],
+      ['worker-extra', '1236'],
+    ] as const) {
+      const added = await driver.exec(name, ['/usr/sbin/groupadd', '-g', gid, group]);
+      expect(added.exitCode, added.stderr).toBe(0);
+    }
+    const account = await driver.exec(name, [
+      '/usr/sbin/useradd',
+      '-m',
+      '-u',
+      '1234',
+      '-g',
+      '1235',
+      '-G',
+      '1236',
+      'worker',
+    ]);
     expect(account.exitCode, account.stderr).toBe(0);
 
-    const desired = parseTemplate(
-      JSON.stringify({
-        ...declaration,
-        remoteUser: 'worker',
-        userEnvProbe: 'none',
-        remoteEnv: { TEMPLATE_OVERRIDE: 'template' },
-        postCreateCommand: 'touch /tmp/template-hook-ran',
-        customizations: {
-          'container-pods': { settings: { memoryMax: { action: 'set', value: 536870912 } } },
-        },
-      }),
-    );
+    const convergence = {
+      ...declaration,
+      remoteUser: 'worker',
+      userEnvProbe: 'none',
+      remoteEnv: { TEMPLATE_OVERRIDE: 'template' },
+      postCreateCommand: 'touch /tmp/template-hook-ran',
+      customizations: {
+        'container-pods': { settings: { memoryMax: { action: 'set', value: 536870912 } } },
+      },
+    };
+    const desired = parseTemplate(JSON.stringify(convergence));
     if (!desired.ok) throw new Error(desired.error);
     const options: Parameters<typeof convergeTemplate>[3] = {
       expectedInstanceId: instance.instanceId,
@@ -74,35 +90,44 @@ it('verifies launch configuration, applies a live setting and runs only the expl
           argv: [
             '/bin/sh',
             '-c',
-            'test ! -e /tmp/template-hook-ran && test -z "${USER+x}" && id -u && pwd && printf "%s|%s" "$TEMPLATE_CONFIG" "$TEMPLATE_OVERRIDE"',
+            'test ! -e /tmp/template-hook-ran && touch /tmp/template-run-ran && id -u && id -g && id -G && pwd && printf "%s|%s" "$TEMPLATE_CONFIG" "$TEMPLATE_OVERRIDE"',
           ],
           env: { TEMPLATE_OVERRIDE: 'step' },
         },
       ],
     };
+    // Read the setting independently so the drift assertion checks persisted state.
+    const readMemory = async () => {
+      const memory = await exec({
+        command: 'lxc',
+        args: ['--project', 'default', 'config', 'get', name, 'limits.memory'],
+      });
+      expect(memory.exitCode, memory.stderr).toBe(0);
+      return memory.stdout.trim();
+    };
+    const initialMemory = await readMemory();
+    expect(initialMemory).not.toBe('536870912');
     const drift = parseTemplate(
-      JSON.stringify({ ...declaration, containerEnv: { TEMPLATE_CONFIG: 'drift' } }),
+      JSON.stringify({ ...convergence, containerEnv: { TEMPLATE_CONFIG: 'drift' } }),
     );
     if (!drift.ok) throw new Error(drift.error);
     expect(await convergeTemplate(driver, drift.value, name, options)).toMatchObject({
       status: 'refused',
       blockers: [{ key: 'containerEnv', kind: 'requires-offline-change' }],
     });
+    const marker = await driver.exec(name, ['/usr/bin/test', '!', '-e', '/tmp/template-run-ran']);
+    expect(marker.exitCode, marker.stderr).toBe(0);
+    expect(await readMemory()).toBe(initialMemory);
     const updated = await convergeTemplate(driver, desired.value, name, options);
     expect(updated).toMatchObject({
       status: 'completed',
       configuredKeys: ['containerEnv', 'mounts', 'forwardPorts'],
       lifecycleOnly: ['postCreateCommand'],
-      steps: [{ result: { stdout: '1234\n/tmp\nconfigured|step' } }],
+      steps: [{ result: { stdout: '1234\n1235\n1235 1236\n/tmp\nconfigured|step' } }],
     });
     if (updated.status === 'refused') throw new Error('Convergence refused');
     expect(['enforced', 'configured-only']).toContain(updated.applyResult?.memoryMax?.status);
-    const memory = await exec({
-      command: 'lxc',
-      args: ['--project', 'default', 'config', 'get', name, 'limits.memory'],
-    });
-    expect(memory.exitCode, memory.stderr).toBe(0);
-    expect(memory.stdout.trim()).toBe('536870912');
+    expect(await readMemory()).toBe('536870912');
   } finally {
     try {
       if (bind.listening)

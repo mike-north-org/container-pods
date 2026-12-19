@@ -173,6 +173,25 @@ it('reports mixed launch drift before any settings or guest command', async () =
   expect(apply).not.toHaveBeenCalled();
 });
 
+it('refuses environment drift while a valid template-user run and live setting are pending', async () => {
+  const { driver, events, apply, writes } = fixture();
+  const desired = {
+    remoteUser: 'root',
+    userEnvProbe: 'none',
+    customizations: settings,
+  };
+  const drift = template({ ...desired, containerEnv: { TEMPLATE_VALUE: 'drift' } });
+  expect(
+    await convergeTemplate(driver, drift, 'guest', { ...options, steps: [templateRun] }),
+  ).toMatchObject({
+    status: 'refused',
+    blockers: [{ key: 'containerEnv', kind: 'requires-offline-change' }],
+  });
+  expect(events).toEqual(['observe']);
+  expect(apply).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+});
+
 it('distinguishes unavailable launch evidence from confirmed drift', async () => {
   const { driver, events, apply } = fixture(() => [
     {
