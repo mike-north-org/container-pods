@@ -675,10 +675,14 @@ it('passes the layered shell environment to a locked template-user child only', 
         const marker = argv
           .at(-1)
           ?.match(/echo -n ([a-z0-9-]+); \/bin\/cat \/proc\/self\/environ; echo -n \1$/)?.[1];
-        if (marker)
+        if (marker) {
+          // Model startup deriving an export from an assignment passed to the shell.
+          const assignment = argv.find((arg) => arg.startsWith('CONFIG_ONLY='));
+          const configured = assignment?.slice('CONFIG_ONLY='.length) ?? '';
           return ok(
-            `${marker}PROBE_ONLY=from-shell\0PROBE_WINS=probe\0TEMPLATE_WINS=probe\0STEP_WINS=probe\0${marker}`,
+            `${marker}PROBE_ONLY=from-shell:${configured}\0PROBE_WINS=probe\0TEMPLATE_WINS=probe\0STEP_WINS=probe\0${marker}`,
           );
+        }
       },
       run: () => ok('["result",0,"completed",0,null]\n["result",1,"completed",0,null]\n["done"]\n'),
     },
@@ -715,7 +719,7 @@ it('passes the layered shell environment to a locked template-user child only', 
   });
   const expectedEnvironment: unknown = expect.objectContaining({
     CONFIG_ONLY: 'configured',
-    PROBE_ONLY: 'from-shell',
+    PROBE_ONLY: 'from-shell:configured',
     PROBE_WINS: 'probe',
     TEMPLATE_WINS: 'template',
     STEP_WINS: 'step',
