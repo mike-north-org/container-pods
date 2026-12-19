@@ -11,7 +11,19 @@ import type {
   ParsedApplyResult,
   LxdCreateOptions,
   TemplateLaunchOptions,
+  LxdPendingOperationOptions,
 } from 'container-pods';
+import { LxdOperationObservationError } from 'container-pods';
+export const operationOptions: LxdPendingOperationOptions = {
+  resourceOrigin: 'https://example.org',
+};
+export const operationError = new LxdOperationObservationError('read-failed');
+export type OperationOptionsArgument = Assert<
+  Equal<
+    Parameters<ReturnType<typeof createLxdDriver>['pendingOperations']>[1],
+    LxdPendingOperationOptions | undefined
+  >
+>;
 // The runtime observes collector streams and does not accept a driver capability.
 type AssertNoDriver<T extends false> = T;
 type RuntimeHasNoDriver = AssertNoDriver<'driver' extends keyof NodeRuntimeOptions ? true : false>;

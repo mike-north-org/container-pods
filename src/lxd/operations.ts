@@ -7,28 +7,105 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
+/** Caller-confirmed origin for absolute operation resource identifiers. */
+export interface LxdPendingOperationOptions {
+  /** Absolute HTTP(S) origin whose identifiers may be inspected, never fetched. */
+  readonly resourceOrigin?: string;
+}
+
+/** An operation observation could not establish whether the instance is affected. */
+export class LxdOperationObservationError extends Error {
+  constructor(
+    readonly reason: 'invalid-response' | 'invalid-resource' | 'untrusted-origin' | 'read-failed',
+  ) {
+    super(`LXD operation observation: ${reason}`);
+    this.name = 'LxdOperationObservationError';
+  }
+}
+
 /** Return whether an unfinished operation refers to the exact instance. */
-export function hasPendingOperation(output: string, name: string, project: string): boolean {
-  const operations: unknown = JSON.parse(output);
-  if (!Array.isArray(operations)) throw new Error('Invalid LXD operation list');
+export function hasPendingOperation(
+  output: string,
+  name: string,
+  project: string,
+  options?: LxdPendingOperationOptions,
+): boolean {
+  let operations: unknown;
+  try {
+    operations = JSON.parse(output);
+  } catch {
+    throw new LxdOperationObservationError('invalid-response');
+  }
+  if (!Array.isArray(operations)) throw new LxdOperationObservationError('invalid-response');
+  let origin: string | undefined;
+  if (options?.resourceOrigin !== undefined) {
+    try {
+      const parsed = new URL(options.resourceOrigin);
+      if (
+        /[\\\s\p{Cc}]/u.test(options.resourceOrigin) ||
+        !['http:', 'https:'].includes(parsed.protocol) ||
+        !/^https?:\/\/[^/?#@]+\/?$/i.test(options.resourceOrigin) ||
+        parsed.username ||
+        parsed.password ||
+        parsed.pathname !== '/' ||
+        parsed.search ||
+        parsed.hash
+      )
+        throw new Error();
+      origin = parsed.origin;
+    } catch {
+      throw new LxdOperationObservationError('untrusted-origin');
+    }
+  }
   const matches = (url: unknown): boolean => {
-    if (typeof url !== 'string') throw new Error('Invalid LXD resource URL');
-    if (!url.startsWith('/') || url.startsWith('//')) throw new Error('Invalid LXD resource URL');
+    if (
+      typeof url !== 'string' ||
+      /[#\\\s]/u.test(url) ||
+      /\p{Cc}/u.test(url) ||
+      /%(?![\da-f]{2})/i.test(url)
+    )
+      throw new LxdOperationObservationError('invalid-resource');
+    if (url.startsWith('//') || (!url.startsWith('/') && !/^https?:\/\//i.test(url)))
+      throw new LxdOperationObservationError('invalid-resource');
+    if (/^https?:\/\/[^/?#]*@/i.test(url))
+      throw new LxdOperationObservationError('invalid-resource');
     const rawPath = /^(?:https?:\/\/[^/?#]+)?(\/[^?#]*)/i.exec(url)?.[1];
-    if (!rawPath) throw new Error('Invalid LXD resource URL');
-    const segments = rawPath.split('/').slice(1).map(decodeURIComponent);
+    if (!rawPath) throw new LxdOperationObservationError('invalid-resource');
+    let segments: string[];
+    try {
+      segments = rawPath.split('/').slice(1).map(decodeURIComponent);
+    } catch {
+      throw new LxdOperationObservationError('invalid-resource');
+    }
     if (
       segments.some(
         (part) => part === '.' || part === '..' || part.includes('/') || /[\\\0]/.test(part),
       )
     ) {
-      throw new Error('Ambiguous LXD resource URL');
+      throw new LxdOperationObservationError('invalid-resource');
     }
-    const parsed = new URL(url, 'http://localhost');
+    let parsed: URL;
+    try {
+      parsed = new URL(url, 'http://localhost');
+    } catch {
+      throw new LxdOperationObservationError('invalid-resource');
+    }
+    if (parsed.username || parsed.password || parsed.hash)
+      throw new LxdOperationObservationError('invalid-resource');
+    if (!url.startsWith('/') && (!origin || parsed.origin !== origin))
+      throw new LxdOperationObservationError('untrusted-origin');
     if (!['http:', 'https:'].includes(parsed.protocol) || url.startsWith('//'))
-      throw new Error('Invalid LXD resource URL');
+      throw new LxdOperationObservationError('invalid-resource');
+    try {
+      decodeURIComponent(parsed.search.replace(/\+/g, ' '));
+    } catch {
+      throw new LxdOperationObservationError('invalid-resource');
+    }
+    // Go's query parser rejects raw semicolons rather than treating them as data.
+    if (parsed.search.includes(';')) throw new LxdOperationObservationError('invalid-resource');
     const projects = parsed.searchParams.getAll('project');
-    if (projects.length > 1 || projects[0] === '') throw new Error('Invalid LXD project URL');
+    if (projects.length > 1 || projects[0] === '')
+      throw new LxdOperationObservationError('invalid-resource');
     if ((projects[0] ?? 'default') !== project) return false;
     if (
       segments[0] !== '1.0' ||
@@ -48,8 +125,9 @@ export function hasPendingOperation(output: string, name: string, project: strin
     const operation = object(value);
     const code = operation['status_code'];
     if (typeof code !== 'number' || !Number.isInteger(code) || code < 100) {
-      throw new Error('Invalid LXD operation status');
+      throw new LxdOperationObservationError('invalid-response');
     }
+    if (code >= 200) continue;
     const metadata = operation['metadata'] == null ? {} : object(operation['metadata']);
     for (const key of ['entity_url', 'original_entity_url']) {
       if (metadata[key] !== undefined) {

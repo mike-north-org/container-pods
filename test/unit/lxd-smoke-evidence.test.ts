@@ -1,0 +1,39 @@
+import { expect, it } from 'vitest';
+import {
+  assertSampleProjection,
+  selectOperationReference,
+  backupDeleteReference,
+} from '../support/lxd-smoke-evidence.js';
+
+it('isolates a child reference in its original resource key or metadata field', () => {
+  const child = '/1.0/instances/box/snapshots/snap';
+  expect(
+    selectOperationReference({ resources: { snapshots: ['/1.0/instances/box', child] } }, child),
+  ).toEqual({ status_code: 103, resources: { snapshots: [child] } });
+  expect(selectOperationReference({ metadata: { original_entity_url: child } }, child)).toEqual({
+    status_code: 103,
+    metadata: { original_entity_url: child },
+  });
+  expect(() =>
+    selectOperationReference({ resources: { instances: ['/1.0/instances/box'] } }, child),
+  ).toThrow();
+});
+
+it('selects the backup deletion reference for the daemon version', () => {
+  expect(backupDeleteReference('5.21.11', '/root', '/root/backups/a')).toBe('/root');
+  expect(backupDeleteReference('6.10.3', '/root', '/root/backups/a')).toBe('/root/backups/a');
+});
+
+it('requires positive sampled counters and omission of ambiguous counters', () => {
+  assertSampleProjection(
+    { cpu: { usage: 12 }, memory: { usage: 34 } },
+    { cpuNanoseconds: 12, memoryBytes: 34 },
+  );
+  expect(() => {
+    assertSampleProjection({ cpu: { usage: 12 }, memory: { usage: 34 } }, {});
+  }).toThrow();
+  assertSampleProjection({ cpu: { usage: 0 }, memory: { usage: -1 } }, {});
+  expect(() => {
+    assertSampleProjection({ cpu: { usage: 0 } }, { cpuNanoseconds: 0 });
+  }).toThrow();
+});

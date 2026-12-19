@@ -21,6 +21,8 @@ export {
   LxdWrongInstanceTypeError,
   LxdInstanceNotFoundError,
 } from './lxd-driver.js';
+export { LxdOperationObservationError } from './lxd/operations.js';
+export type { LxdPendingOperationOptions } from './lxd/operations.js';
 export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';

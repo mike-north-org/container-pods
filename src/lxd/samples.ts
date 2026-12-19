@@ -17,7 +17,7 @@ function counter(value: unknown): number | undefined {
   return value;
 }
 
-/** Decode a state response, preserving the distinction between zero and unavailable. */
+/** Project usable counters, omitting zeroes whose availability LXD cannot establish. */
 export function parseSample(output: string): PodSample {
   const state = object(JSON.parse(output) as unknown);
   const status = state['status'];
@@ -46,10 +46,11 @@ export function parseSample(output: string): PodSample {
   const memoryValue = counter(memory['usage']);
   const swapValue = counter(memory['swap_usage']);
   const stopped = state['status'] === 'Stopped' || state['status_code'] === 102;
+  // LXD uses zero both for measurements and unavailable accounting.
   const diskBytes: Record<string, number> = {};
   for (const [name, data] of Object.entries(disk)) {
     const usage = counter(object(data)['usage']);
-    if (usage !== undefined && usage !== 0) diskBytes[name] = usage;
+    if (usage !== undefined && usage > 0) diskBytes[name] = usage;
   }
   return {
     ...(!stopped && cpuValue !== undefined && cpuValue > 0 ? { cpuNanoseconds: cpuValue } : {}),
