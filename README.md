@@ -31,28 +31,45 @@ npm install container-pods
   requests need `curl` with `--fail-with-body` (7.76.0 or later). Export needs
   `sh`, `mktemp`, `rm` and `mv` supporting `-fT`. See the
   [LXD driver](docs/lxd-driver.md#host-tools) and [settings](docs/settings.md).
-- **Bare macOS:** Python 3.12 or later with its standard library, installed on
-  the node. Obtain it from [python.org](https://www.python.org/downloads/) or
-  your package manager, and supply its absolute path. Use an existing dedicated
-  root directory and an absolute image directory.
-- **Bare Linux:** the same Python and directory requirements as macOS. Obtain
-  Python from your distribution or [python.org](https://www.python.org/downloads/).
+- **Bare macOS:** Python 3.12+ with its standard library. Install via the
+  [python.org installer](https://www.python.org/downloads/), Homebrew
+  (`brew install python`), or [uv](https://docs.astral.sh/uv/)
+  (`uv python install 3.12`). Select its absolute path.
+- **Bare Linux:** Python 3.12+ with its standard library. Use your distribution's
+  package (for example `python3` on Ubuntu 24.04), or uv. On supported Ubuntu
+  releases, the [deadsnakes PPA](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa)
+  offers additional versions. Use an existing dedicated root and an absolute
+  image directory. See [inspection and setup](docs/bare-drivers.md).
 
 ## Quickstart
 
 From a repository checkout, run `npm ci` and `npm run build` first.
 
-- **LXD:** run `node --experimental-strip-types examples/lxd.ts`. The
-  [example](examples/lxd.ts) uses the initialized default project and profile,
-  `ubuntu-minimal:24.04`, and passwordless sudo for its CPU helper. It prints
-  `running` after verifying the pod, then stops and removes it.
-- **Bare macOS:** run `node --experimental-strip-types examples/bare.ts` with
-  the dedicated root directory, image directory and absolute Python path
-  configured as described in [the example](examples/bare.ts). See the
-  [bare driver reference](docs/bare-drivers.md).
-- **Bare Linux:** run `node --experimental-strip-types examples/bare.ts` with
-  those same inputs on a Linux host; see [the example](examples/bare.ts) and
-  [bare driver reference](docs/bare-drivers.md).
+**LXD:** choose an existing storage pool, local container image alias or
+fingerprint in the default project, and daemon socket. For example, import an
+image into the selected socket, then run [the example](examples/lxd.ts):
+
+```sh
+LXD_SOCKET=/var/snap/lxd/common/lxd/unix.socket lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
+LXD_EXAMPLE_POOL=default LXD_EXAMPLE_IMAGE=container-pods-example LXD_EXAMPLE_SOCKET=/var/snap/lxd/common/lxd/unix.socket LXD_EXAMPLE_HELPER=direct node --experimental-strip-types examples/lxd.ts
+```
+
+Adjust the pool and socket for your node. Set `LXD_EXAMPLE_HELPER=sudo` if the
+host-side helper needs passwordless sudo. The example prints `running` after
+verification, then stops and removes the pod and its profile. LXD may retain
+image-owned storage volumes and update image metadata.
+
+**Bare macOS and Linux:** create an existing dedicated directory owned by your
+user, and select the absolute path to Python 3.12+. For example, substitute your
+own paths before running [the example](examples/bare.ts):
+
+```sh
+BARE_EXAMPLE_ROOT=/absolute/path/to/dedicated-root BARE_EXAMPLE_PYTHON=/absolute/path/to/python3 node --experimental-strip-types examples/bare.ts
+```
+
+The example inspects the node, creates a temporary image and pod, and prints
+`inspection=ok` and `running` when admission is running. It then stops and
+removes the pod and temporary files. See [bare node inspection](docs/bare-drivers.md).
 
 ## What is not supported yet
 

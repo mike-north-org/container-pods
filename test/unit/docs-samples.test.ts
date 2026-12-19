@@ -7,6 +7,23 @@ import { spawnSync } from 'node:child_process';
 import { checkSamples, extractTypeScript, relativeLinks } from '../../tools/docs-samples.js';
 
 describe('documentation checks', () => {
+  it('checks changelog links', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
+    try {
+      mkdirSync(resolve(root, 'docs'));
+      writeFileSync(resolve(root, 'README.md'), '```ts\nexport {};\n```\n');
+      writeFileSync(resolve(root, 'CHANGELOG.md'), '[missing](absent.md)\n');
+      const result = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', 'tools/docs-samples.ts', root],
+        { encoding: 'utf8' },
+      );
+      expect(result.status).toBe(1);
+      expect(result.stderr).toContain('absent.md');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  }, 30000);
   it('finds supported Markdown fences, including nested quotes, with locations', () => {
     const text =
       '  ~~~~ts\n  const x: number = "bad";\n  ~~~~\n> ```typescript\n> const y: number = "bad";\n> ```\n';
@@ -72,6 +89,7 @@ describe('documentation checks', () => {
     const root = mkdtempSync(resolve(tmpdir(), 'docs-test-'));
     try {
       mkdirSync(resolve(root, 'docs/nested'), { recursive: true });
+      writeFileSync(resolve(root, 'CHANGELOG.md'), '# Changelog\n');
       writeFileSync(
         resolve(root, 'README.md'),
         '[example](examples/lxd.ts)\n```ts\nexport {};\n```\n',

@@ -157,7 +157,11 @@ function pages(directory: string): string[] {
 
 if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
   const root = resolve(process.argv[2] ?? '.');
-  const files = [resolve(root, 'README.md'), ...pages(resolve(root, 'docs'))];
+  const files = [
+    resolve(root, 'README.md'),
+    resolve(root, 'CHANGELOG.md'),
+    ...pages(resolve(root, 'docs')),
+  ];
   const samples: Sample[] = [];
   let failed = false;
   for (const file of files) {
