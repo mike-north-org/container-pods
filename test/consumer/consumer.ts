@@ -79,6 +79,15 @@ export type ExecStderrBytes = Assert<Equal<ExecResult['stderrBytes'], Uint8Array
 export type StreamingTransport = Assert<
   Equal<NonNullable<import('container-pods').LxdDriverOptions['streamingExec']>, StreamingExec>
 >;
+/** Reject type erasure in the packaged method's sink and result. */
+type Exact<A, B> = 0 extends 1 & A ? false : Equal<A, B>;
+type StreamMethod = ReturnType<typeof createLxdDriver>['execStream'];
+type StreamSink = Parameters<StreamMethod>[3];
+export type StreamChannel = Assert<Exact<Parameters<StreamSink>[0], 'stdout' | 'stderr'>>;
+export type StreamBytes = Assert<Exact<Parameters<StreamSink>[1], Uint8Array>>;
+export type StreamResult = Assert<
+  Exact<Awaited<ReturnType<StreamMethod>>, Pick<ExecResult, 'exitCode' | 'signal'>>
+>;
 /** Exercise the packaged driver's complete streaming contract. */
 export async function streamFromPackage(driver: ReturnType<typeof createLxdDriver>) {
   const result = await driver.execStream(
