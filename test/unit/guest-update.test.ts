@@ -199,13 +199,13 @@ it.each(['buffered', 'stream'] as const)(
       const driver = createLxdDriver({
         project: 'example',
         canStart: () => false,
-        exec: async (request) => {
+        exec: (request) => {
           calls.push(request);
-          return result(`${remote}\n`);
+          return Promise.resolve(result(`${remote}\n`));
         },
-        streamingExec: async (request) => {
+        streamingExec: (request) => {
           calls.push(request);
-          return { exitCode: 0, signal: null };
+          return Promise.resolve({ exitCode: 0, signal: null });
         },
       });
       expect(
