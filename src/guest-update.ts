@@ -361,6 +361,7 @@ async function dispatch(
   const state = {
     cursor: 0,
     stopped: false,
+    lockRefused: false,
     done: false,
     sinkRejected: false,
     transportFailed: false,
@@ -385,6 +386,7 @@ async function dispatch(
           reason: frame.status === 'lock-busy' ? 'Guest lock is busy' : 'Guest lock setup failed',
         });
         state.stopped = true;
+        state.lockRefused = true;
         continue;
       }
       const kind = phase.kinds[state.cursor];
@@ -454,7 +456,8 @@ async function dispatch(
     : signal?.aborted
       ? 'Guest update was cancelled after dispatch'
       : 'Guest update acknowledgement was lost';
-  if (phase.locked && !done && (stopped || cursor === phase.kinds.length)) {
+  // A refusal acknowledges that the supervisor never entered the lock scope.
+  if (phase.locked && !state.lockRefused && !done && (stopped || cursor === phase.kinds.length)) {
     outcomes.push({
       step: [phase.index],
       status: 'indeterminate',

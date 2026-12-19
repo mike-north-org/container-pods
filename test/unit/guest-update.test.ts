@@ -258,6 +258,29 @@ it('stops after a confirmed precondition mismatch and never dispatches remaining
   expect(writes).toHaveLength(1);
 });
 
+it.each(['lock-busy', 'failed'])(
+  'keeps lock refusal %s conclusive after losing done',
+  async (status) => {
+    const { driver, writes } = fixture({
+      write: () =>
+        Promise.resolve({ ...result(frames(['lock', status]) + '["done"'), exitCode: 1 }),
+    });
+    expect(
+      await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
+    ).toMatchObject({
+      status: 'partial',
+      steps: [
+        { step: [0], status },
+        { step: [0, 0], status: 'skipped' },
+        { step: [0, 1], status: 'skipped' },
+        { step: [0, 2], status: 'skipped' },
+        { step: [1], status: 'skipped' },
+      ],
+    });
+    expect(writes).toHaveLength(1);
+  },
+);
+
 it('keeps the acknowledged prefix and marks a submitted batch suffix uncertain on disconnect', async () => {
   const { driver, writes } = fixture({
     write: () =>
