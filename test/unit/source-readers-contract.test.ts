@@ -1,6 +1,16 @@
 /** Source observations preserve evidence even when it cannot be used as a delta. */
 import { expect, it } from 'vitest';
-import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import {
+  chmod,
+  mkdir,
+  mkdtemp,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  symlink,
+  writeFile,
+} from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
@@ -12,25 +22,6 @@ import {
 } from '../../src/readers.js';
 import type { Exec } from '../../src/exec.js';
 
-it('uses Linux search-only directory handles for the marker', async () => {
-  let helper = '';
-  const exec: Exec = (request) => {
-    if (request.args?.at(-1) === '/run/systemd/container' && request.command === 'perl')
-      helper = request.args.at(-2) ?? '';
-    return Promise.resolve({
-      exitCode: 0,
-      signal: null,
-      stderr: '',
-      stdout:
-        request.command === 'find' && request.args?.at(-2) === 'container'
-          ? '/run/systemd/container\n'
-          : '',
-    });
-  };
-  await readContainerEvidence(exec, { environmentPids: [] });
-  expect(helper).toContain('O_PATH');
-});
-
 it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
   'reads a marker through a search-only ancestor',
   async () => {
@@ -39,7 +30,9 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
       const parent = join(dir, 'parent');
       await mkdir(parent);
       await writeFile(join(parent, 'marker'), 'accessible');
-      await chmod(parent, 0o711);
+      await chmod(parent, 0o311);
+      await expect(readdir(parent)).rejects.toThrow();
+      expect(await readFile(join(parent, 'marker'), 'utf8')).toBe('accessible');
       const local = createLocalExec();
       const exec: Exec = (request) => {
         if (request.command === 'find')
@@ -63,6 +56,7 @@ it.skipIf(process.platform !== 'linux' || process.getuid?.() === 0)(
         value: 'accessible',
       });
     } finally {
+      await chmod(join(dir, 'parent'), 0o700);
       await rm(dir, { recursive: true, force: true });
     }
   },
