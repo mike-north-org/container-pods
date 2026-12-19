@@ -158,6 +158,11 @@ jobs:
         env:
           CONTAINER_PODS_LXD_PRIVILEGED: '1'
         run: npx vitest run --project lxd test/lxd/lxd-apply.test.ts -t 'LXD CPU weight apply'
+      - name: Run packed LXD example
+        run: |
+          npm run build
+          node --test scripts/example-output.test.mjs
+          node scripts/run-lxd-example.mjs
       - name: Test conditional writes over a TLS remote
         env:
           CONTAINER_PODS_LXD_TLS: '1'
