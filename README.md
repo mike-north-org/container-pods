@@ -5,6 +5,9 @@ deletion or observation fails, it throws `LxdForceRemovePartialError`, whose
 `instanceName` identifies the stopped instance and whose `cause` is the
 underlying error. The driver does not restart the instance.
 
+LXD guest `exec` and `execStream` default to `--force-noninteractive`;
+pass `forceNoninteractive: false` to omit that flag for a call.
+
 Provision and run development workspaces ("pods") on nodes.
 
 A **pod** is a development workspace and the unit this library manages. A

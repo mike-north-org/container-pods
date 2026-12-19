@@ -7,6 +7,19 @@ import {
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('preserves transport exceptions and allows the noninteractive default to be disabled', async () => {
+    const cause = new Error('transport');
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.reject(cause);
+    };
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    await expect(driver.exec('ctr-1', ['true'], { forceNoninteractive: false })).rejects.toBe(
+      cause,
+    );
+    expect(calls[0]?.args).not.toContain('--force-noninteractive');
+  });
   it('reports a successful stop when deletion fails', async () => {
     const cause = new Error('transport failed');
     const calls: ExecRequest[] = [];

@@ -326,6 +326,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     settings: Pick<Parameters<Exec>[0], 'stdin' | 'signal'> & {
       env?: Readonly<Record<string, string>>;
       cwd?: string;
+      forceNoninteractive?: boolean;
     },
   ): Parameters<Exec>[0] {
     if (argv.length === 0) throw new TypeError('Guest command is empty');
@@ -333,7 +334,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       command: 'lxc',
       args: [
         'exec',
-        '--force-noninteractive',
+        ...(settings.forceNoninteractive === false ? [] : ['--force-noninteractive']),
         ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
         ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
           '--env',
@@ -1166,7 +1167,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         ...pairs.map(([key, value]) => `${key}=${value}`),
       ]);
     },
-    /** Run a guest command, preserving its exit status and output. */
+    /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
     async exec(
       name: string,
       argv: readonly string[],
@@ -1175,12 +1176,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
         stdin?: string | Uint8Array;
         signal?: AbortSignal;
         cwd?: string;
+        forceNoninteractive?: boolean;
       } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
       return run(guestExecRequest(name, argv, settings));
     },
-    /** Stream a noninteractive guest command through the caller's transport. */
+    /** Stream a guest command; noninteractive mode defaults to true and can be disabled per call. */
     async execStream(
       name: string,
       argv: readonly string[],
@@ -1189,6 +1191,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         stdin?: string | Uint8Array;
         signal?: AbortSignal;
         cwd?: string;
+        forceNoninteractive?: boolean;
       },
       sink: Parameters<StreamingExec>[1],
     ): Promise<Pick<ExecResult, 'exitCode' | 'signal'>> {
