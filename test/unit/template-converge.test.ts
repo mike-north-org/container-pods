@@ -269,6 +269,59 @@ it('refuses ambiguous effective disk targets even when the launch-named device m
   expect(events).toEqual(['observe']);
 });
 
+it.each([
+  { device: 'template-mount-0', key: 'mounts', config: { readonly: 'yes' }, matches: true },
+  { device: 'template-mount-0', key: 'mounts', config: { readonly: 'no' }, matches: false },
+  { device: 'template-mount-0', key: 'mounts', config: { readonly: 'unknown' }, matches: false },
+  { device: 'template-mount-0', key: 'mounts', config: { recursive: 'true' }, matches: false },
+  { device: 'template-port-12345', key: 'forwardPorts', config: { nat: 'off' }, matches: true },
+  { device: 'template-port-12345', key: 'forwardPorts', config: { nat: 'on' }, matches: false },
+  {
+    device: 'template-port-12345',
+    key: 'forwardPorts',
+    config: { proxy_protocol: 'false' },
+    matches: true,
+  },
+  {
+    device: 'template-port-12345',
+    key: 'forwardPorts',
+    config: { proxy_protocol: 'true' },
+    matches: false,
+  },
+  {
+    device: 'template-port-12345',
+    key: 'forwardPorts',
+    config: { proxy_protocol: 'unknown' },
+    matches: false,
+  },
+  {
+    device: 'template-port-12345',
+    key: 'forwardPorts',
+    config: { 'security.uid': '99' },
+    matches: false,
+  },
+] as const)('compares device option encodings (%j)', async ({ device, key, config, matches }) => {
+  const { driver, writes } = fixture(() => [
+    {
+      ...instance,
+      expanded_devices: {
+        ...instance.expanded_devices,
+        [device]: { ...instance.expanded_devices[device], ...config },
+      },
+    },
+  ]);
+  const desired = template({
+    mounts: [{ type: 'bind', source: '/srv/shared', target: '/data', readonly: true }],
+    forwardPorts: [12345],
+  });
+  expect(await convergeTemplate(driver, desired, 'guest', options)).toMatchObject(
+    matches
+      ? { status: 'completed', configuredKeys: ['mounts', 'forwardPorts'] }
+      : { status: 'refused', blockers: [{ kind: 'requires-offline-change', key }] },
+  );
+  expect(writes).toHaveLength(matches ? 1 : 0);
+});
+
 it('refuses conflicting observations of the recorded base image', async () => {
   const { driver, events } = fixture(() => [
     {

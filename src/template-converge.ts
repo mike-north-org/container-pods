@@ -79,6 +79,15 @@ export type TemplateConvergeResult =
 /** Full fingerprints represent base image identity independently of image aliases. */
 const fingerprintPattern = /^[0-9a-f]{64}$/i;
 
+/** Normalize LXD's recognized boolean spellings for fields with boolean semantics. */
+function deviceBoolean(value: unknown): unknown {
+  if (typeof value !== 'string') return value;
+  const spelling = value.toLowerCase();
+  if (['true', '1', 'yes', 'on'].includes(spelling)) return 'true';
+  if (['false', '0', 'no', 'off'].includes(spelling)) return 'false';
+  return value;
+}
+
 /** Compare selected effective devices. Extra devices are outside the declaration. */
 function deviceMatch(
   expanded: unknown,
@@ -98,14 +107,22 @@ function deviceMatch(
       Object.values(observed).some((value) => typeof value !== 'string')
     )
       return undefined;
-    // LXD can represent a device's default fields explicitly or by omission.
-    const defaults =
-      expected.type === 'disk' ? { readonly: 'false' } : { bind: 'host', nat: 'false' };
-    const canonical = { ...defaults, ...expected };
-    const effective: Readonly<Record<string, unknown>> = { ...defaults, ...observed };
+    // Omitted boolean fields use the provider default. Other settings must match literally.
+    const booleanDefaults: Readonly<Record<string, string>> =
+      expected.type === 'disk' ? { readonly: 'false' } : { nat: 'false', proxy_protocol: 'false' };
+    const bindDefault = expected.type === 'proxy' ? { bind: 'host' } : {};
+    const canonical = { ...bindDefault, ...booleanDefaults, ...expected };
+    const effective: Readonly<Record<string, unknown>> = {
+      ...bindDefault,
+      ...booleanDefaults,
+      ...observed,
+    };
     matches &&=
       Object.keys(effective).length === Object.keys(canonical).length &&
-      Object.entries(canonical).every(([key, value]) => effective[key] === value);
+      Object.entries(canonical).every(([key, value]) => {
+        const actual = effective[key];
+        return (Object.hasOwn(booleanDefaults, key) ? deviceBoolean(actual) : actual) === value;
+      });
   }
   return matches;
 }
