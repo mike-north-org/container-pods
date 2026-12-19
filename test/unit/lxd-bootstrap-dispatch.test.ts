@@ -4,6 +4,50 @@ import type { Exec } from '../../src/exec.js';
 import { validateBootstrapOptions } from '../../src/lxd/bootstrap-options.js';
 import { dispatchBootstrapHost } from '../../src/lxd/bootstrap-dispatch.js';
 
+it('preserves initialization conflict evidence from the host worker', async () => {
+  const outcomes = [
+    { step: 'snapd', status: 'already-satisfied', evidence: { kind: 'snapd', version: '2' } },
+    {
+      step: 'install',
+      status: 'changed',
+      evidence: { kind: 'snap', channel: '5.21/stable', revision: '10' },
+    },
+    {
+      step: 'ready',
+      status: 'already-satisfied',
+      evidence: { kind: 'daemon', version: '5.21.11' },
+    },
+    {
+      step: 'initialize',
+      status: 'conflict',
+      reason: 'existing-state',
+      mayHaveChanged: false,
+      evidence: {
+        kind: 'pristine-mismatch',
+        differences: [{ path: '/operations/success/0', observed: 'object', expected: 'missing' }],
+      },
+    },
+    { step: 'membership', status: 'skipped', reason: 'not-requested' },
+    { step: 'verify-access', status: 'skipped', reason: 'not-requested' },
+  ];
+  const exec: Exec = () =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: JSON.stringify({ outcomes }),
+      stderr: '',
+    });
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+  });
+  expect(await dispatchBootstrapHost(options, ['-e', 'worker'])).toEqual(outcomes);
+});
+
 it('reports possible effects for each mutating stage after response loss', async () => {
   const exec: Exec = () => {
     throw new Error('lost');

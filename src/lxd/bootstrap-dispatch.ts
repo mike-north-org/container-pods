@@ -52,7 +52,9 @@ export async function dispatchBootstrapHost(
     )
       return unknownResult(options);
     const initialization = report.outcomes[3];
-    if (initialization && 'evidence' in initialization) {
+    // Conflict evidence describes a refusal; only successful evidence claims
+    // that the caller's requested resources were verified.
+    if (initialization?.status === 'changed' || initialization?.status === 'already-satisfied') {
       if (initialization.evidence.kind !== 'initialization') return unknownResult(options);
       const verifiedResources = initialization.evidence.verifiedResources;
       const expected = [
