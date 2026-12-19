@@ -8,3 +8,9 @@ test('typechecks the example from an isolated packed installation', () => {
     stdio: 'inherit',
   });
 });
+
+test('typechecks the bare example from an isolated packed installation', () => {
+  execFileSync(process.execPath, ['scripts/run-lxd-example.mjs', '--bare', '--typecheck-only'], {
+    stdio: 'inherit',
+  });
+});

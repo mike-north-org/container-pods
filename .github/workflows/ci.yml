@@ -58,6 +58,8 @@ jobs:
       - run: npm run typecheck
       - run: node scripts/check-source.mjs
       - run: node --test scripts/pack-policy.test.mjs
+      - run: node --test scripts/check-docs.test.mjs
+      - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
       - run: npm test
@@ -228,6 +230,15 @@ jobs:
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           BARE_TEST_GITHUB_MACOS_RUNNER: '1'
+      - name: Run packed bare example
+        env:
+          BARE_EXAMPLE_PYTHON: ${{ steps.python.outputs.python-path }}
+          BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
+        run: |
+          mkdir -p "$BARE_EXAMPLE_ROOT"
+          npm run clean
+          npm run build
+          node scripts/run-lxd-example.mjs --bare
 
   bare-linux:
     name: Bare Linux
@@ -249,3 +260,12 @@ jobs:
       - run: npm run test:bare-linux
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+      - name: Run packed bare example
+        env:
+          BARE_EXAMPLE_PYTHON: ${{ steps.python.outputs.python-path }}
+          BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
+        run: |
+          mkdir -p "$BARE_EXAMPLE_ROOT"
+          npm run clean
+          npm run build
+          node scripts/run-lxd-example.mjs --bare

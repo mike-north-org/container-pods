@@ -7,6 +7,7 @@ import process from 'node:process';
 import { validateExampleOutput } from './example-output.mjs';
 
 const root = resolve(import.meta.dirname, '..');
+const example = process.argv.includes('--bare') ? 'bare' : 'lxd';
 const temp = mkdtempSync(join(tmpdir(), 'container-pods-example-'));
 const env = {
   ...process.env,
@@ -20,7 +21,7 @@ try {
   const packed = JSON.parse(run('npm', ['pack', '--json', '--pack-destination', temp], root))[0];
   writeFileSync(join(temp, 'package.json'), JSON.stringify({ private: true, type: 'module' }));
   run('npm', ['install', '--omit=dev', join(temp, packed.filename)]);
-  copyFileSync(join(root, 'examples/lxd.ts'), join(temp, 'lxd.ts'));
+  copyFileSync(join(root, `examples/${example}.ts`), join(temp, `${example}.ts`));
   // Resolve the compiler and Node declarations within the consumer itself.
   const manifest = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
   run('npm', [
@@ -43,12 +44,12 @@ try {
     'nodenext',
     '--types',
     'node',
-    'lxd.ts',
+    `${example}.ts`,
   ]);
   if (!process.argv.includes('--typecheck-only')) {
-    const output = run(process.execPath, ['lxd.ts']);
+    const output = run(process.execPath, [`${example}.ts`]);
     process.stdout.write(output);
-    validateExampleOutput(output);
+    validateExampleOutput(output, example);
   }
 } finally {
   rmSync(temp, { recursive: true, force: true });

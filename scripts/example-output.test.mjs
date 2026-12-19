@@ -19,3 +19,19 @@ test('accepts complete observations and rejects missing or invalid outcomes', ()
     assert.throws(() => validateExampleOutput(invalid));
   }
 });
+
+test('validates bare observations and rejects missing or incorrect values', () => {
+  const bare =
+    'inspection=ok\nrunning\nnice=enforced\ncommand=19\nnode-memory=1024\nboot-id=12345678-1234-1234-1234-123456789abc\npod-disk=4096\nstopped\nremoved\n';
+  assert.doesNotThrow(() => validateExampleOutput(bare, 'bare'));
+  for (const invalid of [
+    bare.replace('inspection=ok', 'inspection=unknown'),
+    bare.replace('nice=enforced', 'nice=configured-only'),
+    bare.replace('command=19', 'command=20'),
+    bare.replace('boot-id=12345678-1234-1234-1234-123456789abc\n', ''),
+    bare.replace('pod-disk=4096', 'pod-disk=unknown'),
+    bare.replace('removed\n', ''),
+  ]) {
+    assert.throws(() => validateExampleOutput(invalid, 'bare'));
+  }
+});

@@ -53,6 +53,7 @@
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "clean": "rm -rf dist",
+    "check:docs": "node scripts/check-docs.mjs",
     "typecheck": "npm run build && tsc -p tsconfig.json --noEmit && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes true && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes false",
     "lint": "eslint .",
     "format": "prettier --write .",

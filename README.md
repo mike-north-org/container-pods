@@ -756,6 +756,12 @@ the enumerable data it exposes.
 
 ## Development
 
+The single-file [bare example](examples/bare.ts) uses `BARE_EXAMPLE_PYTHON`
+for the absolute path to Python 3.12 or newer and `BARE_EXAMPLE_ROOT` for an
+existing, dedicated directory owned by the caller. It creates and removes a
+pod and an image inside that directory. The [LXD example](examples/lxd.ts)
+uses `LXD_EXAMPLE_POOL` to select an existing storage pool.
+
 The Linux source readers expose observations without choosing a sampling or
 classification policy. `observeProcStat` retains CPU-like rows, token positions,
 and row issues; `parseProcStat` remains strict. `readNodeSources` reads CPU and
