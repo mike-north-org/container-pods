@@ -2,7 +2,7 @@
 import type { Exec, ExecResult } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
-import { validateInstanceName } from './lxd/name.js';
+import { validateDeviceName, validateInstanceName } from './lxd/name.js';
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
@@ -889,7 +889,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       mount: { readonly source: string; readonly target: string; readonly readonly?: boolean },
     ): Promise<void> {
       validateInstanceName(name);
-      validateInstanceName(device);
+      validateDeviceName(device);
       if (
         !mount.source.startsWith('/') ||
         !mount.target.startsWith('/') ||
@@ -911,7 +911,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Forward one node loopback TCP port to the same guest loopback port. */
     async addProxyDevice(name: string, device: string, port: number): Promise<void> {
       validateInstanceName(name);
-      validateInstanceName(device);
+      validateDeviceName(device);
       if (!Number.isInteger(port) || port < 1 || port > 65535)
         throw new TypeError('Invalid proxy port');
       await command([

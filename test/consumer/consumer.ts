@@ -93,6 +93,10 @@ export const observedAddress: PodIPv4Address = { address: '192.0.2.1', scope: 'g
 export type InterfaceObservations = Assert<
   Equal<PodInfo['ipv4ByInterface'], Readonly<Record<string, readonly PodIPv4Address[]>> | undefined>
 >;
+/** Network observations can be omitted when the provider has no network state. */
+export type InterfaceObservationsOptional = Assert<
+  Omit<PodInfo, 'ipv4ByInterface'> extends PodInfo ? true : false
+>;
 export const readers = [rootDeltas, subDeltas, rootVm, subVm];
 // @ts-expect-error An arbitrary page count may be absent.
 export const page: bigint = subVm('').missing;
