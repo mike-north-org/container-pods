@@ -8,6 +8,7 @@ import type { ParsedNodeProfile } from './node-profile.js';
 import { hasPendingOperation } from './lxd/operations.js';
 import { parseSample } from './lxd/samples.js';
 import { parseInventory } from './lxd/inventory.js';
+export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
@@ -29,6 +30,17 @@ export class LxdConflictError extends Error {
   constructor() {
     super('LXD instance changed since it was read');
     this.name = 'LxdConflictError';
+  }
+}
+
+/** A successful exact inventory observation found no instance. */
+export class LxdInstanceNotFoundError extends Error {
+  constructor(
+    readonly instanceName: string,
+    readonly project: string,
+  ) {
+    super(`LXD instance ${instanceName} not found`);
+    this.name = 'LxdInstanceNotFoundError';
   }
 }
 
@@ -203,9 +215,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       args: ['list', '--format', 'json', '--', `^${name}$`],
     });
     if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
-    const entries = parseInventory(result.stdout);
-    if (entries.length > 1 || entries.some((entry) => entry.name !== name))
-      throw new Error('Ambiguous LXD inventory');
+    const entries = parseInventory(result.stdout, { name, project });
     return entries[0];
   }
   return {
@@ -699,6 +709,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async get(name: string): Promise<PodInfo | undefined> {
       validateInstanceName(name);
       return getInstance(name);
+    },
+    /** Require an exact container observation. */
+    async requireInstance(name: string): Promise<PodInfo> {
+      validateInstanceName(name);
+      const instance = await getInstance(name);
+      if (!instance) throw new LxdInstanceNotFoundError(name, project);
+      return instance;
     },
     /** Read counters as reported by the node, omitting unavailable values. */
     async samples(name: string): Promise<PodSample> {

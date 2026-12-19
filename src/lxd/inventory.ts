@@ -1,6 +1,6 @@
 /** Decode LXD inventory into provider-neutral pod observations. */
 import { validateInstanceName } from './name.js';
-import type { PodInfo, PodStatus } from '../pod-driver.js';
+import type { PodInfo, PodStatus, PodIPv4Address } from '../pod-driver.js';
 import { isIP } from 'node:net';
 
 function optionalObject(value: unknown): Record<string, unknown> | undefined {
@@ -22,9 +22,43 @@ function validInterfaceName(value: string): boolean {
 }
 
 /** Reject ambiguous or malformed inventory instead of guessing an identity. */
-export function parseInventory(output: string): PodInfo[] {
+export function parseInventory(
+  output: string,
+  exact?: { name: string; project: string },
+): PodInfo[] {
+  try {
+    return decodeInventory(output, exact);
+  } catch (error) {
+    if (error instanceof LxdInventoryError || error instanceof LxdWrongInstanceTypeError)
+      throw error;
+    throw new LxdInventoryError('invalid-response');
+  }
+}
+
+/** The inventory did not establish a trustworthy observation. */
+export class LxdInventoryError extends Error {
+  constructor(readonly reason: 'invalid-response' | 'ambiguous') {
+    super(`Invalid LXD inventory: ${reason}`);
+    this.name = 'LxdInventoryError';
+  }
+}
+
+/** An exact instance exists but is not a container. */
+export class LxdWrongInstanceTypeError extends Error {
+  constructor(
+    readonly instanceName: string,
+    readonly project: string,
+    readonly actualType: string,
+  ) {
+    super(`LXD instance ${instanceName} is ${actualType}`);
+    this.name = 'LxdWrongInstanceTypeError';
+  }
+}
+
+function decodeInventory(output: string, exact?: { name: string; project: string }): PodInfo[] {
   const entries: unknown = JSON.parse(output);
   if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
+  if (exact && entries.length > 1) throw new LxdInventoryError('ambiguous');
   const seen = new Set<string>();
   return (entries as unknown[]).flatMap((value) => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -32,20 +66,24 @@ export function parseInventory(output: string): PodInfo[] {
     }
     const entry = value as Record<string, unknown>;
     const { name, type, status, config } = entry;
+    if (typeof name !== 'string' || typeof type !== 'string' || !/^[a-z][a-z0-9-]*$/.test(type)) {
+      throw new Error('Invalid LXD instance');
+    }
+    if (exact && name !== exact.name) throw new LxdInventoryError('invalid-response');
+    if (seen.has(name)) throw new LxdInventoryError('ambiguous');
+    seen.add(name);
+    if (type !== 'container') {
+      if (exact) throw new LxdWrongInstanceTypeError(name, exact.project, type);
+      return [];
+    }
+    validateInstanceName(name);
     if (
-      typeof name !== 'string' ||
-      (type !== 'container' && type !== 'virtual-machine') ||
       typeof status !== 'string' ||
       typeof config !== 'object' ||
       config === null ||
       Array.isArray(config)
-    ) {
+    )
       throw new Error('Invalid LXD instance');
-    }
-    if (type === 'virtual-machine') return [];
-    validateInstanceName(name);
-    if (seen.has(name)) throw new Error('Ambiguous LXD instance');
-    seen.add(name);
     const metadata: Record<string, string> = {};
     for (const [key, item] of Object.entries(config)) {
       if (typeof item !== 'string') throw new Error('Invalid LXD configuration');
@@ -63,12 +101,14 @@ export function parseInventory(output: string): PodInfo[] {
     const state = optionalObject(entry['state']);
     const network = optionalObject(state?.['network']);
     const byInterface = new Map<string, string[]>();
+    const observed: [string, PodIPv4Address[]][] = [];
     for (const [device, rawNic] of Object.entries(network ?? {})) {
       const nic = optionalObject(rawNic);
       if (!nic) throw new Error('Invalid LXD network device');
       const addresses = nic['addresses'];
       if (addresses != null && !Array.isArray(addresses)) throw new Error('Invalid LXD addresses');
       const ipv4: string[] = [];
+      const all: PodIPv4Address[] = [];
       for (const value of (addresses ?? []) as unknown[]) {
         const address = optionalObject(value);
         if (
@@ -81,12 +121,17 @@ export function parseInventory(output: string): PodInfo[] {
           throw new Error('Invalid LXD address');
         if (address['family'] === 'inet') {
           if (isIP(address['address']) !== 4) throw new Error('Invalid LXD IPv4 address');
+          all.push({
+            address: address['address'],
+            scope: address['scope'] as PodIPv4Address['scope'],
+          });
           if (address['scope'] === 'global') {
             ipv4.push(address['address']);
           }
         }
       }
       if (ipv4.length) byInterface.set(device, ipv4);
+      observed.push([device, all]);
     }
     const devices = optionalObject(entry['expanded_devices']);
     const ipv4Entries: [string, string[]][] = [];
@@ -114,6 +159,7 @@ export function parseInventory(output: string): PodInfo[] {
         metadata,
         ...(id === undefined ? {} : { instanceId: id }),
         ...(ipv4Entries.length ? { ipv4ByDevice: Object.fromEntries(ipv4Entries) } : {}),
+        ...(network ? { ipv4ByInterface: Object.fromEntries(observed) } : {}),
       },
     ];
   });

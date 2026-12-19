@@ -7,7 +7,7 @@
  */
 import { randomBytes } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { createLocalExec, type ExecResult } from '../../src/index.js';
+import { createLocalExec, createLxdDriver, type ExecResult } from '../../src/index.js';
 
 const exec = createLocalExec();
 // A small image from the default remotes that ship with LXD.
@@ -52,6 +52,18 @@ describe('LXD smoke', () => {
 
   it('reports the container as running', async () => {
     expect(await instance()).toMatchObject({ name, status: 'Running' });
+  });
+
+  it('observes exact identity and guest interface state', async () => {
+    const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+    const observed = await driver.requireInstance(name);
+    expect(observed.name).toBe(name);
+    expect(observed.ipv4ByInterface).toBeDefined();
+    expect(observed.ipv4ByInterface?.['lo']).toContainEqual({
+      address: '127.0.0.1',
+      scope: 'local',
+    });
+    expect(await driver.get(`${name}-missing`)).toBeUndefined();
   });
 
   it('runs a command inside with env and stdin', async () => {

@@ -186,6 +186,15 @@ import takes a caller-selected storage pool.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
+`get(name)` returns undefined for an absent exact instance and throws
+`LxdWrongInstanceTypeError` for another instance type; `requireInstance(name)`
+throws `LxdInstanceNotFoundError` on absence. Invalid or ambiguous inventory
+raises `LxdInventoryError`. Absence is a point-in-time observation subject to
+the caller's LXD permissions. `ipv4ByInterface` reports IPv4 addresses and
+scopes in source order for each observed guest interface, including interfaces
+without a device mapping and empty address lists. It is absent when network
+state is unavailable. Address selection and reachability remain caller choices;
+`ipv4ByDevice` continues to contain only mapped global addresses.
 
 ## Bare macOS and Linux drivers
 

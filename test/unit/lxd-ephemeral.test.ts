@@ -3,6 +3,22 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
 
+it('does not treat a replacement of another type as absence after stopping', async () => {
+  let deleted = false;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('DELETE')) deleted = true;
+    const stdout = request.args?.includes('list')
+      ? JSON.stringify([{ name: 'ctr-1', type: 'virtual-machine' }])
+      : '{"status":"Running","ephemeral":true}';
+    return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+  };
+  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    name: 'LxdWrongInstanceTypeError',
+  });
+  expect(deleted).toBe(false);
+});
+
 it('treats an ephemeral instance disappearing on forced stop as removed', async () => {
   const host = new FakeLxd();
   let deletes = 0;
