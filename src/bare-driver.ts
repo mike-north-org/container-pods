@@ -41,7 +41,7 @@ export interface BareDriverOptions {
   readonly exec: Exec;
   /** Absolute path of the node's Python 3.12 or later interpreter. */
   readonly python: string;
-  /** Existing, caller-owned absolute directory. Commands run in `<root>/<name>/workspace`. */
+  /** Existing absolute directory. Ownership is observable but need not match the caller. Commands run in `<root>/<name>/workspace`. */
   readonly root: string;
   /** Authorizes creating or reopening running admission for a name. */
   readonly startFence: (name: string) => boolean | Promise<boolean>;

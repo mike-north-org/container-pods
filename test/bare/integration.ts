@@ -14,7 +14,7 @@ import {
   utimes,
   writeFile,
 } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { tmpdir, userInfo } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -148,73 +148,122 @@ export function runBareIntegration(
       expect(report.rename.status).toBe('unknown');
     });
 
-    it('cleans the pinned root after its pathname is moved and replaced', async () => {
-      const moved = join(directory, 'moved');
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '        make_stage(source, root_fd)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(
-          boundary,
-          `${boundary}\n        os.rename(root, ${JSON.stringify(moved)})\n        os.mkdir(root)`,
-        );
-        return exec({ ...request, args });
+    it('distinguishes an absent path from an existing script with a missing launcher', async () => {
+      const file = join(directory, 'ordinary-file');
+      await writeFile(file, 'x');
+      const absent = await inspectBareNode({ exec, python: join(file, 'python'), root });
+      expect(absent.python.status).toBe('missing');
+      const script = join(directory, 'bad-launcher');
+      await writeFile(script, '#!/definitely-absent-interpreter\n', { mode: 0o700 });
+      const broken = await inspectBareNode({ exec, python: script, root });
+      expect(broken.python.status).toBe('unsupported');
+      expect(broken.root.status).toBe('unknown');
+    });
+
+    it('agrees with driver creation when a zero file-size limit prevents the lock token', async () => {
+      const limited = (request: Parameters<typeof exec>[0]) => {
+        if (request.args?.[5] !== 'create') return exec(request);
+        return exec({
+          command: python,
+          args: [
+            '-I',
+            '-S',
+            '-B',
+            '-c',
+            'import os, resource, sys; resource.setrlimit(resource.RLIMIT_FSIZE, (0, 0)); os.execv(sys.argv[1], sys.argv[1:])',
+            request.command,
+            ...(request.args ?? []),
+          ],
+          env: request.env,
+        });
       };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.rename.status).toBe('unknown');
-      expect(await readdir(moved)).toEqual([]);
+      const constrained = create({ exec: limited, python, root, startFence: () => true });
+      await expect(constrained.create(image, 'control')).rejects.toMatchObject({
+        name: 'BareLockError',
+      });
+      const report = await inspectBareNode({ exec: limited, python, root });
+      expect(report.rename).toMatchObject({
+        status: 'unsupported',
+        value: { name: 'BareLockError' },
+      });
       expect(await readdir(root)).toEqual([]);
     });
 
-    it('does not report readiness for a replacement at the root pathname', async () => {
-      const moved = join(directory, 'moved-root');
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '        make_stage(source, root_fd)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(
-          boundary,
-          `${boundary}\n        os.rename(root, ${JSON.stringify(moved)})\n        open(root, 'w').close()`,
-        );
-        return exec({ ...request, args });
-      };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.root.status).not.toBe('ok');
-      expect(report.root.value.directory).toBe(false);
-      expect(report.rename.status).not.toBe('ok');
-      expect(await readdir(moved)).toEqual([]);
-    });
+    it.skipIf(platform !== 'darwin')(
+      'agrees with driver creation when the lock pathname is too long',
+      async () => {
+        let longRoot = directory;
+        while (longRoot.length < 1009) {
+          if (1009 - longRoot.length === 1) break;
+          const length = Math.min(200, 1009 - longRoot.length - 1);
+          longRoot = join(longRoot, 'x'.repeat(length));
+          await mkdir(longRoot);
+        }
+        const constrained = create({ exec, python, root: longRoot, startFence: () => true });
+        await expect(constrained.create(image, 'control')).rejects.toMatchObject({
+          name: 'BareLockError',
+        });
+        const report = await inspectBareNode({ exec, python, root: longRoot });
+        expect(report.rename).toMatchObject({
+          status: 'unsupported',
+          value: { name: 'BareLockError' },
+        });
+        expect(await readdir(longRoot)).toEqual([]);
+      },
+    );
 
-    it('does not report readiness when exclusive lock file creation fails', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = "        write_exclusive(lock_name, b'', root_fd)";
-        expect(source).toContain(boundary);
-        args[4] = source.replace(boundary, "        raise PermissionError('lock file denied')");
-        return exec({ ...request, args });
+    it('reports the real lifecycle failure if stage ownership cannot be written', async () => {
+      const failStage = (request: Parameters<typeof exec>[0]) => {
+        if (request.args?.[5] !== 'create') return exec(request);
+        return exec(
+          injectBareSource(
+            request,
+            "        write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))",
+            "        raise PermissionError('stage owner denied')",
+          ),
+        );
       };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.root.status).not.toBe('ok');
+      const constrained = create({ exec: failStage, python, root, startFence: () => true });
+      await expect(constrained.create(image, 'control')).rejects.toThrow('stage owner denied');
+      const report = await inspectBareNode({ exec: failStage, python, root });
+      expect(report.rename.status).toBe('unsupported');
+      expect(report.rename.value).toMatchObject({ name: 'Error' });
+      if (typeof report.rename.value !== 'object' || report.rename.value === null)
+        throw new Error('Missing lifecycle error');
+      expect(report.rename.value.message).toContain('stage owner denied');
       expect(await readdir(root)).toEqual([]);
     });
 
-    it('cleans the source even if the occupied probe disappears', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '        exclusive_rename(source, occupied, root_fd)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(
-          boundary,
-          `        os.rmdir(occupied, dir_fd=root_fd)\n${boundary}`,
-        );
-        return exec({ ...request, args });
-      };
-      await inspectBareNode({ exec: injected, python, root });
-      expect(await readdir(root)).toEqual([]);
+    it.skipIf(platform !== 'darwin')(
+      'agrees with driver creation when inherited ACLs deny stage files',
+      async () => {
+        const ace = `${userInfo().username} deny add_file,directory_inherit,only_inherit`;
+        const added = await exec({ command: '/bin/chmod', args: ['+a', ace, root] });
+        expect(added.exitCode).toBe(0);
+        try {
+          await expect(driver.create(image, 'control')).rejects.toThrow();
+          const report = await inspectBareNode({ exec, python, root });
+          expect(report.rename).toMatchObject({ status: 'unsupported', value: { name: 'Error' } });
+        } finally {
+          const removed = await exec({ command: '/bin/chmod', args: ['-N', root] });
+          expect(removed.exitCode).toBe(0);
+        }
+      },
+    );
+
+    it('reports a probe pod left after the driver removal fails', async () => {
+      const failRemove = (request: Parameters<typeof exec>[0]) =>
+        request.args?.[5] === 'remove'
+          ? Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'remove denied' })
+          : exec(request);
+      const report = await inspectBareNode({ exec: failRemove, python, root });
+      expect(report.rename.status).toBe('unsupported');
+      if (typeof report.rename.value !== 'object' || report.rename.value === null)
+        throw new Error('Missing lifecycle error');
+      expect(report.rename.value.message).toContain('remove denied');
+      expect(report.cleanup.status).toBe('unsupported');
+      expect(report.cleanup.value).toHaveLength(1);
+      expect(report.cleanup.value[0]).toMatch(/\/inspect-[0-9a-f-]+$/);
     });
 
     it('does not reject a usable root merely because its owner differs', async () => {
@@ -273,92 +322,6 @@ export function runBareIntegration(
       expect(report.root.value.exists).toBeNull();
       expect(report.root.value.directory).toBeNull();
       expect(report.rename.status).toBe('unknown');
-    });
-
-    it('retains the interpreter version when the rename dependency is unavailable', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        expect(source).toContain('    import ctypes');
-        args[4] = source.replace('    import ctypes', "    raise ImportError('unavailable')");
-        return exec({ ...request, args });
-      };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.python.status).toBe('ok');
-      expect(report.python.value.version).toMatch(/^3\.\d+\.\d+$/);
-      expect(report.rename.status).toBe('unsupported');
-      expect(report.cleanup).toEqual({ status: 'ok', value: [] });
-      expect(await readdir(root)).toEqual([]);
-    });
-
-    it('reports a cleanup failure and still cleans the other directory', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '                            os.rmdir(name, dir_fd=root_fd)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(
-          boundary,
-          "                            if name.endswith('-occupied'):\n                                raise OSError('cleanup failed')\n" +
-            boundary,
-        );
-        return exec({ ...request, args });
-      };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.cleanup.status).toBe('unsupported');
-      expect(report.cleanup.value).toHaveLength(1);
-      expect(report.cleanup.value[0]).toMatch(/-occupied$/);
-      expect(await readdir(root)).toEqual(report.cleanup.value);
-      expect(report.python.status).toBe('ok');
-    });
-
-    it('reports all cleanup failures without changing successful rename evidence', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '                            os.rmdir(name, dir_fd=root_fd)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(
-          boundary,
-          "                            raise OSError('cleanup failed')",
-        );
-        return exec({ ...request, args });
-      };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.rename).toEqual({ status: 'ok', value: true });
-      expect(report.cleanup.status).toBe('unsupported');
-      expect(report.cleanup.value).toHaveLength(2);
-      expect((await readdir(root)).sort()).toEqual([...report.cleanup.value].sort());
-    });
-
-    it('treats a probe directory lost before its first identity check as cleaned', async () => {
-      const injected = async (request: Parameters<typeof exec>[0]) => {
-        const args = [...(request.args ?? [])];
-        const source = args[4] ?? '';
-        const boundary = '        info = os.stat(source, dir_fd=root_fd, follow_symlinks=False)';
-        expect(source).toContain(boundary);
-        args[4] = source.replace(boundary, `        os.rmdir(source, dir_fd=root_fd)\n${boundary}`);
-        return exec({ ...request, args });
-      };
-      const report = await inspectBareNode({ exec: injected, python, root });
-      expect(report.cleanup).toEqual({ status: 'ok', value: [] });
-      expect(await readdir(root)).toEqual([]);
-    });
-
-    it('leaves directory publication unverified when enumeration or directory creation fails', async () => {
-      for (const operation of ['root_entries(root_fd)', 'make_stage(source, root_fd)']) {
-        const injected = async (request: Parameters<typeof exec>[0]) => {
-          const args = [...(request.args ?? [])];
-          const source = args[4] ?? '';
-          expect(source).toContain(operation);
-          args[4] = source.replace(operation, "raise PermissionError('denied')");
-          return exec({ ...request, args });
-        };
-        const report = await inspectBareNode({ exec: injected, python, root });
-        expect(report.rename).toMatchObject({ status: 'unknown', value: null });
-        expect(report.cleanup).toEqual({ status: 'ok', value: [] });
-        expect(await readdir(root)).toEqual([]);
-      }
     });
 
     it('uses normalized node paths while retaining supplied spellings', async () => {

@@ -1,7 +1,10 @@
 /** Observe bare-node prerequisites without choosing or preparing them. */
 import type { Exec } from '../exec.js';
+import { randomUUID } from 'node:crypto';
+import { posix } from 'node:path';
+import { createBareLinuxDriver, createBareMacosDriver } from '../bare-driver.js';
 import { barePythonSupported } from './command.js';
-import { exclusiveControlFile, exclusiveRename } from './filesystem-source.js';
+import { BareJournalError, BareLockError } from './error.js';
 import { normalizeBarePath } from './path.js';
 
 /** A requirement and the evidence observed for it. */
@@ -34,8 +37,10 @@ export interface BareInspection {
     effectiveUid: number | null;
     owned: boolean | null;
   }>;
-  /** Whether a no-replace rename was verified under the root. */
-  readonly rename: BareObservation<boolean | null>;
+  /** Result of the driver's create and remove lifecycle, or its failure. */
+  readonly rename: BareObservation<
+    boolean | { name: string; message: string; path?: string } | null
+  >;
   /** Cleanup failures leave the named probe entries for inspection. */
   readonly cleanup: BareObservation<readonly string[]>;
 }
@@ -50,14 +55,10 @@ export interface BareInspectOptions {
   readonly root: string;
 }
 
-/** Probe directory publication and refusal through a pinned root. */
-const probe =
-  String.raw`
-import errno, json, os, stat, sys, uuid
-` +
-  exclusiveControlFile +
-  exclusiveRename +
-  String.raw`
+/** Observe the selected interpreter and root without changing either. */
+const probe = String.raw`
+import json, os, stat, sys
+
 python, root = sys.argv[1:]
 version = '.'.join(map(str, sys.version_info[:3]))
 system = sys.platform
@@ -75,103 +76,6 @@ except OSError:
 root_status = 'missing' if exists is False else ('ok' if absolute and directory else 'unsupported')
 rename = None
 cleanup_errors = []
-pending_identity = None
-pinned_identity = None
-if root_status == 'ok' and system in ('darwin', 'linux') and ${barePythonSupported}:
-    source = '.container-pods-inspect-' + str(uuid.uuid4())
-    occupied = source + '-occupied'
-    target = source + '-renamed'
-    lock_name = source + '-lock'
-    root_fd = None
-    identities = {}
-    rename_attempted = False
-    lock_created = False
-    try:
-        require_root(root)
-        root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY)
-        pinned = os.fstat(root_fd)
-        pinned_identity = (pinned.st_dev, pinned.st_ino)
-        if not stat.S_ISDIR(pinned.st_mode):
-            raise ValueError('root is not a directory')
-        owner_uid = pinned.st_uid
-        owned = owner_uid == effective_uid
-        root_entries(root_fd)
-        pending_identity = lock_name
-        write_exclusive(lock_name, b'', root_fd)
-        lock_created = True
-        info = os.stat(lock_name, dir_fd=root_fd, follow_symlinks=False)
-        identities[lock_name] = (info.st_dev, info.st_ino)
-        pending_identity = None
-        make_stage(source, root_fd)
-        pending_identity = source
-        info = os.stat(source, dir_fd=root_fd, follow_symlinks=False)
-        identities[source] = (info.st_dev, info.st_ino)
-        pending_identity = None
-        make_stage(occupied, root_fd)
-        pending_identity = occupied
-        info = os.stat(occupied, dir_fd=root_fd, follow_symlinks=False)
-        identities[occupied] = (info.st_dev, info.st_ino)
-        pending_identity = None
-        rename_attempted = True
-        try:
-            exclusive_rename(source, occupied, root_fd)
-        except OSError as error:
-            if error.errno != errno.EEXIST:
-                raise
-        else:
-            identities[occupied] = identities.pop(source)
-            raise ValueError('rename replaced an existing destination')
-        exclusive_rename(source, target, root_fd)
-        identities[target] = identities.pop(source)
-        rename = True
-    except (OSError, AttributeError, ImportError, ValueError):
-        if not lock_created:
-            root_status = 'unsupported'
-        rename = False if rename_attempted else None
-    finally:
-        if root_fd is not None:
-            if pending_identity is not None:
-                try:
-                    os.stat(pending_identity, dir_fd=root_fd, follow_symlinks=False)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    cleanup_errors.append(pending_identity)
-                else:
-                    cleanup_errors.append(pending_identity)
-            for name, identity in identities.items():
-                try:
-                    info = os.stat(name, dir_fd=root_fd, follow_symlinks=False)
-                    if (info.st_dev, info.st_ino) == identity:
-                        if stat.S_ISDIR(info.st_mode):
-                            os.rmdir(name, dir_fd=root_fd)
-                        else:
-                            os.unlink(name, dir_fd=root_fd)
-                    else:
-                        cleanup_errors.append(name)
-                except FileNotFoundError:
-                    pass
-                except OSError:
-                    cleanup_errors.append(name)
-            os.close(root_fd)
-if pinned_identity is not None:
-    try:
-        current = os.stat(root)
-        owner_uid = current.st_uid
-        exists, directory, owned = True, stat.S_ISDIR(current.st_mode), owner_uid == effective_uid
-        if (current.st_dev, current.st_ino) != pinned_identity:
-            root_status = 'unsupported'
-            rename = None
-    except (FileNotFoundError, NotADirectoryError):
-        exists, directory, owned = False, False, False
-        owner_uid = None
-        root_status = 'missing'
-        rename = None
-    except OSError:
-        exists, directory, owned = None, None, None
-        owner_uid = None
-        root_status = 'unsupported'
-        rename = None
 print('bare-inspect-v1:' + json.dumps({
     'os': {'status': 'ok' if system in ('darwin', 'linux') else 'unsupported', 'value': system},
     'python': {'status': 'ok' if ${barePythonSupported} else 'unsupported', 'value': {'path': python, 'version': version}},
@@ -183,8 +87,8 @@ print('bare-inspect-v1:' + json.dumps({
 `;
 
 /**
- * Inspect the selected node. The probe creates one unique lock file and two
- * unique empty directories under root, then removes them. Cleanup reports
+ * Inspect the selected node by creating and removing a throwaway pod named
+ * `inspect-` followed by a UUID, using a temporary empty image. Cleanup reports
  * residual entries; interruption can leave entries behind. Transport errors reject.
  */
 export async function inspectBareNode(options: BareInspectOptions): Promise<BareInspection> {
@@ -223,6 +127,7 @@ export async function inspectBareNode(options: BareInspectOptions): Promise<Bare
   });
   if (safePython === null) return unavailable('unsupported', 'Invalid interpreter path');
   let result;
+  let observed: BareInspection;
   try {
     result = await exec({
       command: safePython,
@@ -236,11 +141,23 @@ export async function inspectBareNode(options: BareInspectOptions): Promise<Bare
       'code' in error &&
       'syscall' in error &&
       typeof error.syscall === 'string' &&
-      error.syscall.startsWith('spawn ')
+      (error.syscall === 'spawn' || error.syscall.startsWith('spawn '))
     ) {
-      if (error.code === 'ENOENT') return unavailable('missing', 'Interpreter not found');
-      if (error.code === 'EACCES')
-        return unavailable('unsupported', 'Interpreter cannot be executed');
+      if (error.code === 'ENOENT' || error.code === 'ENOTDIR' || error.code === 'EACCES') {
+        const stat = await exec({
+          command: '/usr/bin/stat',
+          args: ['-L', safePython],
+          env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+        });
+        if (stat.exitCode === 0 && stat.signal === null)
+          return unavailable('unsupported', 'Interpreter exists but cannot be executed');
+        if (
+          stat.signal === null &&
+          /(?:No such file or directory|Not a directory)\s*$/.test(stat.stderr)
+        )
+          return unavailable('missing', 'Interpreter not found');
+        return unavailable('unsupported', 'Interpreter path could not be observed or executed');
+      }
     }
     throw error;
   }
@@ -248,8 +165,13 @@ export async function inspectBareNode(options: BareInspectOptions): Promise<Bare
     if (result.exitCode !== 0 || result.signal !== null) throw new Error('Incomplete receipt');
     if (!result.stdout.startsWith('bare-inspect-v1:')) throw new Error('Unframed receipt');
     const receipt: unknown = JSON.parse(result.stdout.slice('bare-inspect-v1:'.length));
-    if (!isBareInspection(receipt)) throw new Error('Invalid receipt');
-    return {
+    if (
+      !isBareInspection(receipt) ||
+      receipt.python.value.path !== safePython ||
+      receipt.root.value.path !== (safeRoot ?? '')
+    )
+      throw new Error('Invalid receipt');
+    observed = {
       ...receipt,
       python: {
         ...receipt.python,
@@ -282,6 +204,108 @@ export async function inspectBareNode(options: BareInspectOptions): Promise<Bare
   } catch {
     return unavailable('unsupported', 'Interpreter did not produce a valid inspection receipt');
   }
+  if (
+    observed.os.status !== 'ok' ||
+    observed.python.status !== 'ok' ||
+    observed.root.status !== 'ok' ||
+    safeRoot === null
+  )
+    return observed;
+  return inspectLifecycle(exec, safePython, safeRoot, observed);
+}
+
+/** Exercise the same public lifecycle the caller will use, with an empty temporary image. */
+async function inspectLifecycle(
+  exec: Exec,
+  python: string,
+  root: string,
+  observed: BareInspection,
+): Promise<BareInspection> {
+  const name = 'inspect-' + randomUUID();
+  const imagePrefix = 'container-pods-' + name + '-';
+  const driver = (observed.os.value === 'darwin' ? createBareMacosDriver : createBareLinuxDriver)({
+    exec,
+    python,
+    root,
+    startFence: () => true,
+  });
+  const run = (source: string, operands: readonly string[]) =>
+    exec({
+      command: python,
+      args: ['-I', '-S', '-B', '-c', source, ...operands],
+      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+    });
+  let image: string | undefined;
+  let failure: unknown;
+  const made = await run('import sys, tempfile; print(tempfile.mkdtemp(prefix=sys.argv[1]))', [
+    imagePrefix,
+  ]);
+  try {
+    const candidate = made.stdout.trim();
+    if (
+      made.exitCode !== 0 ||
+      made.signal !== null ||
+      !posix.isAbsolute(candidate) ||
+      posix.normalize(candidate) !== candidate ||
+      !posix.basename(candidate).startsWith(imagePrefix)
+    )
+      throw new Error('Could not create inspection image');
+    image = candidate;
+    await driver.create(image, name);
+    await driver.remove(name);
+  } catch (error) {
+    failure = error;
+  }
+  const leftovers: string[] = [];
+  if (image !== undefined) {
+    const cleanup = await run(
+      'import os, sys\ntry: os.rmdir(sys.argv[1])\nexcept FileNotFoundError: pass',
+      [image],
+    );
+    if (cleanup.exitCode !== 0 || cleanup.signal !== null) leftovers.push(image);
+  }
+  const scan = await run(
+    'import json, os, sys\nr, n = sys.argv[1:]\nprint(json.dumps([os.path.join(r, x) for x in os.listdir(r) if x == n or x.startswith(".container-pods-" + n + ".")]))',
+    [root, name],
+  );
+  if (scan.exitCode === 0 && scan.signal === null) {
+    try {
+      const paths: unknown = JSON.parse(scan.stdout);
+      if (Array.isArray(paths) && paths.every((path: unknown) => typeof path === 'string'))
+        leftovers.push(...paths);
+      else leftovers.push(root);
+    } catch {
+      leftovers.push(root);
+    }
+  } else leftovers.push(root);
+  const error =
+    failure instanceof Error
+      ? {
+          name: failure.name,
+          message: failure.message,
+          ...(failure instanceof BareLockError || failure instanceof BareJournalError
+            ? { path: failure.path }
+            : {}),
+        }
+      : { name: 'Error', message: String(failure) };
+  return {
+    ...observed,
+    rename:
+      failure === undefined
+        ? { status: 'ok', value: true }
+        : { status: 'unsupported', value: error },
+    cleanup: leftovers.length
+      ? {
+          status: 'unsupported',
+          value: leftovers,
+          ...(image === undefined
+            ? { reason: 'Temporary image location could not be verified' }
+            : {}),
+        }
+      : image === undefined
+        ? { status: 'unknown', value: [], reason: 'Temporary image location could not be verified' }
+        : { status: 'ok', value: [] },
+  };
 }
 
 /** Accept only complete receipts before exposing executor output as observations. */
@@ -295,6 +319,7 @@ function isBareInspection(value: unknown): value is BareInspection {
       typeof item.status === 'string' &&
       ['ok', 'missing', 'unsupported', 'unknown'].includes(item.status) &&
       Object.hasOwn(item, 'value') &&
+      (!Object.hasOwn(item, 'reason') || typeof item.reason === 'string') &&
       (item.status !== 'unknown' || (typeof item.reason === 'string' && item.reason.length > 0))
     );
   };
@@ -336,6 +361,11 @@ function isBareInspection(value: unknown): value is BareInspection {
   )
     return false;
   if (record.root.status === 'missing' && rt.exists !== false) return false;
+  if (
+    record.rename.status === 'ok' &&
+    (record.root.status !== 'ok' || record.python.status !== 'ok' || record.os.status !== 'ok')
+  )
+    return false;
   if (record.root.status === 'missing' && (rt.directory !== false || rt.owned !== false))
     return false;
   if (

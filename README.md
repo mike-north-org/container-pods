@@ -329,10 +329,11 @@ the interpreter and root you intend to use. It reports the operating system,
 Python version, root properties and support for exclusive directory rename.
 Ownership is reported with the owner and effective user IDs as an observation;
 the driver does not require them to match. The inspection does not choose or
-install anything. The probe creates a unique lock file and two uniquely named
-empty directories under the opened root, tests an occupied and an absent
-destination, and removes those entries afterward. Cleanup reports every known
-residual entry; interruption or cleanup errors can leave entries behind. If
+install anything. The inspection creates a temporary empty image and uses the
+driver to create and remove a throwaway pod named `inspect-` followed by a UUID.
+The driver creates its usual lock, stage, and pod entries under the root.
+Cleanup reports known residual entries; interruption or cleanup errors can
+leave entries behind. If
 the interpreter cannot run, root and rename observations are unknown. An older
 interpreter can report root facts, but directory publication remains unknown.
 
