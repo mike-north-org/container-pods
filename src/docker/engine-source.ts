@@ -43,10 +43,10 @@ def unique(pairs):
     require(len(data) == len(pairs))
     return data
 
-def decode(data):
+def decode(data,array=False):
     value = json.loads(data.decode('utf-8'), object_pairs_hook=unique,
                        parse_constant=lambda _: require(False))
-    require(type(value) is dict)
+    require(type(value) is (list if array else dict))
     return value
 
 prefix = sys.stdin.buffer.read(4)
@@ -55,7 +55,7 @@ require(len(prefix)==4 and size<=LIMIT)
 frame = sys.stdin.buffer.read(size+1)
 require(len(frame)==size)
 request = decode(frame)
-require(request['protocol']==1 and request['operation']=='inspect')
+require(request['protocol']==1 and request['operation'] in ('inspect','scope'))
 
 class HttpError(Exception):
     """Expose only the validated final status."""
@@ -127,7 +127,7 @@ def response(stream, array=False, expected=200, reuse=False):
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
     if reuse:
         return decode(body), closing
-    return decode(body)
+    return decode(body,array)
 
 def connected():
     client = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
@@ -146,6 +146,10 @@ def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     if path==b'/version':
         return response(stream,reuse=True)
     return response(stream,path==b'/v1.47/containers/json?all=1',expected)
+
+def read_engine(path,method=b'GET',payload=b'',expected=200):
+    with connected() as client, client.makefile('rb') as stream:
+        return exchange(client,stream,path,method,payload,expected)
 
 def valid(value):
     return type(value) is str and value.strip() and len(value)<=4096 and not re.search(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]',value)
@@ -184,6 +188,8 @@ def inspect_engine():
                 client.setblocking(True)
             stage = 'info'
             info = exchange(client,stream,b'/v1.47/info')
+        if request['operation']=='scope' and request['action']=='metadata':
+            require(info['OperatingSystem'].strip() and 'desktop' not in info['OperatingSystem'].lower())
         require(info['ServerVersion'] == version['Version'])
         for key in ('ID', 'OSType', 'Architecture'):
             require(valid(info[key]))

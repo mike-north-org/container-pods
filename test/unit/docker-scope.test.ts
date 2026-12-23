@@ -1,0 +1,95 @@
+/**
+ * Exact publication receipts and mutation authority across Exec.
+ * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ */
+import { expect, it, vi } from 'vitest';
+import { dockerScope } from '../../src/docker/scope.js';
+import type { ExecRequest } from '../../src/exec.js';
+
+const config = {
+  python: '/python',
+  socket: '/socket',
+  timeoutMs: 5000,
+  stateDirectory: '/state',
+  namespace: 'NS',
+  daemonId: 'fixture',
+  exclusive: true,
+};
+const pod = {
+  name: 'A',
+  instanceId: 'a'.repeat(64),
+  rawStatus: 'paused',
+  metadata: [
+    ['1', 'one'],
+    ['__proto__', 'literal'],
+  ],
+};
+/** Simulate only the framed control receipt. */
+function fake(result: unknown) {
+  return vi.fn((request: ExecRequest) => {
+    expect(request.captureOutputBytes).toBe(true);
+    const body = Buffer.from(JSON.stringify({ protocol: 1, result }));
+    const prefix = Buffer.alloc(4);
+    prefix.writeUInt32BE(body.length);
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: '',
+      stderr: '',
+      stdoutBytes: Buffer.concat([prefix, body]),
+    });
+  });
+}
+it('keeps metadata keys literal and normalizes only known states', async () => {
+  const scope = dockerScope({
+    ...config,
+    exec: fake([pod, { ...pod, name: 'B', instanceId: 'b'.repeat(64), rawStatus: 'future' }]),
+  });
+  const rows = await scope.list();
+  expect(rows.map((p) => p.status)).toEqual(['frozen', 'other']);
+  expect(rows[0]?.metadata['__proto__']).toBe('literal');
+});
+it('rejects mismatched, truncated and duplicate observations', async () => {
+  for (const value of [
+    { ...pod, name: 'B' },
+    { ...pod, instanceId: 'abc' },
+    {
+      ...pod,
+      metadata: [
+        ['k', 'a'],
+        ['k', 'b'],
+      ],
+    },
+    false,
+  ]) {
+    await expect(dockerScope({ ...config, exec: fake(value) }).get('A')).rejects.toThrow();
+  }
+  await expect(dockerScope({ ...config, exec: fake([pod, pod]) }).list()).rejects.toThrow();
+});
+it('requires explicit authority and snapshots metadata before dispatch', async () => {
+  const exec = fake(true);
+  await expect(
+    dockerScope({ ...config, exec, exclusive: false }).setMetadata('A', {}),
+  ).rejects.toThrow();
+  const scope = dockerScope({ ...config, exec });
+  await expect(scope.pendingOperations('../A')).rejects.toThrow();
+  await expect(
+    scope.setMetadata('A', {
+      get bad(): string {
+        throw Error('getter');
+      },
+    }),
+  ).rejects.toThrow(TypeError);
+  expect(exec).not.toHaveBeenCalled();
+  const entries = { key: 'line\nnext' };
+  const write = scope.setMetadata('A', entries);
+  entries.key = 'changed';
+  await write;
+  const request = exec.mock.calls[0]?.[0];
+  expect(
+    Buffer.from(request?.stdin ?? '')
+      .subarray(4)
+      .toString(),
+  ).toContain(JSON.stringify([['key', 'line\nnext']]));
+  expect(exec).toHaveBeenCalledTimes(1);
+});
