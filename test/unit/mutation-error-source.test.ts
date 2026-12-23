@@ -9,7 +9,7 @@ it('restricts MutationError construction to the classification helper', () => {
       const path = join(dir, entry.name);
       return entry.isDirectory() ? visit(path) : path.endsWith('.ts') ? [path] : [];
     });
-  const permitted = new Set(['src/mutation-error.ts']);
+  const permitted = new Set(['src/invocation-boundary.ts']);
   for (const path of visit('src')) {
     if (!permitted.has(path))
       expect(readFileSync(path, 'utf8'), path).not.toMatch(/\bnew\s+MutationError\s*\(/);

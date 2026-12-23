@@ -1,33 +1,5 @@
-import { AsyncLocalStorage } from 'node:async_hooks';
-
-/** Associate internal classifications with the public invocation that established them. */
-const invocation = new AsyncLocalStorage<object>();
-const origins = new WeakMap<object, object>();
-
-/** Establish a separate classification scope for a public mutation. */
-export function withMutationContext<T>(operation: () => T): T {
-  return invocation.run({}, operation);
-}
-
-/** Mark evidence created by this invocation. */
-export function recordMutationFailure<T extends Error>(error: T): T {
-  const current = invocation.getStore();
-  if (current) origins.set(error, current);
-  return error;
-}
-
-/** Test whether this invocation established the error's classification. */
-export function isCurrentMutationFailure(
-  error: unknown,
-): error is Error & { readonly outcome: MutationOutcome } {
-  const current = invocation.getStore();
-  return (
-    current !== undefined &&
-    typeof error === 'object' &&
-    error !== null &&
-    origins.get(error) === current
-  );
-}
+import { markLibraryError } from './error-ownership.js';
+const providerErrors = new WeakSet<Error>();
 
 /**
  * Dispatch evidence: `not-applied` precedes the mutating executor call;
@@ -47,7 +19,13 @@ export function providerError(
   message: string,
   providerDiagnostic: unknown,
 ): ProviderDiagnosticError {
-  return withProviderDiagnostic(new Error(message), providerDiagnostic);
+  const error = withProviderDiagnostic(new Error(message), providerDiagnostic);
+  return error;
+}
+
+/** Recognize errors constructed locally to hold untrusted provider diagnostics. */
+export function isProviderError(error: unknown): error is ProviderDiagnosticError {
+  return error instanceof Error && providerErrors.has(error);
 }
 
 /** Attach untrusted provider evidence without changing an error's class. */
@@ -55,6 +33,8 @@ export function withProviderDiagnostic<T extends Error>(
   error: T,
   providerDiagnostic: unknown,
 ): T & ProviderDiagnosticError {
+  providerErrors.add(error);
+  markLibraryError(error);
   return Object.assign(error, { providerDiagnostic });
 }
 
@@ -124,56 +104,4 @@ export function providerDiagnosticText(error: unknown): string {
     /* Uninspectable values are represented by the safe fallback. */
   }
   return failureMessage(error);
-}
-
-/** Classify extensible errors in place. Non-errors and errors that cannot accept the outcome are wrapped with the original as cause. Conflicting classifications from separate invocations fall back to indeterminate. */
-export function mutationFailure(
-  outcome: MutationOutcome,
-  cause: unknown,
-): Error & { readonly outcome: MutationOutcome } {
-  let isError = false;
-  try {
-    isError = cause instanceof Error;
-  } catch {
-    /* Uninspectable values remain causes. */
-  }
-  if (isError) {
-    try {
-      const error = cause as Error;
-      const descriptor = Object.getOwnPropertyDescriptor(error, 'outcome');
-      if (Object.isExtensible(error) && (!descriptor || descriptor.configurable))
-        return markProviderFailure(error, outcome);
-    } catch {
-      /* An inaccessible error remains the original cause. */
-    }
-  }
-  return markProviderFailure(new MutationError(outcome, 'Mutation failed', { cause }), outcome);
-}
-
-/** Attach evidence to a locally constructed provider error without changing its identity. */
-export function markProviderFailure<T extends Error>(
-  error: T,
-  outcome: MutationOutcome,
-): T & { readonly outcome: MutationOutcome } {
-  const previous = Object.getOwnPropertyDescriptor(error, 'outcome')?.value as unknown;
-  const origin = origins.get(error);
-  if (origin !== undefined && origin !== invocation.getStore() && previous !== outcome)
-    outcome = 'indeterminate';
-  Object.defineProperty(error, 'outcome', {
-    value: outcome,
-    configurable: true,
-    enumerable: false,
-    writable: false,
-  });
-  try {
-    if ((error as T & { outcome?: unknown }).outcome !== outcome)
-      return recordMutationFailure(
-        new MutationError(outcome, 'Mutation failed', { cause: error }),
-      ) as unknown as T & { readonly outcome: MutationOutcome };
-  } catch {
-    return recordMutationFailure(
-      new MutationError(outcome, 'Mutation failed', { cause: error }),
-    ) as unknown as T & { readonly outcome: MutationOutcome };
-  }
-  return recordMutationFailure(error as T & { readonly outcome: MutationOutcome });
 }

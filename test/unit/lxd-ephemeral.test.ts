@@ -171,7 +171,10 @@ it('rejects an observation with no ephemeral flag before stopping', async () => 
     project: 'default',
     canStart: () => true,
   });
-  await expect(driver.forceRemove('ctr-1')).rejects.toThrow(/invalid/i);
+  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: expect.stringMatching(/invalid/i) as string },
+  });
   expect(changes).toBe(0);
 });
 

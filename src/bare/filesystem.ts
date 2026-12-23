@@ -1,5 +1,6 @@
 /** Pod state, staging and archives are managed entirely on the node. */
 import { randomUUID } from 'node:crypto';
+import { markLibraryError } from '../error-ownership.js';
 import { posix } from 'node:path';
 import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
 import { PodReplacedError } from '../pod-driver.js';
@@ -7,6 +8,7 @@ import { runBareCommand, runBarePython } from './command.js';
 import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
 import { parseProviderJson, providerError, withProviderDiagnostic } from '../mutation-error.js';
+import { dispatchMutation, observeExecutor } from '../invocation-boundary.js';
 
 /** A transport failure whose original rejection must remain distinguishable. */
 export class BareExecError extends BareLockError {
@@ -53,8 +55,24 @@ export function bareNode(exec: Exec, python: string, root: string, platform: 'ma
     const args = [operation, root, name, holder, platform, ...operands];
     if (operation === 'list') return runBareCommand(exec, python, source, args);
     const lock = bareLockPath(root, name);
+    const mutating = [
+      'create',
+      'start',
+      'stop',
+      'remove',
+      'prepare-restart',
+      'finish-restart',
+      'setting',
+      'metadata',
+      'export',
+      'prepare-import',
+      'finish-import',
+    ].includes(operation);
     const transportExec: Exec = (request) =>
-      invokeExec(exec, request).catch((cause: unknown) => {
+      (mutating
+        ? dispatchMutation(() => observeExecutor(() => invokeExec(exec, request)))
+        : observeExecutor(() => invokeExec(exec, request))
+      ).catch((cause: unknown) => {
         // A missing reply leaves lock ownership uncertain.
         throw new BareExecError(lock, cause);
       });
@@ -87,7 +105,7 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
         string,
         string | null,
       ];
-      throw new PodReplacedError(expected, actual ?? undefined);
+      throw markLibraryError(new PodReplacedError(expected, actual ?? undefined));
     }
     if (
       ['create', 'export', 'finish-import'].includes(operation) &&
@@ -96,7 +114,7 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       return result.stdout;
     }
     if (result.signal) {
-      throw new BareLockError(bareLockPath(root, name), { cause: result.signal });
+      throw markLibraryError(new BareLockError(bareLockPath(root, name), { cause: result.signal }));
     }
     if (result.exitCode !== 0) {
       throw providerError(

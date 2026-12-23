@@ -3,22 +3,121 @@ import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createBareLinuxDriver, createBareMacosDriver } from '../../src/bare-driver.js';
 import { MutationError } from '../../src/mutation-error.js';
-import { mutationFailure, withMutationContext } from '../../src/mutation-error.js';
+import { classifyInvocation, markLibraryError } from '../../src/invocation-boundary.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { applyCpuWeight } from '../../src/lxd/cpu-weight.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
 import { StartRefusedError } from '../../src/lxd-driver.js';
+import { LxdInventoryError } from '../../src/lxd/inventory.js';
 import { BareJournalError, BareLockError, BarePythonVersionError } from '../../src/bare/error.js';
 
-it('wraps an error proxy that conceals the assigned outcome', () => {
+it('preserves a locally constructed inventory error on a pre-dispatch identity read', async () => {
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => Promise.resolve({ exitCode: 0, signal: null, stdout: '{}', stderr: '' }),
+  });
+  const failure: unknown = await driver
+    .forceStop('pod', { expectedInstanceId: 'id' })
+    .catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(LxdInventoryError);
+  expect(failure).toMatchObject({ name: 'LxdInventoryError', outcome: 'not-applied' });
+});
+
+it('wraps a caller-owned typed error from the mutating executor without annotating it', async () => {
+  const cause = new BareLockError('/caller/lock');
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => true,
+    exec: () => Promise.reject(cause),
+  });
+  const failure: unknown = await driver.forceStop('pod').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: 'MutationError', outcome: 'indeterminate', cause });
+  expect('outcome' in cause).toBe(false);
+});
+
+it('wraps a caller-owned typed error from a pre-dispatch observation', async () => {
+  const cause = new BareLockError('/caller/lock');
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => true,
+    exec: () => Promise.reject(cause),
+  });
+  const failure: unknown = await driver.start('pod').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: 'MutationError', outcome: 'not-applied', cause });
+  expect('outcome' in cause).toBe(false);
+});
+
+it('wraps a caller-owned LXD typed error from a pre-dispatch observation', async () => {
+  const cause = new StartRefusedError('caller');
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () => Promise.reject(cause),
+  });
+  const failure: unknown = await driver.forceStop('pod').catch((error: unknown) => error);
+  expect(failure).toMatchObject({ name: 'MutationError', outcome: 'not-applied', cause });
+  expect('outcome' in cause).toBe(false);
+});
+
+it.each(['lxd', 'bare'] as const)(
+  'wraps a caller-owned typed error from the %s start fence',
+  async (kind) => {
+    const cause = new StartRefusedError('caller');
+    const fence = () => {
+      throw cause;
+    };
+    const exec = () => Promise.reject(new Error('unexpected'));
+    const driver =
+      kind === 'lxd'
+        ? createLxdDriver({ project: 'default', canStart: fence, exec })
+        : createBareLinuxDriver({ python: '/python', root: '/pods', startFence: fence, exec });
+    const failure: unknown = await driver.start('pod').catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'MutationError', outcome: 'not-applied', cause });
+    expect('outcome' in cause).toBe(false);
+  },
+);
+
+it.each(['lxd', 'bare'] as const)(
+  'wraps a caller-owned typed error from a %s options getter',
+  async (kind) => {
+    const cause = new StartRefusedError('caller');
+    const exec = () => Promise.reject(new Error('unexpected'));
+    const driver =
+      kind === 'lxd'
+        ? createLxdDriver({ project: 'default', canStart: () => true, exec })
+        : createBareLinuxDriver({ python: '/python', root: '/pods', startFence: () => true, exec });
+    const options = {
+      get expectedInstanceId(): string {
+        throw cause;
+      },
+    };
+    const failure: unknown = await driver
+      .forceStop('pod', options)
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({ name: 'MutationError', outcome: 'not-applied', cause });
+    expect('outcome' in cause).toBe(false);
+  },
+);
+
+it('wraps an error proxy that conceals the assigned outcome', async () => {
   const target = new Error('proxy');
   const proxy = new Proxy(target, {
     get(object, key, receiver) {
       return key === 'outcome' ? undefined : (Reflect.get(object, key, receiver) as unknown);
     },
   });
-  const classified = mutationFailure('indeterminate', proxy);
+  const classified: unknown = await classifyInvocation(
+    'proxy',
+    async (boundary) => {
+      await boundary.dispatch(() => Promise.resolve());
+      throw proxy;
+    },
+    (value): value is Error => value === proxy,
+  ).catch((error: unknown) => error);
   expect(classified).toBeInstanceOf(MutationError);
   expect(classified).toMatchObject({ outcome: 'indeterminate', cause: proxy });
 });
@@ -67,7 +166,7 @@ it('preserves the LXD metadata executor error without rewriting it', async () =>
   const error: unknown = await driver
     .setMetadata('pod', { key: 'secret-value' })
     .catch((caught: unknown) => caught);
-  expect(error).toBe(original);
+  expect(error).toMatchObject({ cause: original, message: 'Mutation failed' });
   expect(original.message).toContain('provider diagnostic');
   expect(original.message).toContain('secret-value');
   expect(error).toMatchObject({ outcome: 'indeterminate' });
@@ -89,11 +188,19 @@ it('omits a submitted bare setting echoed in a helper diagnostic', async () => {
   expect(String(error)).not.toContain('19');
 });
 
-it('classifies an existing error in place without changing its cause or stack', () => {
+it('classifies a library error in place without changing its cause or stack', async () => {
   const cause = new Error('inner');
-  const original = new Error('outer', { cause });
+  const original = markLibraryError(new Error('outer', { cause }));
   const stack = original.stack;
-  expect(mutationFailure('indeterminate', original)).toBe(original);
+  const classified: unknown = await classifyInvocation(
+    'library',
+    async (boundary) => {
+      await boundary.dispatch(() => Promise.resolve());
+      throw original;
+    },
+    (value): value is Error => value === original,
+  ).catch((error: unknown) => error);
+  expect(classified).toBe(original);
   expect(original.cause).toBe(cause);
   expect(original.stack).toBe(stack);
   expect(Object.getOwnPropertyDescriptor(original, 'outcome')).toMatchObject({
@@ -103,10 +210,22 @@ it('classifies an existing error in place without changing its cause or stack', 
   });
 });
 
-it('does not downgrade a shared uncertain error to a definite outcome in another invocation', () => {
-  const original = new Error('shared');
-  withMutationContext(() => mutationFailure('indeterminate', original));
-  withMutationContext(() => mutationFailure('not-applied', original));
+it('does not rewrite an error classified by another invocation', async () => {
+  const original = markLibraryError(new Error('shared'));
+  await classifyInvocation(
+    'first',
+    async (boundary) => {
+      await boundary.dispatch(() => Promise.resolve());
+      throw original;
+    },
+    (value): value is Error => value === original,
+  ).catch(() => undefined);
+  const next: unknown = await classifyInvocation(
+    'second',
+    () => Promise.reject(original),
+    (value): value is Error => value === original,
+  ).catch((error: unknown) => error);
+  expect(next).toMatchObject({ outcome: 'not-applied', cause: original });
   expect(original).toMatchObject({ outcome: 'indeterminate' });
 });
 
@@ -355,11 +474,8 @@ it.each(['lxd', 'bare'] as const)(
       .setMetadata('pod', { key: 'secret-value' })
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ outcome: 'indeterminate' });
-    if (kind === 'lxd') expect(error).toBe(cause);
-    else {
-      expect((error as Error).cause).toBe(cause);
-      expect(String(error)).not.toContain('secret-value');
-    }
+    expect((error as Error).cause).toBe(cause);
+    expect(String(error)).not.toContain('secret-value');
     expect(cause.message).toBe('provider diagnostic secret-value');
   },
 );
@@ -433,8 +549,10 @@ it('classifies a lost device creation reply at its write boundary', async () => 
       return Promise.reject(cause);
     },
   });
-  await expect(driver.addTunDevice('pod')).rejects.toBe(cause);
-  expect(cause).toMatchObject({ outcome: 'indeterminate' });
+  await expect(driver.addTunDevice('pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause,
+  });
   expect(calls).toBe(1);
 });
 
@@ -450,8 +568,10 @@ it('classifies a lost LXD archive publication reply', async () => {
       return Promise.reject(cause);
     },
   });
-  await expect(driver.export('pod', '/tmp/archive')).rejects.toBe(cause);
-  expect(cause).toMatchObject({ outcome: 'indeterminate' });
+  await expect(driver.export('pod', '/tmp/archive')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause,
+  });
   expect(calls).toBe(1);
 });
 
@@ -514,17 +634,18 @@ it.each(['lxd', 'bare'] as const)(
         : createBareLinuxDriver({ python: '/python', root: '/pods', startFence: () => true, exec });
     const error: unknown = await driver.forceStop('pod').catch((caught: unknown) => caught);
     expect(error).toMatchObject({ outcome: 'indeterminate' });
-    if (kind === 'lxd') expect(error).toBe(cause);
-    else expect((error as Error).cause).toBe(cause);
+    expect((error as Error).cause).toBe(cause);
     expect(calls).toBe(1);
   },
 );
 
-it('retains an unrenderable executor rejection without changing its outcome', () => {
+it('retains an unrenderable executor rejection without changing its outcome', async () => {
   const rejection: unknown = Object.create(null);
-  const error = mutationFailure('indeterminate', rejection);
-  expect(error.outcome).toBe('indeterminate');
-  expect(error.cause).toBe(rejection);
+  const error: unknown = await classifyInvocation('opaque', (boundary) =>
+    // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+    boundary.dispatch(() => Promise.reject(rejection)),
+  ).catch((failure: unknown) => failure);
+  expect(error).toMatchObject({ outcome: 'indeterminate', cause: rejection });
 });
 
 it('keeps an unrenderable rejection from the actual LXD stop request', async () => {
@@ -622,15 +743,22 @@ it('keeps an unrenderable rejection from the actual bare stop request', async ()
   expect(calls).toEqual(['stop']);
 });
 
-it('does not copy private-field error instances', () => {
+it('does not copy private-field library error instances', async () => {
   class PrivateError extends Error {
     #detail = 'original';
     detail() {
       return this.#detail;
     }
   }
-  const cause = new PrivateError('failure');
-  const error = mutationFailure('indeterminate', cause);
+  const cause = markLibraryError(new PrivateError('failure'));
+  const error: unknown = await classifyInvocation(
+    'private',
+    async (boundary) => {
+      await boundary.dispatch(() => Promise.resolve());
+      throw cause;
+    },
+    (value): value is PrivateError => value === cause,
+  ).catch((failure: unknown) => failure);
   expect(error).toBe(cause);
   expect(cause.detail()).toBe('original');
 });
@@ -671,39 +799,42 @@ it('classifies a CPU settings observation failure before any write', async () =>
   const cause = new Error('inventory unavailable');
   let writes = 0;
   await expect(
-    applyCpuWeight(
-      () => Promise.reject(new Error('unexpected')),
-      'default',
-      'pod',
-      { action: 'set', value: 500 },
-      () => Promise.reject(cause),
-      () => {
-        writes++;
-        return Promise.resolve('written');
-      },
-      () => Promise.resolve(undefined),
-      () => Promise.resolve(undefined),
+    classifyInvocation('cpu', () =>
+      applyCpuWeight(
+        () => Promise.reject(new Error('unexpected')),
+        'default',
+        'pod',
+        { action: 'set', value: 500 },
+        () => Promise.reject(cause),
+        () => {
+          writes++;
+          return Promise.resolve('written');
+        },
+        () => Promise.resolve(undefined),
+        () => Promise.resolve(undefined),
+      ),
     ),
-  ).rejects.toBe(cause);
-  expect(cause).toMatchObject({ outcome: 'not-applied' });
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause });
   expect(writes).toBe(0);
 });
 
 it('classifies a previously classified CPU observation failure by this call', async () => {
   const prior = new MutationError('indeterminate', 'observation failed');
   await expect(
-    applyCpuWeight(
-      () => Promise.reject(new Error('unexpected')),
-      'default',
-      'pod',
-      { action: 'set', value: 500 },
-      () => Promise.reject(prior),
-      () => Promise.resolve('written'),
-      () => Promise.resolve(undefined),
-      () => Promise.resolve(undefined),
+    classifyInvocation('cpu', () =>
+      applyCpuWeight(
+        () => Promise.reject(new Error('unexpected')),
+        'default',
+        'pod',
+        { action: 'set', value: 500 },
+        () => Promise.reject(prior),
+        () => Promise.resolve('written'),
+        () => Promise.resolve(undefined),
+        () => Promise.resolve(undefined),
+      ),
     ),
-  ).rejects.toBe(prior);
-  expect(prior).toMatchObject({ outcome: 'not-applied' });
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: prior });
+  expect(prior.outcome).toBe('indeterminate');
 });
 
 it('classifies an unstructured LXD create exit and preserves provider diagnostics', async () => {
@@ -755,8 +886,11 @@ it('does not inherit the classification of a fence failure from another operatio
     },
     exec: () => Promise.reject(new Error('unexpected')),
   });
-  await expect(driver.launch('image', 'pod')).rejects.toBe(prior);
-  expect(prior).toMatchObject({ outcome: 'not-applied' });
+  await expect(driver.launch('image', 'pod')).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: prior,
+  });
+  expect(prior.outcome).toBe('indeterminate');
 });
 
 it('does not inherit a prior classification from a read before an LXD start', async () => {
@@ -766,8 +900,8 @@ it('does not inherit a prior classification from a read before an LXD start', as
     canStart: () => true,
     exec: () => Promise.reject(prior),
   });
-  await expect(driver.start('pod')).rejects.toBe(prior);
-  expect(prior).toMatchObject({ outcome: 'not-applied' });
+  await expect(driver.start('pod')).rejects.toMatchObject({ outcome: 'not-applied', cause: prior });
+  expect(prior.outcome).toBe('failed');
 });
 
 it.each(['lxd', 'bare'] as const)(
@@ -788,8 +922,11 @@ it.each(['lxd', 'bare'] as const)(
         throw prior;
       },
     };
-    await expect(driver.forceStop('pod', options)).rejects.toBe(prior);
-    expect(prior).toMatchObject({ outcome: 'not-applied' });
+    await expect(driver.forceStop('pod', options)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: prior,
+    });
+    expect(prior).toMatchObject({ outcome: 'failed' });
     expect(calls).toBe(0);
   },
 );
@@ -813,7 +950,7 @@ it.each(['lxd', 'bare'] as const)(
       .forceStop('pod', options)
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ outcome: 'not-applied' });
-    expect(error).toBe(thrown);
+    expect(error).toMatchObject({ cause: thrown });
   },
 );
 
@@ -864,12 +1001,18 @@ it('isolates classifications of overlapping LXD calls', async () => {
   };
   const write = driver.forceStop('pod');
   const before = driver.forceStop('pod', options);
-  const beforeAssertion = expect(before).rejects.toBe(other);
-  const writeAssertion = expect(write).rejects.toBe(other);
+  const beforeAssertion = expect(before).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: other,
+  });
+  const writeAssertion = expect(write).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: other,
+  });
   await dispatched;
   rejectWrite(other);
   await Promise.all([beforeAssertion, writeAssertion]);
-  expect(other).toMatchObject({ outcome: 'indeterminate' });
+  expect(other.outcome).toBe('failed');
 });
 
 it('retains the original rejection from a bare start preflight', async () => {

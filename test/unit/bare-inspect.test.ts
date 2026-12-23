@@ -122,7 +122,7 @@ it('preserves synchronous executor throws from create and remove', async () => {
   }
 });
 
-it('wraps synchronous lifecycle executor throws in the driver lock error', async () => {
+it('wraps synchronous lifecycle executor throws at the mutation boundary', async () => {
   const cause = new Error('adapter unavailable');
   const driver = createBareLinuxDriver({
     python: '/python',
@@ -133,10 +133,15 @@ it('wraps synchronous lifecycle executor throws in the driver lock error', async
     },
   });
   await expect(driver.create('/image', 'work')).rejects.toMatchObject({
-    name: 'BareLockError',
+    name: 'MutationError',
+    outcome: 'indeterminate',
     cause,
   });
-  await expect(driver.remove('work')).rejects.toMatchObject({ name: 'BareLockError', cause });
+  await expect(driver.remove('work')).rejects.toMatchObject({
+    name: 'MutationError',
+    outcome: 'indeterminate',
+    cause,
+  });
 });
 
 it('reports shell 126 and 127, and keeps silent termination details', async () => {

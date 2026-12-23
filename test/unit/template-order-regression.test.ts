@@ -71,7 +71,7 @@ it('passes through caller-owned errors from an environment write unchanged', asy
   const error: unknown = await driver
     .setEnvironment('pod', { TOKEN: 'secret-token' })
     .catch((caught: unknown) => caught);
-  expect(error).toBe(cause);
+  expect(error).toMatchObject({ outcome: 'not-applied', cause });
   expect(cause.message).toBe('provider rejected secret-token');
 });
 

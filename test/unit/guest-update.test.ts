@@ -42,6 +42,38 @@ const batch = {
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
+it.each(['buffered', 'stream'] as const)(
+  'retains a failed %s transport after the last unlocked receipt without done',
+  async (mode) => {
+    const framed =
+      mode === 'buffered'
+        ? frames(['result', 0, 'changed'])
+        : frames(['result', 0, 'completed', 0, null]);
+    const { driver } = fixture({
+      write: () => Promise.resolve({ ...result(framed), exitCode: 1, stderr: 'connection lost' }),
+      stream: async (_request, sink) => {
+        await sink('stdout', Buffer.from(framed));
+        await sink('stderr', Buffer.from('connection lost'));
+        return { ...result(''), exitCode: 1 };
+      },
+    });
+    const outcome = await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: mode === 'buffered' ? [install] : [{ ...run, output: 'stream' }],
+      onOutput: () => {},
+    });
+    expect(outcome.status).toBe('indeterminate');
+    if (outcome.status === 'refused') throw new Error('unexpected refusal');
+    expect(outcome.steps).toEqual([
+      { step: [0], status: mode === 'buffered' ? 'changed' : 'completed' },
+    ]);
+    expect(outcome.transportFailures?.[0]).toMatchObject({
+      phase: 0,
+      providerDiagnostic: { stderr: 'connection lost', exitCode: 1, signal: null },
+    });
+  },
+);
+
 it('keeps failed guest transport diagnostics separate from fixed outcome wording', async () => {
   const sentinel = 'guest-provider-sentinel';
   const { driver } = fixture({
@@ -129,10 +161,10 @@ it.each(['buffered', 'stream'] as const)(
       {
         phase: 0,
         reason: 'Guest client failed after acknowledgement',
-        providerDiagnostic: diagnostic,
+        providerDiagnostic: { stderr: diagnostic, exitCode: 1, signal: null },
         cause: expect.objectContaining({
           message: 'Guest client failed',
-          providerDiagnostic: diagnostic,
+          providerDiagnostic: { stderr: diagnostic, exitCode: 1, signal: null },
         }) as Error,
       },
     ]);
@@ -280,13 +312,13 @@ it('validates the entire plan and streaming capability before any dispatch', asy
       expectedInstanceId: id,
       steps: [install, { ...install, path: '/etc/../file' }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   await expect(
     updateGuest(driver, 'guest', {
       expectedInstanceId: id,
       steps: [{ ...batch, steps: [{ ...install, path: batch.path }] }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   const streaming = { ...run, output: 'stream' } as const;
   expect(
     await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install, streaming] }),
@@ -743,8 +775,7 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
       signal: aborted.signal,
       steps: [install],
     }),
-  ).rejects.toBe(reason);
-  expect(reason).toMatchObject({ outcome: 'not-applied' });
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
   expect(calls).toHaveLength(before);
 });
 
@@ -758,8 +789,7 @@ it('keeps a typed cancellation reason as the cause before guest dispatch', async
     signal: controller.signal,
     steps: [install],
   }).catch((caught: unknown) => caught);
-  expect(error).toBe(reason);
-  expect(error).toMatchObject({ outcome: 'not-applied' });
+  expect(error).toMatchObject({ outcome: 'not-applied', cause: reason });
   expect(writes).toHaveLength(0);
 });
 
@@ -776,7 +806,7 @@ it.each([
       expectedInstanceId: id,
       steps: [install, { kind: 'systemd', action: 'enable', unit }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   expect(calls).toEqual([]);
 });
 

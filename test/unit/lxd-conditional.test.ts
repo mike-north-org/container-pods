@@ -167,9 +167,12 @@ it('refuses both writes when client and HTTP connections reach different daemons
   await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
     outcome: 'not-applied',
   });
-  await expect(driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' })).rejects.toThrow(
-    'identity mismatch',
-  );
+  await expect(
+    driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' }),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: expect.stringContaining('identity mismatch') as string },
+  });
   expect(fake.writes).toBe(before);
 });
 
@@ -209,9 +212,12 @@ it('refuses both write paths on an old server without writing', async () => {
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
   expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('unsupported');
-  await expect(driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' })).rejects.toThrow(
-    'Unsupported LXD server version',
-  );
+  await expect(
+    driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' }),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    message: expect.stringContaining('Unsupported LXD server version') as string,
+  });
   expect(fake.writes).toBe(before);
 });
 
@@ -361,13 +367,15 @@ it.each(['unknown', 'oidc', 'missing-curl'])('fails before writing for %s', asyn
     ),
   ).rejects.toMatchObject({
     outcome: 'not-applied',
-    message: expect.stringContaining(
-      scenario === 'unknown'
-        ? 'remote'
-        : scenario === 'oidc'
-          ? 'authentication'
-          : 'curl unavailable',
-    ) as string,
+    cause: {
+      message: expect.stringContaining(
+        scenario === 'unknown'
+          ? 'remote'
+          : scenario === 'oidc'
+            ? 'authentication'
+            : 'curl unavailable',
+      ) as string,
+    },
   });
   expect(calls.some((call) => call.command === 'curl')).toBe(scenario === 'missing-curl');
   expect(calls.some((call) => call.args?.includes('PATCH'))).toBe(false);
@@ -408,7 +416,7 @@ it('reports a potentially committed write when its response is lost', async () =
   if (!request.ok) throw new Error(request.error);
   await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: 'connection lost',
+    cause: { message: 'connection lost' },
   });
   expect(fake.memoryWrites).toBe(1);
 });

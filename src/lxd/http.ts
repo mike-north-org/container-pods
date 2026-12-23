@@ -1,8 +1,10 @@
 /** Send bounded LXD HTTP requests and observe daemon operations. */
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Exec } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
-import { mutationFailure, providerError, withProviderDiagnostic } from '../mutation-error.js';
+import { providerError, withProviderDiagnostic } from '../mutation-error.js';
+import { dispatchMutation, structuredRefusal } from '../invocation-boundary.js';
 
 /** A single HTTP request exhausted its time budget. */
 class LxdRequestTimeoutError extends Error {
@@ -62,26 +64,17 @@ export async function writeLxd(
   method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
   body?: string,
 ): Promise<void> {
-  let response: LxdHttpResponse;
-  try {
-    response = await requestLxd(exec, remote, path, {
-      method,
-      ...(body === undefined ? {} : { body }),
-    });
-  } catch (error) {
-    throw mutationFailure('indeterminate', error);
-  }
+  const response = await requestLxd(exec, remote, path, {
+    method,
+    ...(body === undefined ? {} : { body }),
+  });
   if (response.status < 200 || response.status >= 300) {
     const refusal = lxdRefusal(response);
     if (refusal !== undefined)
-      throw mutationFailure('failed', providerError('LXD refused the request', refusal));
-    throw mutationFailure('indeterminate', providerError('LXD request failed', response.body));
+      throw structuredRefusal(providerError('LXD refused the request', refusal));
+    throw providerError('LXD request failed', response.body);
   }
-  try {
-    await waitLxdOperation(exec, remote, project, response.body);
-  } catch (error) {
-    throw mutationFailure('indeterminate', error);
-  }
+  await waitLxdOperation(exec, remote, project, response.body);
 }
 
 /** Parse final headers, skipping informational responses and rejecting transport failures. */
@@ -130,7 +123,7 @@ export async function requestLxd(
     throw new Error('Invalid ETag');
   signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(60000);
-  const result = await exec({
+  const request: Parameters<Exec>[0] = {
     command: 'curl',
     // Bound wrappers as well as curl, including descendants holding output pipes.
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -164,7 +157,8 @@ export async function requestLxd(
       `${remote.baseUrl}${path}`,
     ],
     ...(write?.body === undefined ? {} : { stdin: write.body }),
-  }).catch((error: unknown) => {
+  };
+  const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch((error: unknown) => {
     signal?.throwIfAborted();
     if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
     throw error;
@@ -256,7 +250,7 @@ export async function waitLxdOperation(
   const operation = /^\/(1\.0\/operations\/[A-Za-z0-9-]+)(?:\?project=([^&#]+))?$/.exec(response.operation);
   if (!operation || (operation[2] !== undefined && operation[2] !== encodeURIComponent(project)))
     throw new Error('Invalid LXD operation');
-  const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  const waitPath = `/${operation[1] ?? ''}/wait?project=${encodeURIComponent(project)}&timeout=45`;
   // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
   let backoff = 25;
   for (;;) {
@@ -264,7 +258,7 @@ export async function waitLxdOperation(
     signal?.throwIfAborted();
     const outcome = classifyObservation(observed);
     if (outcome.kind === 'success') return;
-    if (outcome.kind === 'failed') throw new LxdCompletedOperationError(outcome.message);
+    if (outcome.kind === 'failed') throw markLibraryError(new LxdCompletedOperationError(outcome.message));
     if (outcome.kind === 'unknown') throw providerError('LXD operation wait failed', { status: observed.status, body: observed.body });
 
     await delay(backoff, undefined, { signal }).catch((error: unknown) => {

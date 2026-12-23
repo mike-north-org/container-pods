@@ -8,6 +8,46 @@ import {
 } from '../../src/lxd/http.js';
 import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
+import { classifyInvocation } from '../../src/invocation-boundary.js';
+
+it('classifies a lost HTTP write reply at the public invocation boundary', async () => {
+  const cause = new Error('provider-sentinel-42');
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    writeLxd(
+      () => Promise.reject(cause),
+      { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', '/tmp/lxd.socket'] },
+      'p',
+      '/1.0/instances/x/state?project=p',
+      'PUT',
+      '{}',
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ outcome: 'indeterminate', message: 'Mutation failed', cause });
+});
+
+it('uses this invocation’s structured refusal as evidence before any effect', async () => {
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    writeLxd(
+      () =>
+        Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stderr: '',
+          stdout:
+            'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"provider-sentinel-42"}',
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '/1.0/instances/x/state?project=p',
+      'PUT',
+      '{}',
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    outcome: 'failed',
+    cause: { providerDiagnostic: 'provider-sentinel-42' },
+  });
+});
 
 // Use the fake clock for the same abortable delays used by operation observation.
 vi.mock('node:timers/promises', () => ({
@@ -252,47 +292,50 @@ it('sends a lifecycle write once through the resolved HTTP endpoint', async () =
 it('classifies an HTTP refusal before an operation is created', async () => {
   let calls = 0;
   await expect(
-    writeLxd(
-      () => {
-        calls++;
-        return Promise.resolve({
-          exitCode: 22,
-          signal: null,
-          stderr: '',
-          stdout:
-            'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
-        });
-      },
-      { baseUrl: 'http://lxd', curlArgs: [] },
-      'p',
-      '/1.0/instances/pod/state?project=p',
-      'PUT',
-      '{}',
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () => {
+          calls++;
+          return Promise.resolve({
+            exitCode: 22,
+            signal: null,
+            stderr: '',
+            stdout:
+              'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
+          });
+        },
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
     ),
   ).rejects.toMatchObject({
     outcome: 'failed',
-    message: 'LXD refused the request',
-    providerDiagnostic: 'refused',
+    cause: { message: 'LXD refused the request', providerDiagnostic: 'refused' },
   });
   expect(calls).toBe(1);
 });
 
 it('treats a signalled client as indeterminate even with a complete-looking response', async () => {
   await expect(
-    writeLxd(
-      () =>
-        Promise.resolve({
-          exitCode: 22,
-          signal: 'SIGTERM',
-          stderr: 'interrupted',
-          stdout:
-            'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
-        }),
-      { baseUrl: 'http://lxd', curlArgs: [] },
-      'p',
-      '/1.0/instances/pod/state?project=p',
-      'PUT',
-      '{}',
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () =>
+          Promise.resolve({
+            exitCode: 22,
+            signal: 'SIGTERM',
+            stderr: 'interrupted',
+            stdout:
+              'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
+          }),
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
     ),
   ).rejects.toMatchObject({ outcome: 'indeterminate' });
 });
@@ -301,27 +344,28 @@ it('classifies a lost operation wait after acceptance as indeterminate', async (
   let calls = 0;
   const cause = new Error('wait lost');
   await expect(
-    writeLxd(
-      () => {
-        calls++;
-        return calls === 1
-          ? Promise.resolve({
-              exitCode: 0,
-              signal: null,
-              stderr: '',
-              stdout:
-                'HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/abc"}',
-            })
-          : Promise.reject(cause);
-      },
-      { baseUrl: 'http://lxd', curlArgs: [] },
-      'p',
-      '/1.0/instances/pod/state?project=p',
-      'PUT',
-      '{}',
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () => {
+          calls++;
+          return calls === 1
+            ? Promise.resolve({
+                exitCode: 0,
+                signal: null,
+                stderr: '',
+                stdout:
+                  'HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/abc"}',
+              })
+            : Promise.reject(cause);
+        },
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
     ),
-  ).rejects.toBe(cause);
-  expect(cause).toMatchObject({ outcome: 'indeterminate' });
+  ).rejects.toMatchObject({ outcome: 'indeterminate', cause });
   expect(calls).toBe(2);
 });
 

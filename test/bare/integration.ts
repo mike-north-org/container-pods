@@ -468,8 +468,8 @@ export function runBareIntegration(
       });
       try {
         await expect(disconnected.remove('work')).rejects.toMatchObject({
-          name: 'BareLockError',
-          path: join(root, '.container-pods-work.lock'),
+          name: 'MutationError',
+          outcome: 'indeterminate',
           cause: { message: 'lost removal reply' },
         });
         const startError: unknown = await driver.start('work').catch((error: unknown) => error);
@@ -502,8 +502,9 @@ export function runBareIntegration(
       });
       const lock = join(root, '.container-pods-work.lock');
       await expect(disconnected.restart('work')).rejects.toMatchObject({
-        name: 'BareLockError',
-        path: lock,
+        name: 'MutationError',
+        outcome: 'indeterminate',
+        cause: { message: 'lost restart reply' },
       });
       expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
       expect(operations).toEqual(['prepare-restart']);
@@ -1305,7 +1306,8 @@ raise SystemExit(42)
         startFence: () => true,
       });
       await expect(interrupted.export('work', archive)).rejects.toMatchObject({
-        name: 'BareLockError',
+        name: 'MutationError',
+        outcome: 'indeterminate',
         cause: { message: 'lost publication reply' },
       });
       await driver.import(archive, 'restored', root);

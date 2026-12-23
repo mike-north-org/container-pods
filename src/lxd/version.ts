@@ -1,5 +1,6 @@
 /** Identify releases whose instance update lock covers the ETag check. */
 import type { Exec } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
 import { parseProviderJson } from '../mutation-error.js';
 import { requestLxd } from './http.js';
 import type { LxdRemote } from './remote.js';
@@ -36,7 +37,7 @@ export async function requireConditionalInstanceWrites(
   )
     throw new Error('Invalid LXD server version');
   if (!supportsConditionalInstanceWrites(data.metadata.environment.server_version))
-    throw new UnsupportedLxdVersionError('Unsupported LXD server version');
+    throw markLibraryError(new UnsupportedLxdVersionError('Unsupported LXD server version'));
   if (
     !location &&
     (!('server_clustered' in data.metadata.environment) ||

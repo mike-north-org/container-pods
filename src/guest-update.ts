@@ -1,6 +1,7 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
-import { markProviderFailure, mutationFailure, providerError } from './mutation-error.js';
+import { providerError } from './mutation-error.js';
+import { dispatchMutation, wrapMutation } from './invocation-boundary.js';
 import type { LxdDriver } from './lxd-driver.js';
 import type { PodInfo } from './pod-driver.js';
 import {
@@ -445,6 +446,7 @@ async function dispatch(
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
   const transportStderr: Buffer[] = [];
   let failure: unknown;
+  let termination: { exitCode: number | null; signal: string | null } | undefined;
   // Transport callbacks advance this state only after validating and delivering each record.
   const state = {
     cursor: 0,
@@ -537,26 +539,27 @@ async function dispatch(
       ...(signal ? { signal } : {}),
     };
     if (phase.streaming) {
-      const result = await scope.execStream(supervisor, settings, async (channel, chunk) => {
-        // Transport stderr is outside the supervisor protocol. Only framed
-        // payload bytes are delivered to the caller's output sink.
-        if (channel === 'stdout') await read(chunk);
-        else transportStderr.push(Buffer.from(chunk));
-      });
+      const result = await dispatchMutation(() =>
+        scope.execStream(supervisor, settings, async (channel, chunk) => {
+          // Transport stderr is outside the supervisor protocol. Only framed
+          // payload bytes are delivered to the caller's output sink.
+          if (channel === 'stdout') await read(chunk);
+          else transportStderr.push(Buffer.from(chunk));
+        }),
+      );
+      termination = { exitCode: result.exitCode, signal: result.signal };
       if (result.exitCode !== 0 || result.signal !== null)
-        throw providerError(
-          'Guest client failed',
-          Buffer.concat(transportStderr).toString('utf8') || result.signal || result.exitCode,
-        );
+        throw providerError('Guest client failed', {
+          ...termination,
+          stderr: Buffer.concat(transportStderr).toString('utf8'),
+        });
     } else {
-      const result = await scope.exec(supervisor, settings);
+      const result = await dispatchMutation(() => scope.exec(supervisor, settings));
+      termination = { exitCode: result.exitCode, signal: result.signal };
       if (result.stderr) transportStderr.push(Buffer.from(result.stderr, 'utf8'));
       await read(Buffer.from(result.stdout, 'utf8'));
       if (result.exitCode !== 0 || result.signal !== null)
-        throw providerError(
-          'Guest client failed',
-          result.stderr || result.signal || result.exitCode,
-        );
+        throw providerError('Guest client failed', { ...termination, stderr: result.stderr });
     }
     decoder.finish();
   } catch (error) {
@@ -603,12 +606,16 @@ async function dispatch(
   return {
     outcomes,
     canContinue: done && !stopped && !state.transportFailed,
-    ...(done && state.transportFailed
+    ...((done && state.transportFailed) || (!phase.locked && !done && cursor === phase.kinds.length)
       ? {
           transportFailure: {
             phase: phase.index,
             reason: 'Guest client failed after acknowledgement',
-            ...(stderr ? { providerDiagnostic: stderr } : {}),
+            ...(termination
+              ? { providerDiagnostic: { ...termination, stderr } }
+              : stderr
+                ? { providerDiagnostic: stderr }
+                : {}),
             ...(failure === undefined ? {} : { cause: failure }),
           },
         }
@@ -761,8 +768,7 @@ export async function executeGuestUpdate(
     if (!skipReason) {
       const blocker = signal?.aborted ? undefined : await observeGuest(scope, id, signal);
       if (signal?.aborted) {
-        if (!executionStarted && steps.length === 0)
-          throw mutationFailure('not-applied', signal.reason);
+        if (!executionStarted && steps.length === 0) throw signal.reason;
         skipReason = 'Guest update was cancelled before dispatch';
       } else if (blocker) {
         if (!executionStarted && steps.length === 0)
@@ -797,28 +803,24 @@ export async function executeGuestUpdate(
  * @throws LxdAmbientUnsupportedError In ambient CLI mode.
  * @public
  */
-export async function updateGuest(
-  driver: LxdDriver,
-  name: string,
-  options: GuestUpdateOptions,
-): Promise<GuestUpdateResult> {
-  let plan: GuestPlan;
-  try {
+export const updateGuest = wrapMutation(
+  'guest.update',
+  async (
+    _boundary,
+    driver: LxdDriver,
+    name: string,
+    options: GuestUpdateOptions,
+  ): Promise<GuestUpdateResult> => {
     const planned = planGuestUpdate(driver, name, options);
     if ('kind' in planned) return { status: 'refused', blockers: [planned] };
     const opened = await openGuestUpdate(planned);
     if ('kind' in opened) return { status: 'refused', blockers: [opened] };
-    plan = opened;
+    const plan = opened;
     const initial = await observeGuest(plan.scope, plan.id, plan.signal);
     plan.signal?.throwIfAborted();
     if (initial) return { status: 'refused', blockers: [initial] };
     const prerequisites = await probeGuestUpdate(plan);
     if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
-  } catch (error) {
-    if (options.signal?.aborted && error === options.signal.reason)
-      throw mutationFailure('not-applied', error);
-    if (error instanceof TypeError) throw markProviderFailure(error, 'not-applied');
-    throw mutationFailure('not-applied', error);
-  }
-  return executeGuestUpdate(plan);
-}
+    return executeGuestUpdate(plan);
+  },
+);

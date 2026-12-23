@@ -1,5 +1,6 @@
 /** Decode the root volume association and its provider-assigned incarnation identity. */
 import type { Exec } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
 import { providerError } from '../mutation-error.js';
 
 /** The volume endpoint explicitly denied visibility or reported absence. */
@@ -32,9 +33,9 @@ export async function readRootVolumeIdentity(
   if (result.exitCode !== 0 && result.signal === null) {
     const message = result.stderr.trim();
     if (/^Error: (?:not authorized|permission denied|forbidden)$/i.test(message))
-      throw new LxdVolumeObservationError('denied', message);
+      throw markLibraryError(new LxdVolumeObservationError('denied', message));
     if (/^Error: (?:not found|storage volume not found|storage pool not found)$/i.test(message))
-      throw new LxdVolumeObservationError('absent', message);
+      throw markLibraryError(new LxdVolumeObservationError('absent', message));
   }
   if (result.exitCode !== 0 || result.signal !== null)
     throw providerError('LXD volume observation failed', result.stderr);

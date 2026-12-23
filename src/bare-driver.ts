@@ -5,6 +5,7 @@
  * races with such changes are outside the threat model.
  */
 import { randomUUID } from 'node:crypto';
+import { markLibraryError } from './error-ownership.js';
 import {
   BareJournalError,
   BareLockError,
@@ -19,15 +20,13 @@ import {
   bareLockPath,
   bareNode,
 } from './bare/filesystem.js';
+import { isProviderError, parseProviderJson } from './mutation-error.js';
 import {
-  isCurrentMutationFailure,
-  isMutationError,
-  markProviderFailure,
-  mutationFailure,
-  parseProviderJson,
-  providerDiagnosticText,
-  withMutationContext,
-} from './mutation-error.js';
+  observeExecutor,
+  observeInput,
+  structuredRefusal,
+  wrapMutation,
+} from './invocation-boundary.js';
 import { normalizeBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
@@ -198,36 +197,20 @@ function createBareDriver(
     try {
       return await rawFs(operation, ...args);
     } catch (error) {
+      if (error instanceof BareExecError) throw error.rejection;
       if (!mutating) throw error;
-      if (error instanceof BareExecError) {
-        throw markProviderFailure(error, 'indeterminate');
-      }
-      if (
-        error instanceof BareLockError ||
-        error instanceof BarePythonVersionError ||
-        error instanceof BareJournalError ||
-        error instanceof PodReplacedError
-      ) {
-        throw markProviderFailure(
-          error,
-          error instanceof BareLockRefusedError || error instanceof BarePythonVersionError
-            ? 'failed'
-            : 'indeterminate',
-        );
-      }
-      throw mutationFailure('indeterminate', error);
+      if (error instanceof BareLockRefusedError || error instanceof BarePythonVersionError)
+        throw structuredRefusal(error);
+      throw error;
     }
   };
 
   const fence = async (name: string, instanceId?: string): Promise<void> => {
     const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
-    let permitted: boolean;
-    try {
-      permitted = await (startFenceIdentity ? startFenceIdentity(pod) : startFence(name));
-    } catch (error) {
-      throw mutationFailure('not-applied', error);
-    }
-    if (!permitted) throw new StartRefusedError(name);
+    const permitted = await observeExecutor(() =>
+      Promise.resolve(startFenceIdentity ? startFenceIdentity(pod) : startFence(name)),
+    );
+    if (!permitted) throw markLibraryError(new StartRefusedError(name));
   };
   const read = async (name: string): Promise<BareState | undefined> => {
     const encoded = await fs('read', name);
@@ -252,12 +235,7 @@ function createBareDriver(
     await fs(operation, name, ['allow'], undefined, holder);
   };
   const expectation = (options?: PodIdentityOptions): string[] => {
-    let expected: string | undefined;
-    try {
-      expected = options?.expectedInstanceId;
-    } catch (error) {
-      throw mutationFailure('not-applied', error);
-    }
+    const expected = observeInput(() => options?.expectedInstanceId);
     return expected === undefined ? [] : [`expected:${expected}`];
   };
   const remove = async (
@@ -284,7 +262,7 @@ function createBareDriver(
     },
     async start(name, options) {
       validateInstanceName(name);
-      const expected = options?.expectedInstanceId;
+      const expected = observeInput(() => options?.expectedInstanceId);
       if (!startFenceIdentity) await fence(name);
       if (expected !== undefined)
         await fs('identity-check', name, expectation({ expectedInstanceId: expected }));
@@ -312,40 +290,27 @@ function createBareDriver(
       await fs('stop', name, expectation(options));
     },
     async pause(name, options) {
-      if (options?.expectedInstanceId !== undefined) {
+      if (observeInput(() => options?.expectedInstanceId) !== undefined) {
         validateInstanceName(name);
         await fs('identity-check', name, expectation(options));
       }
-      throw new BareUnsupportedError('pause');
+      throw markLibraryError(new BareUnsupportedError('pause'));
     },
     async resume(name, options) {
-      if (options?.expectedInstanceId !== undefined) {
+      if (observeInput(() => options?.expectedInstanceId) !== undefined) {
         validateInstanceName(name);
         await fs('identity-check', name, expectation(options));
       }
-      throw new BareUnsupportedError('resume');
+      throw markLibraryError(new BareUnsupportedError('resume'));
     },
     async restart(name, options) {
       validateInstanceName(name);
       const holder = randomUUID();
       const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
-      try {
-        const actual = identity === '' ? undefined : parseProviderJson(identity);
-        if (actual !== undefined && actual !== null && typeof actual !== 'string')
-          throw new TypeError('Invalid bare identity');
-        await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
-      } catch (error) {
-        if (
-          error instanceof BareLockError ||
-          error instanceof StartRefusedError ||
-          error instanceof PodReplacedError ||
-          error instanceof BareJournalError ||
-          error instanceof BarePythonVersionError
-        ) {
-          throw markProviderFailure(error, 'indeterminate');
-        }
-        throw mutationFailure('indeterminate', error);
-      }
+      const actual = identity === '' ? undefined : parseProviderJson(identity);
+      if (actual !== undefined && actual !== null && typeof actual !== 'string')
+        throw new TypeError('Invalid bare identity');
+      await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
     },
     remove: (name, options) => remove(name, false, options),
     forceRemove: (name, options) => remove(name, true, options),
@@ -415,93 +380,55 @@ function createBareDriver(
     async import(archive, name, storage) {
       validateInstanceName(name);
       const source = archivePath(archive);
-      if (storage !== suppliedRoot) throw new BareStorageError();
+      if (storage !== suppliedRoot) throw markLibraryError(new BareStorageError());
       const holder = randomUUID();
       const receipt = await fs('prepare-import', name, [source, randomUUID()], undefined, holder);
-      try {
-        const [status, identity] = receipt.trimEnd().split('\n');
-        if (status !== 'running' && status !== 'stopped') {
-          throw new BareLockError(bareLockPath(root, name));
-        }
-        const actual = identity === undefined ? undefined : parseProviderJson(identity);
-        if (actual !== undefined && actual !== null && typeof actual !== 'string')
-          throw new TypeError('Invalid bare identity');
-        await finishFenced(
-          'finish-import',
-          name,
-          holder,
-          status === 'running',
-          actual ?? undefined,
-        );
-      } catch (error) {
-        if (
-          error instanceof BareLockError ||
-          error instanceof StartRefusedError ||
-          error instanceof PodReplacedError
-        )
-          throw markProviderFailure(error, 'indeterminate');
-        throw mutationFailure('indeterminate', error);
+      const [status, identity] = receipt.trimEnd().split('\n');
+      if (status !== 'running' && status !== 'stopped') {
+        throw markLibraryError(new BareLockError(bareLockPath(root, name)));
       }
+      const actual = identity === undefined ? undefined : parseProviderJson(identity);
+      if (actual !== undefined && actual !== null && typeof actual !== 'string')
+        throw new TypeError('Invalid bare identity');
+      await finishFenced('finish-import', name, holder, status === 'running', actual ?? undefined);
     },
     async apply(name, request) {
       validateInstanceName(name);
-      let completed = false;
       return applySettings(platform, request, async (key, value) => {
-        try {
-          await fs('setting', name, [key], JSON.stringify(value ?? null));
-          completed = true;
-        } catch (error) {
-          if (completed) {
-            if (
-              error instanceof BareLockError ||
-              error instanceof BareJournalError ||
-              error instanceof BarePythonVersionError ||
-              error instanceof PodReplacedError
-            )
-              throw markProviderFailure(error, 'indeterminate');
-            throw mutationFailure('indeterminate', error);
-          }
-          throw error;
-        }
+        await fs('setting', name, [key], JSON.stringify(value ?? null));
       });
     },
   };
   /** Preflight errors occur before the management request. */
-  function classify<A extends unknown[], R>(fn: (...args: A) => Promise<R>) {
-    return (...args: A): Promise<R> =>
-      withMutationContext(async () => {
-        try {
-          return await fn(...args);
-        } catch (error) {
-          if (isCurrentMutationFailure(error)) throw error;
-          if (error instanceof BareExecError) throw markProviderFailure(error, 'not-applied');
-          if (
-            error instanceof StartRefusedError ||
-            error instanceof PodReplacedError ||
-            error instanceof BareLockError ||
-            error instanceof BareUnsupportedError ||
-            error instanceof BareStorageError ||
-            error instanceof TypeError
-          )
-            throw markProviderFailure(error, 'not-applied');
-          throw mutationFailure('not-applied', error);
-        }
-      });
+  function classify<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+    return wrapMutation(
+      `bare.${name}`,
+      (_boundary, ...args: A) => fn(...args),
+      (error): error is Error =>
+        isProviderError(error) ||
+        error instanceof StartRefusedError ||
+        error instanceof PodReplacedError ||
+        error instanceof BareLockError ||
+        error instanceof BareJournalError ||
+        error instanceof BarePythonVersionError ||
+        error instanceof BareUnsupportedError ||
+        error instanceof BareStorageError,
+    );
   }
-  driver.create = classify(driver.create.bind(driver));
-  driver.launch = classify(driver.launch.bind(driver));
-  driver.start = classify(driver.start.bind(driver));
-  driver.stop = classify(driver.stop.bind(driver));
-  driver.forceStop = classify(driver.forceStop.bind(driver));
-  driver.pause = classify(driver.pause.bind(driver));
-  driver.resume = classify(driver.resume.bind(driver));
-  driver.restart = classify(driver.restart.bind(driver));
-  driver.remove = classify(driver.remove.bind(driver));
-  driver.forceRemove = classify(driver.forceRemove.bind(driver));
-  driver.apply = classify(driver.apply.bind(driver));
-  driver.setMetadata = classify(driver.setMetadata.bind(driver));
-  driver.export = classify(driver.export.bind(driver));
-  driver.import = classify(driver.import.bind(driver));
+  driver.create = classify('create', driver.create.bind(driver));
+  driver.launch = classify('launch', driver.launch.bind(driver));
+  driver.start = classify('start', driver.start.bind(driver));
+  driver.stop = classify('stop', driver.stop.bind(driver));
+  driver.forceStop = classify('forceStop', driver.forceStop.bind(driver));
+  driver.pause = classify('pause', driver.pause.bind(driver));
+  driver.resume = classify('resume', driver.resume.bind(driver));
+  driver.restart = classify('restart', driver.restart.bind(driver));
+  driver.remove = classify('remove', driver.remove.bind(driver));
+  driver.forceRemove = classify('forceRemove', driver.forceRemove.bind(driver));
+  driver.apply = classify('apply', driver.apply.bind(driver));
+  driver.setMetadata = classify('setMetadata', driver.setMetadata.bind(driver));
+  driver.export = classify('export', driver.export.bind(driver));
+  driver.import = classify('import', driver.import.bind(driver));
   return driver;
 }
 
@@ -523,23 +450,8 @@ async function applySettings(
     if (action.action === 'set' && !supportsBareSetting(platform, key, action.value)) {
       return unsupported;
     }
-    try {
-      await update(key, action.action === 'set' ? action.value : undefined);
-      return { status: 'configured-only', reason: 'Stored for later command admission' };
-    } catch (error) {
-      if (isMutationError(error)) throw error;
-      if (
-        error instanceof BareLockError ||
-        error instanceof BarePythonVersionError ||
-        error instanceof BareJournalError
-      )
-        throw error;
-      return {
-        status: 'failed',
-        error: 'Bare setting failed',
-        providerDiagnostic: providerDiagnosticText(error),
-      };
-    }
+    await update(key, action.action === 'set' ? action.value : undefined);
+    return { status: 'configured-only', reason: 'Stored for later command admission' };
   }
 
   const extensions = Object.create(null) as Record<string, SettingResult>;

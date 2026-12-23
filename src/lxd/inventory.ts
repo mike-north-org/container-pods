@@ -1,5 +1,6 @@
 /** Decode LXD inventory into provider-neutral pod observations. */
 import { validateInstanceName } from './name.js';
+import { markLibraryError } from '../error-ownership.js';
 import type { PodInfo, PodStatus, PodIPv4Address } from '../pod-driver.js';
 import { isIP } from 'node:net';
 import { parseProviderJson } from '../mutation-error.js';
@@ -38,7 +39,7 @@ function validatedInventory(
   } catch (error) {
     if (error instanceof LxdInventoryError || error instanceof LxdWrongInstanceTypeError)
       throw error;
-    throw new LxdInventoryError('invalid-response');
+    throw markLibraryError(new LxdInventoryError('invalid-response'));
   }
 }
 
@@ -129,7 +130,7 @@ function decodeInventory(
 ): InventoryEntry[] {
   const entries = parseProviderJson(output);
   if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
-  if (exact && entries.length > 1) throw new LxdInventoryError('ambiguous');
+  if (exact && entries.length > 1) throw markLibraryError(new LxdInventoryError('ambiguous'));
   const seen = new Set<string>();
   return (entries as unknown[]).flatMap((value) => {
     if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -140,11 +141,12 @@ function decodeInventory(
     if (typeof name !== 'string' || typeof type !== 'string' || !/^[a-z][a-z0-9-]*$/.test(type)) {
       throw new Error('Invalid LXD instance');
     }
-    if (exact && name !== exact.name) throw new LxdInventoryError('invalid-response');
+    if (exact && name !== exact.name)
+      throw markLibraryError(new LxdInventoryError('invalid-response'));
     // Project may be omitted by the server, but an explicit value must match the query.
     if (exact && 'project' in entry && entry['project'] !== exact.project)
-      throw new LxdInventoryError('invalid-response');
-    if (seen.has(name)) throw new LxdInventoryError('ambiguous');
+      throw markLibraryError(new LxdInventoryError('invalid-response'));
+    if (seen.has(name)) throw markLibraryError(new LxdInventoryError('ambiguous'));
     seen.add(name);
     if (
       !exact &&
@@ -155,7 +157,7 @@ function decodeInventory(
     )
       throw new Error('Invalid LXD instance');
     if (type !== 'container') {
-      if (exact) throw new LxdWrongInstanceTypeError(name, exact.project, type);
+      if (exact) throw markLibraryError(new LxdWrongInstanceTypeError(name, exact.project, type));
       return [];
     }
     validateInstanceName(name);

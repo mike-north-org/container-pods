@@ -628,7 +628,10 @@ it.each([0, 65536, 1.5, Number.NaN])(
         return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       },
     });
-    await expect(driver.addProxyDevice('pod', 'port', port)).rejects.toThrow('Invalid proxy port');
+    await expect(driver.addProxyDevice('pod', 'port', port)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: { message: 'Invalid proxy port' },
+    });
     expect(calls).toBe(0);
   },
 );

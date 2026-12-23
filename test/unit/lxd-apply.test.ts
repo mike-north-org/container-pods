@@ -275,7 +275,7 @@ describe('LXD apply', () => {
           const envelope = JSON.parse(body ?? '') as {
             metadata: { config: Record<string, unknown> };
           };
-          envelope.metadata.config['raw.lxc'] = 'lxc.cgroup2.cpu.weight = 99';
+          envelope.metadata.config['raw.lxc'] = 'provider-sentinel-42';
           return { ...response, stdout: `${headers ?? ''}\r\n\r\n${JSON.stringify(envelope)}` };
         }
         return response;
@@ -286,9 +286,47 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'indeterminate',
+      message: 'Persistent CPU weight read-back did not match',
+      providerDiagnostic: 'provider-sentinel-42',
     });
     expect(fake.cpuWeight).toBe('100');
     expect(fake.cpuWeightWriteAttempts).toBe(0);
+  });
+  it('keeps a mismatched memory read-back in the diagnostic rather than the message', async () => {
+    const fake = new FakeLxd('apply-test');
+    let written = false;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const response = await fake.exec(request);
+        if (request.command === 'curl' && request.args?.includes('PATCH')) written = true;
+        else if (
+          written &&
+          request.command === 'curl' &&
+          request.args?.some((arg) => arg.endsWith('/1.0/instances/pod?project=apply-test'))
+        ) {
+          const [headers, body] = response.stdout.split('\r\n\r\n');
+          const envelope = JSON.parse(body ?? '') as {
+            metadata: { expanded_config: Record<string, unknown> };
+          };
+          envelope.metadata.expanded_config['limits.memory'] = 'provider-sentinel-42';
+          return { ...response, stdout: `${headers ?? ''}\r\n\r\n${JSON.stringify(envelope)}` };
+        }
+        return response;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    const failure: unknown = await driver
+      .apply('pod', request.value)
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      outcome: 'indeterminate',
+      message: 'Post-write memory configuration differs',
+      providerDiagnostic: 'provider-sentinel-42',
+    });
   });
   it('does not retry an unconfirmed combined update', async () => {
     const fake = new FakeLxd('apply-test');
@@ -581,7 +619,8 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'indeterminate',
-      message: expect.stringContaining('live reply lost') as string,
+      message: 'Mutation failed',
+      cause: { message: 'live reply lost' },
     });
   });
   it('retains the exact live write rejection even if it already has an outcome', async () => {
@@ -598,8 +637,7 @@ describe('LXD apply', () => {
     const error: unknown = await driver
       .apply('pod', request.value)
       .catch((caught: unknown) => caught);
-    expect(error).toBe(cause);
-    expect(error).toMatchObject({ outcome: 'indeterminate' });
+    expect(error).toMatchObject({ outcome: 'indeterminate', cause });
   });
   it.each(['', 'lxc.uts.name = example\n'])(
     'clears CPU weight while preserving other lines: %s',
@@ -1225,7 +1263,10 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
     });
-    await expect(driver.apply('pod', {} as ParsedApplyRequest)).rejects.toThrow(TypeError);
+    await expect(driver.apply('pod', {} as ParsedApplyRequest)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: expect.any(TypeError) as TypeError,
+    });
     const request = parseApplyRequest({ memoryMax: { action: 'clear' } });
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('../bad', request.value)).rejects.toThrow();

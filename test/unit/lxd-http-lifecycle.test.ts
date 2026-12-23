@@ -96,6 +96,45 @@ it.each(['refusal', 'wait'] as const)(
   },
 );
 
+it.each(['executor', 'malformed operation', 'failed operation'] as const)(
+  'keeps %s diagnostics separate from the public error message',
+  async (scenario) => {
+    const sentinel = 'provider-sentinel-42';
+    const cause = new Error(sentinel);
+    const fake = new FakeLxd('default');
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: (request) => {
+        if (request.command === 'curl' && request.args?.includes('PUT')) {
+          if (scenario === 'executor') return Promise.reject(cause);
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout:
+              'HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/abc"}',
+          });
+        }
+        if (request.command === 'curl' && request.args?.at(-1)?.includes('/operations/'))
+          return Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: `HTTP/1.1 200 OK\r\n\r\n${scenario === 'malformed operation' ? `{${sentinel}` : JSON.stringify({ metadata: { status_code: 400, err: sentinel } })}`,
+          });
+        return fake.exec(request);
+      },
+    });
+    const error: unknown = await driver.forceStop('pod').catch((caught: unknown) => caught);
+    expect(error).toBeInstanceOf(Error);
+    expect((error as Error).message).not.toContain(sentinel);
+    expect(error).toMatchObject({ outcome: 'indeterminate' });
+    if (scenario === 'executor') expect((error as Error).cause).toBe(cause);
+    else expect(providerDiagnosticText(error)).toContain(sentinel);
+  },
+);
+
 it('reports a structured server error after an observable stop as indeterminate', async () => {
   const fake = new FakeLxd('default');
   const driver = createLxdDriver({

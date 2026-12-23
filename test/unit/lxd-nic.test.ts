@@ -212,7 +212,7 @@ it.each([
     ),
   ).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('Post-write NIC') as string,
+    cause: { message: expect.stringContaining('Post-write NIC') as string },
   });
   expect(writes).toBe(1);
 });
