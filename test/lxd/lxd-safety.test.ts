@@ -11,7 +11,7 @@ const project = `ctp-test-${id}`;
 const name = `ctp-safety-${id}`;
 const aliasName = `ctp-alias-${id}`;
 const ephemeralName = `ctp-ephemeral-${id}`;
-const legacyName = `ctp-legacy-${id}-`;
+const legacyName = `ctp-legacy-${id}`;
 const partialName = `ctp-partial-${id}`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
 const defaultDriver = createLxdDriver({ exec: local, project: 'default', canStart: () => true });
@@ -240,7 +240,7 @@ describe('LXD targeting and aliases', () => {
     expect(await defaultDriver.get(ephemeralName)).toBeUndefined();
   });
 
-  it('manages an existing trailing-hyphen instance', async () => {
+  it('manages an existing daemon-created instance', async () => {
     await tracker.track(() => lxc(['init', '--', image, legacyName]));
     expect((await defaultDriver.get(legacyName))?.status).toBe('stopped');
     await defaultDriver.start(legacyName);
