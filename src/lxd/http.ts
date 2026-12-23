@@ -128,6 +128,7 @@ export async function waitLxdOperation(
   )
     throw new Error('Invalid LXD operation');
   const path = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  const statusPath = `${response.operation}?project=${encodeURIComponent(project)}`;
   for (;;) {
     let waited: LxdHttpResponse;
     try {
@@ -138,10 +139,30 @@ export async function waitLxdOperation(
       throw error;
     }
     if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
-    const data: unknown = JSON.parse(waited.body);
+    let data: unknown = JSON.parse(waited.body);
+    // A wait deadline and an operation failure can carry the same error; inspect
+    // the operation before deciding. LXD renders this error after flushing HTTP 200:
+    // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/operations.go#L928-L961
+    // https://github.com/canonical/lxd/blob/lxd-6.0.0/lxd/operations.go
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      'type' in data &&
+      data.type === 'error' &&
+      'error' in data &&
+      data.error === 'context deadline exceeded' &&
+      'error_code' in data &&
+      data.error_code === 500
+    ) {
+      const statusResponse = await requestLxd(exec, remote, statusPath, undefined, signal);
+      if (statusResponse.status !== 200)
+        throw new Error(`Operation status HTTP ${String(statusResponse.status)}`);
+      data = JSON.parse(statusResponse.body) as unknown;
+    }
     if (
       typeof data !== 'object' ||
       data === null ||
+      ('type' in data && data.type === 'error') ||
       !('metadata' in data) ||
       typeof data.metadata !== 'object' ||
       data.metadata === null ||

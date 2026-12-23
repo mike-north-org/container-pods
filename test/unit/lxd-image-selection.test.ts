@@ -213,6 +213,12 @@ function launchFixture(scenario: string) {
       return http({ type: 'sync' });
     }
     waits.push(path);
+    if (scenario === 'deadline' && waits.length === 1)
+      return reply(
+        'HTTP/1.1 200 OK\r\n\r\n{"type":"error","error":"context deadline exceeded","error_code":500}\n\n',
+      );
+    if (scenario === 'deadline' && waits.length === 2)
+      return http({ metadata: { status_code: 103 } });
     if (scenario === 'slow' && waits.length === 1) return http({ metadata: { status_code: 103 } });
     if (scenario === 'slow' && waits.length === 2) return reply('', 28);
     if (scenario === 'interrupted start') {
@@ -238,6 +244,17 @@ function launchFixture(scenario: string) {
     abortReason,
   };
 }
+
+it('continues observing the same operation after a daemon wait deadline', async () => {
+  const fixture = launchFixture('deadline');
+  await fixture.launch();
+  expect(fixture.posts).toHaveLength(1);
+  expect(fixture.waits).toEqual([
+    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+    'http://lxd/1.0/operations/launch-pod?project=chosen',
+    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+  ]);
+});
 
 it('starts only the instance created by the pinned POST when the name is reused', async () => {
   const fixture = launchFixture('replacement');
