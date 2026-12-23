@@ -6,7 +6,9 @@ describe('LXD instance names', () => {
   it('uses a creatable name in the live lifecycle fixture', () => {
     const source = readFileSync(new URL('../lxd/lxd-safety.test.ts', import.meta.url), 'utf8');
     expect(source).toContain('const legacyName = `ctp-legacy-${id}`;');
-    expect(() => validateNewInstanceName('ctp-legacy-0123456789')).not.toThrow();
+    expect(() => {
+      validateNewInstanceName('ctp-legacy-0123456789');
+    }).not.toThrow();
   });
   it.each(['ctr-1', 'node-a', 'A1'])('accepts %s', (name) => {
     expect(() => {
