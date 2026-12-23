@@ -10,7 +10,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { spawnSync } from 'node:child_process';
-import { resolve } from 'node:path';
+import { posix, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import ts from 'typescript';
@@ -24,6 +24,26 @@ export interface Sample {
   tsx?: boolean;
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
+
+/** Keep repository metadata and raw HTML links out of the documentation. */
+export function rejectUnsafeDocLinks(text: string, file: string): void {
+  for (const token of markdown.parse(text, {})) {
+    for (const child of [token, ...(token.children ?? [])]) {
+      if (
+        (child.type === 'html_inline' || child.type === 'html_block') &&
+        /<(?:a|img)(?=[\s/>])/i.test(child.content)
+      )
+        throw new Error(`${file}: use Markdown links and images instead of raw HTML`);
+      if (child.type !== 'link_open' && child.type !== 'image') continue;
+      const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
+      if (typeof href !== 'string' || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
+      const path = decodeURIComponent(href.split(/[?#]/)[0] ?? '');
+      const target = posix.resolve('/', posix.dirname(file), path);
+      if (target.split('/').includes('.git'))
+        throw new Error(`${file}: links into .git are not supported`);
+    }
+  }
+}
 
 /** Refuse unstable local source-line links while leaving ordinary fragments to lychee. */
 export function rejectLineAnchors(text: string, file: string): void {
@@ -176,6 +196,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
   } else {
     const samples = files.flatMap((file) => {
       const text = readFileSync(resolve(root, file), 'utf8');
+      rejectUnsafeDocLinks(text, file);
       rejectLineAnchors(text, file);
       return extractTypeScript(text, file);
     });

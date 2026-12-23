@@ -9,10 +9,60 @@ import {
   extractTypeScript,
   lycheeResult,
   rejectLineAnchors,
+  rejectUnsafeDocLinks,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('rejects raw HTML links and images outside code', () => {
+    for (const text of ['<a href=README.md#L1>go</a>', '<IMG src="x.png">']) {
+      expect(() => {
+        rejectUnsafeDocLinks(text, 'docs/page.md');
+      }).toThrow('Markdown links');
+    }
+    expect(() => {
+      rejectUnsafeDocLinks('```text\n<a href=x>\n```', 'docs/page.md');
+    }).not.toThrow();
+  });
+
+  it('rejects links resolving to Git metadata', () => {
+    for (const text of [
+      '[config](../.git/config)',
+      '[meta](/.git/HEAD)',
+      '[encoded](../%2egit/config)',
+      '[ref][x]\n\n[x]: ../.git/config',
+    ]) {
+      expect(() => {
+        rejectUnsafeDocLinks(text, 'docs/page.md');
+      }).toThrow('.git');
+    }
+    expect(() => {
+      rejectUnsafeDocLinks(
+        '[external](https://example.com/.git/config) [other](../git/config)',
+        'docs/page.md',
+      );
+    }).not.toThrow();
+  });
+
+  it('fails the docs command for HTML and Git metadata links', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-unsafe-'));
+    try {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      for (const text of ['<a href="README.md">link</a>', '[metadata](.git/config)']) {
+        writeFileSync(resolve(root, 'README.md'), text);
+        expect(spawnSync('git', ['add', 'README.md'], { cwd: root }).status).toBe(0);
+        const result = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', resolve('tools/docs-samples.ts')],
+          { cwd: root, encoding: 'utf8' },
+        );
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/Markdown links|\.git/);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('rejects local source line anchors but ignores external links and code', () => {
     for (const text of [
       '[source](src/file.ts#L42)',

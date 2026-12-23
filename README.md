@@ -1,52 +1,19 @@
 # container-pods
 
-container-pods provisions and runs development workspaces (“pods”) in LXD
-containers or directories on bare macOS and Linux hosts. It provides mechanism
-and observation: it applies settings supplied by the caller and reports capacity,
-use and health. The embedding program decides what to run, where to run it,
-and what settings to apply. Bare pods do not isolate processes or impose resource
-limits.
+container-pods helps developers building workspace platforms create and run
+**pods**: development workspaces in LXD containers or directories on bare
+macOS and Linux hosts. Your program chooses where pods run and what resources
+they receive; the library provides the operations and observations. Bare pods
+run with the host user's access and provide no isolation or resource limits.
 
-**Status:** early; the public API is not stable yet.
+Install the library in your Node.js 22.14+ application with `npm install container-pods`.
+To try a pod, choose one of the paths below. Both examples create a pod, check
+it, and remove it before exiting.
 
-## Install
+## Get a pod running
 
-Requires Node.js 22.14 or later on the machine running the embedding program.
-To install the library in your embedding program:
-
-```sh
-npm install container-pods
-```
-
-## Prerequisites
-
-- **LXD:** an initialized LXD daemon and `lxc` client with access to the target
-  project. CI covers LXD 5.21 LTS and latest stable. Conditional instance writes
-  require 5.18 or later, or 5.0.3 on the 5.0 series. The quickstart requires
-  guest-visible cgroup v2 memory enforcement and permission to apply instance
-  settings. Live CPU weight enforcement additionally needs a local Unix-socket remote,
-  `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and
-  permission to write host cgroups. Template hooks
-  have additional [guest tool requirements](docs/templates.md).
-  Tools run where the supplied `Exec` runs: remote discovery needs `printenv`,
-  `env`, `which`, `readlink -f`, `test` and, for HTTPS, `cat`; conditional
-  requests need `curl` with `--fail-with-body` (7.76.0 or later). Export needs
-  `sh`, `mktemp`, `rm` and `mv` supporting `-fT`. See the
-  [LXD driver](docs/lxd-driver.md#host-tools) and [settings](docs/settings.md).
-- **Bare macOS:** Python 3.12+ with its standard library. Install via the
-  [python.org installer](https://www.python.org/downloads/), Homebrew
-  (`brew install python`), or [uv](https://docs.astral.sh/uv/)
-  (`uv python install 3.12`). Select its absolute path.
-- **Bare Linux:** Python 3.12+ with its standard library. Use your distribution's
-  package (for example `python3` on Ubuntu 24.04), or uv. On supported Ubuntu
-  releases, the [deadsnakes PPA](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa)
-  offers additional versions. Use an existing dedicated root and an absolute
-  image directory. See [inspection and setup](docs/bare-drivers.md).
-
-## Quickstart
-
-The examples are repository files and are not included in the npm package.
-Obtain a checkout and build it before running them:
+The runnable examples live in the repository, not the npm package. First get
+and build the checkout:
 
 ```sh
 git clone https://github.com/mike-north-org/container-pods.git
@@ -55,53 +22,115 @@ npm ci
 npm run build
 ```
 
-**LXD:** choose an existing storage pool, local container image alias or
-fingerprint in the default project, and daemon socket. For example, import an
-image into the selected socket, then run [the example](examples/lxd.ts):
+### LXD
+
+You need an initialized LXD daemon, an accessible `lxc` client, a storage pool,
+permission to apply instance settings, and guest-visible cgroup v2 memory
+control. Choose a local daemon socket and pool, then import a container image
+into the default project. Substitute your own socket and pool below:
 
 ```sh
 LXD_SOCKET=/var/snap/lxd/common/lxd/unix.socket lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
 LXD_EXAMPLE_POOL=default LXD_EXAMPLE_IMAGE=container-pods-example LXD_EXAMPLE_SOCKET=/var/snap/lxd/common/lxd/unix.socket LXD_EXAMPLE_HELPER=direct node --experimental-strip-types examples/lxd.ts
 ```
 
-Adjust the pool and socket for your node. Set `LXD_EXAMPLE_HELPER=sudo` if the
-host-side helper needs passwordless sudo. The example prints `running` after
-verification, then stops and removes the pod and its profile. LXD may retain
-image-owned storage volumes and update image metadata.
+Set `LXD_EXAMPLE_HELPER=sudo` if the host helper needs passwordless sudo. The
+example prints `running` after verification and `stopped` and `removed` as it
+cleans up. LXD can retain image-owned storage and update image metadata. See
+[the LXD example](examples/lxd.ts) and [host requirements](docs/lxd-driver.md#host-tools).
 
-**Bare macOS and Linux:** create an existing dedicated directory owned by your
-user, and select the absolute path to Python 3.12+. For example, substitute your
-own paths before running [the example](examples/bare.ts):
+### Bare macOS or Linux
 
-The host user must be allowed to set nice to 19 and, on macOS, set and observe
-the Darwin background mark. Boot ID and memory readings must be accessible.
+Install Python 3.12+ with its standard library: use the
+[python.org installer](https://www.python.org/downloads/), Homebrew
+(`brew install python`) or [uv](https://docs.astral.sh/uv/) on macOS; on Linux
+use a distribution package such as Ubuntu 24.04's `python3`, or uv. Select its
+absolute path and create a dedicated directory owned by your user. The user
+must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
+background mark. Boot ID and memory readings must be accessible.
+
+Substitute your paths and run [the bare example](examples/bare.ts):
 
 ```sh
 BARE_EXAMPLE_ROOT=/absolute/path/to/dedicated-root BARE_EXAMPLE_PYTHON=/absolute/path/to/python3 node --experimental-strip-types examples/bare.ts
 ```
 
-The example inspects the node, creates a temporary image and pod, and prints
-`inspection=ok` and `running` when admission is running. It then stops and
-removes the pod and temporary files. `stopped` and `removed` followed by exit
-status zero confirm a complete run. See [bare node inspection](docs/bare-drivers.md).
+`inspection=ok` and `running` confirm admission opened; `stopped` and `removed`
+followed by exit zero confirm the complete run. The example creates its own
+image and temporary workspace. See [bare node inspection](docs/bare-drivers.md).
 
-## What is not supported yet
+## Everyday operations
 
-Docker, post-launch process control ([#8](https://github.com/mike-north-org/container-pods/issues/8)),
-and devcontainer templates on bare hosts are not supported. Templates target LXD
-only in the first release.
+Your application supplies the node executor, image, name and admission fence.
+The following bare-host example uses an existing root and image directory. Set
+`POD_ROOT`, `POD_IMAGE` and `POD_PYTHON` to absolute paths before running it.
+The same lifecycle methods are available on an LXD driver; see the
+[LXD driver reference](docs/lxd-driver.md) for its configuration.
+Save it as `pod.mts` in your application and run
+`node --experimental-strip-types pod.mts`. The example's fence always permits
+admission; replace it with your application's admission decision.
+
+```ts
+import {
+  createBareLinuxDriver,
+  createBareMacosDriver,
+  createLocalExec,
+  readNode,
+} from 'container-pods';
+import { readMacosNode } from 'container-pods/readers';
+
+const { POD_ROOT: root, POD_IMAGE: image, POD_PYTHON: python } = process.env;
+if (!root || !image || !python) throw new Error('Set POD_ROOT, POD_IMAGE and POD_PYTHON');
+if (process.platform !== 'darwin' && process.platform !== 'linux')
+  throw new Error('Unsupported host');
+const exec = createLocalExec();
+const driver = (process.platform === 'darwin' ? createBareMacosDriver : createBareLinuxDriver)({
+  exec,
+  root,
+  python,
+  startFence: () => true,
+});
+const name = 'my-workspace';
+
+try {
+  await driver.create(image, name); // Create a stopped pod.
+  await driver.start(name); // Open admission.
+  const result = await driver.exec(name, ['/bin/echo', 'hello']);
+  if (result.exitCode !== 0) throw new Error(result.stderr);
+  console.log(result.stdout);
+  const node =
+    process.platform === 'darwin'
+      ? await readMacosNode(exec, { python, clock: Date.now })
+      : await readNode(exec, { clock: Date.now });
+  console.log('node', node, 'pod', await driver.get(name), 'usage', await driver.samples(name));
+  await driver.stop(name, { timeoutSeconds: 60 });
+  await driver.remove(name);
+} catch (error) {
+  // A failed call may have changed the pod; observe before deciding what to do.
+  try {
+    console.error('observed pod:', await driver.get(name));
+  } catch (observationError) {
+    console.error('pod state unknown:', observationError);
+  }
+  throw error;
+}
+```
+
+A nonzero guest exit is returned in the result. A rejected operation may leave
+changes behind; serialize lifecycle operations and inspect the node before
+retrying or cleaning up. See [error and recovery details](docs/bare-drivers.md)
+and [LXD operations](docs/lxd-driver.md). More detailed failure outcomes are
+being tracked in [issue #43](https://github.com/mike-north-org/container-pods/issues/43).
 
 ## Reference
 
-- [LXD driver and node preparation](docs/lxd-driver.md)
-- [Bare drivers](docs/bare-drivers.md)
-- [Container templates](docs/templates.md)
-- [Settings](docs/settings.md)
-- [Node readers](docs/readers.md)
-- [Process launcher](docs/process-launcher.md)
-- [Node runtime](docs/node-runtime.md)
-- [Conformance suite](docs/conformance.md)
-- [Command execution, development and release reference](docs/overview.md)
+See [LXD](docs/lxd-driver.md), [bare drivers](docs/bare-drivers.md),
+[templates](docs/templates.md), [settings](docs/settings.md),
+[readers](docs/readers.md), [process launcher](docs/process-launcher.md),
+[node runtime](docs/node-runtime.md), [conformance](docs/conformance.md), and
+[development and release](docs/overview.md). Docker, post-launch process
+control ([#8](https://github.com/mike-north-org/container-pods/issues/8)) and
+devcontainer templates on bare hosts are not supported.
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) for checks and [SECURITY.md](SECURITY.md)
-for vulnerability reporting. Licensed under the [MIT License](LICENSE).
+See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
+[MIT License](LICENSE).

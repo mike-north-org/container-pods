@@ -4,6 +4,8 @@
 When lychee is installed, it also checks local links and fragments offline;
 otherwise it reports that link checking runs in CI. CI runs lychee on all
 tracked Markdown files. External links are not checked.
+Use Markdown links and images; raw HTML anchors and images and links into
+`.git` are rejected.
 
 Install dependencies with `npm ci`, then run `npm run check` for typechecking,
 lint, formatting and unit tests. On macOS the archive publisher unit test needs
