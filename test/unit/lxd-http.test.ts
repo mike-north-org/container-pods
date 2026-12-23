@@ -328,10 +328,9 @@ const observationOutcomes = [
   { name: 'malformed 404 envelope', status: 404, body: '{"type":"error","error_code":404}' },
   { name: 'generic 404', status: 404, body: '{}' },
   {
-    name: 'gone',
+    name: 'generic JSON 404',
     status: 404,
     body: '{"type":"error","error_code":404,"error":"not found"}',
-    stop: '404',
   },
   { name: 'caller abort', abort: true, stop: 'caller abort' },
 ];
@@ -387,4 +386,65 @@ it.each(
     outcome.kind === 'status' ? status : wait,
     ...(outcome.stop ? [] : [next]),
   ]);
+});
+
+it.each([
+  '<html>missing</html>',
+  '{"type":"error","error_code":404,"error":"Operation not found"}',
+])('requires persistent 404 responses regardless of body: %s', async (body) => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 404 Not Found\r\n\r\n${body}`,
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    );
+    const rejection = expect(result).rejects.toThrow('404');
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(calls).toBeGreaterThan(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejection;
+    expect(calls).toBe(35);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resets the consecutive 404 count after a different observation', async () => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        const status = calls === 30 || calls === 64 ? 200 : 404;
+        const body = calls === 64 ? '{"metadata":{"status_code":200}}' : '{}';
+        return Promise.resolve({
+          exitCode: status === 404 ? 22 : 0,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 ${String(status)} Response\r\n\r\n${body}`,
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    );
+    const completion = expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(70000);
+    await completion;
+    expect(calls).toBe(64);
+  } finally {
+    vi.useRealTimers();
+  }
 });

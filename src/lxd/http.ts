@@ -112,32 +112,16 @@ export async function requestLxd(
 /** Only a confirmed terminal status or daemon error settles the outcome. */
 type Observation =
   | { readonly kind: 'success' | 'pending' | 'unknown' }
-  | { readonly kind: 'failed' | 'gone'; readonly message: string };
+  | { readonly kind: 'failed'; readonly message: string };
 
 /** Both endpoints return operation metadata. Error envelopes give no operation state. */
 function classifyObservation(response: LxdHttpResponse | undefined): Observation {
-  if (response?.status !== 200 && response?.status !== 404) return { kind: 'unknown' };
+  if (response?.status !== 200) return { kind: 'unknown' };
 
   let data: unknown;
   try {
     data = JSON.parse(response.body);
   } catch {
-    return { kind: 'unknown' };
-  }
-  // A proxy's 404 does not establish that the daemon has forgotten the operation.
-  if (response.status === 404) {
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'type' in data &&
-      data.type === 'error' &&
-      'error_code' in data &&
-      data.error_code === 404 &&
-      'error' in data &&
-      typeof data.error === 'string' &&
-      data.error.length > 0
-    )
-      return { kind: 'gone', message: 'Operation HTTP 404' };
     return { kind: 'unknown' };
   }
   // LXD can flush HTTP 200 before emitting a deadline error envelope.
@@ -199,12 +183,16 @@ export async function waitLxdOperation(
   let path = waitPath;
   // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
   let backoff = 25;
+  // 35 consecutive answers span at least 29.575 seconds at the capped backoff.
+  let consecutiveNotFound = 0;
   for (;;) {
     const observed = await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
     signal?.throwIfAborted();
+    consecutiveNotFound = observed?.status === 404 ? consecutiveNotFound + 1 : 0;
+    if (consecutiveNotFound >= 35) throw new Error('Operation HTTP 404');
     const outcome = classifyObservation(observed);
     if (outcome.kind === 'success') return;
-    if (outcome.kind === 'failed' || outcome.kind === 'gone') throw new Error(outcome.message);
+    if (outcome.kind === 'failed') throw new Error(outcome.message);
 
     // Probe status when a wait yields no state, then open a fresh wait window if still unresolved.
     path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
