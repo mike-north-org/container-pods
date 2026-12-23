@@ -55,52 +55,41 @@ function stringMap(value: unknown): boolean {
   );
 }
 
-/** Recognize the resource-free startup tasks in any order, including while running.
- * Completed tasks expire, so each captured task may occur at most once and none is required.
+/** Resource-free daemon startup tasks provide no evidence of prior use.
+ * LXD groups and renders operations separately, so neither the bucket nor lifecycle fields
+ * identify a startup task. Expiry and repeated enumeration do not change eligibility either.
  */
 function matchesStartupOperations(left: unknown, right: unknown): boolean {
   if (typeof left !== 'object' || left === null || Array.isArray(left)) return false;
-  const buckets = left as Record<string, unknown>;
   const expected = (right as typeof pristine521.operations).success;
-  const remaining = new Set(expected);
-  for (const [status, entries] of Object.entries(buckets)) {
-    if ((status !== 'success' && status !== 'running') || !Array.isArray(entries)) return false;
-    for (const operation of entries as unknown[]) {
-      const match = [...remaining].find((task) =>
-        equal(
-          operation,
-          status === 'running' ? { ...task, status: 'Running', status_code: 103 } : task,
-          'operations.success.0',
-          true,
-        ),
-      );
-      if (!match) return false;
-      remaining.delete(match);
-    }
-  }
-  return true;
+  return Object.values(left as Record<string, unknown>).every(
+    (entries) =>
+      Array.isArray(entries) &&
+      entries.every((operation: unknown) => {
+        if (typeof operation !== 'object' || operation === null || Array.isArray(operation))
+          return false;
+        const row = operation as Record<string, unknown>;
+        return expected.some(
+          (task) =>
+            row.class === task.class &&
+            row.description === task.description &&
+            equal(row.resources, task.resources),
+        );
+      }),
+  );
 }
 
 /** JSON structural equality preserves absence and distinguishes every array entry. */
 function equal(left: unknown, right: unknown, path = '', captured = false): boolean {
   if (captured && path === 'operations') return matchesStartupOperations(left, right);
-  if (
-    captured &&
-    (path === 'version' ||
-      path === 'config.volatile.uuid' ||
-      /^(operations\.success\.\d+)\.(id|created_at|updated_at)$/.test(path))
-  ) {
+  if (captured && (path === 'version' || path === 'config.volatile.uuid')) {
     if (typeof left !== 'string' || typeof right !== 'string') return false;
     if (path === 'version')
       return (
         /^\d+\.\d+\.\d+$/.test(left) &&
         left.split('.').slice(0, 2).join('.') === right.split('.').slice(0, 2).join('.')
       );
-    if (path.endsWith('id') || path.endsWith('uuid'))
-      return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(left);
-    return (
-      /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/.test(left) && !Number.isNaN(Date.parse(left))
-    );
+    return /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(left);
   }
   if (left === null || right === null || typeof left !== 'object' || typeof right !== 'object')
     return left === right;

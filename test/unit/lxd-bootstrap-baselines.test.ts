@@ -6,6 +6,50 @@ import { pristine521, pristine610 } from '../../src/lxd/bootstrap-fixtures.js';
 
 const accepted = (value: unknown) => isPristineObservation(value, selectBootstrapBaseline(value));
 
+/** LXD groups operations by lifecycle state before rendering each operation's current state. */
+const operationStatuses = [
+  ['Pending', 105],
+  ['Running', 103],
+  ['Cancelling', 104],
+  ['Success', 200],
+  ['Failure', 400],
+  ['Cancelled', 401],
+] as const;
+
+/** The bucket and rendered status can differ when the operation changes state during listing. */
+const operationStates = operationStatuses.flatMap(([bucketStatus]) =>
+  operationStatuses.map(([status, status_code]) => ({
+    bucket: bucketStatus.toLowerCase(),
+    status,
+    status_code,
+  })),
+);
+
+it.each(operationStates)(
+  'ignores startup tasks in the $bucket bucket rendered as $status ($status_code)',
+  ({ bucket, status, status_code }) => {
+    for (const fixture of [pristine521, pristine610]) {
+      const observation = {
+        ...fixture,
+        operations: {
+          [bucket]: fixture.operations.success.map(
+            ({ class: operationClass, description, resources }) => ({
+              class: operationClass,
+              description,
+              resources,
+              status,
+              status_code,
+              err: status === 'Failure' ? 'Task failed' : '',
+            }),
+          ),
+        },
+      };
+      expect(accepted(observation)).toBe(true);
+      expect(pristineDifferences(observation, fixture)).toEqual([]);
+    }
+  },
+);
+
 it.each([{ version: 'toString' }, { version: '__proto__' }, { version: '999.0' }, {}, null])(
   'does not recognize unlisted or malformed versions',
   (value) => {
@@ -60,8 +104,11 @@ it.each([pristine521, pristine610])(
       }),
     ).toBe(false);
     expect(accepted({ ...starting, operations: { success, running: [running, running] } })).toBe(
-      false,
+      true,
     );
+    expect(
+      accepted({ ...starting, operations: { success, running: [{ ...running, class: 'token' }] } }),
+    ).toBe(false);
   },
 );
 
@@ -74,8 +121,6 @@ it('requires valid variable fields', () => {
   operation.id = '12345678-1234-1234-1234-123456789abc';
   operation.created_at = '2025-01-01T00:00:00Z';
   expect(accepted(observation)).toBe(true);
-  operation.created_at = 'invalid';
-  expect(accepted(observation)).toBe(false);
 });
 
 it('reports only actual differences, including malformed variable values and missing fields', () => {
@@ -83,13 +128,13 @@ it('reports only actual differences, including malformed variable values and mis
   observation.config['volatile.uuid'] = 'private-invalid-value';
   const operation = observation.operations.success[0];
   if (!operation) throw new Error('Missing captured operation');
-  operation.created_at = 'another-private-value';
+  operation.description = 'another-private-value';
   const altered = { ...observation, profiles: [], extra: ['private'] };
   const differences = pristineDifferences(altered, pristine610);
   expect(differences).toEqual(
     expect.arrayContaining([
       { path: '/config/volatile.uuid', observed: 'string', expected: 'string' },
-      { path: '/operations/success/0/created_at', observed: 'string', expected: 'string' },
+      { path: '/operations/success/0/description', observed: 'string', expected: 'string' },
       { path: '/profiles/0', observed: 'missing', expected: 'object' },
       { path: '/extra', observed: 'array', expected: 'missing' },
     ]),
