@@ -125,7 +125,11 @@ describe('documentation sample checks', () => {
       fs.readFile('.github/workflows/ci.yml', 'utf8'),
     );
     const job = workflow.split('  docs-links:')[1]?.split('\n  collector:')[0] ?? '';
-    expect(job).toContain('lycheeverse/lychee-action@');
+    expect(job).toContain('runs-on: ubuntu-24.04');
+    expect(job).not.toContain('lycheeverse/lychee-action');
+    expect(job).toContain('lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz');
+    expect(job).toContain('sha256sum --check');
+    expect(job).toContain('--offline --include-fragments --root-dir . --files-from');
     expect(job).not.toMatch(/npm (?:ci|install|run build)/);
   });
 
