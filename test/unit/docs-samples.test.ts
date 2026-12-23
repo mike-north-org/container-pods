@@ -1,0 +1,212 @@
+/** Documentation snippets are isolated consumers of the package exports. */
+import { describe, expect, it } from 'vitest';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import {
+  checkSamples,
+  extractTypeScript,
+  lycheeResult,
+  rejectLineAnchors,
+  rejectUnsafeDocLinks,
+} from '../../tools/docs-samples.js';
+import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
+
+describe('documentation sample checks', () => {
+  it('rejects raw HTML links and images outside code', () => {
+    for (const text of ['<a href=README.md#L1>go</a>', '<IMG src="x.png">']) {
+      expect(() => {
+        rejectUnsafeDocLinks(text, 'docs/page.md');
+      }).toThrow('Markdown links');
+    }
+    expect(() => {
+      rejectUnsafeDocLinks('```text\n<a href=x>\n```', 'docs/page.md');
+    }).not.toThrow();
+  });
+
+  it('rejects links resolving to Git metadata', () => {
+    for (const text of [
+      '[config](../.git/config)',
+      '[meta](/.git/HEAD)',
+      '[encoded](../%2egit/config)',
+      '[ref][x]\n\n[x]: ../.git/config',
+    ]) {
+      expect(() => {
+        rejectUnsafeDocLinks(text, 'docs/page.md');
+      }).toThrow('.git');
+    }
+    expect(() => {
+      rejectUnsafeDocLinks(
+        '[external](https://example.com/.git/config) [other](../git/config)',
+        'docs/page.md',
+      );
+    }).not.toThrow();
+  });
+
+  it('fails the docs command for HTML and Git metadata links', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-unsafe-'));
+    try {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      for (const text of ['<a href="README.md">link</a>', '[metadata](.git/config)']) {
+        writeFileSync(resolve(root, 'README.md'), text);
+        expect(spawnSync('git', ['add', 'README.md'], { cwd: root }).status).toBe(0);
+        const result = spawnSync(
+          process.execPath,
+          ['--experimental-strip-types', resolve('tools/docs-samples.ts')],
+          { cwd: root, encoding: 'utf8' },
+        );
+        expect(result.status).not.toBe(0);
+        expect(result.stderr).toMatch(/Markdown links|\.git/);
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('rejects local source line anchors but ignores external links and code', () => {
+    for (const text of [
+      '[source](src/file.ts#L42)',
+      '[range](file.ts#L1-L9)',
+      '[local](#L3)',
+      '[ref][x]\n\n[x]: file.ts#L12',
+    ]) {
+      expect(() => {
+        rejectLineAnchors(text, 'README.md');
+      }).toThrow('link the file or a heading');
+    }
+    expect(() => {
+      rejectLineAnchors(
+        '[web](https://example.com/file#L1)\n\n```text\n[example](file#L2)\n```\n',
+        'README.md',
+      );
+    }).not.toThrow();
+  });
+
+  it.each(['[', ']', '*', '?', '{', '}'])('rejects %s in tracked Markdown paths', (character) => {
+    expect(() => {
+      validateMarkdownPaths([`docs/a${character}b.md`]);
+    }).toThrow('rename');
+  });
+
+  it('rejects a tracked glob path before producing a lychee list', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-path-'));
+    try {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      writeFileSync(resolve(root, 'file[1].md'), '# Title\n');
+      expect(spawnSync('git', ['add', '--', ':(literal)file[1].md'], { cwd: root }).status).toBe(0);
+      expect(() => {
+        markdownFiles(root);
+      }).toThrow('rename');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('fails the docs command for a tracked local line anchor', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-anchor-'));
+    try {
+      expect(spawnSync('git', ['init', '-q', root]).status).toBe(0);
+      writeFileSync(resolve(root, 'README.md'), '[source](src/file.ts#L3-L9)\n');
+      expect(spawnSync('git', ['add', 'README.md'], { cwd: root }).status).toBe(0);
+      const result = spawnSync(
+        process.execPath,
+        ['--experimental-strip-types', resolve('tools/docs-samples.ts')],
+        { cwd: root, encoding: 'utf8' },
+      );
+      expect(result.status).not.toBe(0);
+      expect(result.stderr).toContain('link the file or a heading');
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps the link job on a clean checkout without install or build', async () => {
+    const workflow = await import('node:fs/promises').then((fs) =>
+      fs.readFile('.github/workflows/ci.yml', 'utf8'),
+    );
+    const job = workflow.split('  docs-links:')[1]?.split('\n  collector:')[0] ?? '';
+    expect(job).toContain('runs-on: ubuntu-24.04');
+    expect(job).not.toContain('lycheeverse/lychee-action');
+    expect(job).toContain('lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz');
+    expect(job).toContain('sha256sum --check');
+    expect(job).toContain('--offline --include-fragments --root-dir . --files-from');
+    expect(job).not.toMatch(/npm (?:ci|install|run build)/);
+  });
+
+  it('does not copy an install-only link target into a clean checkout', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'docs-checkout-'));
+    try {
+      const source = resolve(root, 'source');
+      const clean = resolve(root, 'clean');
+      mkdirSync(source);
+      mkdirSync(clean);
+      expect(spawnSync('git', ['init', '-q', source]).status).toBe(0);
+      writeFileSync(resolve(source, 'README.md'), '[installed](node_modules/pkg/index.js)\n');
+      expect(spawnSync('git', ['add', 'README.md'], { cwd: source }).status).toBe(0);
+      mkdirSync(resolve(source, 'node_modules/pkg'), { recursive: true });
+      writeFileSync(resolve(source, 'node_modules/pkg/index.js'), '');
+      expect(existsSync(resolve(source, 'node_modules/pkg/index.js'))).toBe(true);
+      expect(
+        spawnSync('git', ['checkout-index', '--all', `--prefix=${clean}/`], { cwd: source }).status,
+      ).toBe(0);
+      expect(existsSync(resolve(clean, 'README.md'))).toBe(true);
+      expect(existsSync(resolve(clean, 'node_modules/pkg/index.js'))).toBe(false);
+      const result = spawnSync(
+        'lychee',
+        ['--offline', '--include-fragments', '--root-dir', clean, 'README.md'],
+        { cwd: clean, encoding: 'utf8' },
+      );
+      if (!(result.error && 'code' in result.error && result.error.code === 'ENOENT')) {
+        expect(result.status).not.toBe(0);
+        expect(result.stdout).toContain('node_modules/pkg/index.js');
+      }
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('extracts TypeScript fences and rejects missing or unknown labels', () => {
+    const samples = extractTypeScript(
+      '```ts\nconst x: number = 1;\n```\n```tsx\nexport {};\n```\n',
+      'README.md',
+    );
+    expect(samples.map((sample) => sample.line)).toEqual([1, 4]);
+    expect(() => extractTypeScript('```\nhello\n```\n', 'README.md')).toThrow('README.md:1');
+    expect(() => extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toThrow(
+      'README.md:1',
+    );
+    expect(extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'README.md')).toEqual([]);
+    expect(() => extractTypeScript('    unlabelled\n', 'README.md')).toThrow('README.md:1');
+    expect(() => extractTypeScript('```ts\nconst x = 1;\n', 'README.md')).toThrow('unclosed');
+  });
+
+  it('rejects broken samples and accepts public imports only', () => {
+    const samples = extractTypeScript(
+      '```ts\nimport { createLocalExec } from "container-pods";\ncreateLocalExec();\n```\n```ts\nimport { supportsConditionalInstanceWrites } from "./src/lxd/version.js";\nsupportsConditionalInstanceWrites("5.21");\n```\n```tsx\nconst n: number = "wrong";\n```\n',
+      'README.md',
+    );
+    expect(checkSamples(samples)).toHaveLength(2);
+  }, 30000);
+
+  it('rejects private subpaths, absolute references and require-style loading', () => {
+    const examples = [
+      'import { supportsConditionalInstanceWrites } from "container-pods/lxd/version.js";',
+      `/// <reference path="${resolve('src/lxd/version.ts')}" />\nexport {};`,
+      'import { createRequire } from "node:module";\ncreateRequire(import.meta.url)("container-pods/dist/lxd/version.js");',
+    ];
+    const diagnostics = checkSamples(
+      examples.map((source) => ({ source, file: 'README.md', line: 1 })),
+    );
+    expect(diagnostics).toHaveLength(3);
+  }, 30000);
+
+  it('reports a missing lychee and propagates a failure when installed', () => {
+    expect(
+      lycheeResult({
+        error: Object.assign(new Error('missing'), { code: 'ENOENT' }),
+        status: null,
+      }),
+    ).toBe('unavailable');
+    expect(lycheeResult({ status: 1 })).toBe('failed');
+    expect(lycheeResult({ status: 0 })).toBe('passed');
+  });
+});

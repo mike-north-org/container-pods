@@ -44,10 +44,10 @@ npm init -y
 npm install container-pods@0.1.0-rc.1
 ```
 
-Save the following as `bare.mjs`, set `PYTHON` to an absolute executable path,
-and run `node bare.mjs`:
+Save the following as `bare.mts`, set `PYTHON` to an absolute executable path,
+and run `node --experimental-strip-types bare.mts`:
 
-```js
+```ts
 import { mkdtemp, mkdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';

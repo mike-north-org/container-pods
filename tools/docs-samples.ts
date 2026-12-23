@@ -1,0 +1,222 @@
+/** Check documentation fences and links against the published API and repository tree. */
+import {
+  cpSync,
+  mkdtempSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from 'node:fs';
+import { tmpdir } from 'node:os';
+import { spawnSync } from 'node:child_process';
+import { posix, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import MarkdownIt from 'markdown-it';
+import ts from 'typescript';
+import { markdownFiles } from '../scripts/markdown-list.mjs';
+
+/** A standalone example and the location of its opening fence. */
+export interface Sample {
+  source: string;
+  file: string;
+  line: number;
+  tsx?: boolean;
+}
+const markdown = new MarkdownIt({ html: true, linkify: false });
+
+/** Keep repository metadata and raw HTML links out of the documentation. */
+export function rejectUnsafeDocLinks(text: string, file: string): void {
+  for (const token of markdown.parse(text, {})) {
+    for (const child of [token, ...(token.children ?? [])]) {
+      if (
+        (child.type === 'html_inline' || child.type === 'html_block') &&
+        /<(?:a|img)(?=[\s/>])/i.test(child.content)
+      )
+        throw new Error(`${file}: use Markdown links and images instead of raw HTML`);
+      if (child.type !== 'link_open' && child.type !== 'image') continue;
+      const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
+      if (typeof href !== 'string' || /^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) continue;
+      const path = decodeURIComponent(href.split(/[?#]/)[0] ?? '');
+      const target = posix.resolve('/', posix.dirname(file), path);
+      if (target.split('/').includes('.git'))
+        throw new Error(`${file}: links into .git are not supported`);
+    }
+  }
+}
+
+/** Refuse unstable local source-line links while leaving ordinary fragments to lychee. */
+export function rejectLineAnchors(text: string, file: string): void {
+  const check = (href: string): void => {
+    if (/^(?:[a-z][a-z\d+.-]*:|\/\/)/i.test(href)) return;
+    const fragment = href.includes('#') ? href.slice(href.indexOf('#') + 1) : '';
+    if (/^L\d+(?:-L\d+)?$/.test(decodeURIComponent(fragment)))
+      throw new Error(`${file}: local line anchor ${href}; link the file or a heading instead`);
+  };
+  for (const token of markdown.parse(text, {})) {
+    for (const child of [token, ...(token.children ?? [])]) {
+      if (child.type === 'link_open' || child.type === 'image') {
+        const href = child.attrGet(child.type === 'image' ? 'src' : 'href');
+        if (typeof href === 'string') check(href);
+      }
+      if (child.type === 'html_block' || child.type === 'html_inline') {
+        for (const match of child.content.matchAll(/\b(?:href|src)\s*=\s*["']([^"']*)["']/gi))
+          if (match[1]) check(match[1]);
+      }
+    }
+  }
+}
+
+/** Extract explicitly classified fences; unsupported languages cannot evade checking. */
+export function extractTypeScript(text: string, file: string): Sample[] {
+  return markdown.parse(text, {}).flatMap((token) => {
+    if (token.type === 'code_block')
+      throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
+    if (token.type !== 'fence') return [];
+    const language = token.info.trim().split(/\s+/)[0];
+    const line = (token.map?.[0] ?? 0) + 1;
+    const last = text.split('\n')[(token.map?.[1] ?? 0) - 1] ?? '';
+    const closing = last.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
+    if (!new RegExp(`^${token.markup.charAt(0)}{${String(token.markup.length)},}$`).test(closing))
+      throw new Error(`${file}:${String(line)}: unclosed fence`);
+    if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
+    if (language === 'ts' || language === 'typescript' || language === 'tsx')
+      return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
+    if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
+      throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
+    return [];
+  });
+}
+
+/** Compile in a temporary consumer with only the package exposed through its export map. */
+export function checkSamples(samples: Sample[]): readonly ts.Diagnostic[] {
+  const directory = mkdtempSync(resolve(tmpdir(), 'container-pods-docs-'));
+  try {
+    const modules = resolve(directory, 'node_modules');
+    mkdirSync(modules);
+    const packageDir = resolve(modules, 'container-pods');
+    mkdirSync(packageDir);
+    cpSync(resolve('package.json'), resolve(packageDir, 'package.json'));
+    cpSync(resolve('dist'), resolve(packageDir, 'dist'), { recursive: true });
+    symlinkSync(resolve('node_modules/@types'), resolve(modules, '@types'), 'dir');
+    writeFileSync(resolve(directory, 'package.json'), '{"type":"module"}');
+    const files = samples.map((sample, index) => {
+      const file = resolve(directory, `sample-${String(index)}.${sample.tsx ? 'tsx' : 'ts'}`);
+      writeFileSync(file, sample.source);
+      return file;
+    });
+    const options: ts.CompilerOptions = {
+      target: ts.ScriptTarget.ES2023,
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      strict: true,
+      noEmit: true,
+      skipLibCheck: true,
+      types: ['node'],
+      jsx: ts.JsxEmit.Preserve,
+    };
+    const host = ts.createCompilerHost(options);
+    host.resolveModuleNameLiterals = (
+      names,
+      containingFile,
+      _redirect,
+      compilerOptions,
+      sourceFile,
+    ) =>
+      names.map((literal) => {
+        const name = literal.text;
+        if (
+          files.includes(containingFile) &&
+          !name.startsWith('node:') &&
+          name !== 'container-pods' &&
+          !name.startsWith('container-pods/')
+        )
+          return { resolvedModule: undefined };
+        return ts.resolveModuleName(
+          name,
+          containingFile,
+          compilerOptions,
+          host,
+          undefined,
+          undefined,
+          ts.getModeForUsageLocation(sourceFile, literal, compilerOptions),
+        );
+      });
+    const diagnostics = [...ts.getPreEmitDiagnostics(ts.createProgram(files, options, host))];
+    samples.forEach((sample) => {
+      const parsed = ts.createSourceFile(sample.file, sample.source, ts.ScriptTarget.Latest, true);
+      let forbidden = ts.preProcessFile(sample.source).referencedFiles.length > 0;
+      const visit = (node: ts.Node): void => {
+        if (ts.isIdentifier(node) && (node.text === 'require' || node.text === 'createRequire'))
+          forbidden = true;
+        ts.forEachChild(node, visit);
+      };
+      visit(parsed);
+      if (forbidden)
+        diagnostics.push({
+          category: ts.DiagnosticCategory.Error,
+          code: 90001,
+          file: undefined,
+          start: undefined,
+          length: undefined,
+          messageText: `${sample.file}:${String(sample.line)}: path references and require-style loading are forbidden`,
+        });
+    });
+    return diagnostics.map((diagnostic) => {
+      const index = files.indexOf(diagnostic.file?.fileName ?? '');
+      const sample = samples[index];
+      if (!sample || !diagnostic.file) return diagnostic;
+      const location = diagnostic.file.getLineAndCharacterOfPosition(diagnostic.start ?? 0);
+      return {
+        ...diagnostic,
+        messageText: `${sample.file}:${String(sample.line + location.line + 1)}: ${ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n')}`,
+      };
+    });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+}
+
+/** Interpret optional local link checker results without hiding execution errors. */
+export function lycheeResult(result: {
+  status: number | null;
+  error?: NodeJS.ErrnoException;
+}): 'unavailable' | 'failed' | 'passed' {
+  if (result.error?.code === 'ENOENT') return 'unavailable';
+  return !result.error && result.status === 0 ? 'passed' : 'failed';
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1])).href) {
+  const root = process.cwd();
+  const files = markdownFiles(root);
+  if (process.argv[2] === '--write-list') {
+    const output = process.argv[3];
+    if (!output) throw new Error('Missing list path');
+    writeFileSync(output, files.join('\n') + '\n');
+  } else {
+    const samples = files.flatMap((file) => {
+      const text = readFileSync(resolve(root, file), 'utf8');
+      rejectUnsafeDocLinks(text, file);
+      rejectLineAnchors(text, file);
+      return extractTypeScript(text, file);
+    });
+    if (!samples.length) throw new Error('No TypeScript documentation samples found');
+    const diagnostics = checkSamples(samples);
+    for (const diagnostic of diagnostics)
+      console.error(ts.flattenDiagnosticMessageText(diagnostic.messageText, '\n'));
+    if (diagnostics.length) process.exitCode = 1;
+    else console.log(`Typechecked ${String(samples.length)} documentation samples`);
+    const result = spawnSync(
+      'lychee',
+      ['--offline', '--include-fragments', '--root-dir', root, '--', ...files],
+      { stdio: 'inherit' },
+    );
+    const outcome = lycheeResult(result);
+    if (outcome === 'unavailable')
+      console.log('Lychee not installed; local link checking runs in CI.');
+    if (outcome === 'failed') {
+      console.error('Lychee local link check failed', result.error ?? '');
+      process.exitCode = 1;
+    }
+  }
+}
