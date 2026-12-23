@@ -13,9 +13,9 @@ vi.mock('node:timers/promises', () => ({
         'abort',
         () => {
           clearTimeout(timer);
-          reject(
-            options.signal?.reason instanceof Error ? options.signal.reason : new Error('aborted'),
-          );
+          const error = new Error('The operation was aborted', { cause: options.signal?.reason });
+          error.name = 'AbortError';
+          reject(error);
         },
         { once: true },
       );
