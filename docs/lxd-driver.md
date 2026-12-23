@@ -175,6 +175,9 @@ const update = await updateGuest(driver, name, {
 the plan succeeds, `partial` after a known failure or stop, or `indeterminate`
 when the guest's effects or lock release are unconfirmed. Outcomes use zero-based
 step paths such as `[2, 0]` for the first child of a lock batch at index 2.
+When a client fails after acknowledging a phase, `transportFailures` records
+its phase, diagnostic and cause separately from the confirmed step outcomes;
+the overall result is `indeterminate`.
 Lock contention or setup failure uses the batch's own path. A confirmed failure
 skips later steps. `changed-with-cleanup-failure` confirms file publication and
 reports the staging cleanup error that stopped the plan. A lost reply preserves
@@ -376,3 +379,6 @@ They give up library ETag protection and read-back enforcement checks.
 `samples`, `pendingOperations`, `resume`, `pinIPv4`, `apply`, `prepare`,
 `updateGuest`, and calls conditioned on an expected instance identity throw
 `LxdAmbientUnsupportedError` before submitting an executor request.
+# Mutation failures
+
+See [failure outcomes](failure-outcomes.md) for dispatch classifications and recovery observations.

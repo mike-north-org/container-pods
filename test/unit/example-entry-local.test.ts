@@ -73,6 +73,10 @@ it('pins all writes and HTTP apply after the configured default changes', async 
     if (request.command === 'which') return Promise.resolve(result('/usr/bin/lxc\n'));
     if (request.command === 'readlink') return Promise.resolve(result('/usr/bin/lxc\n'));
     if (request.command === 'curl') {
+      if (args.includes('POST') && args.at(-1)?.includes('/1.0/profiles')) {
+        profile = JSON.parse(String(request.stdin)) as Record<string, unknown>;
+        return Promise.resolve(result('HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}'));
+      }
       if (args.includes('PATCH'))
         return Promise.resolve({ ...result('HTTP/1.1 500 Error\r\n\r\n{}'), exitCode: 22 });
       return host.exec(request);
@@ -134,7 +138,7 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const failure: unknown = await main().catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw new Error('Expected lifecycle failure');
-  expect(failure.errors.map(String)).toEqual(['Error: Settings not applied']);
+  expect(failure.errors.map(String)).toEqual(['MutationError: LXD write HTTP 500: {}']);
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
   expect(cli.every((request) => request.env?.LXD_CONF === ownedConfig)).toBe(true);
@@ -153,13 +157,18 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const ownedProfile = body.profiles?.[0];
   expect(name).toMatch(/^example-/);
   expect(ownedProfile).toBe(`${name ?? ''}-profile`);
-  expect(cli.some((request) => request.args?.includes('{"action":"start","stateful":false}'))).toBe(
-    true,
-  );
   expect(
-    cli.some(
+    calls.some(
       (request) =>
-        request.args?.includes('DELETE') && request.args.some((arg) => arg.includes('/instances/')),
+        request.command === 'curl' && request.stdin === '{"action":"start","stateful":false}',
+    ),
+  ).toBe(true);
+  expect(
+    calls.some(
+      (request) =>
+        request.command === 'curl' &&
+        request.args?.includes('DELETE') &&
+        request.args.some((arg) => arg.includes('/instances/')),
     ),
   ).toBe(true);
   expect(
@@ -186,16 +195,18 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   ).toBe(true);
   const instancePath = `/1.0/instances/${name ?? ''}`;
   expect(
-    cli.some(
+    calls.some(
       (request) =>
-        request.args?.includes(`${instancePath}/state?project=default`) &&
-        request.args.includes('{"action":"stop","force":true}'),
+        request.command === 'curl' &&
+        request.args?.at(-1)?.includes(`${instancePath}/state?project=default`) &&
+        request.stdin === '{"action":"stop","force":true}',
     ),
   ).toBe(true);
   expect(
-    cli.some(
+    calls.some(
       (request) =>
-        request.args?.includes(`${instancePath}?project=default`) &&
+        request.command === 'curl' &&
+        request.args?.at(-1)?.includes(`${instancePath}?project=default`) &&
         request.args.includes('DELETE'),
     ),
   ).toBe(true);

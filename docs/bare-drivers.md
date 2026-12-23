@@ -140,3 +140,7 @@ macOS background mark use `ctypes` with the host's libc. See
 [`renamex_np(2)`](https://keith.github.io/xcode-man-pages/rename.2.html),
 [`setpriority(2)`](https://keith.github.io/xcode-man-pages/getpriority.2.html),
 and [XNU's `PRIO_DARWIN_PROCESS` handling](https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c).
+
+# Mutation failures
+
+See [failure outcomes](failure-outcomes.md) for dispatch classifications and recovery observations.
