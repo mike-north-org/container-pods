@@ -148,6 +148,12 @@ export type GuestUpdateResult =
   | {
       readonly status: 'completed' | 'partial' | 'indeterminate';
       readonly steps: readonly GuestUpdateOutcome[];
+      /** Client failures after a phase's acknowledgement, separate from guest step evidence. */
+      readonly transportFailures?: readonly {
+        readonly phase: number;
+        readonly reason: string;
+        readonly cause?: unknown;
+      }[];
     };
 
 /** A snapshotted helper dispatch and metadata for interpreting its records. */
@@ -420,7 +426,15 @@ async function dispatch(
   phase: Phase,
   signal: AbortSignal | undefined,
   onOutput: GuestUpdateOptions['onOutput'],
-): Promise<{ readonly outcomes: readonly GuestUpdateOutcome[]; readonly canContinue: boolean }> {
+): Promise<{
+  readonly outcomes: readonly GuestUpdateOutcome[];
+  readonly canContinue: boolean;
+  readonly transportFailure?: {
+    readonly phase: number;
+    readonly reason: string;
+    readonly cause?: unknown;
+  };
+}> {
   const decoder = new GuestUpdateFrames();
   const outcomes: GuestUpdateOutcome[] = [];
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
@@ -553,14 +567,6 @@ async function dispatch(
       ...(failure === undefined ? {} : { cause: failure }),
     });
   }
-  if (done && state.transportFailed) {
-    outcomes.push({
-      step: [phase.index],
-      status: 'indeterminate',
-      reason,
-      ...(failure === undefined ? {} : { cause: failure }),
-    });
-  }
   for (let local = cursor; local < phase.kinds.length; local += 1) {
     outcomes.push(
       stopped
@@ -577,7 +583,19 @@ async function dispatch(
           },
     );
   }
-  return { outcomes, canContinue: done && !stopped && !state.transportFailed };
+  return {
+    outcomes,
+    canContinue: done && !stopped && !state.transportFailed,
+    ...(done && state.transportFailed
+      ? {
+          transportFailure: {
+            phase: phase.index,
+            reason: `Guest client failed after acknowledgement${failure === undefined ? '' : `: ${failureMessage(failure)}`}`,
+            ...(failure === undefined ? {} : { cause: failure }),
+          },
+        }
+      : {}),
+  };
 }
 
 /** Accumulate only explicitly buffered payloads and expose their original bytes. */
@@ -726,6 +744,7 @@ export async function executeGuestUpdate(
 ): Promise<GuestUpdateResult> {
   const { id, signal, scope, onOutput, phases } = plan;
   const steps: GuestUpdateOutcome[] = [];
+  const transportFailures: { phase: number; reason: string; cause?: unknown }[] = [];
   let skipReason: string | undefined;
   for (const phase of phases) {
     if (!skipReason) {
@@ -747,17 +766,19 @@ export async function executeGuestUpdate(
       continue;
     }
     const evidence = await dispatch(scope, phase, signal, onOutput);
+    if (evidence.transportFailure) transportFailures.push(evidence.transportFailure);
     for (const outcome of evidence.outcomes) {
       steps.push(outcome);
     }
     if (!evidence.canContinue) skipReason = 'Guest update stopped at an earlier phase';
   }
-  const status = steps.some((step) => step.status === 'indeterminate')
-    ? 'indeterminate'
-    : steps.some((step) => 'reason' in step)
-      ? 'partial'
-      : 'completed';
-  return { status, steps };
+  const status =
+    transportFailures.length > 0 || steps.some((step) => step.status === 'indeterminate')
+      ? 'indeterminate'
+      : steps.some((step) => 'reason' in step)
+        ? 'partial'
+        : 'completed';
+  return { status, steps, ...(transportFailures.length ? { transportFailures } : {}) };
 }
 
 /**

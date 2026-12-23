@@ -68,7 +68,22 @@ it.each(['buffered', 'stream'] as const)(
       onOutput: () => {},
     });
     expect(outcome.status).toBe('indeterminate');
-    expect(JSON.stringify(outcome)).toContain(diagnostic);
+    if (outcome.status === 'refused') throw new Error('unexpected refusal');
+    expect(outcome.steps).toEqual(
+      mode === 'stream'
+        ? [
+            { step: [0, 0], status: 'changed' },
+            { step: [0, 1], status: 'completed' },
+          ]
+        : [{ step: [0], status: 'changed' }],
+    );
+    expect(outcome.transportFailures).toEqual([
+      {
+        phase: 0,
+        reason: `Guest client failed after acknowledgement: Guest client failed: ${diagnostic}`,
+        cause: new Error(`Guest client failed: ${diagnostic}`),
+      },
+    ]);
   },
 );
 
