@@ -55,8 +55,35 @@ function stringMap(value: unknown): boolean {
   );
 }
 
+/** Startup tasks have no stable enumeration order and can still be running once the API is ready.
+ * Require every captured task exactly once, with its full resource-free shape.
+ */
+function matchesStartupOperations(left: unknown, right: unknown): boolean {
+  if (typeof left !== 'object' || left === null || Array.isArray(left)) return false;
+  const buckets = left as Record<string, unknown>;
+  const expected = (right as typeof pristine521.operations).success;
+  const remaining = new Set(expected);
+  for (const [status, entries] of Object.entries(buckets)) {
+    if ((status !== 'success' && status !== 'running') || !Array.isArray(entries)) return false;
+    for (const operation of entries as unknown[]) {
+      const match = [...remaining].find((task) =>
+        equal(
+          operation,
+          status === 'running' ? { ...task, status: 'Running', status_code: 103 } : task,
+          'operations.success.0',
+          true,
+        ),
+      );
+      if (!match) return false;
+      remaining.delete(match);
+    }
+  }
+  return remaining.size === 0;
+}
+
 /** JSON structural equality preserves absence and distinguishes every array entry. */
 function equal(left: unknown, right: unknown, path = '', captured = false): boolean {
+  if (captured && path === 'operations') return matchesStartupOperations(left, right);
   if (
     captured &&
     (path === 'version' ||

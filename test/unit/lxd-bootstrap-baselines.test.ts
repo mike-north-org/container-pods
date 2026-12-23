@@ -27,6 +27,40 @@ it('refuses unknown series, extra resources, and changed stable values', () => {
   expect(accepted({ ...pristine610, clustered: true })).toBe(false);
 });
 
+it.each([pristine521, pristine610])(
+  'accepts startup tasks in daemon enumeration order, including a task still running',
+  (fixture) => {
+    const success = [...fixture.operations.success].reverse();
+    const reordered = { ...fixture, operations: { success } };
+    expect(accepted(reordered)).toBe(true);
+    const task = success.pop();
+    if (!task) throw new Error('Missing captured startup task');
+    const running = { ...task, status: 'Running', status_code: 103 };
+    const starting = { ...fixture, operations: { success, running: [running] } };
+    expect(accepted(starting)).toBe(true);
+    expect(pristineDifferences(starting, fixture)).toEqual([]);
+    expect(accepted({ ...starting, operations: { success, running: [] } })).toBe(false);
+    expect(
+      accepted({
+        ...starting,
+        operations: { success, running: [{ ...running, description: 'Creating instance' }] },
+      }),
+    ).toBe(false);
+    expect(
+      accepted({
+        ...starting,
+        operations: {
+          success,
+          running: [{ ...running, resources: { instances: ['/1.0/instances/guest'] } }],
+        },
+      }),
+    ).toBe(false);
+    expect(accepted({ ...starting, operations: { success, running: [running, running] } })).toBe(
+      false,
+    );
+  },
+);
+
 it('requires valid variable fields', () => {
   expect(accepted({ ...pristine610, config: { 'volatile.uuid': 'invalid' } })).toBe(false);
   const observation = structuredClone(pristine610);

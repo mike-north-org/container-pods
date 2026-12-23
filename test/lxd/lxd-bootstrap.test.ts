@@ -130,16 +130,17 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
           command: 'sudo',
           args: ['-u', account, '--', request.command, ...(request.args ?? [])],
         });
-      const outcomes = await bootstrapLxd({
+      const options = {
         rootExec,
-        snapd: { kind: 'require-present' },
+        snapd: { kind: 'require-present' } as const,
         channel,
         preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
-        exclusiveInitialization: true,
+        exclusiveInitialization: true as const,
         readyTimeoutSeconds: 300,
         membership: { account, group },
         accessExec,
-      });
+      };
+      const outcomes = await bootstrapLxd(options);
       expect(
         outcomes.find((outcome) => outcome.step === 'membership'),
         JSON.stringify(outcomes),
@@ -152,6 +153,11 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       ).toMatchObject({
         status: 'already-satisfied',
       });
+      const repeat = await bootstrapLxd(options);
+      expect(
+        repeat.map((outcome) => outcome.status),
+        JSON.stringify(repeat),
+      ).toEqual(Array.from({ length: 6 }, () => 'already-satisfied'));
     } finally {
       const removed = await rootExec({ command: 'userdel', args: ['--', account] });
       expect(removed.exitCode).toBe(0);
