@@ -109,20 +109,35 @@ export async function requestLxd(
   return parseLxdHttpResponse(result.stdout, result.exitCode);
 }
 
-/** Only a confirmed terminal status or an HTTP 404 settles the daemon outcome. */
+/** Only a confirmed terminal status or daemon error settles the outcome. */
 type Observation =
   | { readonly kind: 'success' | 'pending' | 'unknown' }
   | { readonly kind: 'failed' | 'gone'; readonly message: string };
 
 /** Both endpoints return operation metadata. Error envelopes give no operation state. */
 function classifyObservation(response: LxdHttpResponse | undefined): Observation {
-  if (response?.status === 404) return { kind: 'gone', message: 'Operation HTTP 404' };
-  if (response?.status !== 200) return { kind: 'unknown' };
+  if (response?.status !== 200 && response?.status !== 404) return { kind: 'unknown' };
 
   let data: unknown;
   try {
     data = JSON.parse(response.body);
   } catch {
+    return { kind: 'unknown' };
+  }
+  // A proxy's 404 does not establish that the daemon has forgotten the operation.
+  if (response.status === 404) {
+    if (
+      typeof data === 'object' &&
+      data !== null &&
+      'type' in data &&
+      data.type === 'error' &&
+      'error_code' in data &&
+      data.error_code === 404 &&
+      'error' in data &&
+      typeof data.error === 'string' &&
+      data.error.length > 0
+    )
+      return { kind: 'gone', message: 'Operation HTTP 404' };
     return { kind: 'unknown' };
   }
   // LXD can flush HTTP 200 before emitting a deadline error envelope.

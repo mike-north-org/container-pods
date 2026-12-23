@@ -267,7 +267,15 @@ const observationOutcomes = [
     body: '{"metadata":{"status_code":401,"err":"cancelled"}}',
     stop: 'cancelled',
   },
-  { name: 'gone', status: 404, stop: '404' },
+  { name: 'proxy 404', status: 404, body: '<html>not found</html>' },
+  { name: 'malformed 404 envelope', status: 404, body: '{"type":"error","error_code":404}' },
+  { name: 'generic 404', status: 404, body: '{}' },
+  {
+    name: 'gone',
+    status: 404,
+    body: '{"type":"error","error_code":404,"error":"not found"}',
+    stop: '404',
+  },
   { name: 'caller abort', abort: true, stop: 'caller abort' },
 ];
 
