@@ -716,7 +716,8 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
       signal: aborted.signal,
       steps: [install],
     }),
-  ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
+  ).rejects.toBe(reason);
+  expect(reason).toMatchObject({ outcome: 'not-applied' });
   expect(calls).toHaveLength(before);
 });
 
@@ -730,7 +731,8 @@ it('keeps a typed cancellation reason as the cause before guest dispatch', async
     signal: controller.signal,
     steps: [install],
   }).catch((caught: unknown) => caught);
-  expect(error).toMatchObject({ outcome: 'not-applied', cause: reason });
+  expect(error).toBe(reason);
+  expect(error).toMatchObject({ outcome: 'not-applied' });
   expect(writes).toHaveLength(0);
 });
 

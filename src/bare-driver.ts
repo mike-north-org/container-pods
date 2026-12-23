@@ -24,7 +24,6 @@ import {
   isCurrentMutationFailure,
   isMutationError,
   markProviderFailure,
-  redactFailure,
   mutationFailure,
   withMutationContext,
 } from './mutation-error.js';
@@ -200,7 +199,8 @@ function createBareDriver(
     } catch (error) {
       if (!mutating) throw error;
       if (error instanceof BareExecError) {
-        error.message += `: ${failureMessage(error.rejection)}`;
+        if (operation !== 'metadata' && operation !== 'setting')
+          error.message += `: ${failureMessage(error.rejection)}`;
         throw markProviderFailure(error, 'indeterminate');
       }
       if (
@@ -391,34 +391,7 @@ function createBareDriver(
         throw new TypeError('Invalid metadata');
       }
       if (pairs.length === 0) return;
-      try {
-        await fs('metadata', name, [], JSON.stringify(Object.fromEntries(pairs)));
-      } catch (error) {
-        const values = pairs.map(([, value]) => value);
-        if (error instanceof BareExecError) {
-          const sanitized = new BareExecError(error.path, redactFailure(error.rejection, values));
-          sanitized.message = redactFailure(error, values).message;
-          throw markProviderFailure(sanitized, 'indeterminate');
-        }
-        if (
-          error instanceof BareLockError ||
-          error instanceof BareJournalError ||
-          error instanceof PodReplacedError ||
-          error instanceof BarePythonVersionError
-        ) {
-          error.message = redactFailure(error, values).message;
-          if (error.cause !== undefined)
-            Object.defineProperty(error, 'cause', {
-              value: redactFailure(error.cause, values),
-              configurable: true,
-            });
-          throw error;
-        }
-        throw mutationFailure(
-          isCurrentMutationFailure(error) ? error.outcome : 'indeterminate',
-          redactFailure(error, values),
-        );
-      }
+      await fs('metadata', name, [], JSON.stringify(Object.fromEntries(pairs)));
     },
     async samples(name) {
       validateInstanceName(name);
@@ -502,7 +475,7 @@ function createBareDriver(
           return await fn(...args);
         } catch (error) {
           if (isCurrentMutationFailure(error)) throw error;
-          if (error instanceof BareExecError) throw mutationFailure('not-applied', error.rejection);
+          if (error instanceof BareExecError) throw markProviderFailure(error, 'not-applied');
           if (
             error instanceof StartRefusedError ||
             error instanceof PodReplacedError ||

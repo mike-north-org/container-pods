@@ -73,6 +73,7 @@ it.each(['preflight', 'write'] as const)(
 );
 
 it('does not expose submitted configuration in preparation diagnostics', async () => {
+  const cause = new Error('provider diagnostic secret-value');
   const profile = parseNodeProfile({
     storagePools: [{ name: 'pool', driver: 'dir', config: { 'user.token': 'secret-value' } }],
   });
@@ -83,7 +84,7 @@ it('does not expose submitted configuration in preparation diagnostics', async (
     exec: lxdHttpFixture(
       (request) =>
         request.args?.includes('POST')
-          ? Promise.reject(new Error('provider diagnostic secret-value'))
+          ? Promise.reject(cause)
           : Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' }),
       'default',
     ),
@@ -92,10 +93,30 @@ it('does not expose submitted configuration in preparation diagnostics', async (
   expect(result[0]).toMatchObject({
     status: 'failed',
     outcome: 'indeterminate',
-    error: expect.stringContaining('provider diagnostic') as string,
+    error: 'Preparation failed',
   });
   expect(String(result[0]?.status === 'failed' && result[0].error)).not.toContain('secret-value');
-  expect(String(result[0]?.status === 'failed' && result[0].cause)).not.toContain('secret-value');
+  if (result[0]?.status !== 'failed') throw new Error('Expected failure');
+  expect(result[0].cause).toBe(cause);
+});
+
+it('does not compose config echoed by a failed preparation read', async () => {
+  const secret = 'secret-value';
+  const profile = parseNodeProfile({
+    storagePools: [{ name: 'pool', driver: 'dir', config: { 'user.token': secret } }],
+  });
+  if (!profile.ok) throw new Error(profile.error);
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () =>
+      Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: `diagnostic ${secret}` }),
+  });
+  const result = await driver.prepare(profile.value);
+  expect(result[0]?.status).toBe('failed');
+  if (result[0]?.status !== 'failed') throw new Error('Expected failure');
+  expect(result[0].error).not.toContain(secret);
+  expect(String(result[0].cause)).not.toContain(secret);
 });
 
 it('prepares each resource kind through the fake LXD and repeats without writes', async () => {

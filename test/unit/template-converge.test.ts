@@ -590,7 +590,7 @@ it.each([false, true])(
             steps: [{ step: [0], status: 'skipped' }],
             settingsFailure: {
               outcome: 'indeterminate',
-              message: expect.stringContaining('reply lost') as string,
+              message: 'curl transport failed',
             },
           }
         : {

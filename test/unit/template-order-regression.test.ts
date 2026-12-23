@@ -61,18 +61,18 @@ it('writes a literal dash as structured project-scoped environment', async () =>
   ]);
 });
 
-it('does not include environment values in a failed write diagnostic', async () => {
+it('passes through caller-owned errors from an environment write unchanged', async () => {
+  const cause = new Error('provider rejected secret-token');
   const driver = createLxdDriver({
     project: 'scope',
     canStart: () => true,
-    exec: () => Promise.reject(new Error('provider rejected secret-token')),
+    exec: () => Promise.reject(cause),
   });
   const error: unknown = await driver
     .setEnvironment('pod', { TOKEN: 'secret-token' })
     .catch((caught: unknown) => caught);
-  expect(String(error)).toContain('provider rejected');
-  expect(String(error)).not.toContain('secret-token');
-  expect(String((error as Error).cause)).not.toContain('secret-token');
+  expect(error).toBe(cause);
+  expect(cause.message).toBe('provider rejected secret-token');
 });
 
 it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(

@@ -93,7 +93,11 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       throw new BareLockError(bareLockPath(root, name), { cause: result.signal });
     }
     if (result.exitCode !== 0) {
-      throw new Error(`Bare ${operation} failed: ${result.stderr || String(result.exitCode)}`);
+      throw new Error(
+        operation === 'metadata' || operation === 'setting'
+          ? `Bare ${operation} failed`
+          : `Bare ${operation} failed: ${result.stderr || String(result.exitCode)}`,
+      );
     }
     return result.stdout;
   };

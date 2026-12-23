@@ -8,7 +8,6 @@ import {
   isCurrentMutationFailure,
   isMutationError,
   markProviderFailure,
-  redactFailure,
   mutationFailure,
   recordMutationFailure,
   withMutationContext,
@@ -104,10 +103,11 @@ export class LxdCreateIndeterminateError extends MutationError {
     readonly instanceName: string,
     readonly project: string,
     cause?: unknown,
+    includeDiagnostic = true,
   ) {
     super(
       'indeterminate',
-      `LXD ${operation} outcome is indeterminate for ${instanceName} in project ${project}${cause === undefined ? '' : `: ${failureMessage(cause)}`}`,
+      `LXD ${operation} outcome is indeterminate for ${instanceName} in project ${project}${cause === undefined || !includeDiagnostic ? '' : `: ${failureMessage(cause)}`}`,
       { cause },
     );
     this.name = 'LxdCreateIndeterminateError';
@@ -398,7 +398,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       throw error;
     }
   };
-  async function command(args: readonly string[]): Promise<void> {
+  async function command(args: readonly string[], sensitive = false): Promise<void> {
     if (args[0] === 'query' && args.includes('--wait')) {
       const path = args[1];
       const method = args[args.indexOf('--request') + 1];
@@ -420,6 +420,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         scoped,
         method as 'PUT' | 'POST' | 'PATCH' | 'DELETE',
         dataIndex < 0 ? undefined : args[dataIndex + 1],
+        sensitive,
       );
       return;
     }
@@ -430,9 +431,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       throw mutationFailure('indeterminate', error);
     }
     if (result.signal !== null)
-      throw mutationFailure('indeterminate', new Error(`lxc interrupted: ${result.stderr}`));
+      throw mutationFailure(
+        'indeterminate',
+        new Error(sensitive ? 'lxc interrupted' : `lxc interrupted: ${result.stderr}`),
+      );
     if (result.exitCode !== 0)
-      throw mutationFailure('indeterminate', new Error(`lxc failed: ${result.stderr}`));
+      throw mutationFailure(
+        'indeterminate',
+        new Error(sensitive ? 'lxc failed' : `lxc failed: ${result.stderr}`),
+      );
   }
   /** Capture the admission policy once so a pending call cannot change policies. */
   function selectFence() {
@@ -571,7 +578,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       );
     } catch (cause) {
       throw recordMutationFailure(
-        new LxdCreateIndeterminateError(operation, name, project, diagnostic(cause)),
+        new LxdCreateIndeterminateError(operation, name, project, cause, input === undefined),
       );
     }
     if (result.signal !== null)
@@ -580,11 +587,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           operation,
           name,
           project,
-          diagnostic(new Error(result.stderr)),
+          new Error(input === undefined ? result.stderr : 'lxc interrupted'),
         ),
       );
     if (result.exitCode !== 0) {
-      const cause = diagnostic(new Error(`lxc failed: ${result.stderr}`));
+      const cause = new Error(input === undefined ? `lxc failed: ${result.stderr}` : 'lxc failed');
       throw recordMutationFailure(new LxdCreateIndeterminateError(operation, name, project, cause));
     }
   }
@@ -619,10 +626,16 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       throw mutationFailure('not-applied', new Error('Invalid ETag'));
     let response;
     try {
-      response = await requestLxd(options.exec, remote, instancePath(name), {
-        etag,
-        body: JSON.stringify({ config, description }),
-      });
+      response = await requestLxd(
+        options.exec,
+        remote,
+        instancePath(name),
+        {
+          etag,
+          body: JSON.stringify({ config, description }),
+        },
+        true,
+      );
     } catch (error) {
       throw mutationFailure('indeterminate', error);
     }
@@ -631,10 +644,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     if (response.status < 200 || response.status >= 300)
       throw mutationFailure(
         refusal === undefined ? 'indeterminate' : 'failed',
-        new Error(`LXD write HTTP ${String(response.status)}: ${response.body}`),
+        new Error(`LXD write HTTP ${String(response.status)}`),
       );
     try {
-      await waitLxdOperation(options.exec, remote, project, response.body);
+      await waitLxdOperation(options.exec, remote, project, response.body, true);
     } catch (error) {
       throw mutationFailure('indeterminate', error);
     }
@@ -1237,7 +1250,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
             request.args?.includes('--request') &&
             request.args.includes('POST')
           ) {
-            await command(request.args);
+            await command(request.args, true);
             return { exitCode: 0, signal: null, stdout: '', stderr: '' };
           }
           return options.exec(scopeRequest(request));
@@ -1426,16 +1439,22 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       let response;
       if (!/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(result.etag)) throw new TypeError('Invalid ETag');
       try {
-        response = await requestLxd(options.exec, remote, path, {
-          etag: result.etag,
-          body: JSON.stringify({
-            description: record['description'],
-            devices: {
-              ...local,
-              [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
-            },
-          }),
-        });
+        response = await requestLxd(
+          options.exec,
+          remote,
+          path,
+          {
+            etag: result.etag,
+            body: JSON.stringify({
+              description: record['description'],
+              devices: {
+                ...local,
+                [settings.device]: { ...(ownDevice ?? device), 'ipv4.address': settings.address },
+              },
+            }),
+          },
+          true,
+        );
       } catch (error) {
         throw mutationFailure('indeterminate', error);
       }
@@ -1445,10 +1464,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       if (response.status < 200 || response.status >= 300)
         throw mutationFailure(
           refusal === undefined ? 'indeterminate' : 'failed',
-          new Error(`LXD write HTTP ${String(response.status)}: ${response.body}`),
+          new Error(`LXD write HTTP ${String(response.status)}`),
         );
       try {
-        await waitLxdOperation(options.exec, remote, project, response.body);
+        await waitLxdOperation(options.exec, remote, project, response.body, true);
         const observed = await requestLxd(options.exec, remote, path);
         if (observed.status !== 200) throw new Error('Post-write instance read failed');
         const envelope: unknown = JSON.parse(observed.body);
@@ -1585,8 +1604,8 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      try {
-        await command([
+      await command(
+        [
           'query',
           instancePath(name),
           '--request',
@@ -1594,20 +1613,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           '--data',
           JSON.stringify({ config }),
           '--wait',
-        ]);
-      } catch (error) {
-        let message = failureMessage(error);
-        for (const value of Object.values(config)) {
-          if (!value) continue;
-          message = message.replaceAll(value, '[redacted]');
-          const encoded = JSON.stringify(value).slice(1, -1);
-          if (encoded !== value) message = message.replaceAll(encoded, '[redacted]');
-        }
-        throw mutationFailure(
-          isMutationError(error) ? error.outcome : 'indeterminate',
-          new Error(message),
-        );
-      }
+        ],
+        true,
+      );
     },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -1617,23 +1625,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw new TypeError('Invalid metadata key');
       }
       if (pairs.length === 0) return;
-      try {
-        await command([
-          'config',
-          'set',
-          '--',
-          name,
-          ...pairs.map(([key, value]) => `${key}=${value}`),
-        ]);
-      } catch (error) {
-        throw mutationFailure(
-          isCurrentMutationFailure(error) ? error.outcome : 'indeterminate',
-          redactFailure(
-            error,
-            pairs.map(([, value]) => value),
-          ),
-        );
-      }
+      await command(
+        ['config', 'set', '--', name, ...pairs.map(([key, value]) => `${key}=${value}`)],
+        true,
+      );
     },
     /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
     async exec(

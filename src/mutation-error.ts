@@ -46,6 +46,12 @@ export class MutationError extends Error {
   ) {
     super(message, options);
     this.name = 'MutationError';
+    Object.defineProperty(this, 'outcome', {
+      value: outcome,
+      configurable: true,
+      enumerable: false,
+      writable: false,
+    });
   }
 }
 
@@ -74,21 +80,28 @@ export function failureMessage(cause: unknown): string {
   }
 }
 
-/** Redact submitted values from a diagnostic, including their JSON-escaped form. */
-export function redactFailure(cause: unknown, values: readonly string[]): Error {
-  let message = failureMessage(cause);
-  for (const value of values) {
-    if (!value) continue;
-    message = message.replaceAll(value, '[redacted]');
-    const encoded = JSON.stringify(value).slice(1, -1);
-    if (encoded !== value) message = message.replaceAll(encoded, '[redacted]');
+/** Classify extensible errors in place. Non-errors and errors that cannot accept the outcome are wrapped with the original as cause. Conflicting classifications from separate invocations fall back to indeterminate. */
+export function mutationFailure(
+  outcome: MutationOutcome,
+  cause: unknown,
+): Error & { readonly outcome: MutationOutcome } {
+  let isError = false;
+  try {
+    isError = cause instanceof Error;
+  } catch {
+    /* Uninspectable values remain causes. */
   }
-  return new Error(message);
-}
-
-/** Preserve the original diagnostic when classifying a failure. */
-export function mutationFailure(outcome: MutationOutcome, cause: unknown): MutationError {
-  return recordMutationFailure(new MutationError(outcome, failureMessage(cause), { cause }));
+  if (isError) {
+    try {
+      const error = cause as Error;
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'outcome');
+      if (Object.isExtensible(error) && (!descriptor || descriptor.configurable))
+        return markProviderFailure(error, outcome);
+    } catch {
+      /* An inaccessible error remains the original cause. */
+    }
+  }
+  return markProviderFailure(new MutationError(outcome, 'Mutation failed', { cause }), outcome);
 }
 
 /** Attach evidence to a locally constructed provider error without changing its identity. */
@@ -96,6 +109,15 @@ export function markProviderFailure<T extends Error>(
   error: T,
   outcome: MutationOutcome,
 ): T & { readonly outcome: MutationOutcome } {
-  Object.defineProperty(error, 'outcome', { value: outcome, configurable: true, enumerable: true });
+  const previous = Object.getOwnPropertyDescriptor(error, 'outcome')?.value as unknown;
+  const origin = origins.get(error);
+  if (origin !== undefined && origin !== invocation.getStore() && previous !== outcome)
+    outcome = 'indeterminate';
+  Object.defineProperty(error, 'outcome', {
+    value: outcome,
+    configurable: true,
+    enumerable: false,
+    writable: false,
+  });
   return recordMutationFailure(error as T & { readonly outcome: MutationOutcome });
 }

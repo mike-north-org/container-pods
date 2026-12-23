@@ -132,6 +132,49 @@ function withServerVersion(exec: Exec): Exec {
   };
 }
 
+it('does not compose a NIC address echoed by the provider in an error', async () => {
+  const address = '203.0.113.7';
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    if (args.includes('get-default'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: 'local\n', stderr: '' });
+    if (args.includes('remote'))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }),
+        stderr: '',
+      });
+    if (args.includes('PATCH'))
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: `HTTP/1.1 500 Error\r\n\r\n${address}`,
+        stderr: '',
+      });
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout:
+        'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+        JSON.stringify({
+          metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
+        }),
+      stderr: '',
+    });
+  };
+  const driver = createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'p',
+    canStart: () => true,
+  });
+  const error: unknown = await driver
+    .pinIPv4('pod', { device: 'uplink', address })
+    .catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
+  expect(String(error)).not.toContain(address);
+});
+
 it.each([
   { type: 'nic', 'ipv4.address': '192.0.2.4' },
   { type: 'disk', 'ipv4.address': '203.0.113.7' },

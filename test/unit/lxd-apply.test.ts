@@ -159,7 +159,7 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'indeterminate',
-      message: expect.stringContaining('reply lost') as string,
+      message: 'curl transport failed',
     });
     expect(patches).toBe(1);
   });
@@ -598,7 +598,8 @@ describe('LXD apply', () => {
     const error: unknown = await driver
       .apply('pod', request.value)
       .catch((caught: unknown) => caught);
-    expect(error).toMatchObject({ outcome: 'indeterminate', cause });
+    expect(error).toBe(cause);
+    expect(error).toMatchObject({ outcome: 'indeterminate' });
   });
   it.each(['', 'lxc.uts.name = example\n'])(
     'clears CPU weight while preserving other lines: %s',
@@ -813,7 +814,7 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'failed',
-      message: expect.stringContaining('write denied') as string,
+      message: 'LXD write HTTP 403',
     });
   });
   it('reports both settings failed when the combined CPU configuration is refused', async () => {
@@ -1311,7 +1312,7 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'failed',
-      message: expect.stringContaining('denied') as string,
+      message: 'LXD write HTTP 403',
     });
     expect(fake.memoryWrites).toBe(1);
     const unsupported = parseApplyRequest({

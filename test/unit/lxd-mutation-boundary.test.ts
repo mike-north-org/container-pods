@@ -81,9 +81,12 @@ it.each(['create', 'launch'] as const)(
     expect(error).toMatchObject({
       outcome: 'indeterminate',
       name: 'LxdCreateIndeterminateError',
-      message: expect.stringContaining('provider refused') as string,
     });
     expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
+    expect(Object.getOwnPropertyDescriptor(error, 'outcome')).toMatchObject({
+      enumerable: false,
+      writable: false,
+    });
     expect(String(error)).not.toContain('secret-token');
     expect(String((error as Error).cause)).not.toContain('secret-token');
     expect(calls).toHaveLength(1);
@@ -160,7 +163,8 @@ it('reports an accepted operation with a lost wait reply as indeterminate', asyn
       return Promise.reject(cause);
     }),
   });
-  await expect(driver.forceStop('pod')).rejects.toMatchObject({ outcome: 'indeterminate', cause });
+  await expect(driver.forceStop('pod')).rejects.toBe(cause);
+  expect(cause).toMatchObject({ outcome: 'indeterminate' });
   expect(calls).toHaveLength(2);
   expect(calls[1]?.args?.some((arg) => arg.includes('/operations/abc/wait'))).toBe(true);
 });
@@ -201,7 +205,8 @@ it('retains an executor rejection that already has an outcome', async () => {
     canStart: () => true,
     exec: boundaryExec('default', () => Promise.reject(cause)),
   });
-  await expect(driver.forceStop('pod')).rejects.toMatchObject({ outcome: 'indeterminate', cause });
+  await expect(driver.forceStop('pod')).rejects.toBe(cause);
+  expect(cause).toMatchObject({ outcome: 'indeterminate' });
 });
 
 it('reports a restart whose accepted operation stops before failing as indeterminate', async () => {

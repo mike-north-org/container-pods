@@ -20,26 +20,28 @@ it.each(['create', 'launch'] as const)(
         return Promise.reject(new Error('unexpected'));
       },
     });
-    await expect(
-      driver[operation]('image', 'pod', { signal: controller.signal }),
-    ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
+    await expect(driver[operation]('image', 'pod', { signal: controller.signal })).rejects.toBe(
+      reason,
+    );
+    expect(reason).toMatchObject({ outcome: 'not-applied' });
     expect(calls).toBe(0);
   },
 );
 
-it('redacts supplied configuration from both the error message and cause', async () => {
+it('keeps executor rejection as cause without composing its diagnostic', async () => {
+  const cause = new Error('provider denied secret-value');
   const driver = createLxdDriver({
     project: 'default',
     canStart: () => true,
-    exec: () => Promise.reject(new Error('provider denied secret-value')),
+    exec: () => Promise.reject(cause),
   });
   const error: unknown = await driver
     .create('image', 'pod', { config: { 'user.token': 'secret-value' } })
     .catch((failure: unknown) => failure);
   expect(error).toBeInstanceOf(Error);
-  expect(String(error)).toContain('provider denied');
   expect(String(error)).not.toContain('secret-value');
-  expect(String((error as Error).cause)).not.toContain('secret-value');
+  expect((error as Error).cause).toBe(cause);
+  expect(cause.message).toBe('provider denied secret-value');
 });
 
 it('retains an unrenderable create rejection without losing uncertainty', async () => {
@@ -91,10 +93,8 @@ it('does not inherit an outcome from a config getter before creation', async () 
       throw reason;
     },
   };
-  await expect(driver.create('image', 'pod', options)).rejects.toMatchObject({
-    outcome: 'not-applied',
-    cause: reason,
-  });
+  await expect(driver.create('image', 'pod', options)).rejects.toBe(reason);
+  expect(reason).toMatchObject({ outcome: 'not-applied' });
   expect(calls).toBe(0);
 });
 
@@ -116,10 +116,8 @@ it.each(['create', 'launch'] as const)(
         throw reason;
       },
     };
-    await expect(driver[operation]('image', 'pod', options)).rejects.toMatchObject({
-      outcome: 'not-applied',
-      cause: reason,
-    });
+    await expect(driver[operation]('image', 'pod', options)).rejects.toBe(reason);
+    expect(reason).toMatchObject({ outcome: 'not-applied' });
     expect(calls).toBe(0);
   },
 );
@@ -162,10 +160,11 @@ it.each([
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.create('image', 'pod', { config })).rejects.toMatchObject({
-    outcome: 'not-applied',
-    cause: expect.any(TypeError) as TypeError,
-  });
+  const error: unknown = await driver
+    .create('image', 'pod', { config })
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(TypeError);
+  expect(error).toMatchObject({ outcome: 'not-applied' });
   expect(calls).toBe(0);
 });
 
@@ -186,10 +185,8 @@ it('uses the original cancellation signal throughout the fence', async () => {
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.launch('image', 'pod', options)).rejects.toMatchObject({
-    outcome: 'not-applied',
-    cause: first.signal.reason as unknown,
-  });
+  await expect(driver.launch('image', 'pod', options)).rejects.toBe(first.signal.reason);
+  expect(first.signal.reason as unknown).toMatchObject({ outcome: 'not-applied' });
   expect(calls).toBe(0);
 });
 
@@ -231,9 +228,11 @@ it('validates config before the fence and never exposes input in failures', asyn
       return Promise.reject(new Error('secret'));
     },
   });
-  await expect(
-    driver.launch('image', 'pod', { config: { bad: 2 } as unknown as Record<string, string> }),
-  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
+  const invalid: unknown = await driver
+    .launch('image', 'pod', { config: { bad: 2 } as unknown as Record<string, string> })
+    .catch((error: unknown) => error);
+  expect(invalid).toBeInstanceOf(TypeError);
+  expect(invalid).toMatchObject({ outcome: 'not-applied' });
   expect(fences).toBe(0);
   await expect(
     driver.launch('image', 'pod', { config: { 'user.key': 'secret' } }),
@@ -288,10 +287,10 @@ it('honors cancellation during the fence before dispatch', async () => {
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.launch('image', 'pod', { signal: controller.signal })).rejects.toMatchObject({
-    outcome: 'not-applied',
-    cause: controller.signal.reason as unknown,
-  });
+  await expect(driver.launch('image', 'pod', { signal: controller.signal })).rejects.toBe(
+    controller.signal.reason,
+  );
+  expect(controller.signal.reason as unknown).toMatchObject({ outcome: 'not-applied' });
   expect(calls).toBe(0);
 });
 

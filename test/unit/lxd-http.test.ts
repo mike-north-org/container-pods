@@ -316,7 +316,8 @@ it('classifies a lost operation wait after acceptance as indeterminate', async (
       'PUT',
       '{}',
     ),
-  ).rejects.toMatchObject({ outcome: 'indeterminate', cause });
+  ).rejects.toBe(cause);
+  expect(cause).toMatchObject({ outcome: 'indeterminate' });
   expect(calls).toBe(2);
 });
 
