@@ -74,6 +74,18 @@ export function failureMessage(cause: unknown): string {
   }
 }
 
+/** Redact submitted values from a diagnostic, including their JSON-escaped form. */
+export function redactFailure(cause: unknown, values: readonly string[]): Error {
+  let message = failureMessage(cause);
+  for (const value of values) {
+    if (!value) continue;
+    message = message.replaceAll(value, '[redacted]');
+    const encoded = JSON.stringify(value).slice(1, -1);
+    if (encoded !== value) message = message.replaceAll(encoded, '[redacted]');
+  }
+  return new Error(message);
+}
+
 /** Preserve the original diagnostic when classifying a failure. */
 export function mutationFailure(outcome: MutationOutcome, cause: unknown): MutationError {
   return recordMutationFailure(new MutationError(outcome, failureMessage(cause), { cause }));

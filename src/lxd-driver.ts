@@ -8,6 +8,7 @@ import {
   isCurrentMutationFailure,
   isMutationError,
   markProviderFailure,
+  redactFailure,
   mutationFailure,
   recordMutationFailure,
   withMutationContext,
@@ -1616,13 +1617,23 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw new TypeError('Invalid metadata key');
       }
       if (pairs.length === 0) return;
-      await command([
-        'config',
-        'set',
-        '--',
-        name,
-        ...pairs.map(([key, value]) => `${key}=${value}`),
-      ]);
+      try {
+        await command([
+          'config',
+          'set',
+          '--',
+          name,
+          ...pairs.map(([key, value]) => `${key}=${value}`),
+        ]);
+      } catch (error) {
+        throw mutationFailure(
+          isCurrentMutationFailure(error) ? error.outcome : 'indeterminate',
+          redactFailure(
+            error,
+            pairs.map(([, value]) => value),
+          ),
+        );
+      }
     },
     /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
     async exec(

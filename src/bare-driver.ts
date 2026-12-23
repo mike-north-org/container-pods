@@ -24,6 +24,7 @@ import {
   isCurrentMutationFailure,
   isMutationError,
   markProviderFailure,
+  redactFailure,
   mutationFailure,
   withMutationContext,
 } from './mutation-error.js';
@@ -384,7 +385,34 @@ function createBareDriver(
         throw new TypeError('Invalid metadata');
       }
       if (pairs.length === 0) return;
-      await fs('metadata', name, [], JSON.stringify(Object.fromEntries(pairs)));
+      try {
+        await fs('metadata', name, [], JSON.stringify(Object.fromEntries(pairs)));
+      } catch (error) {
+        const values = pairs.map(([, value]) => value);
+        if (error instanceof BareExecError) {
+          const sanitized = new BareExecError(error.path, redactFailure(error.rejection, values));
+          sanitized.message = redactFailure(error, values).message;
+          throw markProviderFailure(sanitized, 'indeterminate');
+        }
+        if (
+          error instanceof BareLockError ||
+          error instanceof BareJournalError ||
+          error instanceof PodReplacedError ||
+          error instanceof BarePythonVersionError
+        ) {
+          error.message = redactFailure(error, values).message;
+          if (error.cause !== undefined)
+            Object.defineProperty(error, 'cause', {
+              value: redactFailure(error.cause, values),
+              configurable: true,
+            });
+          throw error;
+        }
+        throw mutationFailure(
+          isCurrentMutationFailure(error) ? error.outcome : 'indeterminate',
+          redactFailure(error, values),
+        );
+      }
     },
     async samples(name) {
       validateInstanceName(name);

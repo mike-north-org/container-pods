@@ -9,6 +9,24 @@ import { applyCpuWeight } from '../../src/lxd/cpu-weight.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
 
+it.each(['lxd', 'bare'] as const)(
+  'redacts metadata values from %s write diagnostics and causes',
+  async (kind) => {
+    const exec: Exec = () => Promise.reject(new Error('provider diagnostic secret-value'));
+    const driver =
+      kind === 'lxd'
+        ? createLxdDriver({ project: 'default', canStart: () => true, exec })
+        : createBareLinuxDriver({ python: '/python', root: '/pods', startFence: () => true, exec });
+    const error: unknown = await driver
+      .setMetadata('pod', { key: 'secret-value' })
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ outcome: 'indeterminate' });
+    expect(String(error)).toContain('provider diagnostic');
+    expect(String(error)).not.toContain('secret-value');
+    expect(String((error as Error).cause)).not.toContain('secret-value');
+  },
+);
+
 /** Supply connection observations while exercising the actual write request. */
 function lxdWriteBoundary(write: Exec): Exec {
   const host = new FakeLxd('default');
