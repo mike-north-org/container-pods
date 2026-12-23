@@ -10,6 +10,33 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('keeps the constructed remote when options change during a force removal', async () => {
+    const calls: ExecRequest[] = [];
+    const connection = {
+      remote: 'first',
+      endpoint: { kind: 'unix' as const, socketPath: '/run/lxd/socket' },
+    };
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      if (calls.length === 1) {
+        await Promise.resolve();
+        connection.remote = 'second';
+      }
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout: '{"status":"Running","ephemeral":false}',
+        stderr: '',
+      };
+    };
+    const driver = createLxdDriver({ project: 'default', connection, exec, canStart: () => true });
+    await driver.forceRemove('ctr-1');
+    expect(calls.map((call) => call.args?.join(' '))).toEqual([
+      expect.stringContaining('first:/1.0/instances/ctr-1?project=default'),
+      expect.stringContaining('first:/1.0/instances/ctr-1/state?project=default'),
+      expect.stringContaining('first:/1.0/instances/ctr-1?project=default'),
+    ]);
+  });
   it('pins explicit connections without transport discovery', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {

@@ -235,7 +235,8 @@ export interface LxdDriverOptions {
  */
 export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
-  const connection = options.connection;
+  // Retain the selected alias even if the caller later mutates its options.
+  const connection = options.connection && { ...options.connection };
   if (connection && (!connection.remote || /[=:\0]/.test(connection.remote)))
     throw new TypeError('Invalid LXD remote name');
   const endpoint = connection?.endpoint;
