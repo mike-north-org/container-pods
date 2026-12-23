@@ -291,14 +291,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
       else if (args[separator + 1]?.endsWith(':')) {
         if (args[separator + 1] !== prefix) throw new Error('Conflicting LXD remote');
       } else args.splice(separator + 1, 0, prefix);
-    } else if (op === 'operation') args.push(prefix);
+    } else if (op === 'operation') args.push('--', prefix);
     else if (op === 'import') {
       // Import selects its daemon from a standalone remote before the archive.
       args.splice(args.indexOf('--') + 1, 0, prefix);
     } else if (op === 'init' || op === 'launch') pin(args.length - 1);
     else if (op === 'config') {
       const separator = args.indexOf('--');
-      pin(separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2);
+      const operand = separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2;
+      pin(operand);
+      if (separator < 0) args.splice(operand, 0, '--');
     } else if (['start', 'restart', 'pause', 'exec'].includes(op ?? ''))
       pin(args.indexOf('--') + 1);
     else throw new Error('Unsupported explicitly scoped LXD command');

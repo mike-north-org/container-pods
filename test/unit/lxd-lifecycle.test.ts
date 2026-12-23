@@ -10,6 +10,49 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('treats a dash-prefixed explicit remote as an operand for operation listing', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: '-node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.pendingOperations('ctr-1');
+    await driver.addTunDevice('ctr-1');
+    await driver.addDiskDevice('ctr-1', 'data', { source: '/source', target: '/target' });
+    expect(calls[0]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'chosen',
+      'operation',
+      'list',
+      '--format=json',
+      '--',
+      '-node:',
+    ]);
+    expect(calls[2]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'chosen',
+      'config',
+      'device',
+      'add',
+      '--',
+      '-node:ctr-1',
+      'data',
+      'disk',
+      'source=/source',
+      'path=/target',
+      'readonly=false',
+    ]);
+  });
   it('scopes inventory and configuration reads to the explicit remote', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
@@ -95,6 +138,7 @@ describe('LXD lifecycle boundaries', () => {
         'operation',
         'list',
         '--format=json',
+        '--',
         'node:',
       ],
       [
@@ -190,6 +234,7 @@ describe('LXD lifecycle boundaries', () => {
         'config',
         'device',
         'add',
+        '--',
         'node:ctr-1',
         'data',
         'disk',
@@ -205,6 +250,7 @@ describe('LXD lifecycle boundaries', () => {
         'config',
         'device',
         'add',
+        '--',
         'node:ctr-1',
         'proxy',
         'proxy',
