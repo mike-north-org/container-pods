@@ -5,6 +5,24 @@ import { hasPendingOperation } from '../../src/lxd/operations.js';
 import { LxdOperationObservationError } from '../../src/index.js';
 
 describe('pending LXD operations', () => {
+  it('examines references when the status code is null', () => {
+    const rows = JSON.stringify([
+      { status_code: null, metadata: { entity_url: '/1.0/instances/ctr-1' } },
+    ]);
+    expect(hasPendingOperation(rows, 'ctr-1', 'default')).toEqual({ pending: true, skipped: 0 });
+  });
+  it('keeps valid rows and reports invalid rows while accepting null status codes', async () => {
+    const rows = [
+      { status_code: null },
+      { status_code: 'invalid' },
+      { status_code: 103, metadata: { entity_url: '/1.0/instances/ctr-1' } },
+    ];
+    const exec: Exec = () =>
+      Promise.resolve({ exitCode: 0, signal: null, stdout: JSON.stringify(rows), stderr: '' });
+    const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
+    expect(await driver.pendingOperations('ctr-1')).toEqual({ pending: true, skipped: 1 });
+  });
+
   it('forwards the origin and reports typed observation failures', async () => {
     const ref = (url: string) =>
       JSON.stringify([{ status_code: 103, metadata: { entity_url: url } }]);
@@ -18,15 +36,10 @@ describe('pending LXD operations', () => {
     const same = make(() =>
       Promise.resolve(result(ref('https://example.com/1.0/instances/ctr-1'))),
     );
-    expect(await same.pendingOperations('ctr-1', { resourceOrigin: 'https://example.com' })).toBe(
-      true,
-    );
+    expect(
+      await same.pendingOperations('ctr-1', { resourceOrigin: 'https://example.com' }),
+    ).toEqual({ pending: true, skipped: 0 });
     const cases: [Exec, string, string?][] = [
-      [
-        () => Promise.resolve(result(ref('https://other.example/1.0/instances/ctr-1'))),
-        'untrusted-origin',
-        'https://example.com',
-      ],
       [
         () => Promise.resolve(result(ref('https://example.com/1.0/instances/ctr-1'))),
         'untrusted-origin',
@@ -36,21 +49,6 @@ describe('pending LXD operations', () => {
       [() => Promise.reject(new Error('failed')), 'read-failed'],
       [() => Promise.resolve(result('', 1)), 'read-failed'],
       [() => Promise.resolve(result('', null, 'SIGTERM')), 'read-failed'],
-      [
-        () =>
-          Promise.resolve(
-            result(
-              JSON.stringify([
-                { status_code: 103, metadata: { entity_url: '/1.0/instances/ctr-1' } },
-                {
-                  status_code: 103,
-                  metadata: { entity_url: '/1.0/instances/ctr-1?project=default;broken=1' },
-                },
-              ]),
-            ),
-          ),
-        'invalid-resource',
-      ],
     ];
     for (const [exec, reason, resourceOrigin] of cases) {
       const promise = make(exec).pendingOperations(
@@ -74,13 +72,22 @@ describe('pending LXD operations', () => {
     [{ status_code: 103, resources: { instances: ['/1.0/instances/ctr-1-extra'] } }, false],
     [{ status_code: 200, metadata: { entity_url: '/1.0/instances/ctr-1' } }, false],
   ])('matches exact resource paths', async (operation, expected) => {
-    expect(await driver([operation]).pendingOperations('ctr-1')).toBe(expected);
+    expect(await driver([operation]).pendingOperations('ctr-1')).toEqual({
+      pending: expected,
+      skipped: 0,
+    });
   });
 
-  it.each([{}, [{ status_code: '103' }], [{ status_code: 103, resources: { instances: 1 } }]])(
-    'rejects malformed observations',
+  it('rejects a malformed list', async () => {
+    await expect(driver({}).pendingOperations('ctr-1')).rejects.toThrow();
+  });
+  it.each([[{ status_code: '103' }], [{ status_code: 103, resources: { instances: 1 } }]])(
+    'counts malformed rows',
     async (output) => {
-      await expect(driver(output).pendingOperations('ctr-1')).rejects.toThrow();
+      await expect(driver([output]).pendingOperations('ctr-1')).resolves.toEqual({
+        pending: false,
+        skipped: 1,
+      });
     },
   );
 });
@@ -92,18 +99,27 @@ describe('operation URL target scope', () => {
     const completed = JSON.stringify([
       { status_code: 200, metadata: { entity_url: 'https://example.com/1.0/instances/ctr-1' } },
     ]);
-    expect(hasPendingOperation(completed, 'ctr-1', 'default')).toBe(false);
+    expect(hasPendingOperation(completed, 'ctr-1', 'default')).toEqual({
+      pending: false,
+      skipped: 0,
+    });
     const original = JSON.stringify([
       { status_code: 200, metadata: { original_entity_url: 'relative/path' } },
     ]);
-    expect(hasPendingOperation(original, 'ctr-1', 'default')).toBe(false);
+    expect(hasPendingOperation(original, 'ctr-1', 'default')).toEqual({
+      pending: false,
+      skipped: 0,
+    });
     const resources = JSON.stringify([
       { status_code: 200, resources: { instances: ['https://example.com/1.0/instances/ctr-1'] } },
     ]);
-    expect(hasPendingOperation(resources, 'ctr-1', 'default')).toBe(false);
+    expect(hasPendingOperation(resources, 'ctr-1', 'default')).toEqual({
+      pending: false,
+      skipped: 0,
+    });
   });
   it('validates later active rows after a match', () => {
-    expect(() =>
+    expect(
       hasPendingOperation(
         JSON.stringify([
           { status_code: 103, metadata: { entity_url: '/1.0/instances/ctr-1' } },
@@ -112,19 +128,19 @@ describe('operation URL target scope', () => {
         'ctr-1',
         'default',
       ),
-    ).toThrow();
+    ).toEqual({ pending: true, skipped: 1 });
   });
   it('accepts absolute references only at the supplied origin', () => {
     expect(
       hasPendingOperation(output('https://example.com/1.0/instances/ctr-1'), 'ctr-1', 'default', {
         resourceOrigin: 'https://example.com',
       }),
-    ).toBe(true);
-    expect(() =>
+    ).toEqual({ pending: true, skipped: 0 });
+    expect(
       hasPendingOperation(output('https://other.example/1.0/instances/ctr-1'), 'ctr-1', 'default', {
         resourceOrigin: 'https://example.com',
       }),
-    ).toThrow();
+    ).toEqual({ pending: false, skipped: 1 });
   });
   it.each([
     '/1.0/instances/ctr-1#fragment',
@@ -133,21 +149,27 @@ describe('operation URL target scope', () => {
     '/1.0/instances/ctr-1?project=%zz',
     '/1.0/instances/ctr-1?project=%ff',
   ])('rejects unsafe reference %s', (url) => {
-    expect(() =>
+    expect(
       hasPendingOperation(output(url), 'ctr-1', 'default', {
         resourceOrigin: 'https://example.com',
       }),
-    ).toThrow(LxdOperationObservationError);
+    ).toEqual({ pending: false, skipped: 1 });
   });
   it('distinguishes projects and treats a missing project as default', () => {
     expect(
       hasPendingOperation(output('/1.0/instances/ctr-1?project=project-a'), 'ctr-1', 'project-a'),
-    ).toBe(true);
+    ).toEqual({ pending: true, skipped: 0 });
     expect(
       hasPendingOperation(output('/1.0/instances/ctr-1?project=project-b'), 'ctr-1', 'project-a'),
-    ).toBe(false);
-    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'project-a')).toBe(false);
-    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'default')).toBe(true);
+    ).toEqual({ pending: false, skipped: 0 });
+    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'project-a')).toEqual({
+      pending: false,
+      skipped: 0,
+    });
+    expect(hasPendingOperation(output('/1.0/instances/ctr-1'), 'ctr-1', 'default')).toEqual({
+      pending: true,
+      skipped: 0,
+    });
   });
   it('matches encoded names and documented children without matching siblings', () => {
     expect(
@@ -156,24 +178,27 @@ describe('operation URL target scope', () => {
         'ctr-1',
         'project-a',
       ),
-    ).toBe(true);
+    ).toEqual({ pending: true, skipped: 0 });
     expect(
       hasPendingOperation(
         output('/1.0/containers/ctr-1/snapshots/s1?project=project-a'),
         'ctr-1',
         'project-a',
       ),
-    ).toBe(true);
+    ).toEqual({ pending: true, skipped: 0 });
     expect(
       hasPendingOperation(
         output('/1.0/instances/ctr-1-extra/backups/b1?project=project-a'),
         'ctr-1',
         'project-a',
       ),
-    ).toBe(false);
+    ).toEqual({ pending: false, skipped: 0 });
   });
   it('rejects ambiguous relative resource references', () => {
-    expect(() => hasPendingOperation(output('1.0/instances/ctr-1'), 'ctr-1', 'default')).toThrow();
+    expect(hasPendingOperation(output('1.0/instances/ctr-1'), 'ctr-1', 'default')).toEqual({
+      pending: false,
+      skipped: 1,
+    });
   });
 
   it.each([
@@ -183,6 +208,9 @@ describe('operation URL target scope', () => {
     '/1.0/instances/ctr-1%2Fbackups/b1',
     '/1.0/instances/ctr-1?project=default&project=other',
   ])('rejects ambiguous URL %s', (url) => {
-    expect(() => hasPendingOperation(output(url), 'ctr-1', 'default')).toThrow();
+    expect(hasPendingOperation(output(url), 'ctr-1', 'default')).toEqual({
+      pending: false,
+      skipped: 1,
+    });
   });
 });

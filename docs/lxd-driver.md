@@ -1,0 +1,196 @@
+## LXD driver
+
+`forceRemove` stops a running instance before deleting it. If a later deletion
+or observation fails, it throws `LxdForceRemovePartialError`, whose
+`instanceName` identifies the stopped instance and whose `cause` is the
+underlying error. The driver does not restart the instance.
+
+Guest `exec` and `execStream` default to `--force-noninteractive`; pass
+`forceNoninteractive: false` to omit that flag for a call.
+
+To avoid client configuration discovery, provide `connection` alongside the
+project: set `remote` to the lxc alias and `endpoint` to either a Unix socket
+path or an HTTPS URL and client certificate, key, and server certificate paths
+on the exec node. Conditional HTTP writes verify that the alias and endpoint
+identify the same daemon and principal before writing.
+
+### Host tools
+
+Remote discovery uses `printenv`, `env`, `lxc`, `which`, `readlink -f`, `test`, and (for HTTPS) `cat`. Conditional HTTP uses `curl` 7.76.0 or later with `--fail-with-body`. Live CPU enforcement uses `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and host cgroup write access. Export uses `sh`, `mktemp`, `rm`, and `mv` supporting `-fT`. These tools run where the supplied `Exec` runs.
+
+The concrete LXD driver accepts an optional `streamingExec` transport and
+exposes `execStream(name, argv, settings, sink)` for noninteractive guest
+commands. Both transports must preserve scoped requests and use the same node,
+default remote and LXD client configuration. The sink receives byte chunks from
+stdout and stderr; the transport awaits it and bounds buffering, preserving
+order within each channel. Callbacks on different channels may overlap, and
+their ordering is unspecified. Successful completion waits for output and
+callbacks. Cancellation rejects with its reason and sink rejection with its
+error, after pending callbacks settle. Either can leave guest effects; ending
+the client does not establish that the guest command stopped. The caller owns
+the transport, cancellation and recovery policy. Buffered `exec` also accepts
+binary stdin. Guest execution defaults to noninteractive; lifecycle execution
+retains its terminal.
+
+`createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
+`Exec` against the specified project on the client's default remote. The required
+`canStart(name)` fence is consulted before launch, start, restart and resume
+unless `canStartIdentity` is supplied; it may be asynchronous. Pass a function returning `true`
+when no fence is needed. A refusal throws `StartRefusedError`. Callers must
+serialize lifecycle operations for each name, including across a resume
+state check and unfreeze request. Stop requires a timeout in seconds and does
+not force; force operations are separate methods.
+
+`start`, `stop`, `forceStop`, `pause`, `resume`, `restart`, `remove` and
+`forceRemove` accept `expectedInstanceId` in their options (alongside
+`timeoutSeconds` for stop). A different or unreported identity raises
+`PodReplacedError`, which carries the expected and actual identities. `launch`
+and `create` do not accept an expected identity. Opt in to `canStartIdentity`
+to receive `{ name, instanceId? }`; it replaces the name-only `canStart`
+callback when supplied and may require an observation before the fence.
+LXD checks identity before dispatch, but replacement can still
+occur between the check and request, so callers must serialize lifecycle changes.
+The driver addresses the daemon resolved by the caller's client configuration on
+each request; identity guarantees assume that configuration remains stable while
+operations are pending.
+
+Resource samples omit zero CPU, memory, swap and disk counters because LXD may
+use zero when accounting is unavailable; missing and sentinel values are also
+unavailable. CPU time is an exact `bigint`; memory, swap, and disk gauges are
+numbers. Malformed CPU data is omitted without discarding other measurements.
+Stopped live counters are omitted. `pendingOperations(name, options)`
+checks exact instance and child snapshot or backup references in active operations.
+Absolute references are accepted only at the caller-confirmed `resourceOrigin`;
+they are never followed. Malformed rows are counted in `skipped`; null status
+codes are inspected as potentially pending. A malformed list or read failure
+throws `LxdOperationObservationError`. A false `pending` with skipped rows is
+incomplete, and even a complete result is a point-in-time observation,
+not a fence against later operations. Capabilities describe controls
+the driver can configure, not whether a particular node can enforce them.
+Export writes an instance-only node-local archive through a staging directory;
+import takes a caller-selected storage pool.
+Archive publication stages in the destination's own directory so replacement
+uses a same-filesystem rename. IPv4 pinning takes
+the NIC device name from the caller, and inventory reports IPv4 by device.
+`get(name)` returns undefined for an absent exact instance and throws
+`LxdWrongInstanceTypeError` for another instance type; `requireInstance(name)`
+throws `LxdInstanceNotFoundError` on absence. Invalid or ambiguous inventory
+raises `LxdInventoryError`. Absence is a point-in-time observation subject to
+the caller's LXD permissions. `ipv4ByInterface` reports IPv4 addresses and
+scopes in source order for each observed guest interface, including interfaces
+without a device mapping and empty address lists. It is absent when network
+state is unavailable. Address selection and reachability remain caller choices;
+`ipv4ByDevice` continues to contain only mapped global addresses.
+
+### Ordered guest updates
+
+`updateGuest(driver, name, options)` takes a concrete `LxdDriver`, the exact
+`expectedInstanceId` from inventory, and an ordered list of `GuestUpdateStep`
+values. It snapshots and validates the plan, checks for a running container on
+the driver's project and daemon, and probes the guest before dispatching changes.
+The guest needs Python 3.9 or later with Linux directory-relative operations and
+`flock`. Plans with systemd actions also need a reachable guest system manager.
+The updater rechecks the exact instance before each dispatch. Callers must
+serialize lifecycle changes, configuration writes, and outer updates for that
+instance across the whole operation. The lookup is a point-in-time observation.
+The client's remote configuration must not change while an update runs.
+
+```ts
+import { updateGuest } from 'container-pods';
+
+declare const driver: Parameters<typeof updateGuest>[0];
+declare const name: string;
+declare const expectedInstanceId: string;
+declare const signal: AbortSignal;
+
+const update = await updateGuest(driver, name, {
+  expectedInstanceId,
+  signal,
+  steps: [
+    {
+      kind: 'locked',
+      path: '/run/example-update.lock',
+      waitSeconds: 2,
+      createMode: 0o600,
+      steps: [
+        {
+          kind: 'install-file',
+          path: '/etc/example.conf',
+          bytes: new TextEncoder().encode('enabled=true\n'),
+          mode: 0o644,
+          uid: 0,
+          gid: 0,
+          expected: { absent: true },
+        },
+      ],
+    },
+  ],
+});
+```
+
+- `install-file` publishes exact bytes, mode, and numeric ownership by atomic
+  same-filesystem rename. It can require absence or compare expected bytes before
+  replacement. A mismatch leaves the destination unchanged. Matching contents,
+  mode, and ownership return `already-satisfied` after any precondition succeeds.
+  Publication works on regular files under existing, root-owned parents without
+  group or other write access. Paths are absolute, with symlinks refused in
+  the parents and destination. Atomic visibility covers one file. Callers own
+  cross-file rollback and power-loss recovery.
+- `run` takes literal `argv`, an absolute `cwd`, and `as` with numeric `uid`,
+  `gid`, and `supplementaryGroups`. Optional `env` overrides the guest exec
+  environment directly. Supply `stdin` as bytes. `output: 'buffered'` returns
+  an `ExecResult` with text and original bytes after acknowledgement.
+  `output: 'stream'` requires a configured `streamingExec` and `onOutput`.
+  The awaited sink receives `{ step, channel, bytes }` before exit, in order
+  within a channel. A sink rejection ends observation and can leave guest effects.
+- `locked` holds one exclusive guest `flock` across its file and run steps,
+  including comparisons and synchronous commands. `waitSeconds: 0` tries once.
+  The root-owned, regular, singly linked lock inode stays in place. `createMode`
+  applies on creation, and group or other write permissions are refused. Every
+  writer of protected state must cooperate on that inode. Keep it out of any
+  replacement plan and finish work under the lock before returning from a
+  command. A child receives no lock descriptor and must avoid waiting for
+  another holder of that lock. The guest supervisor holds the lock through
+  foreground payload completion if the client disconnects.
+- `systemd` takes `daemon-reload` or one of `enable`, `disable`, `start`, `stop`,
+  and `restart` with a literal unit name including its suffix. These actions run
+  outside lock batches. Enable and disable use system scope with reload and
+  activation left to explicit steps. Observed matching state can skip enable,
+  disable, start, or stop. Reload and restart report command completion. A
+  successful start job leaves application readiness to a caller probe.
+  [systemctl reference](https://manpages.ubuntu.com/manpages/noble/man1/systemctl.1.html)
+
+`GuestUpdateResult` reports `refused` with preflight blockers, `completed` when
+the plan succeeds, `partial` after a known failure or stop, or `indeterminate`
+when the guest's effects or lock release are unconfirmed. Outcomes use zero-based
+step paths such as `[2, 0]` for the first child of a lock batch at index 2.
+Lock contention or setup failure uses the batch's own path. A confirmed failure
+skips later steps. `changed-with-cleanup-failure` confirms file publication and
+reports the staging cleanup error that stopped the plan. A lost reply preserves
+acknowledged outcomes. Unconfirmed
+children of a dispatched batch can have run, while later undispatched phases
+are skipped. Cancellation before the first write rejects with the signal's
+reason. After dispatch the result reports the evidence received. The caller
+must establish that the previous update is quiescent before acting on an
+indeterminate result. Ending the client leaves remote termination unverified.
+
+## Preparing an LXD node
+
+`parseNodeProfile` snapshots the projects, storage pools, networks and LXD
+profiles supplied by the caller. Pass its successful result to
+`driver.prepare`. Every object it creates is reported, including the default
+profile LXD implicitly creates with a project. Existing objects are never
+modified. An item is `created` or `present` only after a read-back shows a ready
+object of the requested kind, in the requested project, matching every listed
+key; otherwise it reports a conflict or failure. Acknowledged creates whose
+read-back differs or fails are reported as `created-mismatch` or
+`created-unverified`, respectively; `conflict` applies only to existing objects.
+Errors do not prevent later
+items from being attempted. Callers must serialize preparation with other
+changes to the same resources; reads and creates are separate requests.
+Networks and profiles use the driver's project; projects and pools are global.
+When a project feature would redirect a scoped resource to the default project,
+preparation fails that item without writing. Preparation's result must not
+misreport what exists: read-back establishes the result and `created-mismatch`
+identifies rewritten keys. Pre-write refusal of known generated values is
+best-effort and does not attempt to enumerate every LXD rewrite.

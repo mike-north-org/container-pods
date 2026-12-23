@@ -3,6 +3,45 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec } from '../../src/exec.js';
 
 describe('LXD resource samples', () => {
+  it('ignores malformed CPU on stopped instances while preserving disk', async () => {
+    expect(
+      await driver({ status: 'Stopped', cpu: 'invalid', disk: { root: { usage: 8 } } }).samples(
+        'ctr-1',
+      ),
+    ).toEqual({ diskBytes: { root: 8 } });
+  });
+  it('preserves exact CPU counters beyond the safe integer range', async () => {
+    const exec: Exec = () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout:
+          '{"status":"Running","cpu":{"usage":9007199254740993},"memory":{"usage":4},"disk":{"root":{"usage":8}}}',
+        stderr: '',
+      });
+    const sample = await createLxdDriver({
+      project: 'default',
+      exec,
+      canStart: () => true,
+    }).samples('ctr-1');
+    expect(sample).toEqual({
+      cpuNanoseconds: 9007199254740993n,
+      memoryBytes: 4,
+      diskBytes: { root: 8 },
+    });
+  });
+
+  it('retains memory and disk when CPU is malformed', async () => {
+    expect(
+      await driver({
+        status: 'Running',
+        cpu: { usage: 'bad' },
+        memory: { usage: 4 },
+        disk: { root: { usage: 8 } },
+      }).samples('ctr-1'),
+    ).toEqual({ memoryBytes: 4, diskBytes: { root: 8 } });
+  });
+
   function driver(state: unknown) {
     const exec: Exec = () =>
       Promise.resolve({ exitCode: 0, signal: null, stdout: JSON.stringify(state), stderr: '' });
@@ -17,7 +56,7 @@ describe('LXD resource samples', () => {
         memory: { usage: 0, swap_usage: -1 },
         disk: { root: { usage: 512 }, other: { usage: 0 } },
       }).samples('ctr-1'),
-    ).toEqual({ cpuNanoseconds: 120, diskBytes: { root: 512 } });
+    ).toEqual({ cpuNanoseconds: 120n, diskBytes: { root: 512 } });
   });
 
   it('omits ambiguous zero CPU, swap, memory and disk in a live state', async () => {
@@ -82,7 +121,7 @@ describe('LXD resource samples', () => {
     expect(new Set(capabilities).size).toBe(capabilities.length);
   });
 
-  it.each([{ cpu: { usage: -2 } }, { memory: { usage: '1' } }, { disk: [] }])(
+  it.each([{ memory: { usage: '1' } }, { disk: [] }])(
     'rejects malformed counters',
     async (state) => {
       await expect(driver(state).samples('ctr-1')).rejects.toThrow();

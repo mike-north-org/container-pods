@@ -76,5 +76,5 @@ it('reads resource counters from the selected project', async () => {
     });
   };
   const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
-  expect(await driver.samples('ctr-1')).toEqual({ cpuNanoseconds: 7 });
+  expect(await driver.samples('ctr-1')).toEqual({ cpuNanoseconds: 7n });
 });

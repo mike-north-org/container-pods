@@ -12,3 +12,4 @@ Each release has its own `## VERSION` heading, including prereleases.
 - Run commands, configure supported resource settings, and observe node and workspace state.
 - Launch supported devcontainer configurations and consume collector reports from a caller-provided connection.
 - Launch and observe systemd transient services with caller-supplied settings.
+- Inspect bare nodes, observe boot identity, and guard lifecycle operations with pod incarnation identities.

@@ -1068,7 +1068,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
       return parseSample(result.stdout);
     },
     /** Observe unfinished LXD operations referring to this instance. */
-    async pendingOperations(name: string, options?: LxdPendingOperationOptions): Promise<boolean> {
+    async pendingOperations(
+      name: string,
+      options?: LxdPendingOperationOptions,
+    ): Promise<{ pending: boolean; skipped: number }> {
       validateInstanceName(name);
       let result: ExecResult;
       try {

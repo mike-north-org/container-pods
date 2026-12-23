@@ -71,10 +71,7 @@ describe('LXD smoke', () => {
       canStart: () => true,
     }).samples(name);
     if (state === undefined) throw new Error('No state response captured');
-    assertSampleProjection(
-      JSON.parse(state) as { cpu?: { usage?: number }; memory?: { usage?: number } },
-      sample,
-    );
+    assertSampleProjection(state, sample);
   });
 
   it('observes exact identity and guest interface state', async () => {
@@ -128,7 +125,10 @@ describe('LXD smoke', () => {
       expect(response.operation).toMatch(/^\/1\.0\/operations\//);
       const operation = response.metadata;
       const selected = selectOperationReference(operation, reference);
-      expect(hasPendingOperation(JSON.stringify([selected]), name, 'default')).toBe(true);
+      expect(hasPendingOperation(JSON.stringify([selected]), name, 'default')).toEqual({
+        pending: true,
+        skipped: 0,
+      });
       const final = JSON.parse((await lxcOk(['query', `${response.operation}/wait`])).stdout) as {
         status_code: number;
         err?: string;
