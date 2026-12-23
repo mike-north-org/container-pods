@@ -10,9 +10,10 @@ export function validateExports(exports, files) {
   }
 }
 
-/** JavaScript is ESM-only; scopeType returns the nearest package type. */
+/** Public modules are ESM; the bundled host worker runs as a standalone CommonJS script. */
 export function validateModules(files, scopeType) {
   for (const file of files) {
+    if (file === 'dist/lxd/bootstrap-worker.cjs') continue;
     if (file.endsWith('.cjs') || (file.endsWith('.js') && scopeType(file) === 'commonjs'))
       throw new Error(`CommonJS archive module: ${file}`);
   }

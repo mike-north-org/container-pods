@@ -16,6 +16,7 @@ test('requires every export target in the archive', () => {
 });
 
 test('rejects CommonJS archive modules including nested scopes', () => {
+  assert.doesNotThrow(() => validateModules(['dist/lxd/bootstrap-worker.cjs'], () => 'module'));
   assert.throws(() => validateModules(['dist/adapter.cjs'], () => 'module'));
   assert.throws(() => validateModules(['dist/nested/adapter.js'], () => 'commonjs'));
   assert.doesNotThrow(() =>
