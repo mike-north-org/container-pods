@@ -71,10 +71,7 @@ describe('LXD smoke', () => {
       canStart: () => true,
     }).samples(name);
     if (state === undefined) throw new Error('No state response captured');
-    assertSampleProjection(
-      JSON.parse(state) as { cpu?: { usage?: number }; memory?: { usage?: number } },
-      sample,
-    );
+    assertSampleProjection(state, sample);
   });
 
   it('observes exact identity and guest interface state', async () => {
