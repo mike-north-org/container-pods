@@ -22,7 +22,12 @@ describe('LXD archives', () => {
     expect(calls[0]?.command).toBe('sh');
     expect(calls[0]?.args).toEqual([
       '-c',
-      expect.stringContaining('lxc --project "$3" export --instance-only -- "$1" "$stage/archive"'),
+      `set -eu
+umask 077
+stage=$(mktemp -d -- "$4/.container-pods-export.XXXXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+LXC_ALIASES=1 lxc --project "$3" export --instance-only -- "$1" "$stage/archive"
+mv -fT -- "$stage/archive" "$2"`,
       'container-pods-export',
       'target:ctr-1',
       '/tmp/archive',
