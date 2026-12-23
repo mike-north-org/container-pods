@@ -949,8 +949,8 @@ it('uses one documented account snapshot across standalone and locked actions', 
   expect(writes.at(-1)).toMatchObject({
     steps: [{ as: { uid: 1002, gid: 1001, supplementaryGroups: [1001, 2002] } }],
   });
-  const readme = readFileSync(new URL('../../README.md', import.meta.url), 'utf8');
-  expect(/preflight snapshot[\s\S]{0,250}separate convergence calls/.test(readme)).toBe(true);
+  const reference = readFileSync(new URL('../../docs/templates.md', import.meta.url), 'utf8');
+  expect(/preflight snapshot[\s\S]{0,250}separate convergence calls/.test(reference)).toBe(true);
 });
 
 it('preserves the observed noninteractive environment and selects the account metadata', async () => {

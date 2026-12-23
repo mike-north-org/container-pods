@@ -19,6 +19,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  docs-links:
+    name: Documentation links
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: node scripts/markdown-list.mjs "$RUNNER_TEMP/markdown-files"
+      - name: Check documentation links
+        run: |
+          curl -fsSL https://github.com/lycheeverse/lychee/releases/download/lychee-v0.24.2/lychee-x86_64-unknown-linux-gnu.tar.gz -o "$RUNNER_TEMP/lychee.tar.gz"
+          echo "1f4e0ef7f6554a6ed33dd7ac144fb2e1bbed98598e7af973042fc5cd43951c9a  $RUNNER_TEMP/lychee.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/lychee.tar.gz" -C "$RUNNER_TEMP"
+          "$RUNNER_TEMP/lychee-x86_64-unknown-linux-gnu/lychee" --offline --include-fragments --root-dir . --files-from "$RUNNER_TEMP/markdown-files"
+
   collector:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -58,6 +76,7 @@ jobs:
       - run: npm run typecheck
       - run: node scripts/check-source.mjs
       - run: node --test scripts/pack-policy.test.mjs
+      - run: npm run check:docs
       - run: npm run lint
       - run: npm run format:check
       - run: npm test

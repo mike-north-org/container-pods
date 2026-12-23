@@ -55,18 +55,20 @@
     "postbuild": "esbuild src/lxd/bootstrap-worker-main.ts --bundle --platform=node --target=node22 --format=cjs --outfile=dist/lxd/bootstrap-worker.cjs",
     "clean": "rm -rf dist",
     "typecheck": "npm run build && tsc -p tsconfig.json --noEmit && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes true && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes false",
+    "check:docs": "node --experimental-strip-types tools/docs-samples.ts",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
-    "test": "vitest run --project unit",
+    "test": "npm run build && vitest run --project unit",
     "test:lxd": "vitest run --project lxd",
     "test:systemd": "vitest run --project systemd",
     "test:bare-macos": "vitest run --project bare-macos",
     "test:bare-linux": "vitest run --project bare-linux",
-    "check": "npm run typecheck && npm run lint && npm run format:check && npm test"
+    "check": "npm run typecheck && npm run check:docs && npm run lint && npm run format:check && npm test"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
+    "@types/markdown-it": "^14.2.0",
     "@types/node": "^22.20.8",
     "esbuild": "^0.28.2",
     "eslint": "^10.17.0",
