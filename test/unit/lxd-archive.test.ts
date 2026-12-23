@@ -6,6 +6,30 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createLocalExec, type Exec, type ExecRequest } from '../../src/exec.js';
 
 describe('LXD archives', () => {
+  it('exports the explicitly selected remote through the staging script', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.export('ctr-1', '/tmp/archive');
+    expect(calls[0]?.command).toBe('sh');
+    expect(calls[0]?.args).toEqual([
+      '-c',
+      expect.stringContaining('lxc --project "$3" export --instance-only -- "$1" "$stage/archive"'),
+      'container-pods-export',
+      'target:ctr-1',
+      '/tmp/archive',
+      'chosen',
+      '/tmp',
+    ]);
+  });
   it('selects the explicit daemon before the import archive', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {

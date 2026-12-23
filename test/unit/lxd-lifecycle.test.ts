@@ -10,6 +10,227 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('scopes operation observation and environment writes to the selected remote', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '[]', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.pendingOperations('ctr-1');
+    await driver.setEnvironment('ctr-1', { TEST: 'value' });
+    await driver.forceStop('ctr-1');
+    await driver.stop('ctr-1', { timeoutSeconds: 5 });
+    expect(calls.map((call) => call.args)).toEqual([
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'operation',
+        'list',
+        '--format=json',
+        'node:',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PATCH',
+        '--data',
+        '{"config":{"environment.TEST":"value"}}',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1?project=chosen',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"stop","force":true}',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1/state?project=chosen',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"stop","timeout":5,"force":false}',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1/state?project=chosen',
+      ],
+    ]);
+  });
+  it('scopes device and metadata commands to the selected remote', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.getPinnedIPv4('ctr-1', 'eth0');
+    await driver.addTunDevice('ctr-1');
+    await driver.addDiskDevice('ctr-1', 'data', { source: '/source', target: '/target' });
+    await driver.addProxyDevice('ctr-1', 'proxy', 8080);
+    await driver.listDevices('ctr-1');
+    await driver.setMetadata('ctr-1', { 'user.test': 'value' });
+    expect(calls.map((call) => call.args)).toEqual([
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'device',
+        'get',
+        '--',
+        'node:ctr-1',
+        'eth0',
+        'ipv4.address',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'device',
+        'add',
+        '--',
+        'node:ctr-1',
+        'tun',
+        'unix-char',
+        'source=/dev/net/tun',
+        'path=/dev/net/tun',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'device',
+        'add',
+        'node:ctr-1',
+        'data',
+        'disk',
+        'source=/source',
+        'path=/target',
+        'readonly=false',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'device',
+        'add',
+        'node:ctr-1',
+        'proxy',
+        'proxy',
+        'listen=tcp:127.0.0.1:8080',
+        'connect=tcp:127.0.0.1:8080',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'device',
+        'list',
+        '--',
+        'node:ctr-1',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'config',
+        'set',
+        '--',
+        'node:ctr-1',
+        'user.test=value',
+      ],
+    ]);
+  });
+  it('passes explicit remote operands for creation and direct lifecycle commands', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.create('images:alpine', 'ctr-1');
+    await driver.launch('images:alpine', 'ctr-1');
+    await driver.restart('ctr-1');
+    await driver.pause('ctr-1');
+    await driver.exec('ctr-1', ['true']);
+    await driver.execTerminal('ctr-1', ['true']);
+    expect(calls.map((call) => call.args)).toEqual([
+      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'init', '--', 'images:alpine', 'node:ctr-1'],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'launch',
+        '--',
+        'images:alpine',
+        'node:ctr-1',
+      ],
+      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'restart', '--', 'node:ctr-1'],
+      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'pause', '--', 'node:ctr-1'],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'exec',
+        '--force-noninteractive',
+        '--',
+        'node:ctr-1',
+        'true',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'exec',
+        '--force-interactive',
+        '--',
+        'node:ctr-1',
+        'true',
+      ],
+    ]);
+  });
   it('keeps the constructed remote when options change during a force removal', async () => {
     const calls: ExecRequest[] = [];
     const connection = {
@@ -31,10 +252,30 @@ describe('LXD lifecycle boundaries', () => {
     };
     const driver = createLxdDriver({ project: 'default', connection, exec, canStart: () => true });
     await driver.forceRemove('ctr-1');
-    expect(calls.map((call) => call.args?.join(' '))).toEqual([
-      expect.stringContaining('first:/1.0/instances/ctr-1?project=default'),
-      expect.stringContaining('first:/1.0/instances/ctr-1/state?project=default'),
-      expect.stringContaining('first:/1.0/instances/ctr-1?project=default'),
+    expect(calls.map((call) => call.args)).toEqual([
+      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'first:/1.0/instances/ctr-1?project=default'],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"stop","force":true}',
+        '--wait',
+        '--',
+        'first:/1.0/instances/ctr-1/state?project=default',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'DELETE',
+        '--wait',
+        '--',
+        'first:/1.0/instances/ctr-1?project=default',
+      ],
     ]);
   });
   it('pins explicit connections without transport discovery', async () => {
@@ -59,9 +300,42 @@ describe('LXD lifecycle boundaries', () => {
     await driver.start('ctr-1');
     await driver.remove('ctr-1');
     expect(calls).toHaveLength(3);
-    expect(calls[0]?.args).toContain('node:');
-    expect(calls[1]?.args).toContain('node:/1.0/instances/ctr-1/state?project=chosen');
-    expect(calls[2]?.args).toContain('node:/1.0/instances/ctr-1?project=chosen');
+    expect(calls.map((call) => call.args)).toEqual([
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        '--project',
+        'chosen',
+        'list',
+        '--format',
+        'json',
+        '--',
+        'node:',
+        '^ctr-1$',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"start","stateful":false}',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1/state?project=chosen',
+      ],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'DELETE',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1?project=chosen',
+      ],
+    ]);
   });
   it.each(['123', 'trailing-'])(
     'manages an existing name %s while refusing creation',

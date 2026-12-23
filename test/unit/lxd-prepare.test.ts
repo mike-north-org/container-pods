@@ -5,6 +5,44 @@ import { parseNodeProfile } from '../../src/node-profile.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
+it('sends preparation reads and writes to the explicit remote', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = async (request) => {
+    calls.push(request);
+    const args = request.args ?? [];
+    const path = args.at(-1) ?? '';
+    const stdout = path.includes('/storage-pools/pool')
+      ? '{"name":"pool","driver":"dir","config":{},"status":"Created"}'
+      : '[]';
+    return { exitCode: 0, signal: null, stdout, stderr: '' };
+  };
+  const profile = parseNodeProfile({ storagePools: [{ name: 'pool', driver: 'dir', config: {} }] });
+  if (!profile.ok) throw new Error(profile.error);
+  const driver = createLxdDriver({
+    exec,
+    project: 'scope',
+    canStart: () => true,
+    connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+  });
+  expect((await driver.prepare(profile.value))[0]?.status).toBe('created');
+  expect(calls.map((call) => call.args)).toEqual([
+    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools?recursion=1'],
+    [
+      'LXC_ALIASES=1',
+      'lxc',
+      'query',
+      '--request',
+      'POST',
+      '--data',
+      '{"name":"pool","config":{},"driver":"dir"}',
+      '--wait',
+      '--',
+      'node:/1.0/storage-pools',
+    ],
+    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools/pool'],
+  ]);
+});
+
 it('prepares each resource kind through the fake LXD and repeats without writes', async () => {
   const fake = new FakeLxd('scope');
   const driver = createLxdDriver({ exec: fake.exec, project: 'scope', canStart: () => true });
