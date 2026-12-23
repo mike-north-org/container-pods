@@ -379,20 +379,6 @@ export function createLxdDriver(options: LxdDriverOptions) {
     )
       throw new StartRefusedError(name);
   }
-  /** Wait for creation or start on the same endpoint that accepted the request. */
-  async function writeInstance(
-    remote: LxdRemote,
-    path: string,
-    method: 'POST' | 'PUT',
-    body: string,
-    signal: AbortSignal | undefined,
-  ): Promise<void> {
-    const result = await requestLxd(options.exec, remote, path, { method, body }, signal);
-    if (result.status < 200 || result.status >= 300)
-      throw new Error(`LXD instance write HTTP ${String(result.status)}`);
-    await waitLxdOperation(options.exec, remote, project, result.body, signal);
-  }
-
   /** A failed client call cannot establish whether the daemon committed creation. */
   async function createInstance(
     operation: 'create' | 'launch',
@@ -404,7 +390,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     signal?.throwIfAborted();
     if (explicitRemote && !image.includes(':')) {
       // Read and create on the verified endpoint so no CLI alias lookup can change the source.
-      await verifyLxdIdentity(options.exec, explicitRemote, project, connection?.remote);
+      const { supportsCreateStart } = await verifyLxdIdentity(
+        options.exec,
+        explicitRemote,
+        project,
+        connection?.remote,
+      );
       signal?.throwIfAborted();
       const suffix = `?project=${encodeURIComponent(project)}`;
       const alias = await requestLxd(
@@ -453,22 +444,30 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))
         throw new Error('Invalid LXD image fingerprint');
       signal?.throwIfAborted();
+      // LXD 5.21 supports starting the newly created instance inside the create operation.
+      // https://canonical.com/lxd/docs/v5.21/api-extensions/#instance-create-start
+      const start = operation === 'launch';
+      if (start && !supportsCreateStart)
+        throw new UnsupportedLxdVersionError('Unsupported LXD server version');
       try {
-        await writeInstance(
+        const result = await requestLxd(
+          options.exec,
           explicitRemote,
           `/1.0/instances${suffix}`,
-          'POST',
-          JSON.stringify({ name, config, source: { type: 'image', fingerprint } }),
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name,
+              config,
+              ...(start ? { start } : {}),
+              source: { type: 'image', fingerprint },
+            }),
+          },
           signal,
         );
-        if (operation === 'launch')
-          await writeInstance(
-            explicitRemote,
-            instancePath(name, true),
-            'PUT',
-            JSON.stringify({ action: 'start' }),
-            signal,
-          );
+        if (result.status < 200 || result.status >= 300)
+          throw new Error(`LXD instance write HTTP ${String(result.status)}`);
+        await waitLxdOperation(options.exec, explicitRemote, project, result.body, signal);
       } catch {
         throw new LxdCreateIndeterminateError(operation, name, project);
       }

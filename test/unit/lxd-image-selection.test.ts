@@ -1,19 +1,21 @@
 /** Explicit connections must never fall back to another image remote. */
 import { expect, it } from 'vitest';
-import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createLxdDriver, LxdCreateIndeterminateError } from '../../src/lxd-driver.js';
+import { UnsupportedLxdVersionError } from '../../src/lxd/version.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 const identity = {
+  api_extensions: ['instance_create_start'],
   environment: { certificate_fingerprint: 'cert', server_name: 'selected', server_pid: 1 },
   auth: 'trusted',
   auth_user_name: 'user',
 };
 /** Identity reads precede image lookups and must agree across transports. */
-function identityResponse(request: ExecRequest) {
+function identityResponse(request: ExecRequest, extensions = identity.api_extensions) {
   const last = request.args?.at(-1);
   if (last === 'target:/1.0?project=chosen') return JSON.stringify(identity);
   if (last === 'http://lxd/1.0?project=chosen')
-    return `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`;
+    return `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { ...identity, api_extensions: extensions } })}`;
   return undefined;
 }
 
@@ -169,21 +171,109 @@ it.each(['create', 'launch'] as const)(
     expect(calls.slice(3).map((call) => [call.command, call.args?.at(-1)])).toEqual([
       ['curl', 'http://lxd/1.0/instances?project=chosen'],
       ['curl', 'http://lxd/1.0/operations/create-pod/wait?project=chosen&timeout=45'],
-      ...(operation === 'launch'
-        ? [['curl', 'http://lxd/1.0/instances/pod/state?project=chosen']]
-        : []),
     ]);
     expect(calls[3]?.args).toContain('POST');
     expect(calls[3]?.stdin).toBe(
       JSON.stringify({
         name: 'pod',
         config: { 'user.label': 'value' },
+        ...(operation === 'launch' ? { start: true } : {}),
         source: { type: 'image', fingerprint },
       }),
     );
-    if (operation === 'launch') {
-      expect(calls[5]?.args).toContain('PUT');
-      expect(calls[5]?.stdin).toBe('{"action":"start"}');
+  },
+);
+
+/** Model a daemon whose operation owns the created instance even after its name is reused. */
+function launchFixture(scenario: string) {
+  const controller = new AbortController();
+  const abortReason = new Error('caller stopped waiting');
+  const posts: unknown[] = [];
+  const waits: string[] = [];
+  const state = { createdRunning: false, replacementRunning: false };
+  const exec: Exec = async (request) => {
+    const reply = (stdout: string, exitCode = 0) => ({
+      stdout,
+      exitCode,
+      signal: null,
+      stderr: '',
+    });
+    const http = (body: unknown) => reply(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
+    const observed = identityResponse(request, scenario === 'unsupported' ? [] : undefined);
+    if (observed !== undefined) return reply(observed);
+    const path = request.args?.at(-1) ?? '';
+    if (path.includes('/aliases/')) {
+      if (scenario === 'before dispatch') controller.abort(abortReason);
+      return http({ metadata: { target: 'a'.repeat(64) } });
     }
+    if (request.args?.includes('POST')) {
+      expect(typeof request.stdin).toBe('string');
+      posts.push(JSON.parse(String(request.stdin)) as unknown);
+      if (scenario === 'lost POST reply') return reply('', 28);
+      return http({ type: 'async', operation: '/1.0/operations/launch-pod' });
+    }
+    if (request.args?.includes('PUT')) {
+      state.replacementRunning = true;
+      return http({ type: 'sync' });
+    }
+    waits.push(path);
+    if (scenario === 'interrupted start') {
+      controller.abort(abortReason);
+      return http({ metadata: { status_code: 103 } });
+    }
+    if (scenario === 'failed create' || scenario === 'failed start')
+      return http({ metadata: { status_code: 400, err: scenario } });
+    state.createdRunning = (posts[0] as { start?: boolean }).start === true;
+    return http({ metadata: { status_code: 200 } });
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'chosen',
+    canStart: () => true,
+    connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+  });
+  return {
+    launch: () => driver.launch('base', 'pod', { signal: controller.signal }),
+    posts,
+    waits,
+    state,
+    abortReason,
+  };
+}
+
+it('starts only the instance created by the pinned POST when the name is reused', async () => {
+  const fixture = launchFixture('replacement');
+  await fixture.launch();
+  expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
+});
+
+it('refuses launch before dispatch when the daemon lacks create-and-start', async () => {
+  const fixture = launchFixture('unsupported');
+  await expect(fixture.launch()).rejects.toBeInstanceOf(UnsupportedLxdVersionError);
+  expect(fixture.posts).toEqual([]);
+});
+
+it('preserves the caller abort reason before dispatch', async () => {
+  const fixture = launchFixture('before dispatch');
+  await expect(fixture.launch()).rejects.toBe(fixture.abortReason);
+  expect(fixture.posts).toEqual([]);
+});
+
+it.each(['lost POST reply', 'failed create', 'failed start', 'interrupted start'])(
+  'reports an indeterminate launch after %s',
+  async (scenario) => {
+    const fixture = launchFixture(scenario);
+    const launch = fixture.launch();
+    await expect(launch).rejects.toBeInstanceOf(LxdCreateIndeterminateError);
+    await expect(launch).rejects.toMatchObject({
+      operation: 'launch',
+      instanceName: 'pod',
+      project: 'chosen',
+    });
+    expect(fixture.posts).toHaveLength(1);
+    expect(fixture.posts[0]).toMatchObject({ start: true });
+    expect(fixture.state.replacementRunning).toBe(false);
+    if (scenario === 'lost POST reply') expect(fixture.waits).toEqual([]);
+    else expect(fixture.waits).toHaveLength(1);
   },
 );

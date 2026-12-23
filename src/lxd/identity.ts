@@ -36,13 +36,13 @@ function identity(value: unknown, unix: boolean): readonly (string | number)[] {
   return fields;
 }
 
-/** Refuse when curl and the client do not identify the same authenticated daemon. */
+/** Read capabilities from the HTTP endpoint after matching the authenticated daemon. */
 export async function verifyLxdIdentity(
   exec: Exec,
   remote: LxdRemote,
   project: string,
   remoteName?: string,
-): Promise<void> {
+): Promise<{ readonly supportsCreateStart: boolean }> {
   const path = `/1.0?project=${encodeURIComponent(project)}`;
   const client = await exec({
     command: 'env',
@@ -69,4 +69,13 @@ export async function verifyLxdIdentity(
     ) !== JSON.stringify(identity(envelope.metadata, remote.curlArgs.includes('--unix-socket')))
   )
     throw new Error('LXD identity mismatch');
+  const metadata = envelope.metadata;
+  return {
+    supportsCreateStart:
+      typeof metadata === 'object' &&
+      metadata !== null &&
+      'api_extensions' in metadata &&
+      Array.isArray(metadata.api_extensions) &&
+      metadata.api_extensions.includes('instance_create_start'),
+  };
 }
