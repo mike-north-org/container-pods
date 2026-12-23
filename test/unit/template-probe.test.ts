@@ -95,28 +95,28 @@ it('follows account-file parsing for whitespace, omitted fields, and invalid gro
 it('refuses decimal account or group names that would change setpriv credentials', () => {
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n1234:x:999:10::/:/bin/sh\n', '', 'dev'),
-  ).toThrow('1234');
+  ).toThrow('Ambiguous numeric user entry');
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '10:x:50:\n', 'dev'),
-  ).toThrow('10');
+  ).toThrow('Ambiguous numeric group entry');
 });
 
 it('rejects colliding numeric names even on malformed account rows', () => {
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n1234:x: 999:10::/:/bin/sh\n', '', 'dev'),
-  ).toThrow('1234');
+  ).toThrow('Ambiguous numeric user entry');
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '10:x: 50:\n', 'dev'),
-  ).toThrow('10');
+  ).toThrow('Ambiguous numeric group entry');
 });
 
 it('rejects indented numeric passwd and group names before setpriv', () => {
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n  1234:x:2002:10::/:/bin/sh\n', '', 'dev'),
-  ).toThrow('1234');
+  ).toThrow('Ambiguous numeric user entry');
   expect(() =>
     resolveGuestFiles('dev:x:1234:10::/home/dev:/bin/sh\n', '\t10:x:50:\n', 'dev'),
-  ).toThrow('10');
+  ).toThrow('Ambiguous numeric group entry');
 });
 
 it('preserves the entire NUL frame emitted by PowerShell', async () => {
@@ -173,9 +173,12 @@ it('reports a missing probe helper instead of accepting a fallback', async () =>
     return { exitCode: 127, signal: null, stdout: '', stderr: 'missing /bin/cat' };
   };
   const account = { name: 'dev', uid: 1, gid: 2, home: '/home/dev', shell: '/bin/sh', groups: [2] };
-  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
-    'missing /bin/cat',
-  );
+  await expect(
+    probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK'),
+  ).rejects.toMatchObject({
+    message: 'Shell probe failed',
+    providerDiagnostic: 'missing /bin/cat',
+  });
 });
 
 it('names the environment reader when it is unavailable', async () => {
@@ -660,7 +663,10 @@ it('reports missing group switching before lifecycle execution', async () => {
     stderr: 'setpriv unavailable',
   });
   const account = { name: 'dev', uid: 1, gid: 2, home: '/home/dev', shell: '/bin/sh', groups: [2] };
-  await expect(verifyGuestCredentials(exec, 'pod', account)).rejects.toThrow('setpriv unavailable');
+  await expect(verifyGuestCredentials(exec, 'pod', account)).rejects.toMatchObject({
+    message: 'Guest credential setup failed',
+    providerDiagnostic: 'setpriv unavailable',
+  });
 });
 
 it('tests credential switching with a harmless guest command', async () => {
@@ -730,9 +736,12 @@ it('stops preparation before probing if credentials cannot be set', async () => 
     if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1002:dev\n', stderr: '' };
     return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
   };
-  await expect(prepareGuest(exec, 'pod', 'dev', 'loginShell', {}, {}, 'MARK')).rejects.toThrow(
-    'setpriv unavailable',
-  );
+  await expect(
+    prepareGuest(exec, 'pod', 'dev', 'loginShell', {}, {}, 'MARK'),
+  ).rejects.toMatchObject({
+    message: 'Guest credential setup failed',
+    providerDiagnostic: 'setpriv unavailable',
+  });
   expect(calls).toBe(3);
 });
 
@@ -866,9 +875,12 @@ it('fails when the guest shell probe fails', async () => {
     shell: '/bin/sh',
     groups: [1002],
   };
-  await expect(probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK')).rejects.toThrow(
-    'shell unavailable',
-  );
+  await expect(
+    probeGuestEnvironment(exec, 'pod', account, 'loginShell', 'MARK'),
+  ).rejects.toMatchObject({
+    message: 'Shell probe failed',
+    providerDiagnostic: 'shell unavailable',
+  });
 });
 
 it('selects uid, primary gid and supplementary groups before running a command in home', () => {
@@ -917,7 +929,10 @@ it('resolves the account through the guest passwd database', async () => {
 
 it('fails account resolution when the guest reports an unknown user', async () => {
   const exec = async () => ({ exitCode: 2, signal: null, stdout: '', stderr: 'unknown user' });
-  await expect(resolveGuestAccount(exec, 'pod', 'missing')).rejects.toThrow('unknown user');
+  await expect(resolveGuestAccount(exec, 'pod', 'missing')).rejects.toMatchObject({
+    message: 'Cannot read /etc/passwd with /usr/bin/cat',
+    providerDiagnostic: 'unknown user',
+  });
 });
 
 it('extracts the guest account identity and home from a passwd entry', () => {

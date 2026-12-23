@@ -171,7 +171,12 @@ it('retains a completed shell phase when settings are refused', async () => {
   expect(result).toMatchObject({
     status: 'partial',
     shellProbe: { status: 'completed', dispatches: 1 },
-    settingsFailure: { outcome: 'failed', message: failure.message, cause: failure },
+    settingsFailure: {
+      outcome: 'failed',
+      message: 'Settings change failed',
+      providerDiagnostic: failure.message,
+      cause: failure,
+    },
     steps: [{ status: 'skipped' }],
   });
   expect(writes).toEqual([]);
@@ -517,7 +522,12 @@ it.each([
   );
   expect(result).toMatchObject({
     status,
-    settingsFailure: { outcome, message: original.message, cause: failure },
+    settingsFailure: {
+      outcome,
+      message: 'Settings change failed',
+      providerDiagnostic: original.message,
+      cause: failure,
+    },
     steps: [{ status: 'skipped' }],
   });
   expect(writes).toEqual([]);
@@ -590,7 +600,8 @@ it.each([false, true])(
             steps: [{ step: [0], status: 'skipped' }],
             settingsFailure: {
               outcome: 'indeterminate',
-              message: 'curl transport failed',
+              message: 'Settings change failed',
+              providerDiagnostic: 'reply lost',
             },
           }
         : {

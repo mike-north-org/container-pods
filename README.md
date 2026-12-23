@@ -132,8 +132,9 @@ changes behind; serialize lifecycle operations and inspect the node before
 retrying or cleaning up. See [error and recovery details](docs/bare-drivers.md)
 and [LXD operations](docs/lxd-driver.md). Mutation errors report whether a request was
 not applied, refused, or has an uncertain outcome; see [failure outcomes](docs/failure-outcomes.md)
-for recovery observations. Library-composed diagnostics omit submitted configuration
-values; errors supplied by the caller's executor remain caller-owned and may contain them.
+for recovery observations. Library-created error messages contain fixed wording and
+identifiers; `providerDiagnostic` and caller-provided error causes are untrusted and may
+contain submitted configuration.
 
 ## Reference
 

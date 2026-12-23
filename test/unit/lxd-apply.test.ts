@@ -814,7 +814,8 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'failed',
-      message: 'LXD write HTTP 403',
+      message: 'LXD write failed',
+      providerDiagnostic: expect.stringContaining('write denied') as string,
     });
   });
   it('reports both settings failed when the combined CPU configuration is refused', async () => {
@@ -1142,7 +1143,7 @@ describe('LXD apply', () => {
     const result = await driver.apply('pod', request.value);
     expect(result.memoryMax?.status).toBe('configured-only');
     if (result.memoryMax?.status === 'configured-only')
-      expect(result.memoryMax.reason).toContain('123');
+      expect(result.memoryMax.providerDiagnostic).toContain('123');
   });
   it('does not clear a limit supplied by an attached profile', async () => {
     const fake = new FakeLxd('apply-test');
@@ -1266,7 +1267,10 @@ describe('LXD apply', () => {
     fake.memoryObservation = '123';
     const outcome = (await driver.apply('pod', request.value)).memoryMax;
     expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('123');
+    if (outcome?.status === 'configured-only') {
+      expect(outcome.reason).not.toContain('123');
+      expect(outcome.providerDiagnostic).toContain('123');
+    }
     await driver.pause('pod');
     expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('configured-only');
   });
@@ -1291,7 +1295,11 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     const outcome = (await driver.apply('pod', request.value)).memoryMax;
     expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('transport failed');
+    if (outcome?.status === 'configured-only')
+      expect(outcome).toMatchObject({
+        reason: 'Cannot observe memory.max',
+        providerDiagnostic: 'unreadable',
+      });
   });
 
   it('continues after a refusal and never writes unsupported settings', async () => {
@@ -1312,7 +1320,8 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
       outcome: 'failed',
-      message: 'LXD write HTTP 403',
+      message: 'LXD write failed',
+      providerDiagnostic: expect.stringContaining('denied') as string,
     });
     expect(fake.memoryWrites).toBe(1);
     const unsupported = parseApplyRequest({

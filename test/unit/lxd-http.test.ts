@@ -269,7 +269,11 @@ it('classifies an HTTP refusal before an operation is created', async () => {
       'PUT',
       '{}',
     ),
-  ).rejects.toMatchObject({ outcome: 'failed', message: 'refused' });
+  ).rejects.toMatchObject({
+    outcome: 'failed',
+    message: 'LXD refused the request',
+    providerDiagnostic: 'refused',
+  });
   expect(calls).toBe(1);
 });
 
@@ -411,7 +415,7 @@ it('reports an operation failure', async () => {
       'p',
       '{"type":"async","operation":"/1.0/operations/abc"}',
     ),
-  ).rejects.toThrow('denied');
+  ).rejects.toMatchObject({ message: 'LXD operation failed', providerDiagnostic: 'denied' });
 });
 
 /** Exercise the same observation contract through both daemon endpoints. */

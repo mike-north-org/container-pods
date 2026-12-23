@@ -329,7 +329,10 @@ it('records missing group switching before executing a hook', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   const last = result.steps.at(-1);
   expect(last).toMatchObject({ kind: 'user', status: 'failed' });
-  if (last && 'error' in last) expect(last.error).toContain('setpriv unavailable');
+  expect(last).toMatchObject({
+    error: 'Template step failed',
+    providerDiagnostic: 'setpriv unavailable',
+  });
   expect(result.steps.some((step) => step.kind === 'hook')).toBe(false);
 });
 
@@ -351,7 +354,10 @@ it('reports a failed configured environment read', async () => {
     canStart: () => true,
     exec: async () => ({ exitCode: 1, signal: null, stdout: '', stderr: 'query failed' }),
   });
-  await expect(driver.getConfiguredEnvironment('pod')).rejects.toThrow('query failed');
+  await expect(driver.getConfiguredEnvironment('pod')).rejects.toMatchObject({
+    message: 'lxc failed',
+    providerDiagnostic: 'query failed',
+  });
 });
 
 it('reports other consumers customizations while accepting container-pods settings', () => {
@@ -565,7 +571,7 @@ it('records probe failure and never runs a lifecycle command', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   const last = result.steps.at(-1);
   expect(last).toMatchObject({ kind: 'user', status: 'failed' });
-  if (last && 'error' in last) expect(last.error).toContain('probe failed');
+  expect(last).toMatchObject({ error: 'Template step failed', providerDiagnostic: 'probe failed' });
   expect(calls.some((argv) => argv.includes('must-not-run'))).toBe(false);
 });
 
@@ -599,7 +605,8 @@ it('records a busy proxy port as a start failure without running hooks', async (
   expect(result.steps.at(-1)).toMatchObject({
     kind: 'start',
     status: 'failed',
-    error: 'listen 127.0.0.1:3000: address in use',
+    error: 'Template step failed',
+    providerDiagnostic: 'listen 127.0.0.1:3000: address in use',
   });
 });
 
@@ -654,7 +661,10 @@ it('records an unknown remote user and runs no lifecycle command', async () => {
   expect(commands).toContainEqual(['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd']);
   const last = result.steps.at(-1);
   expect(last).toHaveProperty('error');
-  if (last && 'error' in last) expect(last.error).toContain('unknown user');
+  expect(last).toMatchObject({
+    error: 'Template step failed',
+    providerDiagnostic: expect.stringContaining('unknown user') as string,
+  });
 });
 
 it('preserves remote user, probe mode and remote environment values', () => {
@@ -777,7 +787,8 @@ it('adds the port while stopped and stops launch if the device fails', async () 
   expect(result.steps.at(-1)).toMatchObject({
     kind: 'proxy',
     status: 'failed',
-    error: 'port busy',
+    error: 'Template step failed',
+    providerDiagnostic: 'port busy',
   });
 });
 

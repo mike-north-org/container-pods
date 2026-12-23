@@ -92,7 +92,9 @@ it.each([
     operation === 'stop'
       ? driver.stop('work', { timeoutSeconds: 1, ...options })
       : driver[operation]('work', options);
-  await expect(action).rejects.toThrow('Bare pod does not exist');
+  await expect(action).rejects.toMatchObject({
+    providerDiagnostic: 'Bare pod does not exist: work',
+  });
 });
 
 it.each([
@@ -329,7 +331,9 @@ it('never removes a running workspace without force', async () => {
       });
     },
   });
-  await expect(driver.remove('work')).rejects.toThrow(/running/);
+  await expect(driver.remove('work')).rejects.toMatchObject({
+    providerDiagnostic: 'Cannot remove running bare pod',
+  });
   expect(calls.map((call) => call.args?.[5])).toEqual(['remove']);
 });
 
@@ -434,7 +438,7 @@ it.each([
       import: () => driver.import(archive, 'work', '/pods'),
       export: () => driver.export('work', archive),
     };
-    await expect(action[method]()).rejects.toThrow('injected');
+    await expect(action[method]()).rejects.toMatchObject({ providerDiagnostic: 'injected' });
     expect(operations).toEqual([operation]);
   },
 );

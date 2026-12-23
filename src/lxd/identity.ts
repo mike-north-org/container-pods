@@ -1,5 +1,6 @@
 /** Compare the daemon and authenticated principal reached by two LXD transports. */
 import type { Exec } from '../exec.js';
+import { parseProviderJson } from '../mutation-error.js';
 import { requestLxd } from './http.js';
 import type { LxdRemote } from './remote.js';
 
@@ -60,12 +61,12 @@ export async function verifyLxdIdentity(
   if (client.exitCode !== 0) throw new Error('Cannot inspect LXD client identity');
   const server = await requestLxd(exec, remote, path);
   if (server.status !== 200) throw new Error('Cannot inspect LXD HTTP identity');
-  const envelope: unknown = JSON.parse(server.body);
+  const envelope = parseProviderJson(server.body);
   if (typeof envelope !== 'object' || envelope === null || !('metadata' in envelope))
     throw new Error('Invalid LXD identity');
   if (
     JSON.stringify(
-      identity(JSON.parse(client.stdout) as unknown, remote.curlArgs.includes('--unix-socket')),
+      identity(parseProviderJson(client.stdout), remote.curlArgs.includes('--unix-socket')),
     ) !== JSON.stringify(identity(envelope.metadata, remote.curlArgs.includes('--unix-socket')))
   )
     throw new Error('LXD identity mismatch');

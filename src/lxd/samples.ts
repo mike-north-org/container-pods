@@ -1,6 +1,7 @@
 /** Interpret resource observations without inventing unavailable counters. */
 
 import type { PodSample } from '../pod-driver.js';
+import { providerError } from '../mutation-error.js';
 
 /** Marks a numeric token recovered directly from JSON source. */
 const numericSource = Symbol('numeric source');
@@ -23,7 +24,9 @@ function counter(value: unknown): number | undefined {
 /** Project usable counters, omitting zeroes whose availability LXD cannot establish. */
 export function parseSample(output: string): PodSample {
   // The source supplied to the reviver retains integer digits lost by JSON numbers.
-  const state = object(
+  let value: unknown;
+  try {
+  value =
     JSON.parse(output, (key, value: unknown, context?: { source?: string }) => {
       if (
         key === 'usage' &&
@@ -34,8 +37,11 @@ export function parseSample(output: string): PodSample {
         return { [numericSource]: context.source, value };
       }
       return value;
-    }) as unknown,
-  );
+    }) as unknown;
+  } catch (error) {
+    throw providerError('Invalid LXD resource response', { output, error });
+  }
+  const state = object(value);
   const status = state['status'];
   const statusCode = state['status_code'];
   if (

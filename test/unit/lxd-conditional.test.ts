@@ -387,7 +387,8 @@ it('reports a non-conflict write failure as failed', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   await expect(driver.apply('pod', parsed.value)).rejects.toMatchObject({
     outcome: 'failed',
-    message: expect.stringContaining('403') as string,
+    message: 'LXD write failed',
+    providerDiagnostic: expect.stringContaining('denied') as string,
   });
   expect(writes).toBe(1);
 });

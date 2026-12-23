@@ -1,7 +1,7 @@
 /** Verify an existing LXD guest against a template before applying explicitly requested changes. */
 import { randomUUID } from 'node:crypto';
 import type { LxdDriver } from './lxd-driver.js';
-import { failureMessage, isMutationError, type MutationOutcome } from './mutation-error.js';
+import { providerDiagnosticText, isMutationError, type MutationOutcome } from './mutation-error.js';
 import {
   bindTemplateUser,
   executeGuestUpdate,
@@ -81,6 +81,8 @@ export type TemplateConvergeResult =
         readonly outcome: MutationOutcome;
         readonly message: string;
         readonly cause: unknown;
+        /** Untrusted provider detail, possibly including configuration. */
+        readonly providerDiagnostic?: string;
       };
       /** Explanation when an earlier phase prevents the guest plan from starting. */
       readonly reason?: string;
@@ -346,7 +348,9 @@ export async function convergeTemplate(
   let dispatches = 0;
   let probeStatus: 'completed' | 'indeterminate' = 'indeterminate';
   let applyResult: ParsedApplyResult | undefined;
-  let settingsFailure: { outcome: MutationOutcome; message: string; cause: unknown } | undefined;
+  let settingsFailure:
+    | { outcome: MutationOutcome; message: string; cause: unknown; providerDiagnostic?: string }
+    | undefined;
   /** Acknowledgements survive later refusal, cancellation, or transport failure. */
   const report = () => ({
     configuredKeys: evidence.configuredKeys,
@@ -449,7 +453,12 @@ export async function convergeTemplate(
         return stopped('indeterminate', 'Settings outcome is incomplete');
     } catch (error) {
       const outcome = isMutationError(error) ? error.outcome : 'indeterminate';
-      settingsFailure = { outcome, message: failureMessage(error), cause: error };
+      settingsFailure = {
+        outcome,
+        message: 'Settings change failed',
+        cause: error,
+        providerDiagnostic: providerDiagnosticText(error),
+      };
       return stopped(
         outcome === 'indeterminate' ? 'indeterminate' : 'partial',
         'Settings change did not complete',

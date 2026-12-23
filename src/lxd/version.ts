@@ -1,5 +1,6 @@
 /** Identify releases whose instance update lock covers the ETag check. */
 import type { Exec } from '../exec.js';
+import { parseProviderJson } from '../mutation-error.js';
 import { requestLxd } from './http.js';
 import type { LxdRemote } from './remote.js';
 
@@ -20,7 +21,7 @@ export async function requireConditionalInstanceWrites(
     `/1.0?project=${encodeURIComponent(project)}${target}`,
   );
   if (response.status !== 200) throw new Error('Cannot inspect LXD server version');
-  const data: unknown = JSON.parse(response.body);
+  const data = parseProviderJson(response.body);
   if (
     typeof data !== 'object' ||
     data === null ||

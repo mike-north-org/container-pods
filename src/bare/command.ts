@@ -1,6 +1,7 @@
 /** Isolated interpreter invocation and version negotiation for bare node operations. */
 import type { Exec, ExecRequest, ExecResult } from '../exec.js';
 import { BarePythonVersionError } from './error.js';
+import { providerError } from '../mutation-error.js';
 
 /** Environment shared by trusted node programs before guest admission. */
 export const bareEnvironment = {
@@ -52,8 +53,6 @@ export async function runBareCommand(
 ): Promise<ExecResult> {
   const result = await runBarePython(exec, python, source, operands, { stdin });
   if (result.exitCode !== 0)
-    throw new Error(
-      `${python} failed: ${result.stderr || result.signal || String(result.exitCode)}`,
-    );
+    throw providerError('Bare command failed', result.stderr || result.signal || result.exitCode);
   return result;
 }

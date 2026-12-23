@@ -18,14 +18,17 @@ export class BareExecutorError extends Error {
 
 /** The selected interpreter is older than the node protocol's minimum Python version. */
 export class BarePythonVersionError extends Error {
+  /** Untrusted interpreter output, which may contain any provider-supplied value. */
+  readonly providerDiagnostic: string;
   /** Absolute interpreter path on the node. */
   readonly path: string;
   /** Interpreter version reported by the node. */
   readonly version: string;
 
   constructor(path: string, version: string) {
-    super(`Bare node requires Python 3.12 or later at ${path}; found ${version}`);
+    super(`Bare node requires Python 3.12 or later at ${path}`);
     this.name = 'BarePythonVersionError';
+    this.providerDiagnostic = version;
     this.path = path;
     this.version = version;
   }

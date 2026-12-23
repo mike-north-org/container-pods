@@ -168,6 +168,27 @@ describe('collector wire vectors', () => {
       'invalid schema',
     );
   });
+  it('keeps malformed schema text out of the error message', () => {
+    const fixture = vectors.valid[0];
+    if (!fixture) throw new Error('missing fixture');
+    const hello = Buffer.from(fixture.hex, 'hex').subarray(0, 28);
+    const json = Buffer.from('{provider-sentinel-42');
+    const payload = Buffer.concat([Buffer.from([1, json.length]), json]);
+    const header = Buffer.alloc(6);
+    header[0] = 1;
+    header[1] = 2;
+    header.writeUInt32LE(payload.length, 2);
+    let failure: unknown;
+    try {
+      decodeStream([hello, header, payload], { request: null, position: null });
+    } catch (error) {
+      failure = error;
+    }
+    expect(failure).toMatchObject({
+      message: 'Invalid schema JSON',
+      providerDiagnostic: { text: json.toString() },
+    });
+  });
   it.each([
     ['cold opening, replay boundary, live tick and shutdown', 3],
     ['warm opening starts with a tick', 1],

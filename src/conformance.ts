@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
+import { failureMessage } from './mutation-error.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
 export type ConformanceFeature =
@@ -128,7 +129,11 @@ export const podDriverConformance: readonly ConformanceCase[] = [
         await assert.rejects(item.driver.forceStop(c.name), (error: unknown) => {
           assert.ok(error instanceof Error);
           assert.equal((error as Error & { outcome?: string }).outcome, outcome);
-          assert.ok(error.message.includes(item.diagnostic));
+          const detail =
+            (error as Error & { providerDiagnostic?: unknown }).providerDiagnostic ??
+            error.cause ??
+            error.message;
+          assert.ok(failureMessage(detail).includes(item.diagnostic));
           return true;
         });
         assert.equal(item.writes(), before + 1);

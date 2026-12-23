@@ -8,6 +8,7 @@ import {
 } from './settings.js';
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
+import { providerDiagnosticText } from './mutation-error.js';
 import { randomUUID } from 'node:crypto';
 import {
   guestCommand,
@@ -457,6 +458,8 @@ export type TemplateStep =
       readonly kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user';
       readonly status: 'ok' | 'failed';
       readonly error?: string;
+      /** Untrusted provider output that can include submitted configuration. */
+      readonly providerDiagnostic?: string;
       readonly device?: string;
       readonly applyResult?: ParsedApplyResult;
     }
@@ -475,6 +478,8 @@ export type TemplateStep =
       readonly hook: string;
       readonly member?: string;
       readonly error: string;
+      /** Untrusted provider output that can include submitted configuration. */
+      readonly providerDiagnostic?: string;
     };
 /** The completed prefix of a template launch; an instance is never removed on failure. */
 export interface TemplateLaunchResult {
@@ -537,9 +542,8 @@ export async function launchTemplate(
             ? error === unsupportedCreate
               ? 'Create options are not supported by this driver'
               : 'Creation with options failed'
-            : error instanceof Error
-              ? error.message
-              : String(error),
+            : 'Template step failed',
+        providerDiagnostic: providerDiagnosticText(error),
       });
       return false;
     }
@@ -681,7 +685,8 @@ export async function launchTemplate(
             kind: 'hook',
             hook,
             ...(member === undefined ? {} : { member }),
-            error: error instanceof Error ? error.message : String(error),
+            error: 'Guest hook failed',
+            providerDiagnostic: providerDiagnosticText(error),
           };
         }
       }),

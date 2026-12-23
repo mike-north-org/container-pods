@@ -4,7 +4,7 @@ export type { LxdAmbientOperation, LxdAmbientUnsupportedReason } from './lxd/amb
 export type { AmbientLxdConnection } from './lxd/ambient-connection.js';
 export { createLocalExec } from './exec.js';
 export { MutationError, isMutationError } from './mutation-error.js';
-export type { MutationOutcome } from './mutation-error.js';
+export type { MutationOutcome, ProviderDiagnosticError } from './mutation-error.js';
 export type {
   CpuCounter,
   Memory,

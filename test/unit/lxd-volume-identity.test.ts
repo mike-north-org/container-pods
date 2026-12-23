@@ -398,5 +398,8 @@ it('does not treat a failed volume read as an absent identity', async () => {
       'pod',
       'default',
     ),
-  ).rejects.toThrow('unavailable');
+  ).rejects.toMatchObject({
+    message: 'LXD volume observation failed',
+    providerDiagnostic: 'unavailable',
+  });
 });

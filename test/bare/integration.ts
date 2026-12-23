@@ -165,7 +165,10 @@ export function runBareIntegration(
         () => driver.remove('work', options),
         () => driver.forceRemove('work', options),
       ];
-      for (const call of calls) await expect(call()).rejects.toThrow(/does not exist/);
+      for (const call of calls)
+        await expect(call()).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/does not exist/) as string,
+        });
     });
 
     it('gives an archive restore a fresh identity and refuses an old removal', async () => {
@@ -347,7 +350,9 @@ export function runBareIntegration(
       const pair = interleave('start', '    write_state(pod, state)');
       const starting = pair.first.start('work');
       await pair.entered;
-      const removing = expect(pair.second.remove('work')).rejects.toThrow(/running/);
+      const removing = expect(pair.second.remove('work')).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/running/) as string,
+      });
       await pair.attempted;
       await pair.proceed();
       await starting;
@@ -631,7 +636,9 @@ export function runBareIntegration(
         ]),
       ]) {
         await writeFile(archive, Buffer.concat([...prefix, tail]));
-        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive/i);
+        await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/archive/i) as string,
+        });
         expect(await readdir(root)).toEqual([]);
       }
     });
@@ -652,7 +659,9 @@ export function runBareIntegration(
             Buffer.alloc(1024),
           ]),
         );
-        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+        await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/archive.*UTF-8/i) as string,
+        });
         expect(await readdir(root)).toEqual([]);
       },
     );
@@ -675,7 +684,9 @@ export function runBareIntegration(
           Buffer.alloc(1024),
         ]),
       );
-      await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+      await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/archive.*UTF-8/i) as string,
+      });
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -1096,7 +1107,8 @@ raise SystemExit(42)
         name: 'BarePythonVersionError',
         path: python,
         version: '3.9.6',
-        message: `Bare node requires Python 3.12 or later at ${python}; found 3.9.6`,
+        message: `Bare node requires Python 3.12 or later at ${python}`,
+        providerDiagnostic: '3.9.6',
       });
       expect(operations).toEqual(['create']);
       expect(await readdir(root)).toEqual([]);
@@ -1152,7 +1164,9 @@ raise SystemExit(42)
         socket.listen(address, resolve);
       });
       try {
-        await expect(driver.export('work', archive)).rejects.toThrow(/unsupported archive entry/i);
+        await expect(driver.export('work', archive)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/unsupported archive entry/i) as string,
+        });
         expect(await readFile(archive, 'utf8')).toBe('existing backup');
       } finally {
         await new Promise<void>((resolve) => {
@@ -1258,9 +1272,9 @@ raise SystemExit(42)
                   : request,
               ),
           });
-          await expect(failing.create(image, 'work')).rejects.toThrow(
-            'injected publication failure',
-          );
+          await expect(failing.create(image, 'work')).rejects.toMatchObject({
+            providerDiagnostic: expect.stringContaining('injected publication failure') as string,
+          });
           expect(await readdir(root)).toEqual([]);
           expect(await readFile(source, 'utf8')).toBe('kept');
           expect((await exec({ command: '/bin/ls', args: ['-lO', source] })).stdout).toContain(
@@ -1414,9 +1428,9 @@ raise SystemExit(42)
           Buffer.alloc(1024),
         ]),
       );
-      await expect(driver.import(archive, 'work', root)).rejects.toThrow(
-        /unsupported archive entry/i,
-      );
+      await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/unsupported archive entry/i) as string,
+      });
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -1446,7 +1460,9 @@ raise SystemExit(42)
         root,
         startFence: () => true,
       });
-      await expect(failing.export('work', archive)).rejects.toThrow('injected archive failure');
+      await expect(failing.export('work', archive)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringContaining('injected archive failure') as string,
+      });
       expect(wroteStage).toBe(true);
       expect(await readFile(archive, 'utf8')).toBe('existing backup');
       expect((await readdir(directory)).sort()).toEqual(before);

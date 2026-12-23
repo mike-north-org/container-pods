@@ -6,6 +6,7 @@ import { invokeExec, type Exec, type ExecResult } from '../exec.js';
 import { bareEnvironment, barePythonSupported } from './command.js';
 import { BareExecError } from './filesystem.js';
 import { normalizeBarePath } from './path.js';
+import { providerDiagnosticText, providerError } from '../mutation-error.js';
 
 /** One observed requirement; unknown means it could not be checked. */
 export interface BareObservation<T> {
@@ -33,7 +34,12 @@ export interface BareInspection {
     uid: number | null;
   }>;
   /** Whether create, remove, and image cleanup succeeded. */
-  readonly ready: BareObservation<{ name: string; error?: string; message?: string } | null>;
+  readonly ready: BareObservation<{
+    name: string;
+    error?: string;
+    message?: string;
+    /** Untrusted provider detail, possibly containing configuration. */ providerDiagnostic?: string;
+  } | null>;
 }
 
 /** Caller-selected node and paths. */
@@ -241,7 +247,7 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
   const made = setup.exitCode === 0 && setup.signal === null;
   if (!made) {
     failed = true;
-    failure = new Error(termination(setup));
+    failure = providerError('Bare readiness setup failed', termination(setup));
   } else {
     try {
       await driver.create(image, name);
@@ -260,7 +266,7 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
       throw error;
     });
     if (cleanup.exitCode !== 0 || cleanup.signal !== null) {
-      if (!failed) failure = new Error(termination(cleanup));
+      if (!failed) failure = providerError('Bare readiness cleanup failed', termination(cleanup));
       failed = true;
     }
   }
@@ -274,7 +280,8 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
           value: {
             name,
             error: failure instanceof Error ? failure.name : 'Error',
-            message: `${name}: ${failure instanceof Error ? failure.message : 'Unknown failure'}`,
+            message: `Bare readiness failed: ${name}`,
+            providerDiagnostic: providerDiagnosticText(failure),
           },
         },
   };

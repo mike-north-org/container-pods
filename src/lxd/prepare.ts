@@ -1,6 +1,6 @@
 /** Create explicitly requested node resources without changing existing resources. */
 import type { Exec } from '../exec.js';
-import { failureMessage, isMutationError, type MutationOutcome } from '../mutation-error.js';
+import { isMutationError, providerError, type MutationOutcome } from '../mutation-error.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
 /** Resource categories used in preparation outcomes. */
@@ -84,17 +84,11 @@ export async function prepareLxd(
   for (const collection of collections) {
     for (const item of collection.items) {
       const identity = { kind: collection.kind, name: item.name };
-      const sensitive = Object.values(item.config).some((value) => value !== '');
-      const diagnostic = (text: string, fallback: string) =>
-        sensitive ? fallback : text || fallback;
       const parse = (text: string): unknown => {
         try {
           return JSON.parse(text) as unknown;
         } catch (error) {
-          if (!sensitive) throw error;
-          // Parser text can contain submitted configuration.
-          // eslint-disable-next-line preserve-caught-error
-          throw new Error('Invalid LXD response');
+          throw providerError('Invalid LXD response', error);
         }
       };
       let alsoCreated: readonly ImplicitResource[] | undefined;
@@ -135,7 +129,7 @@ export async function prepareLxd(
             args: ['query', `/1.0/projects/${encodeURIComponent(project)}`],
           });
           if (projectResponse.exitCode !== 0)
-            throw new Error(diagnostic(projectResponse.stderr, 'Project read failed'));
+            throw providerError('Project read failed', projectResponse.stderr);
           const data = parse(projectResponse.stdout);
           if (
             typeof data !== 'object' ||
@@ -155,7 +149,7 @@ export async function prepareLxd(
           args: ['query', `${collection.path}${separator}recursion=1`],
         });
         if (response.exitCode !== 0)
-          throw new Error(diagnostic(response.stderr, 'Resource listing failed'));
+          throw providerError('Resource listing failed', response.stderr);
         const listed = parse(response.stdout);
         if (!Array.isArray(listed)) throw new Error('Invalid resource listing');
         if (
@@ -192,7 +186,7 @@ export async function prepareLxd(
           dispatched = true;
           const created = await exec(request);
           if (created.exitCode !== 0)
-            throw new Error(diagnostic(created.stderr, 'Resource creation failed'));
+            throw providerError('Resource creation failed', created.stderr);
           acknowledged = true;
           if (
             collection.kind === 'projects' &&
@@ -205,7 +199,7 @@ export async function prepareLxd(
               args: ['query', `/1.0/profiles/default?project=${encodeURIComponent(item.name)}`],
             });
             if (implicit.exitCode !== 0)
-              throw new Error(diagnostic(implicit.stderr, 'Implicit profile read failed'));
+              throw providerError('Implicit profile read failed', implicit.stderr);
             const observed = parse(implicit.stdout);
             if (
               typeof observed !== 'object' ||
@@ -220,8 +214,7 @@ export async function prepareLxd(
         const parts = collection.path.split('?');
         const readPath = `${parts[0] ?? ''}/${encodeURIComponent(item.name)}${parts[1] ? `?${parts[1]}` : ''}`;
         const read = await exec({ command: 'lxc', args: ['query', readPath] });
-        if (read.exitCode !== 0)
-          throw new Error(diagnostic(read.stderr, 'Resource read-back failed'));
+        if (read.exitCode !== 0) throw providerError('Resource read-back failed', read.stderr);
         const observed = parse(read.stdout);
         if (typeof observed !== 'object' || observed === null || Array.isArray(observed))
           throw new Error('Invalid resource read-back');
@@ -240,9 +233,7 @@ export async function prepareLxd(
           (collection.kind === 'networks' || collection.kind === 'storagePools') &&
           state.status !== 'Created'
         )
-          throw new Error(
-            sensitive ? 'Resource not ready' : `Resource not ready: ${String(state.status)}`,
-          );
+          throw providerError('Resource not ready', state.status);
         const differingKeys = differences(item, observed);
         results.push(
           differingKeys.length
@@ -255,13 +246,11 @@ export async function prepareLxd(
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
-        const values = Object.values(item.config).filter((value) => value !== '');
-        const diagnostic = values.length ? 'Preparation failed' : failureMessage(error);
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),
           status: acknowledged ? 'created-unverified' : 'failed',
-          error: diagnostic,
+          error: 'Preparation failed',
           outcome: dispatched
             ? !acknowledged && isMutationError(error)
               ? error.outcome

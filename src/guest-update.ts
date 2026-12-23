@@ -1,6 +1,6 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
-import { failureMessage, markProviderFailure, mutationFailure } from './mutation-error.js';
+import { markProviderFailure, mutationFailure, providerError } from './mutation-error.js';
 import type { LxdDriver } from './lxd-driver.js';
 import type { PodInfo } from './pod-driver.js';
 import {
@@ -127,6 +127,8 @@ export type GuestUpdateOutcome = {
   readonly step: readonly number[];
   /** Buffered run output and exit evidence, when received. */
   readonly result?: ExecResult;
+  /** Untrusted provider output; it can contain submitted configuration. */
+  readonly providerDiagnostic?: unknown;
 } & (
   | { readonly status: 'changed' | 'already-satisfied' | 'completed' }
   | {
@@ -153,6 +155,8 @@ export type GuestUpdateResult =
         readonly phase: number;
         readonly reason: string;
         readonly cause?: unknown;
+        /** Untrusted provider output; it can contain submitted configuration. */
+        readonly providerDiagnostic?: unknown;
       }[];
     };
 
@@ -433,6 +437,7 @@ async function dispatch(
     readonly phase: number;
     readonly reason: string;
     readonly cause?: unknown;
+    readonly providerDiagnostic?: unknown;
   };
 }> {
   const decoder = new GuestUpdateFrames();
@@ -511,7 +516,14 @@ async function dispatch(
         status === 'changed-with-cleanup-failure';
       outcomes.push(
         failed
-          ? { ...base, status, reason: frame.reason ?? commandFailure(frame.exit) }
+          ? {
+              ...base,
+              status,
+              reason: 'Guest step failed',
+              ...(frame.reason === undefined && frame.exit === undefined
+                ? {}
+                : { providerDiagnostic: frame.reason ?? frame.exit }),
+            }
           : { ...base, status },
       );
       state.stopped = failed;
@@ -532,16 +544,18 @@ async function dispatch(
         else transportStderr.push(Buffer.from(chunk));
       });
       if (result.exitCode !== 0 || result.signal !== null)
-        throw new Error(
-          `Guest client failed: ${Buffer.concat(transportStderr).toString('utf8') || String(result.signal ?? result.exitCode)}`,
+        throw providerError(
+          'Guest client failed',
+          Buffer.concat(transportStderr).toString('utf8') || result.signal || result.exitCode,
         );
     } else {
       const result = await scope.exec(supervisor, settings);
       if (result.stderr) transportStderr.push(Buffer.from(result.stderr, 'utf8'));
       await read(Buffer.from(result.stdout, 'utf8'));
       if (result.exitCode !== 0 || result.signal !== null)
-        throw new Error(
-          `Guest client failed: ${result.stderr || String(result.signal ?? result.exitCode)}`,
+        throw providerError(
+          'Guest client failed',
+          result.stderr || result.signal || result.exitCode,
         );
     }
     decoder.finish();
@@ -553,19 +567,19 @@ async function dispatch(
   }
 
   const { stopped, done, cursor } = state;
-  const diagnostic = failure === undefined ? '' : failureMessage(failure);
   const stderr = Buffer.concat(transportStderr).toString('utf8');
   const reason = state.sinkRejected
-    ? `Guest output sink rejected delivery${failure === undefined ? '' : `: ${failureMessage(failure)}`}`
+    ? 'Guest output sink rejected delivery'
     : signal?.aborted
-      ? `Guest update was cancelled after dispatch${failure === undefined ? '' : `: ${failureMessage(failure)}`}`
-      : `Guest update acknowledgement was lost${failure === undefined ? '' : `: ${failureMessage(failure)}`}${transportStderr.length ? `: ${Buffer.concat(transportStderr).toString('utf8')}` : ''}`;
+      ? 'Guest update was cancelled after dispatch'
+      : 'Guest update acknowledgement was lost';
   // A refusal acknowledges that the supervisor never entered the lock scope.
   if (phase.locked && !state.lockRefused && !done && (stopped || cursor === phase.kinds.length)) {
     outcomes.push({
       step: [phase.index],
       status: 'indeterminate',
-      reason: `Guest lock release was not acknowledged${failure === undefined ? '' : `: ${failureMessage(failure)}`}${transportStderr.length ? `: ${Buffer.concat(transportStderr).toString('utf8')}` : ''}`,
+      reason: 'Guest lock release was not acknowledged',
+      ...(stderr ? { providerDiagnostic: stderr } : {}),
       ...(failure === undefined ? {} : { cause: failure }),
     });
   }
@@ -581,6 +595,7 @@ async function dispatch(
             step: stepPath(phase, local),
             status: 'indeterminate',
             reason,
+            ...(stderr ? { providerDiagnostic: stderr } : {}),
             ...(failure === undefined ? {} : { cause: failure }),
           },
     );
@@ -592,7 +607,8 @@ async function dispatch(
       ? {
           transportFailure: {
             phase: phase.index,
-            reason: `Guest client failed after acknowledgement${diagnostic ? `: ${diagnostic}` : ''}${stderr && !diagnostic.includes(stderr) ? `: ${stderr}` : ''}`,
+            reason: 'Guest client failed after acknowledgement',
+            ...(stderr ? { providerDiagnostic: stderr } : {}),
             ...(failure === undefined ? {} : { cause: failure }),
           },
         }
@@ -614,13 +630,6 @@ function buffered(
     stdout: stdoutBytes.toString('utf8'),
     stderr: stderrBytes.toString('utf8'),
   };
-}
-
-/** Retain useful exit evidence even for streaming commands without buffered output. */
-function commandFailure(exit: Pick<ExecResult, 'exitCode' | 'signal'> | undefined): string {
-  if (exit?.exitCode != null) return `Guest command exited with status ${String(exit.exitCode)}`;
-  if (exit?.signal) return `Guest command ended with signal ${exit.signal}`;
-  return 'Guest command did not complete successfully';
 }
 
 /** Validate and snapshot the entire plan before capability or instance observations. @internal */

@@ -68,7 +68,11 @@ it('reports an unverified creation when the implicit profile cannot be read', as
         canStart: () => true,
       }).prepare(parsed.value)
     )[0],
-  ).toMatchObject({ status: 'created-unverified', error: 'unavailable' });
+  ).toMatchObject({
+    status: 'created-unverified',
+    error: 'Preparation failed',
+    cause: { message: 'Implicit profile read failed', providerDiagnostic: 'unavailable' },
+  });
 });
 
 it.each(['', 'auto'])('rejects generated fan underlay %s', async (value) => {
@@ -460,7 +464,10 @@ it('refuses a scoped profile when the project falls back to default', async () =
   const driver = createLxdDriver({ exec, project: 'isolated', canStart: () => true });
   const outcome = (await driver.prepare(parsed.value))[0];
   expect(outcome?.status).toBe('failed');
-  if (outcome?.status === 'failed') expect(outcome.error).toContain('features.profiles');
+  if (outcome?.status === 'failed')
+    expect(outcome.cause).toMatchObject({
+      message: expect.stringContaining('features.profiles') as string,
+    });
   expect(calls.every((call) => !call.args?.includes('--request'))).toBe(true);
 });
 

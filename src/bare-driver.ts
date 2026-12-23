@@ -20,11 +20,12 @@ import {
   bareNode,
 } from './bare/filesystem.js';
 import {
-  failureMessage,
   isCurrentMutationFailure,
   isMutationError,
   markProviderFailure,
   mutationFailure,
+  parseProviderJson,
+  providerDiagnosticText,
   withMutationContext,
 } from './mutation-error.js';
 import { normalizeBarePath } from './bare/path.js';
@@ -199,8 +200,6 @@ function createBareDriver(
     } catch (error) {
       if (!mutating) throw error;
       if (error instanceof BareExecError) {
-        if (operation !== 'metadata' && operation !== 'setting')
-          error.message += `: ${failureMessage(error.rejection)}`;
         throw markProviderFailure(error, 'indeterminate');
       }
       if (
@@ -331,7 +330,7 @@ function createBareDriver(
       const holder = randomUUID();
       const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
       try {
-        const actual: unknown = identity === '' ? undefined : JSON.parse(identity);
+        const actual = identity === '' ? undefined : parseProviderJson(identity);
         if (actual !== undefined && actual !== null && typeof actual !== 'string')
           throw new TypeError('Invalid bare identity');
         await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
@@ -356,7 +355,7 @@ function createBareDriver(
       return state && info(name, state);
     },
     async list() {
-      const entries: unknown = JSON.parse(await fs('list', ''));
+      const entries = parseProviderJson(await fs('list', ''));
       if (!Array.isArray(entries)) throw new TypeError('Invalid bare inventory');
       const pods: PodInfo[] = [];
       for (const name of entries as unknown[]) {
@@ -424,7 +423,7 @@ function createBareDriver(
         if (status !== 'running' && status !== 'stopped') {
           throw new BareLockError(bareLockPath(root, name));
         }
-        const actual: unknown = identity === undefined ? undefined : JSON.parse(identity);
+        const actual = identity === undefined ? undefined : parseProviderJson(identity);
         if (actual !== undefined && actual !== null && typeof actual !== 'string')
           throw new TypeError('Invalid bare identity');
         await finishFenced(
@@ -535,7 +534,11 @@ async function applySettings(
         error instanceof BareJournalError
       )
         throw error;
-      return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
+      return {
+        status: 'failed',
+        error: 'Bare setting failed',
+        providerDiagnostic: providerDiagnosticText(error),
+      };
     }
   }
 

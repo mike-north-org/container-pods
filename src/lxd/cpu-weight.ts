@@ -1,6 +1,11 @@
 /** Apply an exact CPU weight through LXD configuration and host cgroup observation. */
 import type { Exec } from '../exec.js';
-import { isMutationError, mutationFailure } from '../mutation-error.js';
+import {
+  providerDiagnosticText,
+  isMutationError,
+  mutationFailure,
+  providerError,
+} from '../mutation-error.js';
 import type { SettingRequest, SettingResult } from '../settings.js';
 import { mergeCpuWeight, splitLxcLines } from './cpu-weight-merge.js';
 import { namespacePreflightScript } from './namespace-preflight.js';
@@ -54,16 +59,15 @@ async function observeLive(
     if (live.exitCode !== 0 || live.signal !== null)
       throw mutationFailure(
         'indeterminate',
-        new Error(
-          live.stderr.trim() || `Live helper exited ${String(live.signal ?? live.exitCode)}`,
-        ),
+        providerError('Live CPU weight helper failed', live.stderr || live.signal || live.exitCode),
       );
     return { status: 'enforced' };
   } catch (error) {
     if (dispatched && isMutationError(error)) throw error;
     return {
       status: 'configured-only',
-      reason: `Cannot observe live CPU weight: ${String(error)}`,
+      reason: 'Cannot observe live CPU weight',
+      providerDiagnostic: providerDiagnosticText(error),
     };
   }
 }

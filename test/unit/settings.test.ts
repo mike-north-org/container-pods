@@ -10,6 +10,18 @@ import {
 import { isParsedSettings } from '../../src/settings.js';
 
 describe('settings data', () => {
+  it('retains explicitly separated provider diagnostics in apply outcomes', () => {
+    const parsed = parseApplyResult({
+      nice: { status: 'failed', error: 'Setting failed', providerDiagnostic: 'provider-sentinel' },
+    });
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok)
+      expect(parsed.value.nice).toEqual({
+        status: 'failed',
+        error: 'Setting failed',
+        providerDiagnostic: 'provider-sentinel',
+      });
+  });
   it('recognizes only the exact settings snapshot returned by the parser', () => {
     const parsed = parseSettings({ nice: 1 });
     if (!parsed.ok) throw new Error(parsed.error);

@@ -42,6 +42,20 @@ const batch = {
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
+it('keeps failed guest transport diagnostics separate from fixed outcome wording', async () => {
+  const sentinel = 'guest-provider-sentinel';
+  const { driver } = fixture({
+    write: () => Promise.resolve({ ...result(''), exitCode: 1, stderr: sentinel }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps[0]).toMatchObject({
+    reason: 'Guest update acknowledgement was lost',
+    providerDiagnostic: sentinel,
+  });
+});
+
 it('retains streaming stderr and the original rejection after acknowledgement', async () => {
   const cause = new Error('client interrupted');
   const { driver } = fixture({
@@ -70,8 +84,8 @@ it('retains streaming stderr and the original rejection after acknowledgement', 
   expect(outcome.transportFailures).toHaveLength(1);
   expect(outcome.transportFailures?.[0]).toMatchObject({
     phase: 0,
-    reason:
-      'Guest client failed after acknowledgement: client interrupted: LXD connection closed by peer',
+    reason: 'Guest client failed after acknowledgement',
+    providerDiagnostic: 'LXD connection closed by peer',
   });
   expect(outcome.transportFailures?.[0]?.cause).toBe(cause);
 });
@@ -114,8 +128,12 @@ it.each(['buffered', 'stream'] as const)(
     expect(outcome.transportFailures).toEqual([
       {
         phase: 0,
-        reason: `Guest client failed after acknowledgement: Guest client failed: ${diagnostic}`,
-        cause: new Error(`Guest client failed: ${diagnostic}`),
+        reason: 'Guest client failed after acknowledgement',
+        providerDiagnostic: diagnostic,
+        cause: expect.objectContaining({
+          message: 'Guest client failed',
+          providerDiagnostic: diagnostic,
+        }) as Error,
       },
     ]);
   },
@@ -129,7 +147,8 @@ it('preserves the executor diagnostic when a guest update reply is lost', async 
     steps: [
       {
         status: 'indeterminate',
-        reason: expect.stringContaining('transport disconnected') as string,
+        reason: 'Guest update acknowledgement was lost',
+        cause: expect.objectContaining({ message: 'transport disconnected' }) as Error,
       },
     ],
   });
@@ -484,7 +503,12 @@ it('preserves publication evidence and stops after staging cleanup fails', async
   ).toMatchObject({
     status: 'partial',
     steps: [
-      { step: [0, 0], status: 'changed-with-cleanup-failure', reason },
+      {
+        step: [0, 0],
+        status: 'changed-with-cleanup-failure',
+        reason: 'Guest step failed',
+        providerDiagnostic: reason,
+      },
       { step: [0, 1], status: 'skipped' },
       { step: [0, 2], status: 'skipped' },
       { step: [1], status: 'skipped' },
@@ -522,7 +546,8 @@ it('preserves stderr from a failed client exit without supervisor frames', async
     steps: [
       {
         status: 'indeterminate',
-        reason: expect.stringContaining('LXD client diagnostic') as string,
+        reason: 'Guest update acknowledgement was lost',
+        providerDiagnostic: 'LXD client diagnostic',
       },
     ],
   });
@@ -543,7 +568,8 @@ it('retains client stderr even when buffered frame decoding fails', async () => 
     steps: [
       {
         status: 'indeterminate',
-        reason: expect.stringContaining('client decoding diagnostic') as string,
+        reason: 'Guest update acknowledgement was lost',
+        providerDiagnostic: 'client decoding diagnostic',
       },
     ],
   });
@@ -581,7 +607,7 @@ it('retains the cause when a locked phase loses its release receipt', async () =
         step: [0],
         status: 'indeterminate',
         cause,
-        reason: expect.stringContaining('connection after child receipts') as string,
+        reason: 'Guest lock release was not acknowledged',
       },
     ],
   });
@@ -619,7 +645,8 @@ it('retains raw transport stderr if a locked streaming phase loses its reply', a
       {
         status: 'indeterminate',
         cause,
-        reason: expect.stringContaining('client transport detail') as string,
+        reason: 'Guest lock release was not acknowledged',
+        providerDiagnostic: 'client transport detail',
       },
     ],
   });
@@ -703,7 +730,7 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
       {
         step: [0],
         status: 'indeterminate',
-        reason: 'Guest update was cancelled after dispatch: Cancelled',
+        reason: 'Guest update was cancelled after dispatch',
         cause: reason,
       },
       { step: [1], status: 'skipped' },

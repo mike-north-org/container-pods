@@ -46,7 +46,7 @@ it('reports an explicit LXD error response before an operation exists', async ()
   });
   await expect(driver.forceStop('pod')).rejects.toMatchObject({
     outcome: 'failed',
-    message: expect.stringContaining('permission denied') as string,
+    providerDiagnostic: expect.stringContaining('permission denied') as string,
   });
   expect(calls).toHaveLength(1);
   expect(calls[0]?.command).toBe('curl');
@@ -112,7 +112,7 @@ it('does not treat a signalled client as a confirmed refusal', async () => {
   });
   await expect(driver.forceStop('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('client interrupted') as string,
+    providerDiagnostic: expect.stringContaining('client interrupted') as string,
   });
   expect(writes).toBe(1);
 });
@@ -139,7 +139,7 @@ it('does not treat an error envelope containing an operation as a pre-effect ref
   });
   await expect(driver.forceStop('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('failed after acceptance') as string,
+    providerDiagnostic: expect.stringContaining('failed after acceptance') as string,
   });
 });
 
@@ -244,7 +244,7 @@ it('reports a restart whose accepted operation stops before failing as indetermi
   });
   await expect(driver.restart('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('start failed') as string,
+    providerDiagnostic: expect.stringContaining('start failed') as string,
   });
   expect(stopped).toBe(true);
   expect(calls).toHaveLength(2);
@@ -294,7 +294,7 @@ it('reports a delete refusal after a successful forced stop as indeterminate', a
   });
   await expect(driver.forceRemove('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('deletion denied') as string,
+    providerDiagnostic: expect.stringContaining('deletion denied') as string,
   });
   expect(stopped).toBe(true);
   expect(calls).toEqual(['observe', 'stop', 'delete']);

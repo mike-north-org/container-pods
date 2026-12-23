@@ -35,7 +35,11 @@ it.each([false, true])(
         : { kind: 'create', status: 'ok' },
     );
     expect(driver.create).toHaveBeenCalledTimes(withOptions ? 0 : 1);
-    expect(JSON.stringify(result)).not.toContain('secret');
+    if (withOptions)
+      expect(result.steps[0]).toMatchObject({
+        error: 'Creation with options failed',
+        providerDiagnostic: 'secret',
+      });
   },
 );
 
@@ -96,7 +100,10 @@ it('keeps config out of structural driver errors', async () => {
   const result = await launchTemplate(driver, template.value, 'pod', {
     create: { config: { 'user.key': 'secret' } },
   });
-  expect(JSON.stringify(result)).not.toContain('secret');
+  expect(result.steps[0]).toMatchObject({
+    error: 'Creation with options failed',
+    providerDiagnostic: 'secret',
+  });
 });
 
 it('keeps config private when options change while creation is pending', async () => {
@@ -121,7 +128,10 @@ it('keeps config private when options change while creation is pending', async (
   const pending = launchTemplate(driver, template.value, 'pod', options);
   delete options.create;
   reject(new Error('secret'));
-  expect(JSON.stringify(await pending)).not.toContain('secret');
+  expect((await pending).steps[0]).toMatchObject({
+    error: 'Creation with options failed',
+    providerDiagnostic: 'secret',
+  });
 });
 
 it('sends template config in the first LXD request and stops after a lost reply', async () => {

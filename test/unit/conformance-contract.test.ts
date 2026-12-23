@@ -65,7 +65,7 @@ it.each(['lxd', 'bare'] as const)(
       return {
         driver: create(exec, mode !== 'denied'),
         writes: () => writes,
-        diagnostic: kind === 'bare' && mode === 'refusal' ? 'lock' : diagnostic,
+        diagnostic: kind === 'bare' && mode === 'refusal' ? 'lock-refused' : diagnostic,
       };
     }
     const refused = fixture('denied');

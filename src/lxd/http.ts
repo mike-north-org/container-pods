@@ -2,7 +2,7 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Exec } from '../exec.js';
 import type { LxdRemote } from './remote.js';
-import { mutationFailure } from '../mutation-error.js';
+import { mutationFailure, providerError, withProviderDiagnostic } from '../mutation-error.js';
 
 /** A single HTTP request exhausted its time budget. */
 class LxdRequestTimeoutError extends Error {
@@ -11,7 +11,14 @@ class LxdRequestTimeoutError extends Error {
   }
 }
 /** A completed asynchronous operation returned a failure from the daemon. */
-export class LxdCompletedOperationError extends Error {}
+export class LxdCompletedOperationError extends Error {
+  /** Untrusted daemon operation detail, which may contain submitted configuration. */
+  readonly providerDiagnostic: unknown;
+  constructor(diagnostic: unknown) {
+    super('LXD operation failed');
+    this.providerDiagnostic = diagnostic;
+  }
+}
 
 /** A complete HTTP response and its optional instance version. */
 export interface LxdHttpResponse {
@@ -66,11 +73,9 @@ export async function writeLxd(
   }
   if (response.status < 200 || response.status >= 300) {
     const refusal = lxdRefusal(response);
-    if (refusal !== undefined) throw mutationFailure('failed', new Error(refusal));
-    throw mutationFailure(
-      'indeterminate',
-      new Error(`LXD HTTP ${String(response.status)}: ${response.body}`),
-    );
+    if (refusal !== undefined)
+      throw mutationFailure('failed', providerError('LXD refused the request', refusal));
+    throw mutationFailure('indeterminate', providerError('LXD request failed', response.body));
   }
   try {
     await waitLxdOperation(exec, remote, project, response.body);
@@ -167,7 +172,12 @@ export async function requestLxd(
   signal?.throwIfAborted();
   // Curl reports exit 28 for either its connection or total request timeout.
   if (timeout.aborted || result.exitCode === 28) throw new LxdRequestTimeoutError();
-  return parseLxdHttpResponse(result.stdout, result.exitCode);
+  if (result.signal !== null) throw providerError('curl interrupted', result.stderr || result.signal);
+  try { return parseLxdHttpResponse(result.stdout, result.exitCode); }
+  catch (error) {
+    if (error instanceof Error) throw withProviderDiagnostic(error, result.stderr);
+    throw providerError('Invalid curl response', { error, stderr: result.stderr });
+  }
 }
 
 /** Only a confirmed terminal status or daemon error settles the outcome. */
@@ -228,7 +238,12 @@ export async function waitLxdOperation(
   body: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response: unknown = JSON.parse(body);
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch (error) {
+    throw providerError('Invalid LXD response', { body, error });
+  }
   if (typeof response !== 'object' || response === null || !('type' in response))
     throw new Error('Invalid LXD response');
   if (response.type === 'sync') return;
@@ -242,23 +257,16 @@ export async function waitLxdOperation(
   if (!operation || (operation[2] !== undefined && operation[2] !== encodeURIComponent(project)))
     throw new Error('Invalid LXD operation');
   const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
-  const statusPath = `${response.operation}?project=${encodeURIComponent(project)}`;
-  let path = waitPath;
   // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
   let backoff = 25;
-  // 35 consecutive answers span at least 29.575 seconds at the capped backoff.
-  let consecutiveNotFound = 0;
   for (;;) {
-    const observed = await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
+    const observed = await requestLxd(exec, remote, waitPath, undefined, signal);
     signal?.throwIfAborted();
-    consecutiveNotFound = observed?.status === 404 ? consecutiveNotFound + 1 : 0;
-    if (consecutiveNotFound >= 35) throw new Error('Operation HTTP 404');
     const outcome = classifyObservation(observed);
     if (outcome.kind === 'success') return;
-    if (outcome.kind === 'failed') throw new Error(outcome.message);
+    if (outcome.kind === 'failed') throw new LxdCompletedOperationError(outcome.message);
+    if (outcome.kind === 'unknown') throw providerError('LXD operation wait failed', { status: observed.status, body: observed.body });
 
-    // Probe status when a wait yields no state, then open a fresh wait window if still unresolved.
-    path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
     await delay(backoff, undefined, { signal }).catch((error: unknown) => {
       signal?.throwIfAborted();
       throw error;

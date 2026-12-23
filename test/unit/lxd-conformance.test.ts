@@ -90,7 +90,10 @@ describe('LXD driver conformance', () => {
             unsupportedApply: { key: 'unknown', writes: () => applyCommands },
             forceStopAttempts: () => host.forceStopAttempts,
             isInjectedStopFailure: (error) =>
-              error instanceof Error && error.message.includes('stop timed out'),
+              error instanceof Error &&
+              String(
+                (error as Error & { providerDiagnostic?: unknown }).providerDiagnostic,
+              ).includes('stop timed out'),
             ...(archiveFailure ? { archiveFailure } : {}),
             fenced: {
               driver: createLxdDriver({

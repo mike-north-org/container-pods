@@ -11,6 +11,18 @@ import type { Exec } from '../../src/exec.js';
 import { StartRefusedError } from '../../src/lxd-driver.js';
 import { BareJournalError, BareLockError, BarePythonVersionError } from '../../src/bare/error.js';
 
+it('wraps an error proxy that conceals the assigned outcome', () => {
+  const target = new Error('proxy');
+  const proxy = new Proxy(target, {
+    get(object, key, receiver) {
+      return key === 'outcome' ? undefined : (Reflect.get(object, key, receiver) as unknown);
+    },
+  });
+  const classified = mutationFailure('indeterminate', proxy);
+  expect(classified).toBeInstanceOf(MutationError);
+  expect(classified).toMatchObject({ outcome: 'indeterminate', cause: proxy });
+});
+
 it('wraps a frozen executor error and marks the dispatched write indeterminate', async () => {
   const original = Object.freeze(new Error('connection lost'));
   let writes = 0;
@@ -703,7 +715,7 @@ it('classifies an unstructured LXD create exit and preserves provider diagnostic
   });
   await expect(driver.create('image', 'pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    message: expect.stringContaining('provider refused') as string,
+    providerDiagnostic: 'provider refused',
   });
 });
 
@@ -717,7 +729,6 @@ it('classifies an executor rejection during LXD create as indeterminate', async 
   await expect(driver.create('image', 'pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
     cause,
-    message: expect.stringContaining('connection lost') as string,
   });
 });
 

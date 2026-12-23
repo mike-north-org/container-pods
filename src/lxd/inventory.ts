@@ -2,6 +2,7 @@
 import { validateInstanceName } from './name.js';
 import type { PodInfo, PodStatus, PodIPv4Address } from '../pod-driver.js';
 import { isIP } from 'node:net';
+import { parseProviderJson } from '../mutation-error.js';
 
 function optionalObject(value: unknown): Record<string, unknown> | undefined {
   if (value == null) return undefined;
@@ -106,7 +107,7 @@ export class LxdWrongInstanceTypeError extends Error {
     readonly project: string,
     readonly actualType: string,
   ) {
-    super(`LXD instance ${instanceName} is ${actualType}`);
+    super(`LXD instance ${instanceName} has an unexpected type`);
     this.name = 'LxdWrongInstanceTypeError';
   }
 }
@@ -126,7 +127,7 @@ function decodeInventory(
   output: string,
   exact?: { name: string; project: string },
 ): InventoryEntry[] {
-  const entries: unknown = JSON.parse(output);
+  const entries = parseProviderJson(output);
   if (!Array.isArray(entries)) throw new Error('Invalid LXD inventory');
   if (exact && entries.length > 1) throw new LxdInventoryError('ambiguous');
   const seen = new Set<string>();

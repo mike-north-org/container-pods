@@ -36,6 +36,37 @@ export function isCurrentMutationFailure(
  */
 export type MutationOutcome = 'not-applied' | 'failed' | 'indeterminate';
 
+/** A library diagnostic; provider output may contain submitted configuration and must be handled accordingly. */
+export interface ProviderDiagnosticError extends Error {
+  /** Untrusted provider output, which may contain any data the provider received. */
+  readonly providerDiagnostic: unknown;
+}
+
+/** Keep untrusted provider output separate from the fixed error message. */
+export function providerError(
+  message: string,
+  providerDiagnostic: unknown,
+): ProviderDiagnosticError {
+  return withProviderDiagnostic(new Error(message), providerDiagnostic);
+}
+
+/** Attach untrusted provider evidence without changing an error's class. */
+export function withProviderDiagnostic<T extends Error>(
+  error: T,
+  providerDiagnostic: unknown,
+): T & ProviderDiagnosticError {
+  return Object.assign(error, { providerDiagnostic });
+}
+
+/** Parse untrusted provider JSON without placing parser diagnostics in an error message. */
+export function parseProviderJson(text: string): unknown {
+  try {
+    return JSON.parse(text) as unknown;
+  } catch (error) {
+    throw providerError('Invalid provider response', { text, error });
+  }
+}
+
 /** A mutation failure with dispatch evidence and its original cause. Provider-specific errors may instead retain their own class; use {@link isMutationError} to recognize both. */
 export class MutationError extends Error {
   constructor(
@@ -80,6 +111,21 @@ export function failureMessage(cause: unknown): string {
   }
 }
 
+/** Return provider detail for structured outcomes without placing it in their wording. */
+export function providerDiagnosticText(error: unknown): string {
+  try {
+    if (typeof error === 'object' && error !== null && 'providerDiagnostic' in error) {
+      const detail = error.providerDiagnostic;
+      if (typeof detail === 'object' && detail !== null && !(detail instanceof Error))
+        return JSON.stringify(detail);
+      return failureMessage(detail);
+    }
+  } catch {
+    /* Uninspectable values are represented by the safe fallback. */
+  }
+  return failureMessage(error);
+}
+
 /** Classify extensible errors in place. Non-errors and errors that cannot accept the outcome are wrapped with the original as cause. Conflicting classifications from separate invocations fall back to indeterminate. */
 export function mutationFailure(
   outcome: MutationOutcome,
@@ -119,5 +165,15 @@ export function markProviderFailure<T extends Error>(
     enumerable: false,
     writable: false,
   });
+  try {
+    if ((error as T & { outcome?: unknown }).outcome !== outcome)
+      return recordMutationFailure(
+        new MutationError(outcome, 'Mutation failed', { cause: error }),
+      ) as unknown as T & { readonly outcome: MutationOutcome };
+  } catch {
+    return recordMutationFailure(
+      new MutationError(outcome, 'Mutation failed', { cause: error }),
+    ) as unknown as T & { readonly outcome: MutationOutcome };
+  }
   return recordMutationFailure(error as T & { readonly outcome: MutationOutcome });
 }

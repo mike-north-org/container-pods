@@ -138,7 +138,8 @@ it('pins all writes and HTTP apply after the configured default changes', async 
   const failure: unknown = await main().catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(AggregateError);
   if (!(failure instanceof AggregateError)) throw new Error('Expected lifecycle failure');
-  expect(failure.errors.map(String)).toEqual(['Error: LXD write HTTP 500']);
+  expect(failure.errors.map(String)).toEqual(['Error: LXD write failed']);
+  expect(failure.errors[0]).toMatchObject({ providerDiagnostic: '{}' });
   const cli = calls.filter((request) => request.command === 'env' && request.args?.[1] === 'lxc');
   expect(cli.every((request) => request.args?.includes('--force-local'))).toBe(true);
   expect(cli.every((request) => request.env?.LXD_CONF === ownedConfig)).toBe(true);

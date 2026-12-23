@@ -6,6 +6,7 @@ import { PodReplacedError } from '../pod-driver.js';
 import { runBareCommand, runBarePython } from './command.js';
 import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
+import { parseProviderJson, providerError, withProviderDiagnostic } from '../mutation-error.js';
 
 /** A transport failure whose original rejection must remain distinguishable. */
 export class BareExecError extends BareLockError {
@@ -27,10 +28,15 @@ export function bareLockPath(root: string, name: string): string {
 
 /** Map trusted node control receipts to the artifacts whose ownership needs attention. */
 export function bareControlError(root: string, name: string, receipt: string) {
-  if (receipt === 'lock-refused') return new BareLockRefusedError(bareLockPath(root, name));
-  if (receipt === 'lock-error') return new BareLockError(bareLockPath(root, name));
+  if (receipt === 'lock-refused')
+    return withProviderDiagnostic(new BareLockRefusedError(bareLockPath(root, name)), receipt);
+  if (receipt === 'lock-error')
+    return withProviderDiagnostic(new BareLockError(bareLockPath(root, name)), receipt);
   if (receipt === 'journal-error') {
-    return new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));
+    return withProviderDiagnostic(
+      new BareJournalError(posix.join(root, `.container-pods-${name}.stage`)),
+      receipt,
+    );
   }
 }
 
@@ -77,7 +83,7 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
   ): Promise<string> => {
     const result = await node(filesystem, operation, name, operands, stdin, holder);
     if (result.exitCode === 2 && result.stdout.startsWith('replaced:')) {
-      const [expected, actual] = JSON.parse(result.stdout.slice('replaced:'.length)) as [
+      const [expected, actual] = parseProviderJson(result.stdout.slice('replaced:'.length)) as [
         string,
         string | null,
       ];
@@ -93,10 +99,9 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       throw new BareLockError(bareLockPath(root, name), { cause: result.signal });
     }
     if (result.exitCode !== 0) {
-      throw new Error(
-        operation === 'metadata' || operation === 'setting'
-          ? `Bare ${operation} failed`
-          : `Bare ${operation} failed: ${result.stderr || String(result.exitCode)}`,
+      throw providerError(
+        `Bare ${operation} failed`,
+        result.stderr || result.signal || result.exitCode,
       );
     }
     return result.stdout;

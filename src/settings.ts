@@ -22,10 +22,18 @@ export type SettingRequest<T = unknown> =
 /** Outcome of an independent change. A conflict means the observed version changed before the write. */
 export type SettingResult =
   | { readonly status: 'enforced' }
-  | { readonly status: 'configured-only'; readonly reason: string }
+  | {
+      readonly status: 'configured-only';
+      readonly reason: string;
+      /** Untrusted provider output, possibly including configuration. */ readonly providerDiagnostic?: string;
+    }
   | { readonly status: 'unsupported'; readonly reason: string }
   | { readonly status: 'conflict'; readonly reason: string }
-  | { readonly status: 'failed'; readonly error: string };
+  | {
+      readonly status: 'failed';
+      readonly error: string;
+      /** Untrusted provider output, possibly including configuration. */ readonly providerDiagnostic?: string;
+    };
 /** Built-ins and driver extensions occupy separate namespaces. */
 export interface ApplyRequest {
   readonly cpuWeight?: SettingRequest<number>;
@@ -162,7 +170,18 @@ function resultEntry(value: unknown): object | undefined {
         : undefined;
   if (status !== 'enforced' && !field) return undefined;
   if (field && typeof entry.get(field) !== 'string') return undefined;
-  if ([...entry.keys()].some((key) => key !== 'status' && key !== field)) return undefined;
+  const diagnostic = entry.get('providerDiagnostic');
+  if (
+    entry.has('providerDiagnostic') &&
+    ((status !== 'failed' && status !== 'configured-only') || typeof diagnostic !== 'string')
+  )
+    return undefined;
+  if (
+    [...entry.keys()].some(
+      (key) => key !== 'status' && key !== field && key !== 'providerDiagnostic',
+    )
+  )
+    return undefined;
   return frozen(entry);
 }
 /**
