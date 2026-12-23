@@ -24,6 +24,15 @@ export {
   cpuDeltas,
   readContainerMarkers,
 } from './readers.js';
+export { bootstrapLxd } from './lxd/bootstrap.js';
+export type { LxdBootstrapOptions } from './lxd/bootstrap-options.js';
+export type { BootstrapPristineDifference } from './lxd/bootstrap-outcome.js';
+export type {
+  BootstrapStep,
+  BootstrapOutcome,
+  BootstrapEvidence,
+  BootstrapReason,
+} from './lxd/bootstrap-outcome.js';
 export {
   createLxdDriver,
   LxdConflictError,

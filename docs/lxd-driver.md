@@ -204,3 +204,42 @@ preparation fails that item without writing. Preparation's result must not
 misreport what exists: read-back establishes the result and `created-mismatch`
 identifies rewritten keys. Pre-write refusal of known generated values is
 best-effort and does not attempt to enumerate every LXD rewrite.
+
+## Local LXD bootstrap
+
+`bootstrapLxd(options)` uses a caller-supplied root `Exec` on a Linux host to
+check snapd, install the LXD snap on the requested channel, wait for readiness,
+and compare the requested single-member preseed with local daemon state. The
+caller supplies the channel, preseed and readiness timeout; bootstrap does not
+choose networking, storage, firewall rules or guest workloads. The preseed must
+declare a storage pool. Supported server configuration in the preseed is
+limited to nonempty `user.*` values, which can be verified on read-back.
+
+The target host needs Node.js 22 or newer, `flock`, `curl`, and a working snapd,
+or an apt installation when explicitly selected. The root executor must run
+on that host with the required authority. A host-local lock serializes
+cooperating bootstrap calls. The caller must also exclude other administrators
+and local or remote daemon writers throughout initialization; preseed itself
+does not offer an atomic empty-database condition.
+
+The result reports every step in order. `changed` and `already-satisfied`
+carry read-back evidence; `conflict`, `failed` and `unverified` include a
+reason and whether the step may have changed the host. A lost worker response
+can leave multiple stages uncertain. Bootstrap does not replay uncertain writes
+or clean up. A later invocation makes new observations. Initialization is
+refused when the daemon's pristine state cannot be established. Baselines cover
+the 5.21 and 6.10 series; a different series or a changed observed shape is
+refused. Patch versions within a supported series are accepted.
+An `initialize` conflict with reason `existing-state` includes
+`evidence.kind = 'pristine-mismatch'` and a `differences` list. Each entry
+names a JSON Pointer path and the observed and expected shapes (`missing`,
+`null`, `array`, or a JavaScript primitive type). Equal shapes at a listed
+path mean the values differ. Host values are not included; paths can contain
+resource or configuration names. An occupied unmanaged network is reported
+separately at `/requested/networks`.
+
+An optional local account and its existing socket-access group authorize a
+membership append. That group can grant root-equivalent control over the host.
+If a fresh session executor for that account is supplied, bootstrap checks its
+effective credentials and access to the local daemon. Otherwise access
+verification is reported as skipped and the caller controls the new login.

@@ -3,7 +3,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { validateContents } from './pack-contents.mjs';
 
-const valid = ['package.json', 'LICENSE', 'README.md', 'dist/index.d.ts', 'dist/index.js'];
+const valid = [
+  'package.json',
+  'LICENSE',
+  'README.md',
+  'dist/index.d.ts',
+  'dist/index.js',
+  'dist/lxd/bootstrap-worker.cjs',
+];
 const expected = ['dist/index.d.ts', 'dist/index.js'];
 
 test('accepts a release archive with declarations', () => {
@@ -11,7 +18,13 @@ test('accepts a release archive with declarations', () => {
 });
 
 test('rejects missing required files and development artifacts', () => {
-  for (const file of ['package.json', 'LICENSE', 'README.md', 'dist/index.d.ts']) {
+  for (const file of [
+    'package.json',
+    'LICENSE',
+    'README.md',
+    'dist/index.d.ts',
+    'dist/lxd/bootstrap-worker.cjs',
+  ]) {
     assert.throws(() =>
       validateContents(
         valid.filter((entry) => entry !== file),
