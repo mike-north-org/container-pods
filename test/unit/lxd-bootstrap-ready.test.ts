@@ -46,15 +46,20 @@ it.each([
   });
 });
 
-it('reports a timed-out wait without reading the daemon', async () => {
+it.each([
+  ['timed out', 'timed-out'],
+  ['Error: LXD daemon not reachable after 1s timeout', 'timed-out'],
+  ['Error: LXD daemon not reachable after 1m0s timeout', 'timed-out'],
+  ['Error: permission denied', 'read-failed'],
+])('classifies waitready failure %s without reading the daemon', async (stderr, reason) => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'timed out' });
+    return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr });
   };
   expect(await ensureBootstrapReady(exec, 120)).toMatchObject({
     status: 'failed',
-    reason: 'timed-out',
+    reason,
     mayHaveChanged: false,
   });
   expect(calls).toHaveLength(1);

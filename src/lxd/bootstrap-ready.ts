@@ -3,6 +3,9 @@ import type { Exec } from '../exec.js';
 import { readBootstrapApi } from './bootstrap-api.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 
+/** waitready reports the elapsed deadline as a duration followed by "timeout". */
+const waitreadyTimeout = /\btimed? out\b|\bLXD daemon not reachable after \S+ timeout\b/i;
+
 /** Readiness is a point-in-time observation, not a guarantee of later availability. */
 export async function ensureBootstrapReady(
   exec: Exec,
@@ -34,7 +37,7 @@ export async function ensureBootstrapReady(
     });
     if (signal?.aborted) return failed('aborted');
     if (ready.exitCode !== 0 || ready.signal !== null)
-      return failed(/timed? out/i.test(ready.stderr) ? 'timed-out' : 'read-failed');
+      return failed(waitreadyTimeout.test(ready.stderr) ? 'timed-out' : 'read-failed');
     const metadata = await readBootstrapApi(exec, '/1.0', signal);
     if (
       typeof metadata !== 'object' ||
