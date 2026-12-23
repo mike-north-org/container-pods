@@ -42,11 +42,15 @@ operations are pending.
 
 Resource samples omit zero CPU, memory, swap and disk counters because LXD may
 use zero when accounting is unavailable; missing and sentinel values are also
-unavailable. Stopped live counters are omitted. `pendingOperations(name, options)`
+unavailable. CPU time is an exact `bigint`; memory, swap, and disk gauges are
+numbers. Malformed CPU data is omitted without discarding other measurements.
+Stopped live counters are omitted. `pendingOperations(name, options)`
 checks exact instance and child snapshot or backup references in active operations.
 Absolute references are accepted only at the caller-confirmed `resourceOrigin`;
-they are never followed. Malformed observations and read failures throw
-`LxdOperationObservationError`. A false result is a point-in-time observation,
+they are never followed. Malformed rows are counted in `skipped`; null status
+codes are inspected as potentially pending. A malformed list or read failure
+throws `LxdOperationObservationError`. A false `pending` with skipped rows is
+incomplete, and even a complete result is a point-in-time observation,
 not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;

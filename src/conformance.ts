@@ -328,7 +328,10 @@ export const podDriverConformance: readonly ConformanceCase[] = [
         ['unrelated', false],
       ] as const) {
         await prepare(c, { kind: 'operation', outcome });
-        assert.equal(await c.driver.pendingOperations(c.name), expected);
+        assert.deepEqual(await c.driver.pendingOperations(c.name), {
+          pending: expected,
+          skipped: 0,
+        });
       }
     },
   },
