@@ -39,7 +39,11 @@ it.each([pristine521, pristine610])(
     const starting = { ...fixture, operations: { success, running: [running] } };
     expect(accepted(starting)).toBe(true);
     expect(pristineDifferences(starting, fixture)).toEqual([]);
-    expect(accepted({ ...starting, operations: { success, running: [] } })).toBe(false);
+    for (const operations of [{ success, running: [] }, {}]) {
+      const expired = { ...starting, operations };
+      expect(accepted(expired)).toBe(true);
+      expect(pristineDifferences(expired, fixture)).toEqual([]);
+    }
     expect(
       accepted({
         ...starting,

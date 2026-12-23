@@ -1,6 +1,7 @@
 /** Initialization may write only after a fresh pristine observation. */
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { pristine521, pristine610 } from '../../src/lxd/bootstrap-fixtures.js';
 import { parseBootstrapPreseed } from '../../src/lxd/bootstrap-preseed.js';
 import { ensureBootstrapInitialized } from '../../src/lxd/bootstrap-initialize.js';
 
@@ -78,26 +79,29 @@ it('reports a changed daemon during read-back as unverified', async () => {
   });
 });
 
-it('initializes a pristine daemon once and verifies the requested state', async () => {
-  const calls: ExecRequest[] = [];
-  const exec: Exec = (request) => {
-    calls.push(request);
-    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-  };
-  let reads = 0;
-  const read = () =>
-    Promise.resolve(
-      ++reads === 1
-        ? { requested: empty, pristine: baseline, identity }
-        : { requested: matching, pristine: baseline, identity },
-    );
-  expect(await ensureBootstrapInitialized(exec, wanted, baseline, read)).toMatchObject({
-    status: 'changed',
-    evidence: { kind: 'initialization' },
-  });
-  expect(calls).toHaveLength(1);
-  expect(calls[0]?.stdin).toEqual(wanted.bytes);
-});
+it.each([baseline, pristine521, pristine610])(
+  'initializes a pristine $version daemon once even after its startup tasks expire',
+  async (trustedBaseline) => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    let reads = 0;
+    const read = () =>
+      Promise.resolve(
+        ++reads === 1
+          ? { requested: empty, pristine: { ...trustedBaseline, operations: {} }, identity }
+          : { requested: matching, pristine: trustedBaseline, identity },
+      );
+    expect(await ensureBootstrapInitialized(exec, wanted, trustedBaseline, read)).toMatchObject({
+      status: 'changed',
+      evidence: { kind: 'initialization' },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.stdin).toEqual(wanted.bytes);
+  },
+);
 
 it('selects a trusted baseline from the current observation before initialization', async () => {
   const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });

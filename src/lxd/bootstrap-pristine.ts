@@ -55,8 +55,8 @@ function stringMap(value: unknown): boolean {
   );
 }
 
-/** Startup tasks have no stable enumeration order and can still be running once the API is ready.
- * Require every captured task exactly once, with its full resource-free shape.
+/** Recognize the resource-free startup tasks in any order, including while running.
+ * Completed tasks expire, so each captured task may occur at most once and none is required.
  */
 function matchesStartupOperations(left: unknown, right: unknown): boolean {
   if (typeof left !== 'object' || left === null || Array.isArray(left)) return false;
@@ -78,7 +78,7 @@ function matchesStartupOperations(left: unknown, right: unknown): boolean {
       remaining.delete(match);
     }
   }
-  return remaining.size === 0;
+  return true;
 }
 
 /** JSON structural equality preserves absence and distinguishes every array entry. */
