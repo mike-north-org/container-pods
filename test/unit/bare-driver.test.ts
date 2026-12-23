@@ -337,7 +337,7 @@ it('checks the start fence before opening admission', async () => {
   const exec: Exec = () => Promise.resolve(success);
   const driver = createBareMacosDriver({ exec, python, root: '/pods', startFence: () => false });
   await expect(driver.start('work')).rejects.toBeInstanceOf(StartRefusedError);
-  await expect(driver.pendingOperations('work')).resolves.toBe(false);
+  await expect(driver.pendingOperations('work')).resolves.toEqual({ pending: false, skipped: 0 });
 });
 
 it('sends no node operation if guest request serialization fails', async () => {

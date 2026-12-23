@@ -67,14 +67,22 @@ export interface PodInfo {
 
 /** Resource counters; omitted values are unavailable. LXD also omits ambiguous zeroes. */
 export interface PodSample {
-  /** CPU time in nanoseconds since start, when the provider can establish it. */
-  readonly cpuNanoseconds?: number;
+  /** Exact cumulative CPU nanoseconds since start; absent when unavailable or stopped. */
+  readonly cpuNanoseconds?: bigint;
   /** Memory in use, in bytes. */
   readonly memoryBytes?: number;
   /** Swap in use, in bytes, when the provider can establish it. */
   readonly swapBytes?: number;
   /** Used bytes by disk device where measurable. */
   readonly diskBytes?: Readonly<Record<string, number>>;
+}
+
+/** Pending operation observation; skipped rows make a negative result incomplete. */
+export interface PodPendingOperations {
+  /** Whether a validated unfinished operation refers to the pod. */
+  readonly pending: boolean;
+  /** Number of operation rows that could not be interpreted. */
+  readonly skipped: number;
 }
 
 /** Input forwarded to a command running in a pod. */
@@ -147,8 +155,8 @@ export interface PodDriver {
   samples(name: string): Promise<PodSample>;
   /** Report configurable mechanisms, without probing host support. */
   capabilities(): readonly string[];
-  /** Check for unfinished provider operations for this place. */
-  pendingOperations(name: string): Promise<boolean>;
+  /** Check for unfinished operations; skipped rows leave a negative result incomplete. */
+  pendingOperations(name: string): Promise<PodPendingOperations>;
   /** Export to a node-local archive without replacing a destination on failure. */
   export(name: string, archive: string): Promise<void>;
   /** Import a node-local archive into a caller-selected storage pool. */

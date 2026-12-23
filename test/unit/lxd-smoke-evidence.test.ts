@@ -27,13 +27,13 @@ it('selects the backup deletion reference for the daemon version', () => {
 it('requires positive sampled counters and omission of ambiguous counters', () => {
   assertSampleProjection(
     { cpu: { usage: 12 }, memory: { usage: 34 } },
-    { cpuNanoseconds: 12, memoryBytes: 34 },
+    { cpuNanoseconds: 12n, memoryBytes: 34 },
   );
   expect(() => {
     assertSampleProjection({ cpu: { usage: 12 }, memory: { usage: 34 } }, {});
   }).toThrow();
   assertSampleProjection({ cpu: { usage: 0 }, memory: { usage: -1 } }, {});
   expect(() => {
-    assertSampleProjection({ cpu: { usage: 0 } }, { cpuNanoseconds: 0 });
+    assertSampleProjection({ cpu: { usage: 0 } }, { cpuNanoseconds: 0n });
   }).toThrow();
 });

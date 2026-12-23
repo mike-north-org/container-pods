@@ -325,7 +325,7 @@ function createBareDriver(
     /** Bare providers expose no asynchronous provider operations to poll. */
     pendingOperations(name) {
       return isPodName(name)
-        ? Promise.resolve(false)
+        ? Promise.resolve({ pending: false, skipped: 0 })
         : Promise.reject(new TypeError('Invalid bare pod name'));
     },
     async export(name, archive) {

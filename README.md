@@ -116,6 +116,17 @@ try {
 }
 ```
 
+Resource samples report cumulative CPU nanoseconds as `bigint` so their values
+remain exact beyond JavaScript's safe integer range. Memory, swap, and disk
+usage are gauges reported as numbers. Unavailable values are omitted; LXD also
+omits ambiguous zeroes and CPU for stopped instances. An invalid CPU reading
+does not hide other available measurements.
+
+`pendingOperations` returns `{ pending, skipped }`. A positive `skipped` count
+means some operation rows could not be interpreted, so a false `pending` value
+does not establish that no matching operation exists. Null LXD status codes are
+accepted and do not count as skipped.
+
 A nonzero guest exit is returned in the result. A rejected operation may leave
 changes behind; serialize lifecycle operations and inspect the node before
 retrying or cleaning up. See [error and recovery details](docs/bare-drivers.md)

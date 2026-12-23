@@ -32,6 +32,7 @@ export function assertSampleProjection(
 ): void {
   const expected = (value: number | undefined) =>
     value !== undefined && value > 0 ? value : undefined;
-  expect(sample.cpuNanoseconds).toBe(expected(state.cpu?.usage));
+  const cpu = expected(state.cpu?.usage);
+  expect(sample.cpuNanoseconds).toBe(cpu === undefined ? undefined : BigInt(cpu));
   expect(sample.memoryBytes).toBe(expected(state.memory?.usage));
 }

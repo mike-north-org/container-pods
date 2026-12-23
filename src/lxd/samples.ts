@@ -2,6 +2,9 @@
 
 import type { PodSample } from '../pod-driver.js';
 
+/** Marks a numeric token recovered directly from JSON source. */
+const numericSource = Symbol('numeric source');
+
 function object(value: unknown): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     throw new Error('Invalid LXD resource object');
@@ -19,7 +22,20 @@ function counter(value: unknown): number | undefined {
 
 /** Project usable counters, omitting zeroes whose availability LXD cannot establish. */
 export function parseSample(output: string): PodSample {
-  const state = object(JSON.parse(output) as unknown);
+  // The source supplied to the reviver retains integer digits lost by JSON numbers.
+  const state = object(
+    JSON.parse(output, (key, value: unknown, context?: { source?: string }) => {
+      if (
+        key === 'usage' &&
+        typeof value === 'number' &&
+        context?.source &&
+        /^\d+$/.test(context.source)
+      ) {
+        return { [numericSource]: context.source, value };
+      }
+      return value;
+    }) as unknown,
+  );
   const status = state['status'];
   const statusCode = state['status_code'];
   if (
@@ -39,17 +55,43 @@ export function parseSample(output: string): PodSample {
       throw new Error('Conflicting LXD resource state');
     }
   }
-  const cpu = state['cpu'] == null ? {} : object(state['cpu']);
+  const stopped = state['status'] === 'Stopped' || state['status_code'] === 102;
+  const cpu =
+    !stopped &&
+    typeof state['cpu'] === 'object' &&
+    state['cpu'] !== null &&
+    !Array.isArray(state['cpu'])
+      ? (state['cpu'] as Record<string, unknown>)
+      : {};
   const memory = state['memory'] == null ? {} : object(state['memory']);
   const disk = state['disk'] == null ? {} : object(state['disk']);
-  const cpuValue = counter(cpu['usage']);
-  const memoryValue = counter(memory['usage']);
+  const cpuUsage = cpu['usage'];
+  const cpuValue =
+    typeof cpuUsage === 'object' &&
+    cpuUsage !== null &&
+    numericSource in cpuUsage &&
+    typeof cpuUsage[numericSource] === 'string'
+      ? BigInt(cpuUsage[numericSource])
+      : undefined;
+  const memoryUsage = memory['usage'];
+  const memoryValue = counter(
+    typeof memoryUsage === 'object' &&
+      memoryUsage !== null &&
+      numericSource in memoryUsage &&
+      'value' in memoryUsage
+      ? memoryUsage.value
+      : memoryUsage,
+  );
   const swapValue = counter(memory['swap_usage']);
-  const stopped = state['status'] === 'Stopped' || state['status_code'] === 102;
   // LXD uses zero both for measurements and unavailable accounting.
   const diskBytes: Record<string, number> = {};
   for (const [name, data] of Object.entries(disk)) {
-    const usage = counter(object(data)['usage']);
+    const raw = object(data)['usage'];
+    const usage = counter(
+      typeof raw === 'object' && raw !== null && numericSource in raw && 'value' in raw
+        ? raw.value
+        : raw,
+    );
     if (usage !== undefined && usage > 0) diskBytes[name] = usage;
   }
   return {
