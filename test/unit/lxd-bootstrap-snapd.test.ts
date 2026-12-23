@@ -3,7 +3,11 @@ import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { ensureBootstrapSnapd } from '../../src/lxd/bootstrap-snapd.js';
 
-function host(installed: boolean, working: boolean): { exec: Exec; calls: ExecRequest[] } {
+function host(
+  installed: boolean,
+  working: boolean,
+  status = installed ? 'snapd\tinstall ok installed' : 'other\tinstall ok installed',
+): { exec: Exec; calls: ExecRequest[] } {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
@@ -18,11 +22,10 @@ function host(installed: boolean, working: boolean): { exec: Exec; calls: ExecRe
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout: installed ? 'snapd\tinstall ok installed\n' : 'other\tinstall ok installed\n',
+        stdout: `${status}\n`,
         stderr: '',
       });
     if (request.command === 'apt-get' && request.args?.includes('install')) {
-      installed = true;
       working = true;
     }
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
@@ -39,6 +42,30 @@ it('installs only after an explicit absent package listing, then verifies snapd'
     ['install', '-y', 'snapd'],
   ]);
 });
+
+it.each(['deinstall ok config-files', 'purge ok not-installed'])(
+  'installs snapd when dpkg reports %s',
+  async (status) => {
+    const fake = host(false, false, `snapd:amd64\t${status}`);
+    expect(
+      await ensureBootstrapSnapd(fake.exec, { kind: 'apt', updatePackageIndex: false }),
+    ).toMatchObject({ status: 'changed', evidence: { kind: 'snapd', version: '2.65' } });
+    expect(
+      fake.calls.filter((call) => call.command === 'apt-get').map((call) => call.args),
+    ).toEqual([['install', '-y', 'snapd']]);
+  },
+);
+
+it.each(['install ok unpacked', 'deinstall reinstreq config-files', 'unknown status values'])(
+  'refuses snapd installation when dpkg reports %s',
+  async (status) => {
+    const fake = host(false, false, `snapd\t${status}`);
+    expect(
+      await ensureBootstrapSnapd(fake.exec, { kind: 'apt', updatePackageIndex: false }),
+    ).toMatchObject({ status: 'failed', reason: 'read-failed', mayHaveChanged: false });
+    expect(fake.calls.some((call) => call.command === 'apt-get')).toBe(false);
+  },
+);
 
 it('does not reinstall an installed but unusable daemon', async () => {
   const fake = host(true, false);

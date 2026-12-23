@@ -3,6 +3,10 @@ import type { Exec } from '../exec.js';
 import type { LxdBootstrapOptions } from './bootstrap-options.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 
+/** These dpkg states establish package absence even when a database entry remains. */
+const absentSnapd =
+  /^snapd(?::[^\t]+)?\t(?:deinstall ok config-files|(?:unknown|deinstall|purge) ok not-installed)$/;
+
 /** Contact snapd directly and require its reported daemon version. */
 async function version(exec: Exec, signal?: AbortSignal): Promise<string | undefined> {
   const result = await exec({
@@ -81,7 +85,8 @@ export async function ensureBootstrapSnapd(
     const rows = packages.stdout.trimEnd().split('\n');
     if (rows.some((row) => !/^[A-Za-z0-9.+:-]+\t\S+ \S+ \S+$/.test(row)))
       return failed('read-failed');
-    if (rows.some((row) => /^snapd(?::[^\t]+)?\t/.test(row))) return failed('read-failed');
+    if (rows.some((row) => /^snapd(?::[^\t]+)?\t/.test(row) && !absentSnapd.test(row)))
+      return failed('read-failed');
     if (signal?.aborted) return failed('aborted');
     if (choice.updatePackageIndex) {
       changed = true;
