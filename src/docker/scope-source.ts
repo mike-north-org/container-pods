@@ -2,7 +2,7 @@
 import { engineSource } from './engine-source.js';
 
 /** Never mutate Engine here. Only an authorized metadata merge creates files. @internal */
-export const scopeSource =
+export const scopePrelude =
   engineSource +
   String.raw`
 import fcntl, hashlib, secrets, struct, time
@@ -12,12 +12,14 @@ from contextlib import contextmanager
 require(request['operation']=='scope')
 action = request['action']
 namespace = request['namespace']
-writing = action=='metadata'
+writing = action in ('metadata','lifecycle')
+dispatched = False
 root = request['stateDirectory']
 peer = None
 directory = None
 
 def unsupported():
+    require(not dispatched)
     reply('unsupported')
     sys.exit(0)
 
@@ -244,6 +246,12 @@ def observe(name, expected=None, preflight=False):
         initial.update(changes)
         return dict(name=name, instanceId=ident, rawStatus=status, metadata=list(initial.items()))
 
+`;
+
+/** Inventory reads and authorized metadata merges share the name lock. @internal */
+export const scopeSource =
+  scopePrelude +
+  String.raw`
 if action=='list':
     reply([observe(name, row) for name,row in inventory().items()])
 else:
