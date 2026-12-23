@@ -4,6 +4,74 @@ import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
+it.each(['refusal', 'listing'] as const)(
+  'classifies the second prepare resource after a successful first creation: %s',
+  async (scenario) => {
+    let posts = 0;
+    let lists = 0;
+    const base = lxdHttpFixture((request) => {
+      const path = request.args?.at(-1) ?? '';
+      if (path.includes('recursion=1')) {
+        lists++;
+        if (scenario === 'listing' && lists === 2)
+          return Promise.reject(new Error('second listing unavailable'));
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+      }
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: path.includes('/profiles/first')
+          ? '{"name":"first","config":{},"devices":{}}'
+          : '{"config":{}}',
+        stderr: '',
+      });
+    }, 'default');
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: (request) => {
+        if (request.command === 'curl' && request.args?.includes('POST')) {
+          posts++;
+          if (posts === 2)
+            return Promise.resolve({
+              exitCode: 22,
+              signal: null,
+              stderr: '',
+              stdout:
+                'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"second refusal"}',
+            });
+        }
+        return base(request);
+      },
+    });
+    const parsed = parseNodeProfile({
+      profiles: [
+        { name: 'first', config: {}, devices: {} },
+        { name: 'second', config: {}, devices: {} },
+      ],
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const rows = await driver.prepare(parsed.value);
+    expect(rows[0]).toMatchObject({ name: 'first', status: 'created' });
+    expect(posts).toBe(scenario === 'refusal' ? 2 : 1);
+    expect(rows[1]).toMatchObject(
+      scenario === 'refusal'
+        ? {
+            name: 'second',
+            status: 'failed',
+            outcome: 'failed',
+            cause: { providerDiagnostic: 'second refusal' },
+          }
+        : {
+            name: 'second',
+            status: 'failed',
+            outcome: 'not-applied',
+            cause: { message: 'second listing unavailable' },
+          },
+    );
+  },
+);
+
 it.each(['refusal', 'discovery'] as const)(
   'classifies prepare %s from the actual write boundary',
   async (scenario) => {

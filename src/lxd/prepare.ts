@@ -1,7 +1,7 @@
 /** Create explicitly requested node resources without changing existing resources. */
 import type { Exec } from '../exec.js';
 import { providerError, type MutationOutcome } from '../mutation-error.js';
-import { finalizeMutationFailure } from '../invocation-boundary.js';
+import { finalizeMutationFailure, mutationCheckpoint } from '../invocation-boundary.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
 /** Resource categories used in preparation outcomes. */
@@ -84,6 +84,7 @@ export async function prepareLxd(
   ] as const;
   for (const collection of collections) {
     for (const item of collection.items) {
+      const checkpoint = mutationCheckpoint();
       const identity = { kind: collection.kind, name: item.name };
       const parse = (text: string): unknown => {
         try {
@@ -245,7 +246,7 @@ export async function prepareLxd(
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
-        const failure = finalizeMutationFailure(error);
+        const failure = finalizeMutationFailure(error, checkpoint);
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),

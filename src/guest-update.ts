@@ -438,7 +438,7 @@ function phaseTransportFailure(
     return undefined;
   return {
     phase,
-    reason: 'Guest client failed after acknowledgement',
+    reason: 'Guest phase completion was not confirmed',
     providerDiagnostic: {
       exitCode: termination?.exitCode ?? null,
       signal: termination?.signal ?? null,

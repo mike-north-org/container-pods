@@ -249,7 +249,7 @@ it('retains streaming stderr and the original rejection after acknowledgement', 
   expect(outcome.transportFailures).toHaveLength(1);
   expect(outcome.transportFailures?.[0]).toMatchObject({
     phase: 0,
-    reason: 'Guest client failed after acknowledgement',
+    reason: 'Guest phase completion was not confirmed',
     providerDiagnostic: { exitCode: null, signal: null, stderr: 'LXD connection closed by peer' },
   });
   expect(outcome.transportFailures?.[0]?.cause).toBe(cause);
@@ -293,7 +293,7 @@ it.each(['buffered', 'stream'] as const)(
     expect(outcome.transportFailures).toEqual([
       {
         phase: 0,
-        reason: 'Guest client failed after acknowledgement',
+        reason: 'Guest phase completion was not confirmed',
         providerDiagnostic: { stderr: diagnostic, exitCode: 1, signal: null },
         cause: expect.objectContaining({
           message: 'Guest client failed',
