@@ -217,7 +217,10 @@ function launchFixture(scenario: string) {
       return reply(
         'HTTP/1.1 200 OK\r\n\r\n{"type":"error","error":"context deadline exceeded","error_code":500}\n\n',
       );
-    if (scenario === 'deadline' && waits.length === 2)
+    if (scenario === 'deadline' && waits.length === 2) return reply('', 28);
+    if (scenario === 'deadline pending' && waits.length === 1)
+      return http({ type: 'error', error: 'context deadline exceeded', error_code: 500 });
+    if (scenario === 'deadline pending' && waits.length === 2)
       return http({ metadata: { status_code: 103 } });
     if (scenario === 'slow' && waits.length === 1) return http({ metadata: { status_code: 103 } });
     if (scenario === 'slow' && waits.length === 2) return reply('', 28);
@@ -245,16 +248,19 @@ function launchFixture(scenario: string) {
   };
 }
 
-it('continues observing the same operation after a daemon wait deadline', async () => {
-  const fixture = launchFixture('deadline');
-  await fixture.launch();
-  expect(fixture.posts).toHaveLength(1);
-  expect(fixture.waits).toEqual([
-    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-    'http://lxd/1.0/operations/launch-pod?project=chosen',
-    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-  ]);
-});
+it.each(['deadline', 'deadline pending'])(
+  'continues observing the same operation after %s',
+  async (scenario) => {
+    const fixture = launchFixture(scenario);
+    await fixture.launch();
+    expect(fixture.posts).toHaveLength(1);
+    expect(fixture.waits).toEqual([
+      'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+      'http://lxd/1.0/operations/launch-pod?project=chosen',
+      'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+    ]);
+  },
+);
 
 it('starts only the instance created by the pinned POST when the name is reused', async () => {
   const fixture = launchFixture('replacement');
@@ -266,12 +272,11 @@ it('observes the same launch through a pending status and a transport timeout', 
   const fixture = launchFixture('slow');
   await fixture.launch();
   expect(fixture.posts).toHaveLength(1);
-  expect(fixture.waits).toEqual(
-    Array.from(
-      { length: 3 },
-      () => 'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-    ),
-  );
+  expect(fixture.waits).toEqual([
+    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+    'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+    'http://lxd/1.0/operations/launch-pod?project=chosen',
+  ]);
   expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
 });
 

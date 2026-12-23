@@ -238,3 +238,88 @@ it('reports an operation failure', async () => {
     ),
   ).rejects.toThrow('denied');
 });
+
+/** Exercise the same observation contract through both daemon endpoints. */
+const observationOutcomes = [
+  { name: 'pending', body: '{"metadata":{"status_code":103}}' },
+  { name: 'transport timeout', exitCode: 28 },
+  { name: 'connection failure', exitCode: 7 },
+  { name: 'executor rejection', throws: true },
+  {
+    name: 'daemon deadline',
+    body: '{"type":"error","error":"context deadline exceeded","error_code":500}',
+  },
+  {
+    name: 'error envelope with terminal metadata',
+    body: '{"type":"error","metadata":{"status_code":200}}',
+  },
+  { name: 'server failure', status: 503, body: '{"metadata":{"status_code":200}}' },
+  { name: 'other client error', status: 403 },
+  { name: 'malformed HTTP', raw: 'invalid HTTP' },
+  { name: 'malformed JSON', body: '{' },
+  { name: 'missing status', body: '{"metadata":{}}' },
+  { name: 'wrong status type', body: '{"metadata":{"status_code":"200"}}' },
+  { name: 'unknown status code', body: '{"metadata":{"status_code":999}}' },
+  { name: 'success', body: '{"metadata":{"status_code":200}}', stop: 'success' },
+  { name: 'failure', body: '{"metadata":{"status_code":400,"err":"denied"}}', stop: 'denied' },
+  {
+    name: 'cancellation',
+    body: '{"metadata":{"status_code":401,"err":"cancelled"}}',
+    stop: 'cancelled',
+  },
+  { name: 'gone', status: 404, stop: '404' },
+  { name: 'caller abort', abort: true, stop: 'caller abort' },
+];
+
+it.each(
+  (['wait', 'status'] as const).flatMap((kind) =>
+    observationOutcomes.map((outcome) => ({ kind, ...outcome })),
+  ),
+)('observes a $kind response with $name', async (outcome) => {
+  const operation = '/1.0/operations/abc';
+  const status = `http://lxd${operation}?project=p`;
+  const wait = `http://lxd${operation}/wait?project=p&timeout=45`;
+  const prefix = outcome.kind === 'wait' ? [] : [wait];
+  const paths: (string | undefined)[] = [];
+  const controller = new AbortController();
+  const abortReason = new Error('caller abort');
+  const result = waitLxdOperation(
+    (request) => {
+      paths.push(request.args?.at(-1));
+      const reply = (
+        body: string,
+        httpStatus = 200,
+        exitCode = httpStatus >= 400 ? 22 : 0,
+        raw?: string,
+      ) =>
+        Promise.resolve({
+          stdout: raw ?? `HTTP/1.1 ${String(httpStatus)} Response\r\n\r\n${body}`,
+          exitCode,
+          signal: null,
+          stderr: '',
+        });
+      if (paths.length <= prefix.length)
+        return reply('{"type":"error","error":"context deadline exceeded","error_code":500}');
+      if (paths.length > prefix.length + 1) return reply('{"metadata":{"status_code":200}}');
+      if (outcome.abort) controller.abort(abortReason);
+      if (outcome.throws) return Promise.reject(new Error('executor failed'));
+      return reply(outcome.body ?? '{}', outcome.status, outcome.exitCode, outcome.raw);
+    },
+    { baseUrl: 'http://lxd', curlArgs: [] },
+    'p',
+    JSON.stringify({ type: 'async', operation }),
+    controller.signal,
+  );
+
+  if (outcome.abort) await expect(result).rejects.toBe(abortReason);
+  else if (outcome.stop && outcome.stop !== 'success')
+    await expect(result).rejects.toThrow(outcome.stop);
+  else await expect(result).resolves.toBeUndefined();
+
+  const next = outcome.kind === 'status' || outcome.name === 'pending' ? wait : status;
+  expect(paths).toEqual([
+    ...prefix,
+    outcome.kind === 'status' ? status : wait,
+    ...(outcome.stop ? [] : [next]),
+  ]);
+});

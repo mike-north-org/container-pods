@@ -1,8 +1,9 @@
 /** Send bounded LXD HTTP requests and observe daemon operations. */
+import { setTimeout as delay } from 'node:timers/promises';
 import type { Exec } from '../exec.js';
 import type { LxdRemote } from './remote.js';
 
-/** A single request exhausted its time budget. A wait can be retried without replaying the write. */
+/** A single HTTP request exhausted its time budget. */
 class LxdRequestTimeoutError extends Error {
   constructor() {
     super('curl transport failed: request timed out');
@@ -108,7 +109,58 @@ export async function requestLxd(
   return parseLxdHttpResponse(result.stdout, result.exitCode);
 }
 
-/** Wait for the server's operation rather than treating acceptance as success. */
+/** Only a confirmed terminal status or an HTTP 404 settles the daemon outcome. */
+type Observation =
+  | { readonly kind: 'success' | 'pending' | 'unknown' }
+  | { readonly kind: 'failed' | 'gone'; readonly message: string };
+
+/** Both endpoints return operation metadata. Error envelopes give no operation state. */
+function classifyObservation(response: LxdHttpResponse | undefined): Observation {
+  if (response?.status === 404) return { kind: 'gone', message: 'Operation HTTP 404' };
+  if (response?.status !== 200) return { kind: 'unknown' };
+
+  let data: unknown;
+  try {
+    data = JSON.parse(response.body);
+  } catch {
+    return { kind: 'unknown' };
+  }
+  // LXD can flush HTTP 200 before emitting a deadline error envelope.
+  if (
+    typeof data !== 'object' ||
+    data === null ||
+    ('type' in data && data.type !== 'sync') ||
+    !('metadata' in data) ||
+    typeof data.metadata !== 'object' ||
+    data.metadata === null ||
+    !('status_code' in data.metadata)
+  )
+    return { kind: 'unknown' };
+
+  const { status_code: status } = data.metadata;
+  switch (status) {
+    case 200:
+      return { kind: 'success' };
+    case 400:
+    case 401:
+      return {
+        kind: 'failed',
+        message:
+          'err' in data.metadata && typeof data.metadata.err === 'string' && data.metadata.err
+            ? data.metadata.err
+            : `Operation ended with status ${String(status)}`,
+      };
+    case 100:
+    case 103:
+    case 104:
+    case 105:
+      return { kind: 'pending' };
+    default:
+      return { kind: 'unknown' };
+  }
+}
+
+/** Observe the accepted operation on its original daemon without replaying the write. */
 export async function waitLxdOperation(
   exec: Exec,
   remote: LxdRemote,
@@ -127,54 +179,24 @@ export async function waitLxdOperation(
     !/^\/1\.0\/operations\/[A-Za-z0-9-]+$/.test(response.operation)
   )
     throw new Error('Invalid LXD operation');
-  const path = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
   const statusPath = `${response.operation}?project=${encodeURIComponent(project)}`;
+  let path = waitPath;
+  // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
+  let backoff = 25;
   for (;;) {
-    let waited: LxdHttpResponse;
-    try {
-      waited = await requestLxd(exec, remote, path, undefined, signal);
-    } catch (error) {
-      // Losing a wait window leaves the same operation available for observation.
-      if (error instanceof LxdRequestTimeoutError) continue;
+    const observed = await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
+    signal?.throwIfAborted();
+    const outcome = classifyObservation(observed);
+    if (outcome.kind === 'success') return;
+    if (outcome.kind === 'failed' || outcome.kind === 'gone') throw new Error(outcome.message);
+
+    // Probe status when a wait yields no state, then open a fresh wait window if still unresolved.
+    path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
+    await delay(backoff, undefined, { signal }).catch((error: unknown) => {
+      signal?.throwIfAborted();
       throw error;
-    }
-    if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
-    let data: unknown = JSON.parse(waited.body);
-    // A wait deadline and an operation failure can carry the same error; inspect
-    // the operation before deciding. LXD renders this error after flushing HTTP 200:
-    // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/operations.go#L928-L961
-    // https://github.com/canonical/lxd/blob/lxd-6.0.0/lxd/operations.go
-    if (
-      typeof data === 'object' &&
-      data !== null &&
-      'type' in data &&
-      data.type === 'error' &&
-      'error' in data &&
-      data.error === 'context deadline exceeded' &&
-      'error_code' in data &&
-      data.error_code === 500
-    ) {
-      const statusResponse = await requestLxd(exec, remote, statusPath, undefined, signal);
-      if (statusResponse.status !== 200)
-        throw new Error(`Operation status HTTP ${String(statusResponse.status)}`);
-      data = JSON.parse(statusResponse.body) as unknown;
-    }
-    if (
-      typeof data !== 'object' ||
-      data === null ||
-      ('type' in data && data.type === 'error') ||
-      !('metadata' in data) ||
-      typeof data.metadata !== 'object' ||
-      data.metadata === null ||
-      !('status_code' in data.metadata)
-    )
-      throw new Error('Invalid operation result');
-    const { status_code: status } = data.metadata;
-    if (status === 200) return;
-    // Created, running, canceling, and pending operations can still change state.
-    if (status === 100 || status === 103 || status === 104 || status === 105) continue;
-    throw new Error(
-      'err' in data.metadata ? String(data.metadata.err) : 'Invalid operation result',
-    );
+    });
+    backoff = Math.min(backoff * 2, 1000);
   }
 }
