@@ -341,6 +341,7 @@ describe('LXD lifecycle boundaries', () => {
     const calls: ExecRequest[] = [];
     const fingerprint = 'a'.repeat(64);
     const identity = {
+      api_extensions: ['instance_create_start'],
       environment: { certificate_fingerprint: 'cert', server_name: 'node', server_pid: 1 },
       auth: 'trusted',
       auth_user_name: 'user',

@@ -55,7 +55,7 @@ it.each([true, false])('compares daemon PID for Unix %s', async (unix) => {
     'p',
   );
   if (unix) await expect(work).rejects.toThrow('identity');
-  else await expect(work).resolves.toBeUndefined();
+  else await expect(work).resolves.toEqual({ supportsCreateStart: false });
 });
 
 it.each(['certificate_fingerprint', 'server_name', 'auth', 'auth_user_name'])(

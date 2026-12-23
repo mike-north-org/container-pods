@@ -15,8 +15,10 @@ on the exec node. Conditional HTTP writes verify that the alias and endpoint
 identify the same daemon and principal before writing.
 With an explicit connection, create and launch resolve bare aliases,
 fingerprints, and fingerprint prefixes on the verified endpoint and send the
-exact resolved fingerprint to that daemon's instance API. Launch starts the
-instance after creation completes. An absent image raises
+exact resolved fingerprint to that daemon's instance API. Launch requires
+`instance_create_start` so the daemon creates and starts the instance in one
+operation. The driver waits in bounded requests until that operation finishes
+or the caller aborts. An absent image raises
 `LxdImageNotFoundError` before creation is dispatched. Explicitly qualified
 references such as `images:alpine` retain their named source through the CLI
 and fall outside this exact-image guarantee.

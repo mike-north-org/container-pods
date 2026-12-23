@@ -1,6 +1,13 @@
-/** Decode curl's included HTTP headers without confusing them with the body. */
+/** Send bounded LXD HTTP requests and observe daemon operations. */
 import type { Exec } from '../exec.js';
 import type { LxdRemote } from './remote.js';
+
+/** A single request exhausted its time budget. A wait can be retried without replaying the write. */
+class LxdRequestTimeoutError extends Error {
+  constructor() {
+    super('curl transport failed: request timed out');
+  }
+}
 
 /** A complete HTTP response and its optional instance version. */
 export interface LxdHttpResponse {
@@ -90,7 +97,14 @@ export async function requestLxd(
       `${remote.baseUrl}${path}`,
     ],
     ...(write ? { stdin: write.body } : {}),
+  }).catch((error: unknown) => {
+    signal?.throwIfAborted();
+    if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
+    throw error;
   });
+  signal?.throwIfAborted();
+  // Curl reports exit 28 for either its connection or total request timeout.
+  if (timeout.aborted || result.exitCode === 28) throw new LxdRequestTimeoutError();
   return parseLxdHttpResponse(result.stdout, result.exitCode);
 }
 
@@ -113,33 +127,33 @@ export async function waitLxdOperation(
     !/^\/1\.0\/operations\/[A-Za-z0-9-]+$/.test(response.operation)
   )
     throw new Error('Invalid LXD operation');
-  const waited = await requestLxd(
-    exec,
-    remote,
-    `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`,
-    undefined,
-    signal,
-  );
-  if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
-  const data: unknown = JSON.parse(waited.body);
-  if (
-    typeof data !== 'object' ||
-    data === null ||
-    !('metadata' in data) ||
-    typeof data.metadata !== 'object' ||
-    data.metadata === null ||
-    !('status_code' in data.metadata) ||
-    data.metadata.status_code !== 200
-  ) {
-    const error =
-      typeof data === 'object' &&
-      data !== null &&
-      'metadata' in data &&
-      typeof data.metadata === 'object' &&
-      data.metadata !== null &&
-      'err' in data.metadata
-        ? String(data.metadata.err)
-        : 'Invalid operation result';
-    throw new Error(error);
+  const path = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  for (;;) {
+    let waited: LxdHttpResponse;
+    try {
+      waited = await requestLxd(exec, remote, path, undefined, signal);
+    } catch (error) {
+      // Losing a wait window leaves the same operation available for observation.
+      if (error instanceof LxdRequestTimeoutError) continue;
+      throw error;
+    }
+    if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
+    const data: unknown = JSON.parse(waited.body);
+    if (
+      typeof data !== 'object' ||
+      data === null ||
+      !('metadata' in data) ||
+      typeof data.metadata !== 'object' ||
+      data.metadata === null ||
+      !('status_code' in data.metadata)
+    )
+      throw new Error('Invalid operation result');
+    const { status_code: status } = data.metadata;
+    if (status === 200) return;
+    // Created, running, canceling, and pending operations can still change state.
+    if (status === 100 || status === 103 || status === 104 || status === 105) continue;
+    throw new Error(
+      'err' in data.metadata ? String(data.metadata.err) : 'Invalid operation result',
+    );
   }
 }

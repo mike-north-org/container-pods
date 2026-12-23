@@ -191,13 +191,9 @@ function launchFixture(scenario: string) {
   const posts: unknown[] = [];
   const waits: string[] = [];
   const state = { createdRunning: false, replacementRunning: false };
-  const exec: Exec = async (request) => {
-    const reply = (stdout: string, exitCode = 0) => ({
-      stdout,
-      exitCode,
-      signal: null,
-      stderr: '',
-    });
+  const exec: Exec = (request) => {
+    const reply = (stdout: string, exitCode = 0) =>
+      Promise.resolve({ stdout, exitCode, signal: null, stderr: '' });
     const http = (body: unknown) => reply(`HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}`);
     const observed = identityResponse(request, scenario === 'unsupported' ? [] : undefined);
     if (observed !== undefined) return reply(observed);
@@ -217,6 +213,8 @@ function launchFixture(scenario: string) {
       return http({ type: 'sync' });
     }
     waits.push(path);
+    if (scenario === 'slow' && waits.length === 1) return http({ metadata: { status_code: 103 } });
+    if (scenario === 'slow' && waits.length === 2) return reply('', 28);
     if (scenario === 'interrupted start') {
       controller.abort(abortReason);
       return http({ metadata: { status_code: 103 } });
@@ -244,6 +242,19 @@ function launchFixture(scenario: string) {
 it('starts only the instance created by the pinned POST when the name is reused', async () => {
   const fixture = launchFixture('replacement');
   await fixture.launch();
+  expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
+});
+
+it('observes the same launch through a pending status and a transport timeout', async () => {
+  const fixture = launchFixture('slow');
+  await fixture.launch();
+  expect(fixture.posts).toHaveLength(1);
+  expect(fixture.waits).toEqual(
+    Array.from(
+      { length: 3 },
+      () => 'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
+    ),
+  );
   expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
 });
 
