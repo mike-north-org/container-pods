@@ -1,8 +1,65 @@
 /** HTTP framing retains the response ETag and distinguishes a rejected precondition. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { parseLxdHttpResponse, requestLxd, waitLxdOperation } from '../../src/lxd/http.js';
 import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
+
+// Use the fake clock for the same abortable delays used by operation observation.
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (ms: number, _value: unknown, options: { signal?: AbortSignal }) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, ms);
+      options.signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          reject(
+            options.signal?.reason instanceof Error ? options.signal.reason : new Error('aborted'),
+          );
+        },
+        { once: true },
+      );
+    }),
+}));
+
+it('backs off to a cap and stops promptly when aborted during a delay', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const reason = new Error('stop observing');
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{}',
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      controller.signal,
+    );
+    const rejection = expect(result).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const duration of [25, 50, 100, 200, 400, 800, 1000, 1000]) {
+      const before = calls;
+      await vi.advanceTimersByTimeAsync(duration - 1);
+      expect(calls).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(before + 1);
+    }
+    controller.abort(reason);
+    await rejection;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls).toBe(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('can read the project-scoped server environment from the pinned endpoint', async () => {
   const calls: import('../../src/exec.js').ExecRequest[] = [];
