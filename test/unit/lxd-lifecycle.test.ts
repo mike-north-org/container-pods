@@ -339,9 +339,9 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('uses the selected remote for an unqualified image alias', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -351,6 +351,32 @@ describe('LXD lifecycle boundaries', () => {
     });
     await driver.launch('base', 'ctr-1');
     expect(calls[0]?.args).toContain('node:base');
+  });
+  it('keeps the exec instance after a flag value equal to the separator', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.exec('ctr-1', ['true'], { cwd: '--' });
+    await driver.execTerminal('ctr-1', ['true'], { cwd: '--' });
+    for (const call of calls) {
+      const args = call.args ?? [];
+      // The CLI consumes a separate string flag value before interpreting --.
+      let index = args.indexOf('exec') + 1;
+      while (index < args.length && args[index] !== '--') {
+        if (args[index] === '--cwd' || args[index] === '--env') index++;
+        index++;
+      }
+      expect(args[index]).toBe('--');
+      expect(args.slice(index + 1)).toEqual(['node:ctr-1', 'true']);
+    }
   });
   it('keeps the constructed remote when options change during a force removal', async () => {
     const calls: ExecRequest[] = [];

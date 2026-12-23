@@ -294,7 +294,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     } else if (op === 'operation') args.push('--', prefix);
     else if (op === 'import') {
       // Import selects its daemon from a standalone remote before the archive.
-      args.splice(args.indexOf('--') + 1, 0, prefix);
+      args.splice(4, 0, prefix);
     } else if (op === 'init' || op === 'launch') {
       // An unqualified image otherwise resolves on the client's default remote.
       const imageIndex = args.length - 2;
@@ -305,8 +305,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
       const operand = separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2;
       pin(operand);
       if (separator < 0) args.splice(operand, 0, '--');
-    } else if (['start', 'restart', 'pause', 'exec'].includes(op ?? ''))
-      pin(args.indexOf('--') + 1);
+    } else if (op === 'exec') {
+      // String flag values can themselves be the operand separator.
+      let index = 1;
+      while (index < args.length && args[index] !== '--') {
+        index += args[index] === '--cwd' || args[index] === '--env' ? 2 : 1;
+      }
+      pin(index + 1);
+    } else if (['start', 'restart', 'pause'].includes(op ?? '')) pin(args.indexOf('--') + 1);
     else throw new Error('Unsupported explicitly scoped LXD command');
     return args;
   }
