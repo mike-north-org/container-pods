@@ -1,9 +1,21 @@
 import { expect, it } from 'vitest';
+import { hasPendingOperation } from '../../src/lxd/operations.js';
 import {
   assertSampleProjection,
   selectOperationReference,
   backupDeleteReference,
 } from '../support/lxd-smoke-evidence.js';
+
+it('accepts the complete pending operation observation in the smoke assertion', () => {
+  const selected = selectOperationReference(
+    { resources: { instances: ['/1.0/instances/box'] } },
+    '/1.0/instances/box',
+  );
+  expect(hasPendingOperation(JSON.stringify([selected]), 'box', 'default')).toEqual({
+    pending: true,
+    skipped: 0,
+  });
+});
 
 it('isolates a child reference in its original resource key or metadata field', () => {
   const child = '/1.0/instances/box/snapshots/snap';
