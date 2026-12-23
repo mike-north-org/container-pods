@@ -10,6 +10,61 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 
 describe('LXD lifecycle boundaries', () => {
+  it('scopes inventory and configuration reads to the explicit remote', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return {
+        exitCode: 0,
+        signal: null,
+        stdout: request.args?.includes('list') ? '[]' : '{"expanded_config":{}}',
+        stderr: '',
+      };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    expect(await driver.list()).toEqual([]);
+    expect(await driver.getConfiguredEnvironment('ctr-1')).toEqual({});
+    expect(await driver.samples('ctr-1')).toEqual({});
+    expect(calls.map((call) => call.args)).toEqual([
+      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'list', '--format', 'json', '--', 'node:'],
+      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/instances/ctr-1?project=chosen'],
+      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/instances/ctr-1/state?project=chosen'],
+    ]);
+  });
+  it('observes and resumes on the explicit remote', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '{"status":"Frozen"}', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.resume('ctr-1');
+    expect(calls.map((call) => call.args)).toEqual([
+      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/instances/ctr-1/state?project=chosen'],
+      [
+        'LXC_ALIASES=1',
+        'lxc',
+        'query',
+        '--request',
+        'PUT',
+        '--data',
+        '{"action":"unfreeze"}',
+        '--wait',
+        '--',
+        'node:/1.0/instances/ctr-1/state?project=chosen',
+      ],
+    ]);
+  });
   it('scopes operation observation and environment writes to the selected remote', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = async (request) => {
