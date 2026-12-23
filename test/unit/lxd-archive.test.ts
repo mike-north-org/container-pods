@@ -8,9 +8,9 @@ import { createLocalExec, type Exec, type ExecRequest } from '../../src/exec.js'
 describe('LXD archives', () => {
   it('exports the explicitly selected remote through the staging script', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({
       project: 'chosen',

@@ -12,14 +12,14 @@ import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 describe('LXD lifecycle boundaries', () => {
   it('scopes inventory and configuration reads to the explicit remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return {
+      return Promise.resolve({
         exitCode: 0,
         signal: null,
         stdout: request.args?.includes('list') ? '[]' : '{"expanded_config":{}}',
         stderr: '',
-      };
+      });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -38,9 +38,14 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('observes and resumes on the explicit remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '{"status":"Frozen"}', stderr: '' };
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '{"status":"Frozen"}',
+        stderr: '',
+      });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -67,9 +72,9 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('scopes operation observation and environment writes to the selected remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '[]', stderr: '' };
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -132,9 +137,9 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('scopes device and metadata commands to the selected remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -232,9 +237,9 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('passes explicit remote operands for creation and direct lifecycle commands', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = async (request) => {
+    const exec: Exec = (request) => {
       calls.push(request);
-      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({
       project: 'chosen',

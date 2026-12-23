@@ -7,14 +7,14 @@ import { FakeLxd } from '../support/fake-lxd.js';
 
 it('sends preparation reads and writes to the explicit remote', async () => {
   const calls: ExecRequest[] = [];
-  const exec: Exec = async (request) => {
+  const exec: Exec = (request) => {
     calls.push(request);
     const args = request.args ?? [];
     const path = args.at(-1) ?? '';
     const stdout = path.includes('/storage-pools/pool')
       ? '{"name":"pool","driver":"dir","config":{},"status":"Created"}'
       : '[]';
-    return { exitCode: 0, signal: null, stdout, stderr: '' };
+    return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
   };
   const profile = parseNodeProfile({ storagePools: [{ name: 'pool', driver: 'dir', config: {} }] });
   if (!profile.ok) throw new Error(profile.error);
