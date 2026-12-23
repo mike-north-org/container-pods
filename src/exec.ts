@@ -91,6 +91,11 @@ export interface ExecResult {
  */
 export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 
+/** Invoke an executor with synchronous throws represented as promise rejections. */
+export function invokeExec(exec: Exec, request: ExecRequest): Promise<ExecResult> {
+  return Promise.resolve().then(() => exec(request));
+}
+
 /**
  * Executes a command while delivering original output bytes to an awaited sink.
  * Implementations must preserve order within each channel and bound buffering

@@ -1,9 +1,21 @@
 export type { Exec, ExecRequest, ExecResult, StreamingExec } from './exec.js';
 export { createLocalExec } from './exec.js';
-export type { CpuCounter, Memory, NodeReading } from './readers.js';
+export type {
+  CpuCounter,
+  Memory,
+  NodeReading,
+  CpuRowObservation,
+  SourceStatus,
+  NodeSourceReading,
+  ProcPidStat,
+  ContainerMarkerEvidence,
+} from './readers.js';
 export {
   ReaderFormatError,
   parseProcStat,
+  observeProcStat,
+  readNodeSources,
+  readContainerEvidence,
   parseMeminfo,
   parseProcPidStat,
   parseBootTime,
@@ -64,6 +76,8 @@ export {
   bareMacosBackground,
 } from './bare-driver.js';
 export type { BareDriver, BareDriverOptions } from './bare-driver.js';
+export { inspectBareNode } from './bare/inspect.js';
+export type { BareInspection, BareInspectOptions, BareObservation } from './bare/inspect.js';
 export {
   BareAdmissionError,
   BareExecutorError,
@@ -105,12 +119,15 @@ export type {
 } from './template.js';
 export type {
   GuestExecOptions,
+  PodIdentityOptions,
+  PodStartIdentity,
   PodDriver,
   PodInfo,
   PodSample,
   PodStatus,
   PodIPv4Address,
 } from './pod-driver.js';
+export { PodReplacedError } from './pod-driver.js';
 
 export type {
   Settings,

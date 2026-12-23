@@ -3,6 +3,8 @@ import { supportsBareSetting } from './setting.js';
 
 /** State owned by the driver, stored outside the caller's workspace. */
 export interface BareState {
+  /** Identity assigned at creation; absent for legacy state. */
+  readonly instanceId?: string;
   /** Admission for new commands; this does not describe existing processes. */
   readonly status: 'running' | 'stopped';
   /** Caller-supplied metadata. */
@@ -24,11 +26,14 @@ export function parseBareState(input: string, platform: 'macos' | 'linux'): Bare
     typeof data.metadata !== 'object' ||
     data.metadata === null ||
     Array.isArray(data.metadata) ||
+    (data.instanceId !== undefined && (typeof data.instanceId !== 'string' || !data.instanceId)) ||
     Object.values(data.metadata).some((entry) => typeof entry !== 'string') ||
     (data.nice !== undefined && !supportsBareSetting(platform, 'nice', data.nice)) ||
     (data.background !== undefined &&
       !supportsBareSetting(platform, 'background', data.background)) ||
-    Object.keys(data).some((key) => !['status', 'metadata', 'nice', 'background'].includes(key))
+    Object.keys(data).some(
+      (key) => !['status', 'metadata', 'nice', 'background', 'instanceId'].includes(key),
+    )
   )
     throw new TypeError('Invalid bare state');
   return data as unknown as BareState;

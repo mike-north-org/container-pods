@@ -103,7 +103,7 @@ it('reads each source separately and samples the clock last', async () => {
   const result = await readMacosNode(exec, {
     python: '/python',
     clock: () => {
-      expect(calls).toHaveLength(4);
+      expect(calls).toHaveLength(5);
       return 42;
     },
   });

@@ -2,6 +2,34 @@
 import type { ExecResult } from './exec.js';
 import type { ParsedApplyRequest, ParsedApplyResult } from './settings.js';
 
+/** A named pod no longer has the identity selected by the caller. */
+export class PodReplacedError extends Error {
+  /** Identity selected by the caller. */
+  readonly expectedInstanceId: string;
+  /** Observed identity, or undefined when the provider has none. */
+  readonly actualInstanceId: string | undefined;
+  constructor(expectedInstanceId: string, actualInstanceId: string | undefined) {
+    super('Pod incarnation differs from the expected identity');
+    this.name = 'PodReplacedError';
+    this.expectedInstanceId = expectedInstanceId;
+    this.actualInstanceId = actualInstanceId;
+  }
+}
+
+/** Restrict a lifecycle operation to a previously observed incarnation. */
+export interface PodIdentityOptions {
+  /** Required provider identity; a missing identity does not match and raises PodReplacedError. */
+  readonly expectedInstanceId?: string;
+}
+
+/** Name and incarnation presented to a start fence when known. */
+export interface PodStartIdentity {
+  /** Provider-local name. */
+  readonly name: string;
+  /** Observed or newly assigned incarnation identity. */
+  readonly instanceId?: string;
+}
+
 /** The caller's start fence refused an operation that could start a pod. */
 export class StartRefusedError extends Error {
   constructor(name: string) {
@@ -57,7 +85,11 @@ export interface GuestExecOptions {
   readonly stdin?: string | Uint8Array;
 }
 
-/** Common lifecycle and observation mechanisms; callers serialize lifecycle changes. */
+/**
+ * Common lifecycle and observation mechanisms; callers serialize lifecycle changes.
+ * LXD lifecycle checks cannot prevent replacement between observation and the request,
+ * so callers must continue to serialize lifecycle changes.
+ */
 export interface PodDriver {
   /**
    * Apply independent requested settings exactly, without rescaling or rounding.
@@ -88,21 +120,21 @@ export interface PodDriver {
   /** Create without starting. */
   create(image: string, name: string): Promise<void>;
   /** Start a stopped place; a frozen place is resumed. */
-  start(name: string): Promise<void>;
+  start(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Gracefully stop without forcing after the caller's timeout. */
-  stop(name: string, settings: { timeoutSeconds: number }): Promise<void>;
+  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
   /** Stop forcibly. */
-  forceStop(name: string): Promise<void>;
+  forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Freeze execution while preserving memory. */
-  pause(name: string): Promise<void>;
+  pause(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Resume only a frozen place. */
-  resume(name: string): Promise<void>;
+  resume(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Restart the place. */
-  restart(name: string): Promise<void>;
+  restart(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Remove without forcing a running place. */
-  remove(name: string): Promise<void>;
+  remove(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Remove even if running. */
-  forceRemove(name: string): Promise<void>;
+  forceRemove(name: string, options?: PodIdentityOptions): Promise<void>;
   /** List observed places. */
   list(): Promise<PodInfo[]>;
   /** Observe one place or return undefined if absent. */

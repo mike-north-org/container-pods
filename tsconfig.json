@@ -18,5 +18,5 @@
     "declarationMap": true,
     "sourceMap": true
   },
-  "include": ["src", "test", "*.ts"]
+  "include": ["src", "test", "examples", "*.ts"]
 }

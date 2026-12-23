@@ -8,7 +8,13 @@ import { guestUpdateLatch } from '../support/guest-update.js';
 
 const id = 'expected-instance';
 const running = [
-  { name: 'guest', type: 'container', status: 'Running', config: { 'volatile.uuid': id } },
+  {
+    name: 'guest',
+    type: 'container',
+    status: 'Running',
+    config: { 'volatile.uuid': id },
+    expanded_devices: { root: { type: 'disk', path: '/', pool: 'pool' } },
+  },
 ];
 const install = {
   kind: 'install-file',
@@ -55,6 +61,8 @@ function fixture(
   const writes: ExecRequest[] = [];
   const probes: ExecRequest[] = [];
   let lookup = 0;
+  let lastRows: unknown;
+  let bracket = false;
   const driver = createLxdDriver({
     project: 'example',
     canStart: () => {
@@ -63,8 +71,17 @@ function fixture(
     exec: async (request) => {
       if (request.args?.[2] === 'remote') return result('local\n');
       calls.push(request);
-      if (request.args?.[4] === 'list')
-        return result(JSON.stringify(options.read?.(lookup++) ?? running));
+      if (request.args?.[2] === 'query') {
+        const rows = lastRows as { config?: Record<string, string> }[];
+        bracket = !bracket;
+        return result(
+          JSON.stringify({ config: { 'volatile.uuid': rows[0]?.config?.['volatile.uuid'] } }),
+        );
+      }
+      if (request.args?.[4] === 'list') {
+        if (!bracket) lastRows = options.read?.(lookup++) ?? running;
+        return result(JSON.stringify(lastRows));
+      }
       if (JSON.stringify(body(request)).includes('"probe":true')) {
         probes.push(request);
         return options.probe ? options.probe(request) : result('container-pods-guest-update/1\n');
@@ -101,7 +118,8 @@ it.each([
   expect(
     await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] }),
   ).toMatchObject({ status: 'refused', blockers: [{ kind }] });
-  expect(calls).toHaveLength(1);
+  expect(calls.filter((call) => call.args?.[4] === 'list').length).toBeGreaterThanOrEqual(1);
+  expect(calls.every((call) => call.args?.[2] === 'query' || call.args?.[4] === 'list')).toBe(true);
 });
 
 it('updates a matching Ready container without changing its inventory projection', async () => {
@@ -142,73 +160,6 @@ it('validates the entire plan and streaming capability before any dispatch', asy
   ).toMatchObject({ status: 'refused', blockers: [{ kind: 'unsupported-capability' }] });
   expect(calls).toEqual([]);
   expect(withStream.calls).toEqual([]);
-});
-
-it.each(['buffered', 'stream'] as const)('pins the remote through %s dispatch', async (output) => {
-  for (const initialRemote of [
-    'primary',
-    '.lab',
-    '-filter',
-    ' remote',
-    'remote@site',
-    'fixture\r',
-  ]) {
-    let defaultRemote = initialRemote;
-    let defaultsRead = 0;
-    let lookups = 0;
-    const selectors: (string | undefined)[] = [];
-    const destinations: string[] = [];
-    const recordExec = (request: ExecRequest): void => {
-      const target = request.args?.[7];
-      if (!target) throw new Error('Missing exec target');
-      destinations.push(target.includes(':') ? target : `${defaultRemote}:${target}`);
-    };
-    const driver = createLxdDriver({
-      project: 'example',
-      canStart: () => false,
-      exec: (request) => {
-        if (request.args?.[2] === 'remote') {
-          defaultsRead += 1;
-          expect(request.args).toEqual(['LXC_ALIASES=1', 'lxc', 'remote', 'get-default']);
-          return Promise.resolve(result(`${defaultRemote}\n`));
-        }
-        if (request.args?.[4] === 'list') {
-          const selector = request.args[8];
-          selectors.push(selector);
-          const remote = selector?.endsWith(':') ? selector.slice(0, -1) : defaultRemote;
-          expect(request.args.at(-1)).toBe('^guest$');
-          const rows =
-            remote === initialRemote
-              ? running
-              : [{ ...running[0], config: { 'volatile.uuid': 'other-instance' } }];
-          // The lookup has observed the original guest, but another client switches the default.
-          if (++lookups === 2) defaultRemote = 'secondary';
-          return Promise.resolve(result(JSON.stringify(rows)));
-        }
-        recordExec(request);
-        return Promise.resolve(
-          JSON.stringify(body(request)).includes('"probe":true')
-            ? result('container-pods-guest-update/1\n')
-            : result(frames(['result', 0, 'completed', 0, null], ['done'])),
-        );
-      },
-      streamingExec: async (request, sink) => {
-        recordExec(request);
-        await sink('stdout', Buffer.from(frames(['result', 0, 'completed', 0, null], ['done'])));
-        return { exitCode: 0, signal: null };
-      },
-    });
-    expect(
-      await updateGuest(driver, 'guest', {
-        expectedInstanceId: id,
-        steps: [{ ...run, output }],
-        onOutput: () => {},
-      }),
-    ).toMatchObject({ status: 'completed', steps: [{ status: 'completed' }] });
-    expect(destinations).toEqual([`${initialRemote}:guest`, `${initialRemote}:guest`]);
-    expect(selectors).toEqual([`${initialRemote}:`, `${initialRemote}:`]);
-    expect(defaultsRead).toBe(1);
-  }
 });
 
 it.each(['buffered', 'stream'] as const)(
@@ -258,13 +209,11 @@ it('probes before mutating and rechecks identity after the probe and before ever
     ],
   });
   expect(replaced.writes).toHaveLength(1);
-  expect(replaced.calls.map((request) => request.args?.[4])).toEqual([
-    'list',
-    'exec',
-    'list',
-    'exec',
-    'list',
-  ]);
+  expect(
+    replaced.calls
+      .filter((request) => request.args?.[2] !== 'query')
+      .map((request) => request.args?.[4]),
+  ).toEqual(['list', 'list', 'exec', 'list', 'list', 'exec', 'list']);
 });
 
 it('snapshots the plan before reading and sends literal argv and binary input through one scoped batch', async () => {

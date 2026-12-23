@@ -227,6 +227,40 @@ jobs:
         env:
           CONTAINER_PODS_LXD_PRIVILEGED: '1'
         run: npx vitest run --project lxd test/lxd/lxd-apply.test.ts -t 'LXD CPU weight apply'
+      - name: Run packed LXD example
+        shell: bash
+        env:
+          LXD_EXAMPLE_POOL: default
+          LXD_EXAMPLE_IMAGE: container-pods-example
+          LXD_EXAMPLE_SOCKET: /var/snap/lxd/common/lxd/unix.socket
+          LXD_EXAMPLE_HELPER: sudo
+        run: |
+          set -o pipefail
+          export LXD_SOCKET="$LXD_EXAMPLE_SOCKET"
+          npm run clean
+          npm run build
+          node --test scripts/example-output.test.mjs scripts/run-lxd-example.test.mjs scripts/assert-lxd-failure.test.mjs scripts/lxd-snapshot.test.mjs
+          lxc image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+          export LXD_EXAMPLE_EXPECTED_FINGERPRINT
+          LXD_EXAMPLE_EXPECTED_FINGERPRINT=$(lxc --force-local query "/1.0/images/aliases/$LXD_EXAMPLE_IMAGE?project=default" | jq -er '.target | select(test("^[a-f0-9]{64}$"))')
+          snapshot() {
+            local phase="$1"
+            lxc image list local: --format=json | jq -e --arg alias "$LXD_EXAMPLE_IMAGE" 'any(.[]; any(.aliases[]?; .name == $alias))' > /dev/null
+            local instances profiles volumes
+            instances=$(lxc list --format=json | jq -ec 'map(.name) | sort')
+            profiles=$(lxc profile list --format=json | jq -ec 'if any(.[]; .name == "default") then map(.name) | sort else error("default profile missing") end')
+            volumes=$(lxc storage volume list "$LXD_EXAMPLE_POOL" --format=json | jq -ec '[.[] | select(.type == "container") | .name] | sort')
+            jq -nS --arg image "$LXD_EXAMPLE_IMAGE" --argjson instances "$instances" --argjson profiles "$profiles" --argjson volumes "$volumes" '{imageAlias: $image, instances: $instances, profiles: $profiles, volumes: $volumes}' > "$RUNNER_TEMP/snapshot-$phase.json"
+            test -s "$RUNNER_TEMP/snapshot-$phase.json"
+            jq -e --arg image "$LXD_EXAMPLE_IMAGE" '.imageAlias == $image and (.profiles | index("default") != null)' "$RUNNER_TEMP/snapshot-$phase.json" > /dev/null
+          }
+          snapshot before
+          EXAMPLE_CONSUMER_DIR="$RUNNER_TEMP/lxd-consumer" node scripts/run-lxd-example.mjs
+          snapshot success
+          node scripts/assert-lxd-failure.mjs "$RUNNER_TEMP/lxd-consumer/lxd.ts"
+          snapshot failure
+          diff -u "$RUNNER_TEMP/snapshot-before.json" "$RUNNER_TEMP/snapshot-success.json"
+          diff -u "$RUNNER_TEMP/snapshot-before.json" "$RUNNER_TEMP/snapshot-failure.json"
       - name: Test conditional writes over a TLS remote
         env:
           CONTAINER_PODS_LXD_TLS: '1'
@@ -252,7 +286,9 @@ jobs:
           cache: npm
       - run: npm ci
       - name: Verify virtualization and prepare disposable daemon
+        shell: bash
         run: |
+          set -o pipefail
           test -c /dev/kvm
           sudo test -r /dev/kvm
           if snap list lxd >/dev/null 2>&1; then sudo snap remove --purge lxd; fi
@@ -285,10 +321,20 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run build
       - run: npm run test:bare-macos
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           BARE_TEST_GITHUB_MACOS_RUNNER: '1'
+      - name: Run packed bare example
+        env:
+          BARE_EXAMPLE_PYTHON: ${{ steps.python.outputs.python-path }}
+          BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
+        run: |
+          mkdir -p "$BARE_EXAMPLE_ROOT"
+          npm run clean
+          npm run build
+          node scripts/run-lxd-example.mjs --bare
 
   bare-linux:
     name: Bare Linux
@@ -307,6 +353,16 @@ jobs:
         with:
           python-version: '3.12'
       - run: npm ci
+      - run: npm run build
       - run: npm run test:bare-linux
         env:
           BARE_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
+      - name: Run packed bare example
+        env:
+          BARE_EXAMPLE_PYTHON: ${{ steps.python.outputs.python-path }}
+          BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
+        run: |
+          mkdir -p "$BARE_EXAMPLE_ROOT"
+          npm run clean
+          npm run build
+          node scripts/run-lxd-example.mjs --bare

@@ -93,12 +93,22 @@ it; graceful stop and process-level control are tracked in issue #8.
 `container-pods/readers` provides Linux node readings through a supplied `Exec`
 and caller clock, pure parsers, raw CPU deltas between chosen readings, and
 container marker observations. Counters are bigint; unavailable fields are
-omitted and listed as unknowns. The clock is sampled after the last source read.
+omitted and listed as unknowns. `readNode` samples its clock after the last
+source read. `readNodeSources` samples its wall and monotonic clocks on CPU
+receipt; compare monotonic values only within the same clock domain.
 Sentinel absence requires a successful parent directory listing; a failed or
 unexpected listing is unknown. Sentinel contents are never opened.
 Process start time is in clock ticks since boot. A guest-bound `Exec` sees the
 guest's procfs view, which may be virtualized (for example by LXCFS). Guest CPU
 ticks overlap user and nice ticks and must not be counted twice when summing.
+
+`readContainerEvidence` reads only the explicitly selected environment PIDs;
+PID 1 cgroup is always observed. Mountinfo is skipped unless `mountInfoPid` is
+provided; `self` selects the helper's namespace. Environment filtering and the
+regular-file systemd marker read require Perl with Fcntl on the executor. Perl
+provides NUL-framed filtering with checked I/O and an inode-checked nonblocking
+open without transferring unrelated environment values. A
+missing helper or unreadable source is reported as unknown or unavailable.
 
 `readMacosNode(exec, { python, clock })` reads a bare macOS host using stock
 `sysctl` and `vm_stat`, and the supplied Python interpreter for Mach host CPU
@@ -200,6 +210,17 @@ when no fence is needed. A refusal throws `StartRefusedError`. Callers must
 serialize lifecycle operations for each name, including across a resume
 state check and unfreeze request. Stop requires a timeout in seconds and does
 not force; force operations are separate methods.
+
+Lifecycle and removal calls accept `expectedInstanceId` in their options (alongside
+`timeoutSeconds` for stop). A different or unreported identity raises
+`PodReplacedError`, which carries the expected and actual identities. Both start
+fences retain their name-only behavior and refuse before executor calls; opt in to
+`startFenceIdentity` or `canStartIdentity` to receive `{ name, instanceId? }`,
+which may require an observation before the fence. LXD checks identity before dispatch, but replacement can still
+occur between the check and request, so callers must serialize lifecycle changes.
+The driver addresses the daemon resolved by the caller's client configuration on
+each request; identity guarantees assume that configuration remains stable while
+operations are pending.
 
 Resource samples omit zero CPU, memory, swap and disk counters because LXD may
 use zero when accounting is unavailable; missing and sentinel values are also
@@ -314,13 +335,47 @@ indeterminate result. Ending the client leaves remote termination unverified.
 
 ## Bare macOS and Linux drivers
 
+Before using a bare node, call `inspectBareNode({ exec, python, root })` with
+the interpreter and root you intend to use. It reports the operating system,
+Python version, root properties and support for exclusive directory rename.
+Ownership is reported with the owner and effective user IDs as an observation;
+the driver does not require them to match. The inspection does not choose or
+install anything. The inspection creates an empty image under the root and uses
+the driver to create and remove a throwaway pod named `inspect-` followed by a
+UUID, then removes the image. The driver creates its usual lock, stage, and pod
+entries under the root. The caller must have exclusive use of the root during
+inspection; concurrent changes are outside its scope. A failure or interruption
+may leave entries behind. If the interpreter cannot run, root and readiness
+observations are unknown. An older interpreter can report root facts, but the
+lifecycle remains unchecked.
+
+For the interpreter, `missing` means neither POSIX `test -e` nor `test -L`
+sees an entry as the executing user. This includes lookup failures, such as an
+unsearchable parent, denied attribute access, or a name that is too long.
+`unsupported` means a visible entry cannot serve as the interpreter, including
+execution failures, invalid output, and an insufficient version. Execution
+failures include the observed diagnostic and exit status or signal.
+
+Python 3.12 or newer is required. On macOS, install it from
+[python.org](https://www.python.org/downloads/), using
+[Homebrew](https://brew.sh/) (`brew install python`), or using
+[uv](https://docs.astral.sh/uv/) (`uv python install 3.12`). The Python
+provided with macOS command-line tools may be too old. On Linux, use a
+distribution package providing Python 3.12 or newer (for example Ubuntu
+24.04's `python3` package); on supported Ubuntu releases the
+[deadsnakes PPA](https://launchpad.net/~deadsnakes/+archive/ubuntu/ppa) offers
+additional versions. Alternatively, use `uv python install 3.12`. Supply the
+chosen interpreter's path explicitly to the inspection and driver.
+
 `createBareMacosDriver({ exec, python, root, startFence })` and
 `createBareLinuxDriver({ exec, python, root, startFence })` manage directories on
-the node. Use an existing, dedicated, caller-owned absolute `root` and an absolute image
+the node. Use an existing, dedicated absolute `root` and an absolute image
 directory. The driver copies image data, modes and modification times into
 `<root>/<name>/workspace`, preserving symlinks as links. ACLs, extended attributes
 and file flags are excluded. Admission state, settings and
 metadata live beside the workspace in `<root>/<name>/state.json`.
+New bare pods receive an identity stored with their state; import publishes a
+new identity, while existing state without an identity remains without one.
 
 A bare pod provides **no isolation or resource limits**. Commands run with
 the host user's normal access and the workspace as their working directory.
@@ -739,6 +794,47 @@ exotic types detectable by Node. Any other native object is read only for
 the enumerable data it exposes.
 
 ## Development
+
+The single-file [bare example](examples/bare.ts) uses `BARE_EXAMPLE_PYTHON`
+for the absolute path to Python 3.12 or newer and `BARE_EXAMPLE_ROOT` for an
+existing, dedicated directory owned by the caller. It creates and removes a
+pod and an image inside an invocation-owned directory. The [LXD example](examples/lxd.ts)
+requires `LXD_EXAMPLE_POOL` (existing pool), `LXD_EXAMPLE_IMAGE` (local image alias
+or fingerprint), `LXD_EXAMPLE_SOCKET` (local daemon Unix socket), and
+`LXD_EXAMPLE_HELPER` (`direct` or `sudo`; the latter requires passwordless
+sudo). CPU weight may be reported as configured-only if the host cannot observe
+live enforcement. The image must be a compatible container image in the local
+daemon's `default` project. Import one into the selected socket with:
+
+```sh
+LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
+```
+
+LXD may retain an optimized image volume in the selected pool and update image
+last-use metadata. These are shared image state, outside the example's cleanup;
+the example removes its instance and profile.
+
+The Linux source readers expose observations without choosing a sampling or
+classification policy. `observeProcStat` retains CPU-like rows, token positions,
+and row issues; `parseProcStat` remains strict. `readNodeSources` reads CPU and
+memory independently, preserving complete lines from failed reads and sampling
+the supplied wall and monotonic clocks immediately after CPU receipt. Compare
+monotonic timestamps only within the same clock domain. Memory can be malformed
+without discarding CPU observations.
+
+`readNode` and `readMacosNode` report `bootId` as a lowercase UUID, or omit it
+and list `bootId` in `unknowns` when the source is unavailable or malformed.
+Linux reads the kernel's [boot_id](https://www.kernel.org/doc/html/latest/admin-guide/sysctl/kernel.html#random);
+macOS reads `kern.bootsessionuuid` with sysctl. The identity describes the
+executor's view, which can be virtualized.
+
+`parseProcPidStat` includes user and system ticks and, when present, signed RSS
+pages. Conversion to time or bytes requires caller-supplied system information.
+`readContainerEvidence` reports sentinel, systemd, selected process environment,
+PID 1 cgroup, and selected mount namespace evidence in the executor's view. It
+filters environment entries on the executor before transport; the executor needs
+Perl for that probe. Unreadable sources remain distinguishable from empty ones.
+The caller selects process IDs and interprets the evidence.
 
 Everything under `src/` is library source and is included in the package build.
 Keep tests and fixtures under `test/`.

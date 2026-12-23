@@ -26,7 +26,7 @@ it('targets the selected project for state reads and unfreeze', async () => {
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: '{"status":"Frozen"}',
+      stdout: request.args?.includes('list') ? '[]' : '{"status":"Frozen"}',
       stderr: '',
     });
   };
@@ -43,7 +43,9 @@ it('unfreezes only the selected project when names coincide', async () => {
   const states: Record<string, string> = { default: 'Frozen', 'project-a': 'Frozen' };
   const exec: Exec = (request) => {
     const args = request.args ?? [];
-    const path = args[3] ?? '';
+    if (args.includes('list'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+    const path = args.at(-1) ?? '';
     const selected = new URL(path, 'http://localhost').searchParams.get('project') ?? 'default';
     if (args.includes('--project')) throw new Error('Query rejects --project');
     if (args.includes('PUT')) states[selected] = 'Running';
@@ -61,7 +63,7 @@ it('unfreezes only the selected project when names coincide', async () => {
 
 it('reads resource counters from the selected project', async () => {
   const exec: Exec = (request) => {
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const project = new URL(path, 'http://localhost').searchParams.get('project') ?? 'default';
     return Promise.resolve({
       exitCode: 0,

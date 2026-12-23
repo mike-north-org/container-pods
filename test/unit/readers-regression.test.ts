@@ -69,6 +69,13 @@ it.each([true, false])(
       const path = req.args?.[1] ?? '';
       expect(req.args).toEqual(['--', path]);
       calls.push(path);
+      if (path === '/proc/sys/kernel/random/boot_id')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: '01234567-89ab-cdef-0123-456789abcdef\n',
+        });
       const stat = path === '/proc/stat';
       expect(stat || path === '/proc/meminfo').toBe(true);
       return Promise.resolve({
@@ -82,7 +89,7 @@ it.each([true, false])(
     };
     const reading = await readNode(exec, {
       clock: () => {
-        expect(calls).toEqual(['/proc/stat', '/proc/meminfo']);
+        expect(calls).toEqual(['/proc/stat', '/proc/meminfo', '/proc/sys/kernel/random/boot_id']);
         return 12;
       },
     });
@@ -202,7 +209,7 @@ it.each(['/proc/stat', '/proc/meminfo'])(
     };
     const result = await readNode(exec, {
       clock: () => {
-        expect(calls).toEqual(['/proc/stat', '/proc/meminfo']);
+        expect(calls).toEqual(['/proc/stat', '/proc/meminfo', '/proc/sys/kernel/random/boot_id']);
         return 42;
       },
     });
