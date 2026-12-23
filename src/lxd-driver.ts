@@ -291,7 +291,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
         if (args[separator + 1] !== prefix) throw new Error('Conflicting LXD remote');
       } else args.splice(separator + 1, 0, prefix);
     } else if (op === 'operation') args.push(prefix);
-    else if (op === 'init' || op === 'launch' || op === 'import') pin(args.length - 1);
+    else if (op === 'import') {
+      // Import selects its daemon from a standalone remote before the archive.
+      args.splice(args.indexOf('--') + 1, 0, prefix);
+    } else if (op === 'init' || op === 'launch') pin(args.length - 1);
     else if (op === 'config') {
       const separator = args.indexOf('--');
       pin(separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2);

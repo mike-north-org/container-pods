@@ -6,6 +6,33 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createLocalExec, type Exec, type ExecRequest } from '../../src/exec.js';
 
 describe('LXD archives', () => {
+  it('selects the explicit daemon before the import archive', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const driver = createLxdDriver({
+      project: 'default',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.import('/tmp/archive', 'ctr-1', 'pool-a');
+    expect(calls[0]?.args).toEqual([
+      'LXC_ALIASES=1',
+      'lxc',
+      '--project',
+      'default',
+      'import',
+      '--storage',
+      'pool-a',
+      '--',
+      'target:',
+      '/tmp/archive',
+      'ctr-1',
+    ]);
+  });
   it('passes a newline-bearing parent literally and stages in that directory', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
