@@ -15,6 +15,8 @@ it('parses process identity and start ticks', () => {
     state: 'S',
     ppid: 1n,
     startTime: 99n,
+    userTicks: 0n,
+    systemTicks: 0n,
   });
   expect(() => parseProcPidStat('broken')).toThrow(ReaderFormatError);
 });

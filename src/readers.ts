@@ -1,13 +1,14 @@
 /**
  * Neutral node observations. Unavailable fields are omitted and listed as unknowns;
- * malformed sources throw. Integer counters use bigint without precision loss.
+ * strict parsers throw on malformed sources. Integer counters use bigint without precision loss.
  * Readings carry the caller's clock; deltas compare two chosen readings and
  * omits reset or unmatched CPU counters. All node access uses the supplied Exec;
  * a guest-bound Exec observes guest procfs, which can be virtualized. The caller's
- * clock is sampled after the final source read. A rejected Exec leaves only its
- * source unknown; malformed readable data still raises ReaderFormatError.
+ * readNode clock is sampled after the final source read; readNodeSources timestamps
+ * CPU receipt separately. A rejected Exec leaves only its source unavailable.
  */
 import type { Exec, ExecRequest, ExecResult } from './exec.js';
+import { genericAbiMachinePatterns } from './reader-abi.js';
 
 /** A structurally invalid observation. */
 export class ReaderFormatError extends Error {}
@@ -23,9 +24,86 @@ export type Memory = Readonly<
 /** One caller-timed node observation. */
 export interface NodeReading {
   readonly at: number;
+  /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
+  readonly bootId?: string;
   readonly cpu: readonly CpuCounter[];
   readonly memory: Memory;
   readonly unknowns: readonly string[];
+}
+/** Whether a source was fully read, partly read, or could not provide evidence. */
+export type SourceStatus = 'complete' | 'partial' | 'unavailable';
+/** Independent source observations with CPU receipt time in the caller's clock domains. */
+export interface NodeSourceReading {
+  /** CPU rows and the caller's clocks sampled after the CPU command settles. */
+  readonly cpu: {
+    readonly status: SourceStatus;
+    readonly completedAt: { readonly wallMs: number; readonly monotonicNs: bigint };
+    readonly rows: readonly CpuRowObservation[];
+  };
+  /** Memory read independently; malformed data does not erase CPU evidence. */
+  readonly memory: { readonly status: SourceStatus | 'malformed'; readonly values?: Memory };
+}
+/**
+ * Read sources independently, preserving complete records from failed reads.
+ * Clock values describe receipt in the caller's clock domain, including transport delay.
+ * Explicit cancellation propagates instead of becoming an unavailable source.
+ */
+export async function readNodeSources(
+  exec: Exec,
+  clocks: { wallClockMs: () => number; monotonicClockNs: () => bigint; signal?: AbortSignal },
+): Promise<NodeSourceReading> {
+  const signal = clocks.signal;
+  let completedAt: { wallMs: number; monotonicNs: bigint } | undefined;
+  const read = async (path: string): Promise<ExecResult | undefined> => {
+    signal?.throwIfAborted();
+    let result: ExecResult | undefined;
+    try {
+      result = await exec({ command: 'cat', args: ['--', path], signal });
+    } catch {
+      signal?.throwIfAborted();
+    }
+    if (path === '/proc/stat')
+      completedAt = { wallMs: clocks.wallClockMs(), monotonicNs: clocks.monotonicClockNs() };
+    signal?.throwIfAborted();
+    return result;
+  };
+  const content = (result: ExecResult | undefined): string =>
+    result?.exitCode === 0
+      ? result.stdout
+      : (result?.stdout ?? '').slice(0, (result?.stdout ?? '').lastIndexOf('\n') + 1);
+  const status = (result: ExecResult | undefined): SourceStatus =>
+    result?.exitCode === 0 ? 'complete' : content(result) ? 'partial' : 'unavailable';
+  const stat = await read('/proc/stat');
+  const mem = await read('/proc/meminfo');
+  signal?.throwIfAborted();
+  if (completedAt === undefined) throw new Error('CPU receipt clock was not sampled');
+  let memory: NodeSourceReading['memory'];
+  try {
+    const state = status(mem);
+    memory =
+      state === 'unavailable'
+        ? { status: state }
+        : { status: state, values: parseMeminfo(content(mem)) };
+  } catch (error) {
+    if (!(error instanceof ReaderFormatError)) throw error;
+    const values: Partial<Record<(typeof names)[number], bigint>> = {};
+    for (const name of names) {
+      const lines = content(mem)
+        .split('\n')
+        .filter((line) => new RegExp(`^${name}(?=\\s|:|$)`).test(line));
+      if (lines.length !== 1) continue;
+      try {
+        Object.assign(values, parseMeminfo(lines[0] ?? ''));
+      } catch (error) {
+        if (!(error instanceof ReaderFormatError)) throw error;
+      }
+    }
+    memory = Object.keys(values).length ? { status: 'malformed', values } : { status: 'malformed' };
+  }
+  return {
+    cpu: { status: status(stat), completedAt, rows: observeProcStat(content(stat)) },
+    memory,
+  };
 }
 const names = ['MemTotal', 'MemAvailable', 'SwapTotal', 'SwapFree'] as const;
 /** A failed command launch leaves this source unknown without affecting other reads. */
@@ -36,9 +114,55 @@ async function observe(exec: Exec, request: ExecRequest): Promise<ExecResult | u
     return undefined;
   }
 }
+/** Accept only a complete single UUID record, so partial reads cannot imply identity. */
+function bootIdentity(result: ExecResult | undefined): string | undefined {
+  if (result?.exitCode !== 0) return undefined;
+  const match =
+    /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\n?(?![\s\S])/i.exec(
+      result.stdout,
+    );
+  return match?.[1]?.toLowerCase();
+}
 function integer(value: string | undefined, source: string): bigint {
   if (value === undefined || !/^\d+$/.test(value)) throw new ReaderFormatError(`Invalid ${source}`);
   return BigInt(value);
+}
+/** A CPU-like row, including tokens that cannot be interpreted as counters. */
+export interface CpuRowObservation {
+  /** Source row name, including malformed CPU-like names. */
+  readonly name: string;
+  /** Kernel column positions are retained even for invalid tokens. */
+  readonly counters: readonly ({ readonly ticks: bigint } | { readonly invalid: string })[];
+  /** Reasons the row may be unsuitable for a delta. */
+  readonly issues: readonly ('invalid-name' | 'duplicate-name' | 'short-row' | 'invalid-counter')[];
+}
+/** Split a CPU source line without changing the positions of its fields. */
+function cpuTokens(line: string): [string, ...string[]] {
+  const [name = '', ...fields] = line.trim().split(/\s+/);
+  return [name, ...fields];
+}
+/** Preserve CPU-like rows, token positions and duplicate observations in source order. */
+export function observeProcStat(text: string): readonly CpuRowObservation[] {
+  const seen = new Set<string>();
+  const rows: CpuRowObservation[] = [];
+  for (const line of text.split('\n')) {
+    const [name, ...fields] = cpuTokens(line);
+    if (!name.startsWith('cpu')) continue;
+    const issues: CpuRowObservation['issues'][number][] = [];
+    if (!/^cpu(?:\d+)?$/.test(name)) issues.push('invalid-name');
+    if (seen.has(name)) issues.push('duplicate-name');
+    seen.add(name);
+    if (fields.length < 4) issues.push('short-row');
+    if (fields.some((field) => !/^\d+$/.test(field))) issues.push('invalid-counter');
+    rows.push({
+      name,
+      counters: fields.map((field) =>
+        /^\d+$/.test(field) ? { ticks: BigInt(field) } : { invalid: field },
+      ),
+      issues,
+    });
+  }
+  return rows;
 }
 /** Parse CPU rows, retaining independent counters in kernel order. */
 export function parseProcStat(text: string): readonly CpuCounter[] {
@@ -46,7 +170,7 @@ export function parseProcStat(text: string): readonly CpuCounter[] {
   const seen = new Set<string>();
   for (const line of text.split('\n')) {
     if (!/^cpu(?:\d+)?(?:\s|$)/.test(line)) continue;
-    const [name, ...fields] = line.trim().split(/\s+/);
+    const [name, ...fields] = cpuTokens(line);
     if (!name || seen.has(name) || fields.length < 4)
       throw new ReaderFormatError('Invalid /proc/stat');
     seen.add(name);
@@ -68,14 +192,27 @@ export function parseMeminfo(text: string): Memory {
   }
   return Object.freeze(result);
 }
-/** Parse process identity and start time in clock ticks since boot. */
-export function parseProcPidStat(text: string): {
-  pid: bigint;
-  comm: string;
-  state: string;
-  ppid: bigint;
-  startTime: bigint;
-} {
+/** Process identity and kernel counters in ticks and pages, without conversion. */
+export interface ProcPidStat {
+  /** Process identity in the source procfs namespace. */
+  readonly pid: bigint;
+  /** Kernel command name, which can contain parentheses and newlines. */
+  readonly comm: string;
+  /** Kernel process state code. */
+  readonly state: string;
+  /** Parent process ID. */
+  readonly ppid: bigint;
+  /** Start time in ticks since boot. */
+  readonly startTime: bigint;
+  /** User CPU time in ticks. */
+  readonly userTicks: bigint;
+  /** System CPU time in ticks. */
+  readonly systemTicks: bigint;
+  /** Signed resident page count, absent when the source ends before that field. */
+  readonly rssPages?: bigint;
+}
+/** Parse process identity and counters; RSS can be absent from truncated input. */
+export function parseProcPidStat(text: string): ProcPidStat {
   const match = /^(\d+) \(([\s\S]*)\) ([^\s]) ([\s\S]*)$/.exec(text.trimEnd());
   if (!match) throw new ReaderFormatError('Invalid /proc/pid/stat');
   const suffix = match[4] ?? '';
@@ -98,7 +235,15 @@ export function parseProcPidStat(text: string): {
     state: match[3] ?? '',
     ppid: integer(fields[0], '/proc/pid/stat'),
     startTime: integer(fields[18], '/proc/pid/stat'),
+    userTicks: integer(fields[10], '/proc/pid/stat'),
+    systemTicks: integer(fields[11], '/proc/pid/stat'),
+    ...(fields[20] === undefined ? {} : { rssPages: signedInteger(fields[20]) }),
   };
+}
+/** RSS is signed in the kernel record and may be negative. */
+function signedInteger(value: string): bigint {
+  if (!/^-?\d+$/.test(value)) throw new ReaderFormatError('Invalid /proc/pid/stat');
+  return BigInt(value);
 }
 /** Parse boot time in seconds since the epoch, if present. */
 export function parseBootTime(text: string): bigint | undefined {
@@ -168,6 +313,8 @@ export function parseMacosCpuTicks(text: string): MacosCpuTicks {
 /** A macOS host observation; missing source values are identified in unknowns. */
 export interface MacosNodeReading {
   readonly at: number;
+  /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
+  readonly bootId?: string;
   readonly logicalCpuCount?: bigint;
   readonly totalMemory?: bigint;
   readonly cpuTicks?: MacosCpuTicks;
@@ -228,7 +375,7 @@ const macosPageNames = [
  * Read macOS capacity and usage through the supplied executor. Stock sysctl and
  * vm_stat report capacity and page counts; caller-supplied Python uses the Mach
  * host_statistics HOST_CPU_LOAD_INFO interface for exact cumulative ticks.
- * The caller clock is sampled after all four independent reads.
+ * The caller clock is sampled after all independent reads.
  */
 export async function readMacosNode(
   exec: Exec,
@@ -244,8 +391,14 @@ export async function readMacosNode(
     args: ['-I', '-S', '-B', '-c', macosCpuProgram],
   });
   const vm = await observe(exec, { command: '/usr/bin/vm_stat' });
+  const boot = await observe(exec, {
+    command: '/usr/sbin/sysctl',
+    args: ['-n', 'kern.bootsessionuuid'],
+  });
   const at = options.clock();
   const unknowns: string[] = [];
+  const bootId = bootIdentity(boot);
+  if (bootId === undefined) unknowns.push('bootId');
   const scalar = (result: ExecResult | undefined, name: string): bigint | undefined => {
     if (result?.exitCode !== 0) {
       unknowns.push(name);
@@ -269,6 +422,7 @@ export async function readMacosNode(
     if (!Object.hasOwn(pages, name)) unknowns.push(`pages.${name}`);
   return Object.freeze({
     at,
+    ...(bootId === undefined ? {} : { bootId }),
     ...(logicalCpuCount === undefined ? {} : { logicalCpuCount }),
     ...(totalMemory === undefined ? {} : { totalMemory }),
     ...(cpuTicks === undefined ? {} : { cpuTicks }),
@@ -280,18 +434,30 @@ export async function readMacosNode(
 export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
   const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });
   const mem = await observe(exec, { command: 'cat', args: ['--', '/proc/meminfo'] });
+  const boot = await observe(exec, {
+    command: 'cat',
+    args: ['--', '/proc/sys/kernel/random/boot_id'],
+  });
   const at = options.clock();
+  const bootId = bootIdentity(boot);
   const complete = (stdout: string, ok: boolean): string =>
     ok ? stdout : stdout.slice(0, stdout.lastIndexOf('\n') + 1);
   const cpu = parseProcStat(complete(stat?.stdout ?? '', stat?.exitCode === 0));
   const memory = parseMeminfo(complete(mem?.stdout ?? '', mem?.exitCode === 0));
   const unknowns = [
+    ...(bootId === undefined ? ['bootId'] : []),
     ...(stat?.exitCode === 0 ? [] : ['/proc/stat']),
     ...(mem?.exitCode === 0 ? [] : ['/proc/meminfo']),
     ...(cpu.some((row) => row.name === 'cpu') ? [] : ['cpu']),
     ...names.filter((name) => memory[name] === undefined),
   ];
-  return Object.freeze({ at, cpu, memory, unknowns: Object.freeze(unknowns) });
+  return Object.freeze({
+    at,
+    ...(bootId === undefined ? {} : { bootId }),
+    cpu,
+    memory,
+    unknowns: Object.freeze(unknowns),
+  });
 }
 /** Return raw state deltas; aggregate requires complete CPU sets in both readings. */
 export function cpuDeltas(
@@ -368,4 +534,139 @@ export async function readContainerMarkers(exec: Exec): Promise<{
     }
   }
   return { markers, unknowns, cgroups };
+}
+
+/** Evidence from one source in the selected executor's filesystem and procfs view. */
+export type ContainerMarkerEvidence =
+  | {
+      readonly source: 'sentinel' | 'systemd';
+      readonly path: string;
+      readonly status: 'present' | 'absent' | 'unknown';
+      readonly value?: string;
+    }
+  | {
+      readonly source: 'process-env' | 'cgroup' | 'mountinfo';
+      readonly path: string;
+      readonly status: SourceStatus;
+      readonly values: readonly string[];
+    };
+
+/**
+ * Observe marker sources without transferring unrelated environment entries.
+ * `environmentPids` selects positive process IDs in the executor's procfs view;
+ * PID 1 cgroup is always read. Omit `mountInfoPid` to skip mountinfo, or select
+ * `self` for the helper's namespace. Perl with Fcntl is required on the executor
+ * for environment filtering and the systemd marker. Unreadable sources are
+ * reported separately; a successful empty read is not positive evidence.
+ */
+export async function readContainerEvidence(
+  exec: Exec,
+  options: {
+    readonly environmentPids: readonly bigint[];
+    readonly mountInfoPid?: 'self' | bigint;
+    readonly signal?: AbortSignal;
+  },
+): Promise<readonly ContainerMarkerEvidence[]> {
+  const environmentPids = [...options.environmentPids];
+  const mountInfoPid = options.mountInfoPid;
+  const signal = options.signal;
+  if (
+    environmentPids.some((pid) => typeof pid !== 'bigint' || pid <= 0n) ||
+    (mountInfoPid !== undefined &&
+      mountInfoPid !== 'self' &&
+      (typeof mountInfoPid !== 'bigint' || mountInfoPid <= 0n))
+  )
+    throw new TypeError('Invalid process ID');
+  const run = async (request: ExecRequest): Promise<ExecResult | undefined> => {
+    signal?.throwIfAborted();
+    try {
+      const result = await exec({ ...request, signal });
+      signal?.throwIfAborted();
+      return result;
+    } catch {
+      signal?.throwIfAborted();
+      return undefined;
+    }
+  };
+  const evidence: ContainerMarkerEvidence[] = [];
+  for (const [path, parent, name] of [
+    ['/.dockerenv', '/', '.dockerenv'],
+    ['/run/.containerenv', '/run/', '.containerenv'],
+    ['/run/systemd/container', '/run/systemd/', 'container'],
+  ] as const) {
+    const result = await run({
+      command: 'find',
+      args: [parent, '-mindepth', '1', '-maxdepth', '1', '-name', name, '-print'],
+    });
+    const status =
+      result?.exitCode === 0 && result.stdout === ''
+        ? 'absent'
+        : result?.exitCode === 0 && result.stdout === `${path}\n`
+          ? 'present'
+          : 'unknown';
+    if (path !== '/run/systemd/container') {
+      evidence.push({ source: 'sentinel', path, status });
+    } else if (status === 'present') {
+      // O_PATH is 010000000 on x86, ARM, RISC-V, s390 and LoongArch Linux.
+      // Machine names describe the executor, not the caller. Other ABIs use the
+      // readable-directory fallback. Inode checks enforce directories on both paths.
+      const value = await run({
+        command: 'perl',
+        args: [
+          '-MFcntl=:DEFAULT',
+          '-e',
+          `require POSIX; my @uname = POSIX::uname(); my $generic = $^O eq "linux" && $uname[4] =~ /\\A(?:${genericAbiMachinePatterns.join('|')})\\z/; my $flags = $generic ? 010000000 : O_RDONLY | O_NONBLOCK; my @parts = grep { length } split m{/}, $ARGV[0]; my $name = pop @parts; chdir "/" or exit 1; for my $part (@parts) { sysopen(my $d, $part, $flags | O_NOFOLLOW) or exit 1; -d $d or exit 1; chdir $d or exit 1; } sysopen(my $f, $name, O_RDONLY | O_NONBLOCK | O_NOFOLLOW) or exit 1; -f $f or exit 1; while (1) { my $n = sysread($f, my $b, 8192); defined($n) or exit 1; last if $n == 0; print STDOUT $b or exit 1; } close($f) or exit 1; close(STDOUT) or exit 1;`,
+          path,
+        ],
+      });
+      evidence.push(
+        value?.exitCode === 0
+          ? { source: 'systemd', path, status, value: value.stdout }
+          : { source: 'systemd', path, status: 'unknown' },
+      );
+    } else evidence.push({ source: 'systemd', path, status });
+  }
+  const collect = async (
+    source: 'process-env' | 'cgroup' | 'mountinfo',
+    path: string,
+  ): Promise<void> => {
+    const result =
+      source === 'process-env'
+        ? await run({
+            command: 'perl',
+            args: [
+              '-e',
+              'open(my $f, "<", $ARGV[0]) or exit 1; binmode $f; binmode STDOUT; my $b = ""; while (1) { my $n = sysread($f, my $c, 8192); defined($n) or exit 1; last if $n == 0; $b .= $c; while ($b =~ s/\\A([^\\0]*\\0)//s) { my $r = $1; print STDOUT $r or exit 1 if $r =~ /^container=/; } } close($f) or exit 1; close(STDOUT) or exit 1; exit(length($b) ? 1 : 0);',
+              path,
+            ],
+          })
+        : await run({ command: 'cat', args: ['--', path] });
+    const separator = source === 'process-env' ? '\0' : '\n';
+    const raw = result?.stdout ?? '';
+    const text = raw.slice(0, raw.lastIndexOf(separator) + 1);
+    const records = text === '' ? [] : text.slice(0, -1).split(separator);
+    const invalid =
+      source === 'process-env' && records.some((line) => !line.startsWith('container='));
+    const values = records
+      .filter((line) => (source === 'process-env' ? line.startsWith('container=') : line !== ''))
+      .map((line) => (source === 'process-env' ? line.slice('container='.length) : line));
+    evidence.push({
+      source,
+      path,
+      status:
+        result?.exitCode === 0 && text.length === raw.length && !invalid
+          ? 'complete'
+          : values.length
+            ? 'partial'
+            : 'unavailable',
+      values,
+    });
+  };
+  for (const pid of new Set(environmentPids))
+    await collect('process-env', `/proc/${String(pid)}/environ`);
+  await collect('cgroup', '/proc/1/cgroup');
+  if (mountInfoPid !== undefined)
+    await collect('mountinfo', `/proc/${String(mountInfoPid)}/mountinfo`);
+  signal?.throwIfAborted();
+  return evidence;
 }

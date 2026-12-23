@@ -97,7 +97,7 @@ it('uses the supplied endpoint and verifies the alias before a conditional write
     'curl',
     'curl',
   ]);
-  expect(calls[0]?.args).toEqual(['LXC_ALIASES=1', 'lxc', 'query', 'node:/1.0?project=p']);
+  expect(calls[0]?.args).toEqual(['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0?project=p']);
   expect(calls.slice(1).every((call) => call.args?.includes('/run/lxd/socket'))).toBe(true);
   expect(patched).toBe(true);
 });

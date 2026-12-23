@@ -46,7 +46,7 @@ it('rejects an explicit empty fan NAT value that LXD fills', async () => {
 
 it('reports an unverified creation when the implicit profile cannot be read', async () => {
   const exec: Exec = (request) => {
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     if (path.startsWith('/1.0/profiles/default'))
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
@@ -87,7 +87,7 @@ it.each(['', 'auto'])('rejects generated fan underlay %s', async (value) => {
 
 it.each(['yes', 'on', 'TRUE', '1'])('honors enabled project feature %s', async (feature) => {
   const exec: Exec = (request) => {
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const value =
       path === '/1.0/projects/scope'
         ? { config: { 'features.profiles': feature } }
@@ -114,7 +114,7 @@ it('does not report an implicit profile when its feature is explicitly empty', a
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const value = path.includes('recursion=1') ? [] : { name: 'entry', config: {} };
     return Promise.resolve({
       exitCode: 0,
@@ -134,14 +134,14 @@ it('does not report an implicit profile when its feature is explicitly empty', a
     status: 'created-mismatch',
     differingKeys: ['config.features.profiles'],
   });
-  expect(calls.some((call) => call.args?.[3]?.startsWith('/1.0/profiles/default'))).toBe(false);
+  expect(calls.some((call) => call.args?.at(-1)?.startsWith('/1.0/profiles/default'))).toBe(false);
 });
 
 it('uses the direct read even when the list matched', async () => {
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    const matches = request.args?.[3]?.includes('recursion=1');
+    const matches = request.args?.at(-1)?.includes('recursion=1');
     const value = { name: 'entry', config: { 'user.key': matches ? 'wanted' : 'changed' } };
     return Promise.resolve({
       exitCode: 0,
@@ -193,7 +193,7 @@ it.each([
 ])('compares preserved literal %s %s %s', async (type, key, value) => {
   const item = { name: 'net', type, config: { [key]: value }, managed: true, status: 'Created' };
   const exec: Exec = (request) => {
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     return Promise.resolve({
       exitCode: 0,
       signal: null,
@@ -226,8 +226,8 @@ it('reports an acknowledged create mismatch after list, post, and direct read', 
     if (args.includes('POST')) {
       operations.push('post');
       created = true;
-    } else operations.push(args[3]?.includes('recursion=1') ? 'list' : 'read');
-    const value = args[3]?.includes('recursion=1')
+    } else operations.push(args.at(-1)?.includes('recursion=1') ? 'list' : 'read');
+    const value = args.at(-1)?.includes('recursion=1')
       ? []
       : created
         ? { name: 'entry', config: { 'user.key': 'changed' } }
@@ -308,7 +308,7 @@ it.each([
   const calls: ExecRequest[] = [];
   const exec: Exec = (request) => {
     calls.push(request);
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const value =
       path === '/1.0/projects/default'
         ? { config: { 'features.networks': 'true', 'features.profiles': 'true' } }
@@ -335,7 +335,7 @@ it.each([
 it('reports a post-create mismatch observed on read-back', async () => {
   const exec: Exec = (request) => {
     const args = request.args ?? [];
-    const value = args[3]?.includes('recursion=1')
+    const value = args.at(-1)?.includes('recursion=1')
       ? []
       : { name: 'entry', config: { 'user.key': 'normalized' } };
     return Promise.resolve({
@@ -381,7 +381,7 @@ it('reports the implicit default profile created with a project', async () => {
   const resources: Record<string, unknown>[] = [];
   const exec: Exec = (request) => {
     const args = request.args ?? [];
-    if (args[3] === '/1.0/profiles/default?project=work')
+    if (args.at(-1) === '/1.0/profiles/default?project=work')
       return Promise.resolve({
         exitCode: 0,
         signal: null,
@@ -394,7 +394,7 @@ it('reports the implicit default profile created with a project', async () => {
       exitCode: 0,
       signal: null,
       stderr: '',
-      stdout: JSON.stringify(args[3]?.includes('/projects/work') ? resources[0] : resources),
+      stdout: JSON.stringify(args.at(-1)?.includes('/projects/work') ? resources[0] : resources),
     });
   };
   const parsed = parseNodeProfile({ projects: [{ name: 'work', config: {} }] });
@@ -434,7 +434,7 @@ it('refuses non-ready pools even when listed configuration matches', async () =>
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: JSON.stringify(request.args?.[3]?.includes('recursion=1') ? [item] : item),
+      stdout: JSON.stringify(request.args?.at(-1)?.includes('recursion=1') ? [item] : item),
       stderr: '',
     });
   };
@@ -450,7 +450,7 @@ it('reports an unmanaged interface as a conflict without writing', async () => {
   const item = { name: 'net', type: 'bridge', config: {}, managed: false };
   const exec: Exec = (request) => {
     calls.push(request);
-    const path = request.args?.[3] ?? '';
+    const path = request.args?.at(-1) ?? '';
     const value =
       path === '/1.0/projects/default'
         ? { config: {} }

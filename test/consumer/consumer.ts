@@ -80,6 +80,45 @@ import type {
   TemplateLaunchResult,
 } from 'container-pods';
 import { cpuDeltas as subDeltas, parseVmStat as subVm } from 'container-pods/readers';
+import {
+  observeProcStat as rootObserve,
+  readNodeSources as rootSources,
+  readContainerEvidence as rootEvidence,
+} from 'container-pods';
+import {
+  observeProcStat as subObserve,
+  readNodeSources as subSources,
+  readContainerEvidence as subEvidence,
+} from 'container-pods/readers';
+import type {
+  CpuRowObservation,
+  NodeSourceReading,
+  ProcPidStat,
+  ContainerMarkerEvidence,
+  SourceStatus,
+} from 'container-pods/readers';
+import type {
+  CpuRowObservation as RootCpuRowObservation,
+  NodeSourceReading as RootNodeSourceReading,
+  ProcPidStat as RootProcPidStat,
+  ContainerMarkerEvidence as RootContainerMarkerEvidence,
+  SourceStatus as RootSourceStatus,
+} from 'container-pods';
+export type SourceContracts = [
+  CpuRowObservation,
+  NodeSourceReading,
+  ProcPidStat,
+  ContainerMarkerEvidence,
+  SourceStatus,
+];
+export const sourceReaders = [
+  rootObserve,
+  rootSources,
+  rootEvidence,
+  subObserve,
+  subSources,
+  subEvidence,
+];
 import { launchSystemdProcess, observeSystemdProcess } from 'container-pods/process';
 
 export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
@@ -87,6 +126,18 @@ export const processFunctions = [launchSystemdProcess, observeSystemdProcess];
 /** The public method consumes and returns the branded parser-owned records. */
 type Equal<A, B> = [A] extends [B] ? ([B] extends [A] ? true : false) : false;
 type Assert<T extends true> = T;
+export type RootSourceContracts = Assert<
+  Equal<
+    [
+      RootCpuRowObservation,
+      RootNodeSourceReading,
+      RootProcPidStat,
+      RootContainerMarkerEvidence,
+      RootSourceStatus,
+    ],
+    SourceContracts
+  >
+>;
 export type UpdaterArguments = Assert<
   Equal<Parameters<typeof updateGuest>, [LxdDriver, string, GuestUpdateOptions]>
 >;

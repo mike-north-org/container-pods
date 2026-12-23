@@ -36,6 +36,9 @@ export default defineConfig({
           name: `bare-${platform}`,
           include: [
             `test/bare/${platform}-conformance.test.ts`,
+            'test/bare/boot-id.test.ts',
+            'test/bare/inspect.test.ts',
+            'test/bare/example-bytes.test.ts',
             ...(platform === 'macos' ? ['test/bare/macos-reader.test.ts'] : []),
           ],
           environment: 'node',

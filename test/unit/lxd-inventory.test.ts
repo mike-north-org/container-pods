@@ -4,8 +4,37 @@ import type { Exec } from '../../src/exec.js';
 
 describe('LXD inventory', () => {
   function driver(output: string) {
-    const exec: Exec = () =>
-      Promise.resolve({ exitCode: 0, signal: null, stdout: output, stderr: '' });
+    let listed = false;
+    const exec: Exec = (request) => {
+      if (request.args?.[2] === 'remote')
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: 'local\n', stderr: '' });
+      if (request.args?.[2] === 'query')
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"config":{}}', stderr: '' });
+      let stdout = output;
+      try {
+        const data: unknown = JSON.parse(output);
+        if (Array.isArray(data)) {
+          let rows = data as Record<string, unknown>[];
+          if (listed && request.args?.at(-1)?.startsWith('^')) {
+            const name = request.args.at(-1)?.slice(1, -1);
+            rows = rows.filter((row) => row.name === name);
+          }
+          if (!request.args?.includes('--')) listed = true;
+          stdout = JSON.stringify(
+            rows.map((row) => ({
+              ...row,
+              expanded_devices: {
+                root: { type: 'disk', path: '/', pool: 'pool' },
+                ...(row.expanded_devices as object | undefined),
+              },
+            })),
+          );
+        }
+      } catch {
+        /* Preserve malformed inventory for the parser. */
+      }
+      return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+    };
     return createLxdDriver({ project: 'default', exec, canStart: () => true });
   }
   const entry = { name: 'ctr-1', type: 'container', status: 'Frozen', config: { 'user.x': 'v' } };
@@ -57,7 +86,12 @@ describe('LXD inventory', () => {
     const requests: Parameters<Exec>[0][] = [];
     const exec: Exec = (request) => {
       requests.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: request.args?.[2] === 'remote' ? 'local\n' : '[]',
+        stderr: '',
+      });
     };
     const subject = createLxdDriver({ exec, project: 'chosen', canStart: () => true });
     await expect(subject.get('remote:instance')).rejects.toThrow();

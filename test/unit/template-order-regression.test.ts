@@ -50,12 +50,13 @@ it('writes a literal dash as structured project-scoped environment', async () =>
     'LXC_ALIASES=1',
     'lxc',
     'query',
-    '/1.0/instances/pod?project=scope',
     '--request',
     'PATCH',
     '--data',
     '{"config":{"environment.VALUE":"-"}}',
     '--wait',
+    '--',
+    '/1.0/instances/pod?project=scope',
   ]);
 });
 

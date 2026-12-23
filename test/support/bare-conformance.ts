@@ -17,6 +17,7 @@ export function runBareConformance(
   create: (options: BareDriverOptions) => PodDriver,
 ): void {
   const features: readonly ConformanceFeature[] = [
+    'identity',
     'archive-failure-injection',
     'unsupported-apply-observation',
   ];

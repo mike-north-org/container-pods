@@ -7,6 +7,8 @@ it('does not treat a replacement of another type as absence after stopping', asy
   const calls: string[] = [];
   let stopped = false;
   const exec: Exec = (request) => {
+    if (request.args?.[2] === 'remote')
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: 'local\n', stderr: '' });
     if (request.args?.includes('DELETE')) calls.push('delete');
     else if (request.args?.includes('list')) calls.push('lookup');
     else if (request.args?.includes('PUT')) {

@@ -21,7 +21,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
 import { BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
-import type { PodDriver } from '../../src/pod-driver.js';
+import { PodReplacedError, type PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { bareTestPython } from '../support/bare-python.js';
 import { injectBareSource } from '../support/bare-injection.js';
@@ -85,6 +85,203 @@ export function runBareIntegration(
 
     afterEach(async () => {
       await rm(directory, { recursive: true, force: true });
+    });
+
+    it('refuses stale lifecycle expectations before changing a replacement', async () => {
+      await driver.create(image, 'work');
+      const old = (await driver.get('work'))?.instanceId;
+      if (!old) throw new Error('Missing identity');
+      await driver.remove('work');
+      await driver.create(image, 'work');
+      const actual = (await driver.get('work'))?.instanceId;
+      const options = { expectedInstanceId: old };
+      const calls = [
+        () => driver.start('work', options),
+        () => driver.stop('work', { timeoutSeconds: 1, ...options }),
+        () => driver.forceStop('work', options),
+        () => driver.restart('work', options),
+        () => driver.pause('work', options),
+        () => driver.resume('work', options),
+        () => driver.remove('work', options),
+        () => driver.forceRemove('work', options),
+      ];
+      for (const call of calls) {
+        await expect(call()).rejects.toMatchObject({
+          expectedInstanceId: old,
+          actualInstanceId: actual,
+        });
+        await expect(call()).rejects.toBeInstanceOf(PodReplacedError);
+      }
+      expect((await driver.get('work'))?.status).toBe('stopped');
+    });
+
+    it('reports a stale identity before consulting a refusing start fence', async () => {
+      await driver.create(image, 'work');
+      const refusing = create({
+        exec,
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: () => false,
+      });
+      await expect(refusing.start('work', { expectedInstanceId: 'old' })).rejects.toBeInstanceOf(
+        PodReplacedError,
+      );
+    });
+
+    it('refuses every expectation for a legacy pod with no stored identity', async () => {
+      await driver.create(image, 'work');
+      const statePath = join(root, 'work', 'state.json');
+      await writeFile(statePath, JSON.stringify({ status: 'stopped', metadata: {} }));
+      expect((await driver.get('work'))?.instanceId).toBeUndefined();
+      const options = { expectedInstanceId: 'old' };
+      const calls = [
+        () => driver.start('work', options),
+        () => driver.stop('work', { timeoutSeconds: 1, ...options }),
+        () => driver.forceStop('work', options),
+        () => driver.restart('work', options),
+        () => driver.pause('work', options),
+        () => driver.resume('work', options),
+        () => driver.remove('work', options),
+        () => driver.forceRemove('work', options),
+      ];
+      for (const call of calls)
+        await expect(call()).rejects.toMatchObject({
+          expectedInstanceId: 'old',
+          actualInstanceId: undefined,
+        });
+      expect((await driver.get('work'))?.instanceId).toBeUndefined();
+    });
+
+    it('reports an absent pod for every identity-conditional call', async () => {
+      const options = { expectedInstanceId: 'old' };
+      const calls = [
+        () => driver.start('work', options),
+        () => driver.stop('work', { timeoutSeconds: 1, ...options }),
+        () => driver.forceStop('work', options),
+        () => driver.restart('work', options),
+        () => driver.pause('work', options),
+        () => driver.resume('work', options),
+        () => driver.remove('work', options),
+        () => driver.forceRemove('work', options),
+      ];
+      for (const call of calls) await expect(call()).rejects.toThrow(/does not exist/);
+    });
+
+    it('gives an archive restore a fresh identity and refuses an old removal', async () => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      expect(id).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+      await driver.start('work');
+      await driver.forceStop('work');
+      expect((await driver.get('work'))?.instanceId).toBe(id);
+      const archive = join(directory, 'work.tar');
+      await driver.export('work', archive);
+      await driver.forceRemove('work');
+      await driver.create(image, 'work');
+      const intervening = (await driver.get('work'))?.instanceId;
+      await driver.forceRemove('work');
+      await driver.import(archive, 'work', root);
+      const restored = (await driver.get('work'))?.instanceId;
+      expect(restored).toBeTruthy();
+      expect(restored).not.toBe(id);
+      expect(restored).not.toBe(intervening);
+      if (!id) throw new Error('Missing identity');
+      await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeInstanceOf(
+        PodReplacedError,
+      );
+      await driver.forceRemove('work');
+      await driver.create(image, 'work');
+      expect((await driver.get('work'))?.instanceId).not.toBe(id);
+    });
+
+    it('assigns a fresh identity when importing an archive with legacy state', async () => {
+      const archive = join(directory, 'legacy.tar');
+      await writeFile(
+        archive,
+        Buffer.concat([
+          tarEntry('workspace', '5'),
+          tarEntry('state.json', '0', '', '{"status":"stopped","metadata":{}}'),
+          Buffer.alloc(1024),
+        ]),
+      );
+      await driver.import(archive, 'work', root);
+      expect((await driver.get('work'))?.instanceId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+      );
+    });
+
+    it('presents the stored identity to restart and import fences', async () => {
+      const seen: unknown[] = [];
+      const fenced = create({
+        exec,
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
+          seen.push(pod);
+          return true;
+        },
+      });
+      await fenced.launch(image, 'work');
+      const id = (await fenced.get('work'))?.instanceId;
+      await fenced.restart('work');
+      const archive = join(directory, 'running.tar');
+      await fenced.export('work', archive);
+      await fenced.forceRemove('work');
+      await fenced.import(archive, 'work', root);
+      const restored = (await fenced.get('work'))?.instanceId;
+      expect(restored).not.toBe(id);
+      expect(seen).toEqual([
+        { name: 'work', instanceId: id },
+        { name: 'work', instanceId: id },
+        { name: 'work', instanceId: restored },
+      ]);
+    });
+
+    it('presents the observed identity when starting without an expectation', async () => {
+      const seen: unknown[] = [];
+      const fenced = create({
+        exec,
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
+          seen.push(pod);
+          return true;
+        },
+      });
+      await fenced.create(image, 'work');
+      const id = (await fenced.get('work'))?.instanceId;
+      await fenced.start('work');
+      expect(seen).toEqual([{ name: 'work', instanceId: id }]);
+    });
+
+    it('does not start a replacement created while the start fence is waiting', async () => {
+      await driver.create(image, 'work');
+      const old = (await driver.get('work'))?.instanceId;
+      const entered = barrier();
+      const release = barrier();
+      const fenced = create({
+        exec,
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: async () => {
+          entered.release();
+          await release.reached;
+          return true;
+        },
+      });
+      const starting = expect(fenced.start('work')).rejects.toBeInstanceOf(PodReplacedError);
+      await entered.reached;
+      await driver.remove('work');
+      await driver.create(image, 'work');
+      const replacement = await driver.get('work');
+      expect(replacement?.instanceId).not.toBe(old);
+      release.release();
+      await starting;
+      expect((await driver.get('work'))?.status).toBe('stopped');
     });
 
     /** Apply settings through the same parsing boundary used by consumers. */
@@ -156,6 +353,22 @@ export function runBareIntegration(
       await starting;
       await removing;
       await expect(driver.get('work')).resolves.toMatchObject({ status: 'running' });
+    });
+
+    it('holds the pod lock from the identity check through removal', async () => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      const pair = interleave('remove', '        erase(pod)');
+      const removing = pair.first.remove('work', { expectedInstanceId: id });
+      await pair.entered;
+      const creating = pair.second.create(image, 'work');
+      await pair.attempted;
+      expect(await readFile(join(root, 'work', 'state.json'), 'utf8')).toContain(id);
+      await pair.proceed();
+      await removing;
+      await creating;
+      expect((await driver.get('work'))?.instanceId).not.toBe(id);
     });
 
     it('keeps settings written concurrently with metadata', async () => {
