@@ -29,7 +29,7 @@ export function hasPendingOperation(
   name: string,
   project: string,
   options?: LxdPendingOperationOptions,
-): boolean {
+): { pending: boolean; skipped: number } {
   let operations: unknown;
   try {
     operations = JSON.parse(output);
@@ -121,29 +121,36 @@ export function hasPendingOperation(
     );
   };
   let pending = false;
+  let skipped = 0;
   for (const value of operations as unknown[]) {
-    const operation = object(value);
-    const code = operation['status_code'];
-    if (typeof code !== 'number' || !Number.isInteger(code) || code < 100) {
-      throw new LxdOperationObservationError('invalid-response');
-    }
-    if (code >= 200) continue;
-    const metadata = operation['metadata'] == null ? {} : object(operation['metadata']);
-    for (const key of ['entity_url', 'original_entity_url']) {
-      if (metadata[key] !== undefined) {
-        const matched = matches(metadata[key]);
-        if (matched && code < 200) pending = true;
+    try {
+      const operation = object(value);
+      const code = operation['status_code'];
+      if (code !== null && (typeof code !== 'number' || !Number.isInteger(code) || code < 100)) {
+        throw new LxdOperationObservationError('invalid-response');
       }
-    }
-    if (operation['resources'] != null) {
-      for (const urls of Object.values(object(operation['resources']))) {
-        if (!Array.isArray(urls)) throw new Error('Invalid LXD resource URLs');
-        for (const url of urls as unknown[]) {
-          const matched = matches(url);
-          if (matched && code < 200) pending = true;
+      if (code !== null && code >= 200) continue;
+      let rowPending = false;
+      const metadata = operation['metadata'] == null ? {} : object(operation['metadata']);
+      for (const key of ['entity_url', 'original_entity_url']) {
+        if (metadata[key] !== undefined) {
+          const matched = matches(metadata[key]);
+          if (matched) rowPending = true;
         }
       }
+      if (operation['resources'] != null) {
+        for (const urls of Object.values(object(operation['resources']))) {
+          if (!Array.isArray(urls)) throw new Error('Invalid LXD resource URLs');
+          for (const url of urls as unknown[]) {
+            const matched = matches(url);
+            if (matched) rowPending = true;
+          }
+        }
+      }
+      pending ||= rowPending;
+    } catch {
+      skipped++;
     }
   }
-  return pending;
+  return { pending, skipped };
 }

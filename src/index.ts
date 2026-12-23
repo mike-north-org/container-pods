@@ -115,6 +115,7 @@ export type {
   PodDriver,
   PodInfo,
   PodSample,
+  PodPendingOperations,
   PodStatus,
   PodIPv4Address,
 } from './pod-driver.js';

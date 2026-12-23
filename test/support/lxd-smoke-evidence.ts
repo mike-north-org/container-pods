@@ -1,5 +1,6 @@
 /** Evidence checks shared by the live smoke test and its deterministic fixtures. */
 import { expect } from 'vitest';
+import { findNodeAtLocation, parseTree } from 'jsonc-parser';
 import type { PodSample } from '../../src/pod-driver.js';
 
 type Operation = { resources?: Record<string, string[]>; metadata?: Record<string, unknown> };
@@ -26,12 +27,18 @@ export function backupDeleteReference(version: string, parent: string, child: st
 }
 
 /** Compare the sample with the same provider response, including unavailable counters. */
-export function assertSampleProjection(
-  state: { cpu?: { usage?: number }; memory?: { usage?: number } },
-  sample: PodSample,
-): void {
+export function assertSampleProjection(raw: string, sample: PodSample): void {
   const expected = (value: number | undefined) =>
     value !== undefined && value > 0 ? value : undefined;
-  expect(sample.cpuNanoseconds).toBe(expected(state.cpu?.usage));
+  const tree = parseTree(raw);
+  if (!tree) throw new Error('Invalid state response');
+  const token = findNodeAtLocation(tree, ['cpu', 'usage']);
+  const cpu =
+    token?.type === 'number' ? raw.slice(token.offset, token.offset + token.length) : undefined;
+  const cpuValue = cpu !== undefined && /^\d+$/.test(cpu) ? BigInt(cpu) : undefined;
+  const state = JSON.parse(raw) as { memory?: { usage?: number } };
+  expect(sample.cpuNanoseconds).toBe(
+    cpuValue !== undefined && cpuValue > 0n ? cpuValue : undefined,
+  );
   expect(sample.memoryBytes).toBe(expected(state.memory?.usage));
 }
