@@ -42,6 +42,40 @@ const batch = {
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
+it('retains streaming stderr and the original rejection after acknowledgement', async () => {
+  const cause = new Error('client interrupted');
+  const { driver } = fixture({
+    stream: async (_request, sink) => {
+      await sink(
+        'stdout',
+        Buffer.from(
+          frames(['result', 0, 'changed'], ['result', 1, 'completed', 0, null], ['done']),
+        ),
+      );
+      await sink('stderr', Buffer.from('LXD connection closed by peer'));
+      throw cause;
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...batch, steps: [install, { ...run, output: 'stream' }] }],
+    onOutput: () => {},
+  });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps).toEqual([
+    { step: [0, 0], status: 'changed' },
+    { step: [0, 1], status: 'completed' },
+  ]);
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    reason:
+      'Guest client failed after acknowledgement: client interrupted: LXD connection closed by peer',
+  });
+  expect(outcome.transportFailures?.[0]?.cause).toBe(cause);
+});
+
 it.each(['buffered', 'stream'] as const)(
   'retains a failed %s transport after done',
   async (mode) => {

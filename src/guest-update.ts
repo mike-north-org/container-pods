@@ -553,6 +553,8 @@ async function dispatch(
   }
 
   const { stopped, done, cursor } = state;
+  const diagnostic = failure === undefined ? '' : failureMessage(failure);
+  const stderr = Buffer.concat(transportStderr).toString('utf8');
   const reason = state.sinkRejected
     ? `Guest output sink rejected delivery${failure === undefined ? '' : `: ${failureMessage(failure)}`}`
     : signal?.aborted
@@ -590,7 +592,7 @@ async function dispatch(
       ? {
           transportFailure: {
             phase: phase.index,
-            reason: `Guest client failed after acknowledgement${failure === undefined ? '' : `: ${failureMessage(failure)}`}`,
+            reason: `Guest client failed after acknowledgement${diagnostic ? `: ${diagnostic}` : ''}${stderr && !diagnostic.includes(stderr) ? `: ${stderr}` : ''}`,
             ...(failure === undefined ? {} : { cause: failure }),
           },
         }
