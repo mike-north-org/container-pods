@@ -22,6 +22,8 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
   it('installs on the selected channel and repeats without changing the pool or profile', async () => {
     const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
     if (!channel) throw new Error('The snap channel must be supplied');
+    const expectedSeries = process.env.CONTAINER_PODS_LXD_EXPECTED_SERIES;
+    if (!expectedSeries) throw new Error('The expected daemon series must be supplied');
     const options = {
       rootExec,
       snapd: { kind: 'require-present' } as const,
@@ -31,6 +33,18 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       readyTimeoutSeconds: 300,
     };
     const concurrent = await Promise.all([bootstrapLxd(options), bootstrapLxd(options)]);
+    // Readiness reports the actual server version, so a channel promotion cannot silently
+    // substitute a different series for the baseline under test.
+    for (const outcomes of concurrent) {
+      const ready = outcomes.find((outcome) => outcome.step === 'ready');
+      const version =
+        ready?.status === 'already-satisfied' && ready.evidence.kind === 'daemon'
+          ? ready.evidence.version
+          : undefined;
+      expect(version?.split('.').slice(0, 2).join('.'), JSON.stringify(outcomes)).toBe(
+        expectedSeries,
+      );
+    }
     for (const step of ['install', 'initialize'] as const) {
       expect(
         concurrent

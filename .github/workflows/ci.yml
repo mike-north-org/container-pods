@@ -135,7 +135,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: ['5.21/stable', 'latest/stable']
+        # The 6 track serves 6.10. The live test checks for series drift.
+        include:
+          - { channel: '5.21/stable', series: '5.21' }
+          - { channel: '6/stable', series: '6.10' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -157,6 +160,7 @@ jobs:
       - name: Capture observation
         env:
           CONTAINER_PODS_CAPTURE_PRISTINE: '1'
+          CONTAINER_PODS_LXD_EXPECTED_SERIES: ${{ matrix.series }}
           CONTAINER_PODS_PRISTINE_OUTPUT: ${{ runner.temp }}/lxd-pristine.json
         run: npx vitest run --project lxd test/lxd/lxd-pristine-capture.test.ts
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
@@ -173,7 +177,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        channel: ['5.21/stable', 'latest/stable']
+        # Exercise the same series as the baseline observation job.
+        include:
+          - { channel: '5.21/stable', series: '5.21' }
+          - { channel: '6/stable', series: '6.10' }
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -195,6 +202,7 @@ jobs:
         env:
           CONTAINER_PODS_BOOTSTRAP_FRESH: '1'
           CONTAINER_PODS_BOOTSTRAP_CHANNEL: ${{ matrix.channel }}
+          CONTAINER_PODS_LXD_EXPECTED_SERIES: ${{ matrix.series }}
         run: npx vitest run --project lxd test/lxd/lxd-bootstrap.test.ts
 
   lxd:
