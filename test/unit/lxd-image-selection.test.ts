@@ -1,0 +1,149 @@
+/** Explicit connections must never fall back to another image remote. */
+import { expect, it } from 'vitest';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import type { Exec, ExecRequest } from '../../src/exec.js';
+
+const identity = {
+  environment: { certificate_fingerprint: 'cert', server_name: 'selected', server_pid: 1 },
+  auth: 'trusted',
+  auth_user_name: 'user',
+};
+/** Identity reads precede image lookups and must agree across transports. */
+function identityResponse(request: ExecRequest) {
+  const last = request.args?.at(-1);
+  if (last === 'target:/1.0?project=chosen') return JSON.stringify(identity);
+  if (last === 'http://lxd/1.0?project=chosen')
+    return `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`;
+  return undefined;
+}
+
+it('resolves a fingerprint prefix to the full fingerprint on the selected daemon', async () => {
+  const calls: ExecRequest[] = [];
+  const fingerprint = 'a'.repeat(64);
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const observed = identityResponse(request);
+    if (observed !== undefined)
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+    const path = request.args?.at(-1) ?? '';
+    if (path.includes('/images/aliases/'))
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
+        stderr: '',
+      });
+    if (path.includes('/images/aaaa'))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { fingerprint } })}`,
+        stderr: '',
+      });
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'chosen',
+    canStart: () => true,
+    connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+  });
+  await driver.create('aaaa', 'pod');
+  expect(calls.at(-1)?.args).toContain(`target:${fingerprint}`);
+});
+
+it('refuses image resolution when the selected client and endpoint disagree', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const identity = {
+      environment: {
+        certificate_fingerprint: 'cert',
+        server_name: request.command === 'curl' ? 'other' : 'selected',
+        server_pid: 1,
+      },
+      auth: 'trusted',
+      auth_user_name: 'user',
+    };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout:
+        request.command === 'curl'
+          ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`
+          : JSON.stringify(identity),
+      stderr: '',
+    });
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'chosen',
+    canStart: () => true,
+    connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+  });
+  await expect(driver.create('base', 'pod')).rejects.toThrow('LXD identity mismatch');
+  expect(calls.some((call) => call.args?.includes('init'))).toBe(false);
+});
+
+it.each(['create', 'launch'] as const)(
+  'refuses a missing slash alias before %s',
+  async (operation) => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await expect(driver[operation]('images/alpine', 'pod')).rejects.toMatchObject({
+      name: 'LxdImageNotFoundError',
+    });
+    expect(
+      calls.every((call) => !call.args?.includes('init') && !call.args?.includes('launch')),
+    ).toBe(true);
+  },
+);
+
+it.each(['create', 'launch'] as const)(
+  'uses the resolved slash alias for %s',
+  async (operation) => {
+    const calls: ExecRequest[] = [];
+    const fingerprint = 'a'.repeat(64);
+    const exec: Exec = (request) => {
+      calls.push(request);
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout:
+          request.command === 'curl'
+            ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: fingerprint } })}`
+            : '',
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver[operation]('images/alpine', 'pod');
+    expect(calls[2]?.args?.at(-1)).toContain('/images/aliases/images%2Falpine?project=chosen');
+    expect(calls[3]?.args).toContain(`target:${fingerprint}`);
+  },
+);

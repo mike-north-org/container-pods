@@ -339,9 +339,37 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('uses the selected remote for an unqualified image alias', async () => {
     const calls: ExecRequest[] = [];
+    const fingerprint = 'a'.repeat(64);
+    const identity = {
+      environment: { certificate_fingerprint: 'cert', server_name: 'node', server_pid: 1 },
+      auth: 'trusted',
+      auth_user_name: 'user',
+    };
     const exec: Exec = (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      if (request.args?.at(-1) === 'node:/1.0?project=chosen')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: JSON.stringify(identity),
+          stderr: '',
+        });
+      if (request.args?.at(-1) === 'http://lxd/1.0?project=chosen')
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`,
+          stderr: '',
+        });
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout:
+          request.command === 'curl'
+            ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: fingerprint } })}`
+            : '',
+        stderr: '',
+      });
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -350,7 +378,7 @@ describe('LXD lifecycle boundaries', () => {
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
     await driver.launch('base', 'ctr-1');
-    expect(calls[0]?.args).toContain('node:base');
+    expect(calls[3]?.args).toContain(`node:${fingerprint}`);
   });
   it('keeps the exec instance after a flag value equal to the separator', async () => {
     const calls: ExecRequest[] = [];

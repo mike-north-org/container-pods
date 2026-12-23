@@ -15,6 +15,11 @@ on the exec node. Conditional HTTP writes verify that the alias and endpoint
 identify the same daemon and principal before writing.
 Bare image references for create and launch resolve on that remote; explicitly
 qualified references such as `images:alpine` retain their named source.
+Bare aliases, fingerprints, and fingerprint prefixes are resolved through the
+endpoint to an exact fingerprint before creation. An absent image raises
+`LxdImageNotFoundError` before creation is dispatched. The client alias and
+endpoint must identify the same daemon, and its client configuration must remain
+stable during the operation.
 
 ### Host tools
 

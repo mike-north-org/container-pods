@@ -125,6 +125,14 @@ export class LxdInstanceNotFoundError extends Error {
   }
 }
 
+/** The selected daemon does not contain the requested image. */
+export class LxdImageNotFoundError extends Error {
+  constructor(readonly image: string) {
+    super(`LXD image ${image} not found`);
+    this.name = 'LxdImageNotFoundError';
+  }
+}
+
 // Staging beside the destination makes replacement atomic on the same filesystem.
 const exportScript = `set -eu
 umask 077
@@ -374,6 +382,52 @@ export function createLxdDriver(options: LxdDriverOptions) {
     signal: AbortSignal | undefined,
   ): Promise<void> {
     signal?.throwIfAborted();
+    if (explicitRemote && !image.includes(':')) {
+      // The image observation and subsequent client command must name the same daemon.
+      await verifyLxdIdentity(options.exec, explicitRemote, project, connection?.remote);
+      signal?.throwIfAborted();
+      const suffix = `?project=${encodeURIComponent(project)}`;
+      const alias = await requestLxd(
+        options.exec,
+        explicitRemote,
+        `/1.0/images/aliases/${encodeURIComponent(image)}${suffix}`,
+      );
+      let fingerprint: unknown;
+      if (alias.status === 200) {
+        const body: unknown = JSON.parse(alias.body);
+        if (
+          typeof body === 'object' &&
+          body !== null &&
+          'metadata' in body &&
+          typeof body.metadata === 'object' &&
+          body.metadata !== null &&
+          'target' in body.metadata
+        )
+          fingerprint = body.metadata.target;
+      } else if (alias.status === 404) {
+        const result = await requestLxd(
+          options.exec,
+          explicitRemote,
+          `/1.0/images/${encodeURIComponent(image)}${suffix}`,
+        );
+        if (result.status === 404) throw new LxdImageNotFoundError(image);
+        if (result.status !== 200) throw new Error(`LXD image read HTTP ${String(result.status)}`);
+        const body: unknown = JSON.parse(result.body);
+        if (
+          typeof body === 'object' &&
+          body !== null &&
+          'metadata' in body &&
+          typeof body.metadata === 'object' &&
+          body.metadata !== null &&
+          'fingerprint' in body.metadata
+        )
+          fingerprint = body.metadata.fingerprint;
+      } else throw new Error(`LXD alias read HTTP ${String(alias.status)}`);
+      if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))
+        throw new Error('Invalid LXD image fingerprint');
+      image = fingerprint;
+      signal?.throwIfAborted();
+    }
     try {
       const result = await run({
         command: 'lxc',
