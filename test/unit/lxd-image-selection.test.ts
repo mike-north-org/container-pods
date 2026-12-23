@@ -33,7 +33,9 @@ it('resolves a fingerprint prefix to the full fingerprint on the selected daemon
         stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
         stderr: '',
       });
-    if (path.includes('/images/aaaa'))
+    // LXD 5.21 requires at least 12 lowercase hex digits for a fingerprint lookup.
+    // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/images.go#L127-L142
+    if (path.includes('/images/aaaaaaaaaaaa?'))
       return Promise.resolve({
         exitCode: 0,
         signal: null,
@@ -48,7 +50,7 @@ it('resolves a fingerprint prefix to the full fingerprint on the selected daemon
     canStart: () => true,
     connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
-  await driver.create('aaaa', 'pod');
+  await driver.create('aaaaaaaaaaaa', 'pod');
   expect(calls.at(-1)?.args).toContain(`target:${fingerprint}`);
 });
 
@@ -85,36 +87,40 @@ it('refuses image resolution when the selected client and endpoint disagree', as
   expect(calls.some((call) => call.args?.includes('init'))).toBe(false);
 });
 
-it.each(['create', 'launch'] as const)(
-  'refuses a missing slash alias before %s',
-  async (operation) => {
-    const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
-      const observed = identityResponse(request);
-      if (observed !== undefined)
-        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
-      return Promise.resolve({
-        exitCode: 22,
-        signal: null,
-        stdout: 'HTTP/1.1 404 Not Found\r\n\r\n{}',
-        stderr: '',
-      });
-    };
-    const driver = createLxdDriver({
-      exec,
-      project: 'chosen',
-      canStart: () => true,
-      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+it.each([
+  ['create', 'base'],
+  ['launch', 'images/alpine'],
+] as const)('refuses %s for missing alias %s', async (operation, image) => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const observed = identityResponse(request);
+    if (observed !== undefined)
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+    const alias = request.args?.at(-1)?.includes('/images/aliases/');
+    return Promise.resolve({
+      exitCode: 22,
+      signal: null,
+      stdout: alias
+        ? 'HTTP/1.1 404 Not Found\r\n\r\n{}'
+        : 'HTTP/1.1 400 Bad Request\r\n\r\n{"error":"Image fingerprint prefix must contain 12 characters or more"}',
+      stderr: '',
     });
-    await expect(driver[operation]('images/alpine', 'pod')).rejects.toMatchObject({
-      name: 'LxdImageNotFoundError',
-    });
-    expect(
-      calls.every((call) => !call.args?.includes('init') && !call.args?.includes('launch')),
-    ).toBe(true);
-  },
-);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'chosen',
+    canStart: () => true,
+    connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+  });
+  await expect(driver[operation](image, 'pod')).rejects.toMatchObject({
+    name: 'LxdImageNotFoundError',
+  });
+  expect(calls).toHaveLength(3);
+  expect(
+    calls.every((call) => !call.args?.includes('init') && !call.args?.includes('launch')),
+  ).toBe(true);
+});
 
 it.each(['create', 'launch'] as const)(
   'uses the resolved slash alias for %s',

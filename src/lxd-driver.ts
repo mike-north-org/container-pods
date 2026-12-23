@@ -405,6 +405,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         )
           fingerprint = body.metadata.target;
       } else if (alias.status === 404) {
+        // LXD rejects invalid fingerprint prefixes before looking for a matching image.
+        // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/images.go#L127-L142
+        if (!/^[a-f0-9]{12,64}$/.test(image)) throw new LxdImageNotFoundError(image);
         const result = await requestLxd(
           options.exec,
           explicitRemote,
