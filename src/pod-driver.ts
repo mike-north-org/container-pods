@@ -65,7 +65,11 @@ export interface PodInfo {
   readonly ipv4ByInterface?: Readonly<Record<string, readonly PodIPv4Address[]>>;
 }
 
-/** Resource counters; omitted values are unavailable. LXD also omits ambiguous zeroes. */
+/**
+ * CPU time and memory, swap, and disk usage observations; omitted values are
+ * unavailable. Network and cumulative disk I/O counters are not exposed.
+ * LXD also omits ambiguous zeroes.
+ */
 export interface PodSample {
   /** Exact cumulative CPU nanoseconds since start; absent when unavailable or stopped. */
   readonly cpuNanoseconds?: bigint;
