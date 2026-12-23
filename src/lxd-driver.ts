@@ -206,7 +206,7 @@ export interface LxdDriverOptions {
    * client configuration, so observations and writes address the same daemon.
    */
   readonly streamingExec?: StreamingExec;
-  /** LXD project on the client's default remote. */
+  /** LXD project on the explicit remote, or the client's default remote when omitted. */
   readonly project: string;
   /** Explicit client alias and authenticated HTTP endpoint on the exec node. */
   readonly connection?: {
