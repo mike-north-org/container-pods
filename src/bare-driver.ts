@@ -336,7 +336,13 @@ function createBareDriver(
           throw new TypeError('Invalid bare identity');
         await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
       } catch (error) {
-        if (error instanceof BareLockError || error instanceof StartRefusedError) {
+        if (
+          error instanceof BareLockError ||
+          error instanceof StartRefusedError ||
+          error instanceof PodReplacedError ||
+          error instanceof BareJournalError ||
+          error instanceof BarePythonVersionError
+        ) {
           throw markProviderFailure(error, 'indeterminate');
         }
         throw mutationFailure('indeterminate', error);
@@ -456,7 +462,12 @@ function createBareDriver(
           actual ?? undefined,
         );
       } catch (error) {
-        if (error instanceof BareLockError) throw markProviderFailure(error, 'indeterminate');
+        if (
+          error instanceof BareLockError ||
+          error instanceof StartRefusedError ||
+          error instanceof PodReplacedError
+        )
+          throw markProviderFailure(error, 'indeterminate');
         throw mutationFailure('indeterminate', error);
       }
     },
@@ -468,7 +479,16 @@ function createBareDriver(
           await fs('setting', name, [key], JSON.stringify(value ?? null));
           completed = true;
         } catch (error) {
-          if (completed) throw mutationFailure('indeterminate', error);
+          if (completed) {
+            if (
+              error instanceof BareLockError ||
+              error instanceof BareJournalError ||
+              error instanceof BarePythonVersionError ||
+              error instanceof PodReplacedError
+            )
+              throw markProviderFailure(error, 'indeterminate');
+            throw mutationFailure('indeterminate', error);
+          }
           throw error;
         }
       });

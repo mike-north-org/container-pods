@@ -32,7 +32,8 @@ it('does not treat a replacement of another type as absence after stopping', asy
     project: 'default',
     canStart: () => true,
   });
-  await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
+  const error: unknown = await driver.forceRemove('ctr-1').catch((caught: unknown) => caught);
+  expect(error).toMatchObject({
     outcome: 'indeterminate',
     cause: expect.objectContaining({ name: 'LxdWrongInstanceTypeError' }) as unknown,
   });

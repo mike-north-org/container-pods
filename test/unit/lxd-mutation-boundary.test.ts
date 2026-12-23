@@ -1,6 +1,6 @@
 /** Lifecycle requests distinguish daemon refusal from an uncertain accepted operation. */
 import { expect, it } from 'vitest';
-import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createLxdDriver, LxdCreateIndeterminateError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
@@ -83,6 +83,7 @@ it.each(['create', 'launch'] as const)(
       name: 'LxdCreateIndeterminateError',
       message: expect.stringContaining('provider refused') as string,
     });
+    expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
     expect(String(error)).not.toContain('secret-token');
     expect(String((error as Error).cause)).not.toContain('secret-token');
     expect(calls).toHaveLength(1);

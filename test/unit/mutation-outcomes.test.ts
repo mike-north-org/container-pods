@@ -1,13 +1,131 @@
 /** Mutation failures distinguish dispatch refusal, completed failure and lost replies. */
 import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
-import { createBareLinuxDriver } from '../../src/bare-driver.js';
+import { createBareLinuxDriver, createBareMacosDriver } from '../../src/bare-driver.js';
 import { MutationError } from '../../src/mutation-error.js';
 import { mutationFailure } from '../../src/mutation-error.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { applyCpuWeight } from '../../src/lxd/cpu-weight.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
+import { StartRefusedError } from '../../src/lxd-driver.js';
+import { BareLockError } from '../../src/bare/error.js';
+
+it('retains the bare lock class when a later settings write fails', async () => {
+  let writes = 0;
+  const driver = createBareMacosDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => true,
+    exec: () =>
+      Promise.resolve(
+        ++writes === 1
+          ? { exitCode: 0, signal: null, stdout: '', stderr: '' }
+          : { exitCode: 1, signal: null, stdout: 'lock-error\n', stderr: '' },
+      ),
+  });
+  const request = parseApplyRequest({
+    extensions: { darwinBackground: { action: 'set', value: true } },
+    nice: { action: 'set', value: 1 },
+  });
+  if (!request.ok) throw new Error(request.error);
+  const error: unknown = await driver
+    .apply('pod', request.value)
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(BareLockError);
+  expect(error).toMatchObject({
+    name: 'BareLockError',
+    outcome: 'indeterminate',
+    path: '/pods/.container-pods-pod.lock',
+  });
+});
+
+it.each(['lxd', 'bare'] as const)(
+  'preserves StartRefusedError across %s fenced calls',
+  async (kind) => {
+    const exec: Exec = () => Promise.reject(new Error('unexpected executor call'));
+    const driver =
+      kind === 'lxd'
+        ? createLxdDriver({ project: 'default', canStart: () => false, exec })
+        : createBareLinuxDriver({
+            python: '/python',
+            root: '/pods',
+            startFence: () => false,
+            exec,
+          });
+    for (const call of [() => driver.start('pod'), () => driver.launch('/image', 'pod')]) {
+      const error: unknown = await call().catch((caught: unknown) => caught);
+      expect(error).toBeInstanceOf(StartRefusedError);
+      expect(error).toMatchObject({ name: 'StartRefusedError', outcome: 'not-applied' });
+    }
+  },
+);
+
+it.each([
+  'create',
+  'launch',
+  'start',
+  'stop',
+  'forceStop',
+  'restart',
+  'remove',
+  'forceRemove',
+  'setMetadata',
+  'export',
+  'import',
+] as const)('preserves BareLockError for %s', async (operation) => {
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => true,
+    exec: () => Promise.resolve({ exitCode: 1, signal: null, stdout: 'lock-error\n', stderr: '' }),
+  });
+  const calls = {
+    create: () => driver.create('/image', 'pod'),
+    launch: () => driver.launch('/image', 'pod'),
+    start: () => driver.start('pod'),
+    stop: () => driver.stop('pod', { timeoutSeconds: 1 }),
+    forceStop: () => driver.forceStop('pod'),
+    restart: () => driver.restart('pod'),
+    remove: () => driver.remove('pod'),
+    forceRemove: () => driver.forceRemove('pod'),
+    setMetadata: () => driver.setMetadata('pod', { key: 'value' }),
+    export: () => driver.export('pod', '/archive'),
+    import: () => driver.import('/archive', 'pod', '/pods'),
+  };
+  const error: unknown = await calls[operation]().catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(BareLockError);
+  expect(error).toMatchObject({
+    name: 'BareLockError',
+    path: '/pods/.container-pods-pod.lock',
+    outcome: operation === 'start' ? 'not-applied' : 'indeterminate',
+  });
+});
+
+it('preserves the start refusal class after a running bare import is prepared', async () => {
+  const calls: string[] = [];
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => false,
+    exec: (request) => {
+      const operation = request.args?.[5] ?? '';
+      calls.push(operation);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: operation === 'prepare-import' ? 'running\n"id"\n' : '',
+      });
+    },
+  });
+  const error: unknown = await driver
+    .import('/archive', 'pod', '/pods')
+    .catch((caught: unknown) => caught);
+  expect(error).toBeInstanceOf(StartRefusedError);
+  expect(error).toMatchObject({ name: 'StartRefusedError', outcome: 'indeterminate' });
+  expect(calls).toEqual(['prepare-import', 'finish-import']);
+});
 
 it('preserves the lock receipt and path during the bare start observation', async () => {
   const calls: string[] = [];
