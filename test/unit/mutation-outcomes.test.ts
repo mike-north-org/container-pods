@@ -9,6 +9,25 @@ import { applyCpuWeight } from '../../src/lxd/cpu-weight.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { Exec } from '../../src/exec.js';
 
+it('preserves the lock receipt and path during the bare start observation', async () => {
+  const calls: string[] = [];
+  const driver = createBareLinuxDriver({
+    python: '/python',
+    root: '/pods',
+    startFence: () => true,
+    exec: (request) => {
+      calls.push(request.args?.[5] ?? '');
+      return Promise.resolve({ exitCode: 1, signal: null, stdout: 'lock-error\n', stderr: '' });
+    },
+  });
+  await expect(driver.start('pod')).rejects.toMatchObject({
+    name: 'BareLockError',
+    path: '/pods/.container-pods-pod.lock',
+    outcome: 'not-applied',
+  });
+  expect(calls).toEqual(['read']);
+});
+
 it.each(['lxd', 'bare'] as const)(
   'redacts metadata values from %s write diagnostics and causes',
   async (kind) => {

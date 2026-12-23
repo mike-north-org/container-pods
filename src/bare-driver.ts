@@ -486,6 +486,7 @@ function createBareDriver(
           if (
             error instanceof StartRefusedError ||
             error instanceof PodReplacedError ||
+            error instanceof BareLockError ||
             error instanceof BareUnsupportedError ||
             error instanceof BareStorageError ||
             error instanceof TypeError

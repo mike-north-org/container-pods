@@ -553,6 +553,14 @@ async function dispatch(
       ...(failure === undefined ? {} : { cause: failure }),
     });
   }
+  if (done && state.transportFailed) {
+    outcomes.push({
+      step: [phase.index],
+      status: 'indeterminate',
+      reason,
+      ...(failure === undefined ? {} : { cause: failure }),
+    });
+  }
   for (let local = cursor; local < phase.kinds.length; local += 1) {
     outcomes.push(
       stopped

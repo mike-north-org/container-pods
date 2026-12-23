@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
-import { BareSettingError } from '../../src/bare/error.js';
+import { BareLockError, BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
 import { PodReplacedError, type PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
@@ -467,7 +467,13 @@ export function runBareIntegration(
           path: join(root, '.container-pods-work.lock'),
           cause: { message: 'lost removal reply' },
         });
-        await expect(driver.start('work')).rejects.toMatchObject({ name: 'BareLockError' });
+        const startError: unknown = await driver.start('work').catch((error: unknown) => error);
+        expect(startError).toBeInstanceOf(BareLockError);
+        expect(startError).toMatchObject({
+          name: 'BareLockError',
+          path: join(root, '.container-pods-work.lock'),
+          outcome: 'not-applied',
+        });
       } finally {
         await writeFile(release, '');
         if (pending) expect((await pending).exitCode).toBe(0);

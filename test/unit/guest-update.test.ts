@@ -42,6 +42,36 @@ const batch = {
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
+it.each(['buffered', 'stream'] as const)(
+  'retains a failed %s transport after done',
+  async (mode) => {
+    const diagnostic = 'client failed after done';
+    const framed =
+      mode === 'stream'
+        ? frames(['result', 0, 'changed'], ['result', 1, 'completed', 0, null], ['done'])
+        : frames(['result', 0, 'changed'], ['done']);
+    const { driver } = fixture({
+      write: () => Promise.resolve({ ...result(framed), exitCode: 1, stderr: diagnostic }),
+      stream: async (_request, sink) => {
+        await sink('stdout', Buffer.from(framed));
+        await sink('stderr', Buffer.from(diagnostic));
+        return { ...result(''), exitCode: 1 };
+      },
+    });
+    const steps =
+      mode === 'stream'
+        ? [{ ...batch, steps: [install, { ...run, output: 'stream' as const }] }]
+        : [install];
+    const outcome = await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps,
+      onOutput: () => {},
+    });
+    expect(outcome.status).toBe('indeterminate');
+    expect(JSON.stringify(outcome)).toContain(diagnostic);
+  },
+);
+
 it('preserves the executor diagnostic when a guest update reply is lost', async () => {
   const { driver } = fixture({ write: () => Promise.reject(new Error('transport disconnected')) });
   const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });

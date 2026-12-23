@@ -22,6 +22,9 @@ export interface LxdHttpResponse {
 
 /** Return the daemon's refusal only when the complete envelope excludes an operation. */
 export function lxdRefusal(response: LxdHttpResponse): string | undefined {
+  // LXD uses these statuses for refusals before applying the request; server errors may follow effects.
+  // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L215-L231
+  if (![400, 403, 404, 409, 412].includes(response.status)) return undefined;
   let envelope: unknown;
   try {
     envelope = JSON.parse(response.body);
@@ -234,6 +237,9 @@ export async function waitLxdOperation(
     !('operation' in response) ||
     typeof response.operation !== 'string'
   )
+    throw new Error('Invalid LXD operation');
+  const operation = /^\/(1\.0\/operations\/[A-Za-z0-9-]+)(?:\?project=([^&#]+))?$/.exec(response.operation);
+  if (!operation || (operation[2] !== undefined && operation[2] !== encodeURIComponent(project)))
     throw new Error('Invalid LXD operation');
   const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
   const statusPath = `${response.operation}?project=${encodeURIComponent(project)}`;
