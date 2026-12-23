@@ -1,5 +1,28 @@
 ## LXD driver
 
+`forceRemove` stops a running instance before deleting it. If a later deletion
+or observation fails, it throws `LxdForceRemovePartialError`, whose
+`instanceName` identifies the stopped instance and whose `cause` is the
+underlying error. The driver does not restart the instance.
+
+Guest `exec` and `execStream` default to `--force-noninteractive`; pass
+`forceNoninteractive: false` to omit that flag for a call.
+
+To avoid client configuration discovery, provide `connection` alongside the
+project: set `remote` to the lxc alias and `endpoint` to either a Unix socket
+path or an HTTPS URL and client certificate, key, and server certificate paths
+on the exec node. Conditional HTTP writes verify that the alias and endpoint
+identify the same daemon and principal before writing.
+With an explicit connection, create and launch resolve bare aliases,
+fingerprints, and fingerprint prefixes on the verified endpoint and send the
+exact resolved fingerprint to that daemon's instance API. Launch requires
+`instance_create_start` so the daemon creates and starts the instance in one
+operation. The driver waits in bounded requests until that operation finishes
+or the caller aborts. An absent image raises
+`LxdImageNotFoundError` before creation is dispatched. Explicitly qualified
+references such as `images:alpine` retain their named source through the CLI
+and fall outside this exact-image guarantee.
+
 ### Host tools
 
 Remote discovery uses `printenv`, `env`, `lxc`, `which`, `readlink -f`, `test`, and (for HTTPS) `cat`. Conditional HTTP uses `curl` 7.76.0 or later with `--fail-with-body`. Live CPU enforcement uses `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and host cgroup write access. Export uses `sh`, `mktemp`, `rm`, and `mv` supporting `-fT`. These tools run where the supplied `Exec` runs.
@@ -15,11 +38,12 @@ callbacks. Cancellation rejects with its reason and sink rejection with its
 error, after pending callbacks settle. Either can leave guest effects; ending
 the client does not establish that the guest command stopped. The caller owns
 the transport, cancellation and recovery policy. Buffered `exec` also accepts
-binary stdin. Both select noninteractive LXD execution; lifecycle execution
+binary stdin. Guest execution defaults to noninteractive; lifecycle execution
 retains its terminal.
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
-`Exec` against the specified project on the client's default remote. The required
+`Exec` against the specified project on the explicit connection's remote, or
+the client's default remote when no connection is supplied. The required
 `canStart(name)` fence is consulted before launch, start, restart and resume
 unless `canStartIdentity` is supplied; it may be asynchronous. Pass a function returning `true`
 when no fence is needed. A refusal throws `StartRefusedError`. Callers must

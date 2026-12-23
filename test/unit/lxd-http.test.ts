@@ -1,8 +1,65 @@
 /** HTTP framing retains the response ETag and distinguishes a rejected precondition. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { parseLxdHttpResponse, requestLxd, waitLxdOperation } from '../../src/lxd/http.js';
 import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
+
+// Use the fake clock for the same abortable delays used by operation observation.
+vi.mock('node:timers/promises', () => ({
+  setTimeout: (ms: number, _value: unknown, options: { signal?: AbortSignal }) =>
+    new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, ms);
+      options.signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          const error = new Error('The operation was aborted', { cause: options.signal?.reason });
+          error.name = 'AbortError';
+          reject(error);
+        },
+        { once: true },
+      );
+    }),
+}));
+
+it('backs off to a cap and stops promptly when aborted during a delay', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const reason = new Error('stop observing');
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{}',
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      controller.signal,
+    );
+    const rejection = expect(result).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(0);
+    for (const duration of [25, 50, 100, 200, 400, 800, 1000, 1000]) {
+      const before = calls;
+      await vi.advanceTimersByTimeAsync(duration - 1);
+      expect(calls).toBe(before);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(calls).toBe(before + 1);
+    }
+    controller.abort(reason);
+    await rejection;
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(calls).toBe(9);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('can read the project-scoped server environment from the pinned endpoint', async () => {
   const calls: import('../../src/exec.js').ExecRequest[] = [];
@@ -237,4 +294,157 @@ it('reports an operation failure', async () => {
       '{"type":"async","operation":"/1.0/operations/abc"}',
     ),
   ).rejects.toThrow('denied');
+});
+
+/** Exercise the same observation contract through both daemon endpoints. */
+const observationOutcomes = [
+  { name: 'pending', body: '{"metadata":{"status_code":103}}' },
+  { name: 'transport timeout', exitCode: 28 },
+  { name: 'connection failure', exitCode: 7 },
+  { name: 'executor rejection', throws: true },
+  {
+    name: 'daemon deadline',
+    body: '{"type":"error","error":"context deadline exceeded","error_code":500}',
+  },
+  {
+    name: 'error envelope with terminal metadata',
+    body: '{"type":"error","metadata":{"status_code":200}}',
+  },
+  { name: 'server failure', status: 503, body: '{"metadata":{"status_code":200}}' },
+  { name: 'other client error', status: 403 },
+  { name: 'malformed HTTP', raw: 'invalid HTTP' },
+  { name: 'malformed JSON', body: '{' },
+  { name: 'missing status', body: '{"metadata":{}}' },
+  { name: 'wrong status type', body: '{"metadata":{"status_code":"200"}}' },
+  { name: 'unknown status code', body: '{"metadata":{"status_code":999}}' },
+  { name: 'success', body: '{"metadata":{"status_code":200}}', stop: 'success' },
+  { name: 'failure', body: '{"metadata":{"status_code":400,"err":"denied"}}', stop: 'denied' },
+  {
+    name: 'cancellation',
+    body: '{"metadata":{"status_code":401,"err":"cancelled"}}',
+    stop: 'cancelled',
+  },
+  { name: 'proxy 404', status: 404, body: '<html>not found</html>' },
+  { name: 'malformed 404 envelope', status: 404, body: '{"type":"error","error_code":404}' },
+  { name: 'generic 404', status: 404, body: '{}' },
+  {
+    name: 'generic JSON 404',
+    status: 404,
+    body: '{"type":"error","error_code":404,"error":"not found"}',
+  },
+  { name: 'caller abort', abort: true, stop: 'caller abort' },
+];
+
+it.each(
+  (['wait', 'status'] as const).flatMap((kind) =>
+    observationOutcomes.map((outcome) => ({ kind, ...outcome })),
+  ),
+)('observes a $kind response with $name', async (outcome) => {
+  const operation = '/1.0/operations/abc';
+  const status = `http://lxd${operation}?project=p`;
+  const wait = `http://lxd${operation}/wait?project=p&timeout=45`;
+  const prefix = outcome.kind === 'wait' ? [] : [wait];
+  const paths: (string | undefined)[] = [];
+  const controller = new AbortController();
+  const abortReason = new Error('caller abort');
+  const result = waitLxdOperation(
+    (request) => {
+      paths.push(request.args?.at(-1));
+      const reply = (
+        body: string,
+        httpStatus = 200,
+        exitCode = httpStatus >= 400 ? 22 : 0,
+        raw?: string,
+      ) =>
+        Promise.resolve({
+          stdout: raw ?? `HTTP/1.1 ${String(httpStatus)} Response\r\n\r\n${body}`,
+          exitCode,
+          signal: null,
+          stderr: '',
+        });
+      if (paths.length <= prefix.length)
+        return reply('{"type":"error","error":"context deadline exceeded","error_code":500}');
+      if (paths.length > prefix.length + 1) return reply('{"metadata":{"status_code":200}}');
+      if (outcome.abort) controller.abort(abortReason);
+      if (outcome.throws) return Promise.reject(new Error('executor failed'));
+      return reply(outcome.body ?? '{}', outcome.status, outcome.exitCode, outcome.raw);
+    },
+    { baseUrl: 'http://lxd', curlArgs: [] },
+    'p',
+    JSON.stringify({ type: 'async', operation }),
+    controller.signal,
+  );
+
+  if (outcome.abort) await expect(result).rejects.toBe(abortReason);
+  else if (outcome.stop && outcome.stop !== 'success')
+    await expect(result).rejects.toThrow(outcome.stop);
+  else await expect(result).resolves.toBeUndefined();
+
+  const next = outcome.kind === 'status' || outcome.name === 'pending' ? wait : status;
+  expect(paths).toEqual([
+    ...prefix,
+    outcome.kind === 'status' ? status : wait,
+    ...(outcome.stop ? [] : [next]),
+  ]);
+});
+
+it.each([
+  '<html>missing</html>',
+  '{"type":"error","error_code":404,"error":"Operation not found"}',
+])('requires persistent 404 responses regardless of body: %s', async (body) => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 404 Not Found\r\n\r\n${body}`,
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    );
+    const rejection = expect(result).rejects.toThrow('404');
+    await vi.advanceTimersByTimeAsync(30000);
+    expect(calls).toBeGreaterThan(1);
+    await vi.advanceTimersByTimeAsync(5000);
+    await rejection;
+    expect(calls).toBe(35);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('resets the consecutive 404 count after a different observation', async () => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        const status = calls === 30 || calls === 64 ? 200 : 404;
+        const body = calls === 64 ? '{"metadata":{"status_code":200}}' : '{}';
+        return Promise.resolve({
+          exitCode: status === 404 ? 22 : 0,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 ${String(status)} Response\r\n\r\n${body}`,
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    );
+    const completion = expect(result).resolves.toBeUndefined();
+    await vi.advanceTimersByTimeAsync(70000);
+    await completion;
+    expect(calls).toBe(64);
+  } finally {
+    vi.useRealTimers();
+  }
 });

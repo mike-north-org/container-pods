@@ -13,6 +13,7 @@ it('forwards binary input and streamed output through the scoped noninteractive 
     exec: () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
     streamingExec,
     project: 'example',
+    connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     canStart: () => true,
   });
   const chunks: Uint8Array[] = [];
@@ -28,7 +29,7 @@ it('forwards binary input and streamed output through the scoped noninteractive 
     'exec',
     '--force-noninteractive',
     '--',
-    'guest',
+    'node:guest',
     'cat',
   ]);
   expect(request?.stdin).toBe(bytes);

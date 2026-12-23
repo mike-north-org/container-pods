@@ -11,6 +11,8 @@ const project = `ctp-test-${id}`;
 const name = `ctp-safety-${id}`;
 const aliasName = `ctp-alias-${id}`;
 const ephemeralName = `ctp-ephemeral-${id}`;
+const legacyName = `ctp-legacy-${id}`;
+const partialName = `ctp-partial-${id}`;
 const image = process.env.CONTAINER_PODS_TEST_IMAGE ?? 'ubuntu-minimal:24.04';
 const defaultDriver = createLxdDriver({ exec: local, project: 'default', canStart: () => true });
 const selectedDriver = createLxdDriver({ exec: local, project, canStart: () => true });
@@ -59,6 +61,8 @@ describe('LXD targeting and aliases', () => {
       [selectedDriver, name],
       [defaultDriver, aliasName],
       [defaultDriver, ephemeralName],
+      [defaultDriver, legacyName],
+      [defaultDriver, partialName],
     ] as const) {
       try {
         await removeIfPresent(
@@ -234,5 +238,32 @@ describe('LXD targeting and aliases', () => {
     expect(result.exitCode, result.stderr).toBe(0);
     await defaultDriver.forceRemove(ephemeralName);
     expect(await defaultDriver.get(ephemeralName)).toBeUndefined();
+  });
+
+  it('manages an existing daemon-created instance', async () => {
+    await tracker.track(() => lxc(['init', '--', image, legacyName]));
+    expect((await defaultDriver.get(legacyName))?.status).toBe('stopped');
+    await defaultDriver.start(legacyName);
+    expect(
+      (await defaultDriver.exec(legacyName, ['true'], { forceNoninteractive: false })).exitCode,
+    ).toBe(0);
+    await defaultDriver.stop(legacyName, { timeoutSeconds: 60 });
+    await defaultDriver.remove(legacyName);
+  });
+
+  it('reports a stopped instance when a later delete is refused', async () => {
+    await tracker.track(() => defaultDriver.launch(image, partialName));
+    const refused = new Error('delete refused');
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: (request) =>
+        request.args?.includes('DELETE') ? Promise.reject(refused) : local(request),
+    });
+    await expect(driver.forceRemove(partialName)).rejects.toMatchObject({
+      name: 'LxdForceRemovePartialError',
+      cause: refused,
+    });
+    expect((await defaultDriver.get(partialName))?.status).toBe('stopped');
   });
 });

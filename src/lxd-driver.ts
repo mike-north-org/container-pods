@@ -2,7 +2,7 @@
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
-import { validateDeviceName, validateInstanceName } from './lxd/name.js';
+import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './lxd/name.js';
 import { prepareLxd } from './lxd/prepare.js';
 import type { ParsedNodeProfile } from './node-profile.js';
 import {
@@ -51,6 +51,17 @@ export class LxdConflictError extends Error {
   }
 }
 
+/** Removal failed after this call successfully stopped the instance. */
+export class LxdForceRemovePartialError extends Error {
+  constructor(
+    readonly instanceName: string,
+    cause: unknown,
+  ) {
+    super(`LXD removal failed after stopping ${instanceName}`, { cause });
+    this.name = 'LxdForceRemovePartialError';
+  }
+}
+
 /** Configuration and cancellation scoped to the initial instance creation. */
 export interface LxdCreateOptions {
   /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
@@ -72,7 +83,7 @@ export class LxdCreateIndeterminateError extends Error {
 }
 
 /** Detach configuration before any asynchronous fence can change the input. */
-function creationInput(options?: LxdCreateOptions): string | undefined {
+function captureCreationConfig(options?: LxdCreateOptions): Record<string, string> | undefined {
   if (options?.config === undefined) return undefined;
   const config: Record<string, string> = Object.create(null) as Record<string, string>;
   const input: unknown = options.config;
@@ -96,6 +107,12 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
       throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
+  return config;
+}
+
+/** Encode the configuration for the CLI's YAML stdin without changing its values. */
+function creationInput(config: Record<string, string> | undefined): string | undefined {
+  if (config === undefined) return undefined;
   // YAML folds some Unicode separators and rejects other literal code points.
   return JSON.stringify({ config }).replace(
     /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
@@ -111,6 +128,14 @@ export class LxdInstanceNotFoundError extends Error {
   ) {
     super(`LXD instance ${instanceName} not found`);
     this.name = 'LxdInstanceNotFoundError';
+  }
+}
+
+/** The selected daemon does not contain the requested image. */
+export class LxdImageNotFoundError extends Error {
+  constructor(readonly image: string) {
+    super(`LXD image ${image} not found`);
+    this.name = 'LxdImageNotFoundError';
   }
 }
 
@@ -195,8 +220,21 @@ export interface LxdDriverOptions {
    * client configuration, so observations and writes address the same daemon.
    */
   readonly streamingExec?: StreamingExec;
-  /** LXD project on the client's default remote. */
+  /** LXD project on the explicit remote, or the client's default remote when omitted. */
   readonly project: string;
+  /** Explicit client alias and authenticated HTTP endpoint on the exec node. */
+  readonly connection?: {
+    readonly remote: string;
+    readonly endpoint:
+      | { readonly kind: 'unix'; readonly socketPath: string }
+      | {
+          readonly kind: 'https';
+          readonly url: string;
+          readonly clientCertPath: string;
+          readonly clientKeyPath: string;
+          readonly serverCertPath: string;
+        };
+  };
   /** Authorizes starting by name before any lifecycle observation. */
   readonly canStart: (name: string) => boolean | Promise<boolean>;
   /** Opt-in identity-aware fence; may read pod state before it runs. */
@@ -211,6 +249,87 @@ export interface LxdDriverOptions {
  */
 export function createLxdDriver(options: LxdDriverOptions) {
   const project = options.project;
+  // Retain the selected alias even if the caller later mutates its options.
+  const connection = options.connection && { ...options.connection };
+  if (connection && (!connection.remote || /[=:\0]/.test(connection.remote)))
+    throw new TypeError('Invalid LXD remote name');
+  const endpoint = connection?.endpoint;
+  let explicitRemote: LxdRemote | undefined;
+  if (endpoint) {
+    if (endpoint.kind === 'unix') {
+      if (!endpoint.socketPath.startsWith('/') || endpoint.socketPath.includes('\0'))
+        throw new TypeError('Invalid LXD socket');
+      explicitRemote = { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', endpoint.socketPath] };
+    } else {
+      const url = new URL(endpoint.url);
+      if (
+        url.protocol !== 'https:' ||
+        url.username ||
+        url.password ||
+        url.pathname !== '/' ||
+        url.search ||
+        url.hash ||
+        [endpoint.clientCertPath, endpoint.clientKeyPath, endpoint.serverCertPath].some(
+          (p) => !p.startsWith('/') || p.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid LXD HTTPS endpoint');
+      explicitRemote = {
+        baseUrl: url.origin,
+        curlArgs: [
+          '--cert',
+          endpoint.clientCertPath,
+          '--key',
+          endpoint.clientKeyPath,
+          '--cacert',
+          endpoint.serverCertPath,
+        ],
+      };
+    }
+  }
+  /** Bind all supported client operands to the caller-selected alias. */
+  function pinArgs(input: readonly string[]): readonly string[] {
+    if (!connection) return input;
+    const args = [...input];
+    const prefix = `${connection.remote}:`;
+    const pin = (index: number) => {
+      const value = args[index];
+      if (value === undefined) throw new Error('Missing LXD operand');
+      if (!value.startsWith(prefix)) args[index] = prefix + value;
+    };
+    const op = args[0];
+    if (op === 'query') pin(args[1] === '--' ? 2 : 1);
+    else if (op === 'list') {
+      const separator = args.indexOf('--');
+      if (separator < 0) args.push('--', prefix);
+      else if (args[separator + 1]?.endsWith(':')) {
+        if (args[separator + 1] !== prefix) throw new Error('Conflicting LXD remote');
+      } else args.splice(separator + 1, 0, prefix);
+    } else if (op === 'operation') args.push('--', prefix);
+    else if (op === 'import') {
+      // Import selects its daemon from a standalone remote before the archive.
+      args.splice(4, 0, prefix);
+    } else if (op === 'init' || op === 'launch') {
+      // An unqualified image otherwise resolves on the client's default remote.
+      const imageIndex = args.length - 2;
+      if (!args[imageIndex]?.includes(':')) pin(imageIndex);
+      pin(args.length - 1);
+    } else if (op === 'config') {
+      const separator = args.indexOf('--');
+      const operand = separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2;
+      pin(operand);
+      if (separator < 0) args.splice(operand, 0, '--');
+    } else if (op === 'exec') {
+      // String flag values can themselves be the operand separator.
+      let index = 1;
+      while (index < args.length && args[index] !== '--') {
+        index += args[index] === '--cwd' || args[index] === '--env' ? 2 : 1;
+      }
+      pin(index + 1);
+    } else if (['start', 'restart', 'pause'].includes(op ?? '')) pin(args.indexOf('--') + 1);
+    else throw new Error('Unsupported explicitly scoped LXD command');
+    return args;
+  }
   // LXD validates project names as ASCII entity names and excludes separators.
   // https://github.com/canonical/lxd/blob/main/lxd/project/project.go#L19-L58
   if (
@@ -232,8 +351,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
             'lxc',
             ...(request.args?.[0] === 'query' ? [] : ['--project', project]),
             ...(request.args?.[0] === 'query' && request.args[1] !== '--'
-              ? ['query', ...request.args.slice(2), '--', request.args[1] ?? '']
-              : (request.args ?? [])),
+              ? (() => {
+                  const args = pinArgs(request.args);
+                  return ['query', ...args.slice(2), '--', args[1] ?? ''];
+                })()
+              : pinArgs(request.args ?? [])),
           ],
         }
       : request;
@@ -262,10 +384,96 @@ export function createLxdDriver(options: LxdDriverOptions) {
     operation: 'create' | 'launch',
     image: string,
     name: string,
-    input: string | undefined,
+    config: Record<string, string> | undefined,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     signal?.throwIfAborted();
+    if (explicitRemote && !image.includes(':')) {
+      // Read and create on the verified endpoint so no CLI alias lookup can change the source.
+      const { supportsCreateStart } = await verifyLxdIdentity(
+        options.exec,
+        explicitRemote,
+        project,
+        connection?.remote,
+      );
+      signal?.throwIfAborted();
+      const suffix = `?project=${encodeURIComponent(project)}`;
+      const alias = await requestLxd(
+        options.exec,
+        explicitRemote,
+        `/1.0/images/aliases/${encodeURIComponent(image)}${suffix}`,
+        undefined,
+        signal,
+      );
+      let fingerprint: unknown;
+      if (alias.status === 200) {
+        const body: unknown = JSON.parse(alias.body);
+        if (
+          typeof body === 'object' &&
+          body !== null &&
+          'metadata' in body &&
+          typeof body.metadata === 'object' &&
+          body.metadata !== null &&
+          'target' in body.metadata
+        )
+          fingerprint = body.metadata.target;
+      } else if (alias.status === 404) {
+        // LXD rejects invalid fingerprint prefixes before looking for a matching image.
+        // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/images.go#L127-L142
+        if (!/^[a-f0-9]{12,64}$/.test(image)) throw new LxdImageNotFoundError(image);
+        const result = await requestLxd(
+          options.exec,
+          explicitRemote,
+          `/1.0/images/${encodeURIComponent(image)}${suffix}`,
+          undefined,
+          signal,
+        );
+        if (result.status === 404) throw new LxdImageNotFoundError(image);
+        if (result.status !== 200) throw new Error(`LXD image read HTTP ${String(result.status)}`);
+        const body: unknown = JSON.parse(result.body);
+        if (
+          typeof body === 'object' &&
+          body !== null &&
+          'metadata' in body &&
+          typeof body.metadata === 'object' &&
+          body.metadata !== null &&
+          'fingerprint' in body.metadata
+        )
+          fingerprint = body.metadata.fingerprint;
+      } else throw new Error(`LXD alias read HTTP ${String(alias.status)}`);
+      if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))
+        throw new Error('Invalid LXD image fingerprint');
+      signal?.throwIfAborted();
+      // LXD 5.21 supports starting the newly created instance inside the create operation.
+      // https://canonical.com/lxd/docs/v5.21/api-extensions/#instance-create-start
+      const start = operation === 'launch';
+      if (start && !supportsCreateStart)
+        throw new UnsupportedLxdVersionError('Unsupported LXD server version');
+      try {
+        const result = await requestLxd(
+          options.exec,
+          explicitRemote,
+          `/1.0/instances${suffix}`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              name,
+              config,
+              ...(start ? { start } : {}),
+              source: { type: 'image', fingerprint },
+            }),
+          },
+          signal,
+        );
+        if (result.status < 200 || result.status >= 300)
+          throw new Error(`LXD instance write HTTP ${String(result.status)}`);
+        await waitLxdOperation(options.exec, explicitRemote, project, result.body, signal);
+      } catch {
+        throw new LxdCreateIndeterminateError(operation, name, project);
+      }
+      return;
+    }
+    const input = creationInput(config);
     try {
       const result = await run({
         command: 'lxc',
@@ -329,7 +537,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
   async function readInstanceRow(name: string, signal?: AbortSignal, remote?: string) {
     const result = await run({
       command: 'lxc',
-      args: ['list', '--format', 'json', '--', ...(remote ? [`${remote}:`] : []), `^${name}$`],
+      args: [
+        'list',
+        '--format',
+        'json',
+        '--',
+        ...(remote ? [`${remote}:`] : []),
+        `^${name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`,
+      ],
       ...(signal === undefined ? {} : { signal }),
     });
     if (result.exitCode !== 0 || result.signal !== null)
@@ -394,6 +609,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     settings: Pick<Parameters<Exec>[0], 'stdin' | 'signal'> & {
       env?: Readonly<Record<string, string>>;
       cwd?: string;
+      forceNoninteractive?: boolean;
     },
   ): Parameters<Exec>[0] {
     if (argv.length === 0) throw new TypeError('Guest command is empty');
@@ -401,7 +617,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
       command: 'lxc',
       args: [
         'exec',
-        '--force-noninteractive',
+        ...(settings.forceNoninteractive === false ? [] : ['--force-noninteractive']),
         ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
         ...Object.entries(settings.env ?? {}).flatMap(([key, value]) => [
           '--env',
@@ -429,10 +645,10 @@ export function createLxdDriver(options: LxdDriverOptions) {
     name: string,
     options?: LxdCreateOptions,
   ): Promise<void> {
-    validateInstanceName(name);
+    validateNewInstanceName(name);
     validateImage(image);
-    const input = creationInput(options);
-    await createInstance('create', image, name, input, options?.signal);
+    const config = captureCreationConfig(options);
+    await createInstance('create', image, name, config, options?.signal);
   }
   const settingsOperations = {
     /**
@@ -470,8 +686,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
-          const remote = await resolveLxdRemote(options.exec, remoteName);
-          await verifyLxdIdentity(options.exec, remote, project, remoteName);
+          const remote = explicitRemote ?? (await resolveLxdRemote(options.exec, remoteName));
+          await verifyLxdIdentity(options.exec, remote, project, connection?.remote ?? remoteName);
           return remote;
         })());
       const queryPinned = async (path: string): Promise<unknown> => {
@@ -905,7 +1121,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
           '-c',
           exportScript,
           'container-pods-export',
-          name,
+          connection ? `${connection.remote}:${name}` : name,
           archive,
           project,
           posix.dirname(archive),
@@ -1009,8 +1225,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
       )
         throw new TypeError('Invalid NIC or IPv4 address');
       const path = `/1.0/instances/${encodeURIComponent(name)}?project=${encodeURIComponent(project)}`;
-      const remote = await resolveLxdRemote(options.exec);
-      await verifyLxdIdentity(options.exec, remote, project);
+      const remote = explicitRemote ?? (await resolveLxdRemote(options.exec));
+      await verifyLxdIdentity(options.exec, remote, project, connection?.remote);
       const result = await requestLxd(options.exec, remote, path);
       if (result.status !== 200 || !result.etag) throw new Error('Instance read lacks ETag');
       const envelope: unknown = JSON.parse(result.body);
@@ -1239,7 +1455,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         ...pairs.map(([key, value]) => `${key}=${value}`),
       ]);
     },
-    /** Run a guest command, preserving its exit status and output. */
+    /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
     async exec(
       name: string,
       argv: readonly string[],
@@ -1248,12 +1464,13 @@ export function createLxdDriver(options: LxdDriverOptions) {
         stdin?: string | Uint8Array;
         signal?: AbortSignal;
         cwd?: string;
+        forceNoninteractive?: boolean;
       } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
       return run(guestExecRequest(name, argv, settings));
     },
-    /** Stream a noninteractive guest command through the caller's transport. */
+    /** Stream a guest command; noninteractive mode defaults to true and can be disabled per call. */
     async execStream(
       name: string,
       argv: readonly string[],
@@ -1262,6 +1479,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
         stdin?: string | Uint8Array;
         signal?: AbortSignal;
         cwd?: string;
+        forceNoninteractive?: boolean;
       },
       sink: Parameters<StreamingExec>[1],
     ): Promise<Pick<ExecResult, 'exitCode' | 'signal'>> {
@@ -1291,12 +1509,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /** Launch an instance only if the caller permits it to run. */
     async launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       validateImage(image);
-      validateInstanceName(name);
-      const input = creationInput(createOptions);
+      validateNewInstanceName(name);
+      const config = captureCreationConfig(createOptions);
       const signal = createOptions?.signal;
       signal?.throwIfAborted();
       await fence(name);
-      await createInstance('launch', image, name, input, signal);
+      await createInstance('launch', image, name, config, signal);
     },
     /** Create an instance without starting it. */
     async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
@@ -1426,6 +1644,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * view from that read, so if the caller loses view permission during the
      * call, an instance that survives looks the same to this check as one that
      * was removed.
+     * @throws LxdForceRemovePartialError if removal or its observation fails
+     * after this call stopped the instance; its cause contains the failure.
      */
     async forceRemove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
@@ -1459,9 +1679,14 @@ export function createLxdDriver(options: LxdDriverOptions) {
       }
       // An ephemeral instance may already have been deleted by the stop.
       // An observation failure is not proof of absence and must propagate.
-      if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
-      await checkIdentity(name, captured);
-      await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
+      try {
+        if (stopped && state.ephemeral && (await getInstance(name)) === undefined) return;
+        await checkIdentity(name, captured);
+        await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
+      } catch (error) {
+        if (stopped) throw new LxdForceRemovePartialError(name, error);
+        throw error;
+      }
     },
     /** Force an instance to stop. */
     async forceStop(name: string, options?: PodIdentityOptions): Promise<void> {
@@ -1507,14 +1732,16 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async open(name, signal) {
       // Every fresh client invocation must address the same remote even if
       // another client changes the default after the final observation.
-      const selected = await options.exec({
-        command: 'env',
-        args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
-        ...(signal === undefined ? {} : { signal }),
-      });
+      const selected = connection
+        ? undefined
+        : await options.exec({
+            command: 'env',
+            args: ['LXC_ALIASES=1', 'lxc', 'remote', 'get-default'],
+            ...(signal === undefined ? {} : { signal }),
+          });
       // The client appends one LF; any preceding character belongs to the alias.
-      const remote = selected.stdout.replace(/\n$/, '');
-      if (selected.exitCode !== 0 || selected.signal !== null) {
+      const remote = connection?.remote ?? selected?.stdout.replace(/\n$/, '') ?? '';
+      if (selected && (selected.exitCode !== 0 || selected.signal !== null)) {
         throw new Error('Cannot identify the selected LXD remote');
       }
       // List treats equals signs as filters; the first colon separates the

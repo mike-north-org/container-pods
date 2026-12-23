@@ -3,6 +3,105 @@ import { expect, it } from 'vitest';
 import { createLxdDriver, LxdConflictError } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
+it('refuses a conditional write when the explicit endpoint has a different identity', async () => {
+  const calls: ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const identity = {
+      auth: 'trusted',
+      auth_user_name: 'user',
+      environment: {
+        server_name: request.command === 'curl' ? 'other' : 'node',
+        server_pid: 42,
+        certificate_fingerprint: 'fp',
+      },
+    };
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout:
+        request.command === 'curl'
+          ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`
+          : JSON.stringify(identity),
+    });
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    canStart: () => true,
+  });
+  await expect(driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' })).rejects.toThrow(
+    'identity mismatch',
+  );
+  expect(calls).toHaveLength(2);
+});
+
+it('uses the supplied endpoint and verifies the alias before a conditional write', async () => {
+  const calls: ExecRequest[] = [];
+  let patched = false;
+  const identity = {
+    auth: 'trusted',
+    auth_user_name: 'user',
+    environment: {
+      server_version: '5.21.11',
+      server_clustered: false,
+      server_name: 'node',
+      server_pid: 42,
+      certificate_fingerprint: 'fp',
+    },
+  };
+  const exec: Exec = (request) => {
+    calls.push(request);
+    const args = request.args ?? [];
+    const root = args.at(-1)?.includes('/1.0?');
+    if (root)
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout:
+          request.command === 'curl'
+            ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: identity })}`
+            : JSON.stringify(identity),
+      });
+    if (args.includes('PATCH')) {
+      patched = true;
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}',
+      });
+    }
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stderr: '',
+      stdout: `HTTP/1.1 200 OK\r\nETag: "v"\r\n\r\n${JSON.stringify({ metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic', ...(patched ? { 'ipv4.address': '203.0.113.7' } : {}) } } } })}`,
+    });
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    canStart: () => true,
+  });
+  await driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' });
+  expect(calls.map((call) => call.command)).toEqual([
+    'env',
+    'curl',
+    'curl',
+    'curl',
+    'curl',
+    'curl',
+  ]);
+  expect(calls[0]?.args).toEqual(['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0?project=p']);
+  expect(calls.slice(1).every((call) => call.args?.includes('/run/lxd/socket'))).toBe(true);
+  expect(patched).toBe(true);
+});
+
 /** Supply the serving daemon version to instance-focused fixtures. */
 function withServerVersion(exec: Exec): Exec {
   return (request) => {

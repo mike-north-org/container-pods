@@ -36,11 +36,13 @@ export type {
 export {
   createLxdDriver,
   LxdConflictError,
+  LxdForceRemovePartialError,
   LxdCreateIndeterminateError,
   StartRefusedError,
   LxdInventoryError,
   LxdWrongInstanceTypeError,
   LxdInstanceNotFoundError,
+  LxdImageNotFoundError,
 } from './lxd-driver.js';
 export { LxdOperationObservationError } from './lxd/operations.js';
 export type { LxdPendingOperationOptions } from './lxd/operations.js';

@@ -3,10 +3,15 @@ import { isPodName } from '../pod-name.js';
 
 /**
  * Validate an LXD instance name before it reaches a command or API path.
- * Instance names are DNS labels; in particular they cannot select a remote
- * or be interpreted as command-line options.
+ * Existing names cannot select a remote, path, filter, or command-line option.
  */
 export function validateInstanceName(name: string): void {
+  if (typeof name !== 'string' || !name || name.startsWith('-') || /[/:=\s\p{Cc}]/u.test(name))
+    throw new TypeError('Invalid LXD instance name');
+}
+
+/** Enforce the library's stricter naming rule when creating an instance. */
+export function validateNewInstanceName(name: string): void {
   // LXD reserves names that parse as unsigned 64-bit decimal integers.
   if (!isPodName(name) || (/^[0-9]+$/.test(name) && BigInt(name) <= 18446744073709551615n)) {
     throw new TypeError('Invalid LXD instance name');
