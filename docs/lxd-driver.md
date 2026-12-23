@@ -13,6 +13,8 @@ project: set `remote` to the lxc alias and `endpoint` to either a Unix socket
 path or an HTTPS URL and client certificate, key, and server certificate paths
 on the exec node. Conditional HTTP writes verify that the alias and endpoint
 identify the same daemon and principal before writing.
+Bare image references for create and launch resolve on that remote; explicitly
+qualified references such as `images:alpine` retain their named source.
 
 ### Host tools
 
@@ -33,7 +35,8 @@ binary stdin. Guest execution defaults to noninteractive; lifecycle execution
 retains its terminal.
 
 `createLxdDriver({ exec, project, canStart })` runs LXD operations through the supplied
-`Exec` against the specified project on the client's default remote. The required
+`Exec` against the specified project on the explicit connection's remote, or
+the client's default remote when no connection is supplied. The required
 `canStart(name)` fence is consulted before launch, start, restart and resume
 unless `canStartIdentity` is supplied; it may be asynchronous. Pass a function returning `true`
 when no fence is needed. A refusal throws `StartRefusedError`. Callers must

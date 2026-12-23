@@ -337,6 +337,21 @@ describe('LXD lifecycle boundaries', () => {
       ],
     ]);
   });
+  it('uses the selected remote for an unqualified image alias', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = async (request) => {
+      calls.push(request);
+      return { exitCode: 0, signal: null, stdout: '', stderr: '' };
+    };
+    const driver = createLxdDriver({
+      project: 'chosen',
+      exec,
+      canStart: () => true,
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    await driver.launch('base', 'ctr-1');
+    expect(calls[0]?.args).toContain('node:base');
+  });
   it('keeps the constructed remote when options change during a force removal', async () => {
     const calls: ExecRequest[] = [];
     const connection = {

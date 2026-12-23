@@ -295,8 +295,12 @@ export function createLxdDriver(options: LxdDriverOptions) {
     else if (op === 'import') {
       // Import selects its daemon from a standalone remote before the archive.
       args.splice(args.indexOf('--') + 1, 0, prefix);
-    } else if (op === 'init' || op === 'launch') pin(args.length - 1);
-    else if (op === 'config') {
+    } else if (op === 'init' || op === 'launch') {
+      // An unqualified image otherwise resolves on the client's default remote.
+      const imageIndex = args.length - 2;
+      if (!args[imageIndex]?.includes(':')) pin(imageIndex);
+      pin(args.length - 1);
+    } else if (op === 'config') {
       const separator = args.indexOf('--');
       const operand = separator >= 0 ? separator + 1 : args[1] === 'device' ? 3 : 2;
       pin(operand);
