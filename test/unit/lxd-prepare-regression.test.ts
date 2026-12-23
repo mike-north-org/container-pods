@@ -4,6 +4,56 @@ import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
+it.each(['refusal', 'discovery'] as const)(
+  'classifies prepare %s from the actual write boundary',
+  async (scenario) => {
+    const requests: ExecRequest[] = [];
+    const base = lxdHttpFixture(
+      (request) =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: request.args?.at(-1)?.includes('recursion=1') ? '[]' : '{"config":{}}',
+          stderr: '',
+        }),
+      'default',
+    );
+    const driver = createLxdDriver({
+      project: 'default',
+      canStart: () => true,
+      exec: (request) => {
+        requests.push(request);
+        if (scenario === 'discovery' && request.command === 'printenv')
+          return Promise.reject(new Error('discovery unavailable'));
+        if (request.command === 'curl' && request.args?.includes('POST'))
+          return Promise.resolve({
+            exitCode: 22,
+            signal: null,
+            stderr: '',
+            stdout:
+              'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"provider refusal diagnostic"}',
+          });
+        return base(request);
+      },
+    });
+    const profile = parseNodeProfile({ profiles: [{ name: 'dev', config: {}, devices: {} }] });
+    if (!profile.ok) throw new Error(profile.error);
+    const result = await driver.prepare(profile.value);
+    expect(
+      requests.filter((request) => request.command === 'curl' && request.args?.includes('POST')),
+    ).toHaveLength(scenario === 'refusal' ? 1 : 0);
+    expect(result[0]).toMatchObject(
+      scenario === 'refusal'
+        ? {
+            status: 'failed',
+            outcome: 'failed',
+            cause: { providerDiagnostic: 'provider refusal diagnostic' },
+          }
+        : { status: 'failed', outcome: 'not-applied', cause: { message: 'discovery unavailable' } },
+    );
+  },
+);
+
 it.each([
   ['bridge', { 'ipv4.nat': '' }],
   ['ovn', { 'ipv4.address': 'auto' }],

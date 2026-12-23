@@ -18,6 +18,8 @@ export interface InvocationBoundary {
   refusal(cause: unknown): unknown;
   /** Retain the provenance of an executor rejection. */
   reject(error: unknown): void;
+  /** Resolve a structured result using the same evidence as a thrown failure. */
+  finalize(error: unknown): { outcome: MutationOutcome; cause: unknown };
 }
 
 /** Record dispatch at a nested write boundary when a public mutation is active. */
@@ -29,6 +31,14 @@ export function dispatchMutation<T>(execute: () => Promise<T>): Promise<T> {
 /** Retain a refusal receipt only within the invocation that received it. */
 export function structuredRefusal(cause: unknown): unknown {
   return activeBoundary.getStore()?.refusal(cause) ?? cause;
+}
+
+/** Resolve a caught failure for an operation that reports structured results. */
+export function finalizeMutationFailure(error: unknown): {
+  outcome: MutationOutcome;
+  cause: unknown;
+} {
+  return activeBoundary.getStore()?.finalize(error) ?? { outcome: 'not-applied', cause: error };
 }
 
 /** Record caller-owned failures from observation requests. */
@@ -95,19 +105,24 @@ export async function classifyInvocation<T>(
     reject: (error) => {
       executorRejections.push(error);
     },
+    finalize: (error) => {
+      const evidence =
+        typeof error === 'object' && error !== null ? refusals.get(error) : undefined;
+      return {
+        cause: evidence ? evidence.cause : error,
+        outcome:
+          dispatched === 0
+            ? 'not-applied'
+            : evidence?.dispatch === 1 && dispatched === 1
+              ? 'failed'
+              : 'indeterminate',
+      };
+    },
   };
   try {
     return await activeBoundary.run(boundary, () => operation(boundary));
   } catch (caught) {
-    const evidence =
-      typeof caught === 'object' && caught !== null ? refusals.get(caught) : undefined;
-    const cause: unknown = evidence ? evidence.cause : caught;
-    const outcome: MutationOutcome =
-      dispatched === 0
-        ? 'not-applied'
-        : evidence?.dispatch === 1 && dispatched === 1
-          ? 'failed'
-          : 'indeterminate';
+    const { cause, outcome } = boundary.finalize(caught);
     let annotated = false;
     try {
       if (

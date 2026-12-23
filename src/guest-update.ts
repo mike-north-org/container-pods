@@ -425,6 +425,29 @@ function stepPath(phase: Phase, local: number): readonly number[] {
   return phase.locked ? [phase.index, local] : [phase.index];
 }
 
+/** A phase is transport-complete only after a valid completion frame and successful exit. */
+function phaseTransportFailure(
+  phase: number,
+  done: boolean,
+  failed: boolean,
+  termination: { exitCode: number | null; signal: string | null } | undefined,
+  stderr: string,
+  cause: unknown,
+) {
+  if (done && !failed && termination?.exitCode === 0 && termination.signal === null)
+    return undefined;
+  return {
+    phase,
+    reason: 'Guest client failed after acknowledgement',
+    providerDiagnostic: {
+      exitCode: termination?.exitCode ?? null,
+      signal: termination?.signal ?? null,
+      stderr,
+    },
+    ...(cause === undefined ? {} : { cause }),
+  };
+}
+
 /** Preserve acknowledged results within a phase even when the client loses the remainder. */
 async function dispatch(
   scope: GuestUpdateScope,
@@ -603,23 +626,18 @@ async function dispatch(
           },
     );
   }
+  const transportFailure = phaseTransportFailure(
+    phase.index,
+    done,
+    state.transportFailed,
+    termination,
+    stderr,
+    failure,
+  );
   return {
     outcomes,
     canContinue: done && !stopped && !state.transportFailed,
-    ...((done && state.transportFailed) || (!phase.locked && !done && cursor === phase.kinds.length)
-      ? {
-          transportFailure: {
-            phase: phase.index,
-            reason: 'Guest client failed after acknowledgement',
-            ...(termination
-              ? { providerDiagnostic: { ...termination, stderr } }
-              : stderr
-                ? { providerDiagnostic: stderr }
-                : {}),
-            ...(failure === undefined ? {} : { cause: failure }),
-          },
-        }
-      : {}),
+    ...(transportFailure ? { transportFailure } : {}),
   };
 }
 

@@ -43,6 +43,139 @@ const batch = {
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
 it.each(['buffered', 'stream'] as const)(
+  'reports exactly one transport record for each incomplete %s phase',
+  async (mode) => {
+    for (const receipts of ['none', 'partial', 'all', 'terminal'] as const) {
+      for (const termination of [
+        'success',
+        'missing-done',
+        'nonzero',
+        'signal',
+        'rejection',
+      ] as const) {
+        const records: unknown[][] =
+          receipts === 'none'
+            ? []
+            : receipts === 'terminal'
+              ? [['lock', 'lock-busy']]
+              : receipts === 'partial'
+                ? [['result', 0, 'changed']]
+                : [
+                    ['result', 0, 'changed'],
+                    mode === 'stream'
+                      ? ['result', 1, 'completed', 0, null]
+                      : ['result', 1, 'changed'],
+                  ];
+        if (termination !== 'missing-done') records.push(['done']);
+        const framed = frames(...records);
+        const cause = new Error('connection lost');
+        const exitCode = termination === 'nonzero' ? 1 : termination === 'signal' ? null : 0;
+        const signal = termination === 'signal' ? ('SIGTERM' as const) : null;
+        const { driver } = fixture({
+          write: () =>
+            termination === 'rejection'
+              ? Promise.reject(cause)
+              : Promise.resolve({
+                  ...result(framed),
+                  exitCode,
+                  signal,
+                  stderr: 'client diagnostic',
+                }),
+          stream: async (_request, sink) => {
+            await sink('stderr', Buffer.from('client diagnostic'));
+            await sink('stdout', Buffer.from(framed));
+            if (termination === 'rejection') throw cause;
+            return { exitCode, signal };
+          },
+        });
+        const steps = [
+          {
+            ...batch,
+            steps:
+              mode === 'stream'
+                ? [install, { ...run, output: 'stream' as const }]
+                : [install, install],
+          },
+        ];
+        const outcome = await updateGuest(driver, 'guest', {
+          expectedInstanceId: id,
+          steps,
+          onOutput: () => {},
+        });
+        if (outcome.status === 'refused') throw new Error('unexpected refusal');
+        const complete =
+          termination === 'success' && (receipts === 'all' || receipts === 'terminal');
+        expect(outcome.transportFailures ?? [], `${mode}/${receipts}/${termination}`).toHaveLength(
+          complete ? 0 : 1,
+        );
+        if (!complete) {
+          expect(outcome.status).toBe('indeterminate');
+          const returned = outcome.transportFailures?.[0];
+          const unreturned =
+            termination === 'rejection' ||
+            (mode === 'stream' &&
+              (receipts === 'none' || receipts === 'partial') &&
+              termination !== 'missing-done');
+          expect(returned).toMatchObject({
+            phase: 0,
+            providerDiagnostic: {
+              exitCode: unreturned ? null : exitCode,
+              signal: unreturned ? null : signal,
+              stderr: termination === 'rejection' && mode === 'buffered' ? '' : 'client diagnostic',
+            },
+          });
+          if (
+            termination === 'rejection' &&
+            (mode === 'buffered' || receipts === 'all' || receipts === 'terminal')
+          )
+            expect(returned?.cause).toBe(cause);
+        }
+      }
+    }
+  },
+);
+
+it('retains transport failure after a lock refusal without done', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve({
+        ...result(frames(['lock', 'lock-busy'])),
+        exitCode: 1,
+        stderr: 'client diagnostic',
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps[0]).toMatchObject({ status: 'lock-busy' });
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    providerDiagnostic: { exitCode: 1, signal: null, stderr: 'client diagnostic' },
+  });
+});
+
+it('retains buffered termination when frame parsing fails', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve({
+        ...result('invalid'),
+        exitCode: null,
+        signal: 'SIGTERM',
+        stderr: 'client diagnostic',
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    providerDiagnostic: { exitCode: null, signal: 'SIGTERM', stderr: 'client diagnostic' },
+  });
+});
+
+it.each(['buffered', 'stream'] as const)(
   'retains a failed %s transport after the last unlocked receipt without done',
   async (mode) => {
     const framed =
@@ -117,7 +250,7 @@ it('retains streaming stderr and the original rejection after acknowledgement', 
   expect(outcome.transportFailures?.[0]).toMatchObject({
     phase: 0,
     reason: 'Guest client failed after acknowledgement',
-    providerDiagnostic: 'LXD connection closed by peer',
+    providerDiagnostic: { exitCode: null, signal: null, stderr: 'LXD connection closed by peer' },
   });
   expect(outcome.transportFailures?.[0]?.cause).toBe(cause);
 });
@@ -509,7 +642,8 @@ it.each(['lock-busy', 'failed'])(
     expect(
       await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
     ).toMatchObject({
-      status: 'partial',
+      status: 'indeterminate',
+      transportFailures: [{ phase: 0 }],
       steps: [
         { step: [0], status },
         { step: [0, 0], status: 'skipped' },

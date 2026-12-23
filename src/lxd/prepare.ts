@@ -1,6 +1,7 @@
 /** Create explicitly requested node resources without changing existing resources. */
 import type { Exec } from '../exec.js';
-import { isMutationError, providerError, type MutationOutcome } from '../mutation-error.js';
+import { providerError, type MutationOutcome } from '../mutation-error.js';
+import { finalizeMutationFailure } from '../invocation-boundary.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
 /** Resource categories used in preparation outcomes. */
@@ -93,7 +94,6 @@ export async function prepareLxd(
       };
       let alsoCreated: readonly ImplicitResource[] | undefined;
       let acknowledged = false;
-      let dispatched = false;
       try {
         // These known generated values are refused before writes; read-back remains authoritative.
         // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/network/driver_bridge.go#L94-L165
@@ -183,7 +183,6 @@ export async function prepareLxd(
               '--wait',
             ],
           };
-          dispatched = true;
           const created = await exec(request);
           if (created.exitCode !== 0)
             throw providerError('Resource creation failed', created.stderr);
@@ -246,17 +245,14 @@ export async function prepareLxd(
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
+        const failure = finalizeMutationFailure(error);
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),
           status: acknowledged ? 'created-unverified' : 'failed',
           error: 'Preparation failed',
-          outcome: dispatched
-            ? !acknowledged && isMutationError(error)
-              ? error.outcome
-              : 'indeterminate'
-            : 'not-applied',
-          cause: error,
+          outcome: failure.outcome,
+          cause: failure.cause,
         });
       }
     }
