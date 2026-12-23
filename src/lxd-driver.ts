@@ -83,7 +83,7 @@ export class LxdCreateIndeterminateError extends Error {
 }
 
 /** Detach configuration before any asynchronous fence can change the input. */
-function creationInput(options?: LxdCreateOptions): string | undefined {
+function captureCreationConfig(options?: LxdCreateOptions): Record<string, string> | undefined {
   if (options?.config === undefined) return undefined;
   const config: Record<string, string> = Object.create(null) as Record<string, string>;
   const input: unknown = options.config;
@@ -107,6 +107,12 @@ function creationInput(options?: LxdCreateOptions): string | undefined {
       throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
+  return config;
+}
+
+/** Encode the configuration for the CLI's YAML stdin without changing its values. */
+function creationInput(config: Record<string, string> | undefined): string | undefined {
+  if (config === undefined) return undefined;
   // YAML folds some Unicode separators and rejects other literal code points.
   return JSON.stringify({ config }).replace(
     /[\u007f-\u009f\u2028\u2029\ufffe\uffff]/gu,
@@ -373,17 +379,31 @@ export function createLxdDriver(options: LxdDriverOptions) {
     )
       throw new StartRefusedError(name);
   }
+  /** Wait for creation or start on the same endpoint that accepted the request. */
+  async function writeInstance(
+    remote: LxdRemote,
+    path: string,
+    method: 'POST' | 'PUT',
+    body: string,
+    signal: AbortSignal | undefined,
+  ): Promise<void> {
+    const result = await requestLxd(options.exec, remote, path, { method, body }, signal);
+    if (result.status < 200 || result.status >= 300)
+      throw new Error(`LXD instance write HTTP ${String(result.status)}`);
+    await waitLxdOperation(options.exec, remote, project, result.body, signal);
+  }
+
   /** A failed client call cannot establish whether the daemon committed creation. */
   async function createInstance(
     operation: 'create' | 'launch',
     image: string,
     name: string,
-    input: string | undefined,
+    config: Record<string, string> | undefined,
     signal: AbortSignal | undefined,
   ): Promise<void> {
     signal?.throwIfAborted();
     if (explicitRemote && !image.includes(':')) {
-      // The image observation and subsequent client command must name the same daemon.
+      // Read and create on the verified endpoint so no CLI alias lookup can change the source.
       await verifyLxdIdentity(options.exec, explicitRemote, project, connection?.remote);
       signal?.throwIfAborted();
       const suffix = `?project=${encodeURIComponent(project)}`;
@@ -391,6 +411,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
         options.exec,
         explicitRemote,
         `/1.0/images/aliases/${encodeURIComponent(image)}${suffix}`,
+        undefined,
+        signal,
       );
       let fingerprint: unknown;
       if (alias.status === 200) {
@@ -412,6 +434,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
           options.exec,
           explicitRemote,
           `/1.0/images/${encodeURIComponent(image)}${suffix}`,
+          undefined,
+          signal,
         );
         if (result.status === 404) throw new LxdImageNotFoundError(image);
         if (result.status !== 200) throw new Error(`LXD image read HTTP ${String(result.status)}`);
@@ -428,9 +452,29 @@ export function createLxdDriver(options: LxdDriverOptions) {
       } else throw new Error(`LXD alias read HTTP ${String(alias.status)}`);
       if (typeof fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(fingerprint))
         throw new Error('Invalid LXD image fingerprint');
-      image = fingerprint;
       signal?.throwIfAborted();
+      try {
+        await writeInstance(
+          explicitRemote,
+          `/1.0/instances${suffix}`,
+          'POST',
+          JSON.stringify({ name, config, source: { type: 'image', fingerprint } }),
+          signal,
+        );
+        if (operation === 'launch')
+          await writeInstance(
+            explicitRemote,
+            instancePath(name, true),
+            'PUT',
+            JSON.stringify({ action: 'start' }),
+            signal,
+          );
+      } catch {
+        throw new LxdCreateIndeterminateError(operation, name, project);
+      }
+      return;
     }
+    const input = creationInput(config);
     try {
       const result = await run({
         command: 'lxc',
@@ -604,8 +648,8 @@ export function createLxdDriver(options: LxdDriverOptions) {
   ): Promise<void> {
     validateNewInstanceName(name);
     validateImage(image);
-    const input = creationInput(options);
-    await createInstance('create', image, name, input, options?.signal);
+    const config = captureCreationConfig(options);
+    await createInstance('create', image, name, config, options?.signal);
   }
   const settingsOperations = {
     /**
@@ -1467,11 +1511,11 @@ export function createLxdDriver(options: LxdDriverOptions) {
     async launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       validateImage(image);
       validateNewInstanceName(name);
-      const input = creationInput(createOptions);
+      const config = captureCreationConfig(createOptions);
       const signal = createOptions?.signal;
       signal?.throwIfAborted();
       await fence(name);
-      await createInstance('launch', image, name, input, signal);
+      await createInstance('launch', image, name, config, signal);
     },
     /** Create an instance without starting it. */
     async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {

@@ -364,10 +364,9 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout:
-          request.command === 'curl'
-            ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: fingerprint } })}`
-            : '',
+        stdout: request.args?.at(-1)?.includes('/images/aliases/')
+          ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: fingerprint } })}`
+          : 'HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}',
         stderr: '',
       });
     };
@@ -378,7 +377,9 @@ describe('LXD lifecycle boundaries', () => {
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
     await driver.launch('base', 'ctr-1');
-    expect(calls[3]?.args).toContain(`node:${fingerprint}`);
+    expect(calls[3]?.args).toContain('--unix-socket');
+    expect(calls[3]?.args).toContain('/run/lxd/socket');
+    expect(calls[3]?.args?.at(-1)).toBe('http://lxd/1.0/instances?project=chosen');
   });
   it('keeps the exec instance after a flag value equal to the separator', async () => {
     const calls: ExecRequest[] = [];

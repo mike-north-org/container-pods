@@ -42,6 +42,13 @@ it('resolves a fingerprint prefix to the full fingerprint on the selected daemon
         stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { fingerprint } })}`,
         stderr: '',
       });
+    if (path.endsWith('/instances?project=chosen'))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}',
+        stderr: '',
+      });
     return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
   };
   const driver = createLxdDriver({
@@ -51,7 +58,9 @@ it('resolves a fingerprint prefix to the full fingerprint on the selected daemon
     connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
   await driver.create('aaaaaaaaaaaa', 'pod');
-  expect(calls.at(-1)?.args).toContain(`target:${fingerprint}`);
+  expect(calls.at(-1)?.stdin).toBe(
+    JSON.stringify({ name: 'pod', source: { type: 'image', fingerprint } }),
+  );
 });
 
 it('refuses image resolution when the selected client and endpoint disagree', async () => {
@@ -123,7 +132,7 @@ it.each([
 });
 
 it.each(['create', 'launch'] as const)(
-  'uses the resolved slash alias for %s',
+  'pins %s to the resolved image even when its fingerprint is also an alias',
   async (operation) => {
     const calls: ExecRequest[] = [];
     const fingerprint = 'a'.repeat(64);
@@ -132,13 +141,20 @@ it.each(['create', 'launch'] as const)(
       const observed = identityResponse(request);
       if (observed !== undefined)
         return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      const path = request.args?.at(-1);
+      // A second alias lookup would select a different image.
+      const target = path?.includes(`/aliases/${fingerprint}?`) ? 'b'.repeat(64) : fingerprint;
+      const body = path?.includes('/aliases/')
+        ? { metadata: { target } }
+        : path?.endsWith('/instances?project=chosen')
+          ? { type: 'async', operation: '/1.0/operations/create-pod' }
+          : path?.includes('/operations/create-pod/wait?')
+            ? { metadata: { status_code: 200 } }
+            : { type: 'sync' };
       return Promise.resolve({
         exitCode: 0,
         signal: null,
-        stdout:
-          request.command === 'curl'
-            ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: fingerprint } })}`
-            : '',
+        stdout: request.command === 'curl' ? `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify(body)}` : '',
         stderr: '',
       });
     };
@@ -148,8 +164,26 @@ it.each(['create', 'launch'] as const)(
       canStart: () => true,
       connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
-    await driver[operation]('images/alpine', 'pod');
+    await driver[operation]('images/alpine', 'pod', { config: { 'user.label': 'value' } });
     expect(calls[2]?.args?.at(-1)).toContain('/images/aliases/images%2Falpine?project=chosen');
-    expect(calls[3]?.args).toContain(`target:${fingerprint}`);
+    expect(calls.slice(3).map((call) => [call.command, call.args?.at(-1)])).toEqual([
+      ['curl', 'http://lxd/1.0/instances?project=chosen'],
+      ['curl', 'http://lxd/1.0/operations/create-pod/wait?project=chosen&timeout=45'],
+      ...(operation === 'launch'
+        ? [['curl', 'http://lxd/1.0/instances/pod/state?project=chosen']]
+        : []),
+    ]);
+    expect(calls[3]?.args).toContain('POST');
+    expect(calls[3]?.stdin).toBe(
+      JSON.stringify({
+        name: 'pod',
+        config: { 'user.label': 'value' },
+        source: { type: 'image', fingerprint },
+      }),
+    );
+    if (operation === 'launch') {
+      expect(calls[5]?.args).toContain('PUT');
+      expect(calls[5]?.stdin).toBe('{"action":"start"}');
+    }
   },
 );

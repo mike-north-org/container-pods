@@ -13,13 +13,13 @@ project: set `remote` to the lxc alias and `endpoint` to either a Unix socket
 path or an HTTPS URL and client certificate, key, and server certificate paths
 on the exec node. Conditional HTTP writes verify that the alias and endpoint
 identify the same daemon and principal before writing.
-Bare image references for create and launch resolve on that remote; explicitly
-qualified references such as `images:alpine` retain their named source.
-Bare aliases, fingerprints, and fingerprint prefixes are resolved through the
-endpoint to an exact fingerprint before creation. An absent image raises
-`LxdImageNotFoundError` before creation is dispatched. The client alias and
-endpoint must identify the same daemon, and its client configuration must remain
-stable during the operation.
+With an explicit connection, create and launch resolve bare aliases,
+fingerprints, and fingerprint prefixes on the verified endpoint and send the
+exact resolved fingerprint to that daemon's instance API. Launch starts the
+instance after creation completes. An absent image raises
+`LxdImageNotFoundError` before creation is dispatched. Explicitly qualified
+references such as `images:alpine` retain their named source through the CLI
+and fall outside this exact-image guarantee.
 
 ### Host tools
 

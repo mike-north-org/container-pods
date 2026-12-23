@@ -30,12 +30,18 @@ export function parseLxdHttpResponse(output: string, exitCode: number | null): L
   }
 }
 
+/** Conditional updates require an exact version. Creation and lifecycle writes carry JSON only. */
+type LxdWrite =
+  | { readonly method?: undefined; readonly etag: string; readonly body: string }
+  | { readonly method: 'POST' | 'PUT'; readonly body: string };
+
 /** Send a project-scoped request using a previously resolved remote. */
 export async function requestLxd(
   exec: Exec,
   remote: LxdRemote,
   path: string,
-  patch?: { readonly etag: string; readonly body: string },
+  write?: LxdWrite,
+  signal?: AbortSignal,
 ): Promise<LxdHttpResponse> {
   if (
     !(path.startsWith('/1.0/') || path.startsWith('/1.0?')) ||
@@ -44,11 +50,15 @@ export async function requestLxd(
     throw new Error('Invalid project-scoped LXD path');
   // Reject wildcard and weak validators: neither identifies the exact version read.
   // LXD emits a quoted hash: https://github.com/canonical/lxd/blob/main/lxd/response/response.go#L224-L231
-  if (patch && !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(patch.etag)) throw new Error('Invalid ETag');
+  const etag = write?.method === undefined ? write?.etag : undefined;
+  if (etag !== undefined && !/^"[\x21\x23-\x7e\x80-\xff]*"$/.test(etag))
+    throw new Error('Invalid ETag');
+  signal?.throwIfAborted();
+  const timeout = AbortSignal.timeout(60000);
   const result = await exec({
     command: 'curl',
     // Bound wrappers as well as curl, including descendants holding output pipes.
-    signal: AbortSignal.timeout(60000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
     killSignal: 'SIGKILL',
     killProcessGroup: true,
     args: [
@@ -66,12 +76,11 @@ export async function requestLxd(
       '--noproxy',
       '*',
       ...remote.curlArgs,
-      ...(patch
+      ...(write
         ? [
             '--request',
-            'PATCH',
-            '--header',
-            `If-Match: ${patch.etag}`,
+            write.method ?? 'PATCH',
+            ...(etag === undefined ? [] : ['--header', `If-Match: ${etag}`]),
             '--header',
             'Content-Type: application/json',
             '--data-binary',
@@ -80,7 +89,7 @@ export async function requestLxd(
         : []),
       `${remote.baseUrl}${path}`,
     ],
-    ...(patch ? { stdin: patch.body } : {}),
+    ...(write ? { stdin: write.body } : {}),
   });
   return parseLxdHttpResponse(result.stdout, result.exitCode);
 }
@@ -91,6 +100,7 @@ export async function waitLxdOperation(
   remote: LxdRemote,
   project: string,
   body: string,
+  signal?: AbortSignal,
 ): Promise<void> {
   const response: unknown = JSON.parse(body);
   if (typeof response !== 'object' || response === null || !('type' in response))
@@ -107,6 +117,8 @@ export async function waitLxdOperation(
     exec,
     remote,
     `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`,
+    undefined,
+    signal,
   );
   if (waited.status !== 200) throw new Error(`Operation wait HTTP ${String(waited.status)}`);
   const data: unknown = JSON.parse(waited.body);
