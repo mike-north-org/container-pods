@@ -20,7 +20,7 @@ import {
   dockerScope,
   type Scope,
 } from './scope.js';
-import { dispatch, option, DockerTransportError } from './transport.js';
+import { dockerFrameLimit, dispatch, option, DockerTransportError } from './transport.js';
 import { structuredRefusal, observeExecutor } from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
@@ -77,7 +77,8 @@ function forceOptions(o?: ForceOptions) {
   };
 }
 interface CreationOptions extends PodIdentityOptions {
-  /** Initial string entries published with the container. Labels are visible to Engine clients. */
+  /** Immutable creation keys. Labels are visible to Engine clients.
+   * The encoded label may occupy at most 2 MiB of the inspect response. */
   readonly metadata?: Readonly<Record<string, string>>;
 }
 
@@ -86,6 +87,12 @@ function creation(options?: CreationOptions) {
   const id = expected(options);
   const entries =
     options && 'metadata' in options ? metadataPairs(option(options, 'metadata')) : [];
+  // The compact inner object is a string in Engine JSON. Budget for
+  // Go's HTML and line-separator escaping and reserve half for other fields.
+  const label = JSON.stringify(Object.fromEntries(entries));
+  const encoded = JSON.stringify(label).replace(/[<>&\u2028\u2029]/gu, '\\u0000');
+  if (Buffer.byteLength(encoded) > dockerFrameLimit / 2)
+    throw new RangeError('Docker creation metadata exceeds the inspect budget');
   return { id, entries };
 }
 
@@ -113,8 +120,8 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
 }
 /**
  * Pass a unique, non-secret token in create or launch metadata. After failure,
- * resolveCreation reads the original label even if setMetadata has since
- * changed the view returned by get and list. Fence later calls with the
+ * resolveCreation reads the original label. Later metadata may add keys but
+ * cannot change a key published with the container. Fence later calls with the
  * observed instanceId. Absence cannot exclude a pending Engine create.
  * Full-ID addressing requires caller serialization and stable socket and state
  * directory authority. Each write needs a fresh grant confirming locality,

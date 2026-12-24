@@ -5,6 +5,7 @@
 import { expect, it, vi } from 'vitest';
 import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
+import { DockerTransportError } from '../../src/docker/transport.js';
 import { inspect } from 'node:util';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
@@ -114,7 +115,13 @@ it('C19 attributes a failed graceful request without force', async () => {
         .subarray(4)
         .toString();
       if (frame.includes('"action":"get"'))
-        return receipt({ name: 'pod', instanceId: id, metadata: [], rawStatus: 'running' });
+        return receipt({
+          name: 'pod',
+          instanceId: id,
+          creationCount: 0,
+          metadata: [],
+          rawStatus: 'running',
+        });
       if (frame.includes('"verb":"forceStop"')) forces++;
       if (prepared && frame.includes('"verb":"stop"')) {
         injected = true;
@@ -377,3 +384,47 @@ it('rejects unsafe initial metadata before the launch fence or dispatch', async 
   expect(canStart).not.toHaveBeenCalled();
   expect(exec).not.toHaveBeenCalled();
 });
+
+it('reserves half of inspect for other fields after JSON encodes the label twice', async () => {
+  const exec = vi.fn(() => receipt({ phase: 'verified', id }));
+  const d = dockerLifecycle({ ...config, exec });
+  const empty = JSON.stringify(JSON.stringify({ token: 't', value: '' })).length;
+  // Each quote becomes four bytes in the outer JSON string.
+  const quotes = '"'.repeat(Math.floor((2 * 1024 ** 2 - empty) / 4));
+  await d.create('example:tag', 'pod', { metadata: { token: 't', value: quotes } });
+  for (const value of [quotes + '"', '<'.repeat(360000), '"'.repeat(1100000)]) {
+    await expect(
+      d.create('example:tag', 'pod', { metadata: { token: 't', value } }),
+    ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
+  }
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
+it.each(['executor', 'parser', 'receipt'])(
+  'keeps only caller rejection identity on launch identity read (%s)',
+  async (mode) => {
+    const sentinel = Error('private text');
+    let calls = 0;
+    const driver = dockerLifecycle({
+      ...config,
+      canStartIdentity: () => true,
+      exec: async () => {
+        if (++calls === 1) return receipt({ phase: 'verified', id });
+        if (mode === 'executor') throw sentinel;
+        if (mode === 'receipt') return receipt({ unexpected: 'private text' });
+        const result = await receipt('private text');
+        result.stdoutBytes[4] = 33;
+        return result;
+      },
+    });
+    const failure: unknown = await driver
+      .launch('example:tag', 'pod')
+      .catch((error: unknown) => error);
+    expect(calls).toBe(2);
+    expect(failure).toMatchObject({ outcome: 'indeterminate' });
+    expect(inspect(failure)).not.toContain('private text');
+    if (mode === 'executor') expect((failure as Error).cause).toBe(sentinel);
+    else expect(inspect((failure as Error).cause)).not.toContain('private text');
+    if (mode === 'parser') expect((failure as Error).cause).toBeInstanceOf(DockerTransportError);
+  },
+);
