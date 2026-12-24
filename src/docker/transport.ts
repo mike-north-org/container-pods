@@ -1,5 +1,6 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
 import { admissionSource } from './admission-source.js';
+import { sampleSource } from './sample-source.js';
 import { lifecycleSource } from './lifecycle-source.js';
 import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
@@ -196,9 +197,11 @@ export async function dispatch(
             ? inspectSource
             : request.action === 'admission' || request.action === 'run'
               ? admissionSource
-              : request.action === 'lifecycle'
-                ? lifecycleSource
-                : scopeSource,
+              : request.action === 'samples'
+                ? sampleSource
+                : request.action === 'lifecycle'
+                  ? lifecycleSource
+                  : scopeSource,
           String(timeoutMs),
         ],
         cwd: '/',
