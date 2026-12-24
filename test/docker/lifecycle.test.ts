@@ -12,6 +12,7 @@ import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
 import { inspectDockerNode } from '../../src/docker/inspect.js';
+import { dockerApply } from '../../src/docker/memory.js';
 import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
 import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
@@ -44,14 +45,13 @@ function guarded<T extends ReturnType<typeof dockerLifecycle>>(
     },
   }) as T & Omit<PodDriver, keyof T>;
 }
-const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 29, 30];
+const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 27, 28, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  const deferred = [27, 28];
   // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
   const unsupported = [17, 18, 21, 22, 26];
   const fabricated = [7, 14, 15, 19, 31];
   expect(
-    [...cases, ...unsupported, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort(),
+    [...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort(),
   ).toEqual(podDriverConformance.map((c) => c.id).sort());
   expect(
     podDriverConformance
@@ -99,9 +99,20 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
       ...[pod, argv, settings]: Parameters<PodDriver['exec']>
     ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
-    const driver = guarded(
-      Object.assign(dockerLifecycle(config), dockerObservations(config), { exec: guest }),
-    );
+    let reads = 0;
+    const driver = guarded({
+      ...dockerLifecycle(config),
+      ...dockerObservations(config),
+      exec: guest,
+      apply: dockerApply({
+        ...config,
+        memorySwap: 'disabled',
+        exec: (req) => {
+          reads++;
+          return connection.exec(req);
+        },
+      }),
+    });
     let count = 0;
     const fenced = {
       driver: guarded(
@@ -359,7 +370,14 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
       } else if (number) {
         const test = podDriverConformance.find((c) => c.id === 'C' + String(number));
         if (!test) throw Error('Missing case');
-        await test.run({ driver, fenced, image, name, timeoutSeconds: 5 });
+        await test.run({
+          driver,
+          unsupportedApply: { key: 'unknown', writes: () => reads },
+          fenced,
+          image,
+          name,
+          timeoutSeconds: 5,
+        });
       } else {
         await driver.create(image, name);
         await driver.setMetadata(name, { binding: 'original' });
