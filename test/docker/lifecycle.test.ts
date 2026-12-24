@@ -3,9 +3,6 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
-import { mkdtemp, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
@@ -29,7 +26,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0])('lifecycle case %i',
     image = process.env.DOCKER_TEST_IMAGE;
   if (process.env.GITHUB_ACTIONS !== 'true' || !socket || !python || !image)
     throw Error('Missing hosted fixture');
-  const stateDirectory = await mkdtemp(join(tmpdir(), 'scope-'));
+  const stateDirectory = '/run/pod-private/state';
   const connection = { socket, python, exec: createLocalExec(), stateDirectory, timeoutMs: 15000 };
   const observed = await inspectDockerNode(connection);
   if (!('engine' in observed) || observed.engine.status !== 'observed')
@@ -38,7 +35,8 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0])('lifecycle case %i',
     ...connection,
     daemonId: observed.engine.id,
     namespace: 'case' + String(number),
-    exclusive: true,
+    dockerd: '/opt/pod-engine/usr/bin/dockerd',
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
     command: ['/fixture', 'exit'],
     stopSignal: 'USR1' as const,
     timeoutSeconds: 5,
@@ -87,6 +85,5 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0])('lifecycle case %i',
     for (const pod of await driver.list())
       if (pod.instanceId)
         await driver.forceRemove(pod.name, { expectedInstanceId: pod.instanceId });
-    await rm(stateDirectory, { recursive: true, force: true });
   }
 });
