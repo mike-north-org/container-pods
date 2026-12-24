@@ -119,16 +119,28 @@ function bytes(value: unknown) {
   return data.toString('base64') === value ? data : undefined;
 }
 
-/** Partial output can include daemon diagnostics and is never a guest result. */
-class UncertainExec extends Error {
+/** Partial output can include daemon diagnostics and is never a guest result. @internal */
+export class UncertainExec extends Error {
+  // Private storage keeps captured bytes out of default inspection and serialization.
+  readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
   /** This publication requires reconciliation before any new run grant. */
   readonly quiescent = false;
   constructor(
     readonly instanceId: string,
     cause: unknown,
-    readonly untrusted?: { stdout: Buffer; stderr: Buffer },
+    output?: { stdout: Buffer; stderr: Buffer },
   ) {
     super('Docker exec outcome is uncertain', { cause });
+    this.#output = output;
+  }
+  /**
+   * Return independent copies of unverified partial streams, or undefined
+   * when no bytes were reported. They may contain daemon text and anything
+   * the guest printed, including secrets. Do not log or persist them whole.
+   */
+  untrustedOutput() {
+    if (!this.#output) return undefined;
+    return { stdout: Buffer.from(this.#output.stdout), stderr: Buffer.from(this.#output.stderr) };
   }
 }
 

@@ -9,8 +9,18 @@ import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { it, expect } from 'vitest';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
-import { dockerRun, dockerAdmission } from '../../src/docker/admission.js';
+import { UncertainExec, dockerRun, dockerAdmission } from '../../src/docker/admission.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
+
+/** Require a helper receipt, since transport loss has no captured streams. */
+async function partial(call: Promise<unknown>) {
+  const error: unknown = await call.catch((e: unknown) => e);
+  if (!(error instanceof UncertainExec)) throw Error('Expected uncertain exec');
+  expect(error.outcome).toBe('indeterminate');
+  const output = error.untrustedOutput();
+  if (!output) throw Error('Expected partial output');
+  return output;
+}
 
 /** Insert barriers or failure points without replacing any Engine responses. */
 function instrument(anchor: string, replacement: string): Exec {
@@ -245,24 +255,18 @@ def inspect_exec(`,
         `    outputs[0].extend(b'exec attach failed: fault\\r\\n')
     diagnostic = b'exec attach failed'`,
       );
-      await expect(
-        dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed']),
-      ).rejects.toMatchObject({
-        outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.from('okexec attach failed: fault\r\n') },
-      });
+      expect(
+        await partial(dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed'])),
+      ).toMatchObject({ stdout: Buffer.from('okexec attach failed: fault\r\n') });
       return;
     }
     if (scenario === 'diagnostic') {
       for (const tty of [true, false])
-        await expect(
+        await partial(
           invoke(name, run, ['sh', '-c', 'printf "exec attach failed: fault" >&2; exit 126'], {
             tty,
           }),
-        ).rejects.toMatchObject({
-          outcome: 'indeterminate',
-          untrusted: expect.anything() as unknown,
-        });
+        );
       return;
     }
     if (scenario === 'success') {
@@ -480,10 +484,7 @@ def inspect_exec(`,
     if (scenario === 'final') {
       // Require the helper's rejection, so a timeout after skipping the
       // final run comparison cannot satisfy this test.
-      await expect(result).rejects.toMatchObject({
-        outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) },
-      });
+      expect(await partial(result)).toEqual({ stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) });
       expect(inspect('exec/' + (await marker(dir + '/registered')))).toMatchObject({
         Running: true,
       });

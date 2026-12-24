@@ -2,8 +2,9 @@
  * Caller authority and transport failure boundaries for exec admission.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { inspect, format } from 'node:util';
 import { expect, it, vi } from 'vitest';
-import { dockerAdmission } from '../../src/docker/admission.js';
+import { UncertainExec, dockerAdmission } from '../../src/docker/admission.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const id = 'a'.repeat(64);
@@ -123,4 +124,59 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
     quiescent: false,
     instanceId: id,
   });
+});
+it('keeps partial guest and daemon bytes out of default error representations', async () => {
+  const stdout = Buffer.from('guest-secret'),
+    stderr = Buffer.from('daemon-secret');
+  const body = Buffer.from(
+    JSON.stringify({
+      protocol: 1,
+      result: {
+        phase: 'sent',
+        stdout: stdout.toString('base64'),
+        stderr: stderr.toString('base64'),
+      },
+    }),
+  );
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length);
+  const admit = dockerAdmission({
+    ...config,
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+    exec: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        stdoutBytes: Buffer.concat([header, body]),
+      }),
+  });
+  const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
+  if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
+  expect(error).toMatchObject({ outcome: 'indeterminate', quiescent: false });
+  for (const printed of [
+    inspect(error),
+    format(error),
+    JSON.stringify(error),
+    String(error),
+    error.message,
+    error.stack ?? '',
+  ]) {
+    for (const bytes of [stdout, stderr]) {
+      for (const representation of [
+        bytes.toString(),
+        inspect(bytes),
+        JSON.stringify(bytes),
+        bytes.toString('base64'),
+      ])
+        expect(printed).not.toContain(representation);
+    }
+  }
+  const first = error.untrustedOutput();
+  if (!first) throw Error('Missing captured output');
+  expect(first).toEqual({ stdout, stderr });
+  first.stdout.fill(0);
+  first.stderr.fill(0);
+  expect(error.untrustedOutput()).toEqual({ stdout, stderr });
 });
