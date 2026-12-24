@@ -1,4 +1,8 @@
-/** Node-side Engine reads. No CLI configuration, forwarding proxy or redirect handling. */
+/**
+ * Node-side Engine reads without CLI configuration, forwarding proxies or redirects.
+ * The socket endpoint is trusted. HTTP/1.1 cannot attribute unsolicited responses
+ * arriving between the reuse check and the next send, so those are outside the guarantee.
+ */
 
 /**
  * Bounded HTTP/1.1 Engine JSON. Only plain chunks without extensions or trailers
@@ -121,7 +125,8 @@ def response(stream, array=False, expected=200, reuse=False):
     if code!=expected:
         raise HttpError(code)
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
-    require(not (reuse and closing))
+    if reuse:
+        return decode(body), closing
     return decode(body)
 
 def connected():
@@ -154,13 +159,15 @@ def inspect_engine():
     stage = 'version'
     try:
         with connected() as client, client.makefile('rb') as stream:
-            version = exchange(client,stream,b'/version')
+            version, closing = exchange(client,stream,b'/version')
             require(valid(version['Version']))
             minimum, maximum = version['MinAPIVersion'], version['ApiVersion']
             require(api(minimum) <= api(maximum))
             if not api(minimum) <= (1, 47) <= api(maximum):
                 return dict(status='unavailable', stage=stage, reason='unsupported-api',
                             minimumApi=minimum, maximumApi=maximum)
+            # Only compatible versions need a second exchange.
+            require(not closing)
             # No pipelining: preexisting bytes cannot answer the next request.
             # BufferedReader.peek also probes the socket, so never let it wait.
             client.setblocking(False)

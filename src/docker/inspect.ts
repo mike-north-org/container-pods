@@ -166,6 +166,8 @@ function engine(value: unknown): value is Engine | Unavailable {
 
 /**
  * A successful read describes the node, never authorizes a subsequent operation.
+ * The socket must serve a trusted Engine. Response attribution excludes servers
+ * sending unsolicited responses, even though the probe rejects detectable queued data.
  * State inspection may return unknown on macOS when a search-only ancestor
  * permits traversal but cannot be opened for reading during the no-follow walk.
  * @internal

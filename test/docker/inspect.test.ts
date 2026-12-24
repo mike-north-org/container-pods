@@ -361,6 +361,23 @@ it.each([
   expect(result).toMatchObject({ engine: { status: 'unavailable' } });
 });
 
+it('reports incompatible API bounds even when the server requests closure', async () => {
+  const reply = response(
+    JSON.stringify({ Version: '27', MinAPIVersion: '1.24', ApiVersion: '1.46' }),
+  ).replace('Content-Type:', 'Connection: close\r\nContent-Type:');
+  const { result, paths } = await scripted([reply]);
+  expect(paths).toEqual(['GET /version HTTP/1.1']);
+  expect(result).toMatchObject({
+    engine: {
+      status: 'unavailable',
+      stage: 'version',
+      reason: 'unsupported-api',
+      minimumApi: '1.24',
+      maximumApi: '1.46',
+    },
+  });
+});
+
 it('treats 304 representation length as metadata on a persistent connection', async () => {
   const { result } = await scripted(
     ['HTTP/1.1 304 Not Modified\r\nContent-Length: 1000\r\n\r\n'],
