@@ -642,8 +642,26 @@ def run_management():
         # Publication renames a complete stage into this slot. Concurrent
         # removal or replacement can make read_state fail; propagate that
         # uncertainty instead of converting a partial read into absence.
-        if entry(pod) is not None and name in os.listdir(root):
-            print(json.dumps(read_state(pod)))
+        before = entry(pod)
+        if before is not None and name in os.listdir(root):
+            pinned = None
+            try:
+                pinned = os.open(pod, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                held = os.fstat(pinned)
+                if (before.st_dev, before.st_ino) != (held.st_dev, held.st_ino):
+                    print('undecidable')
+                    return
+                state = read_state(pod)
+                after = entry(pod)
+                if after is None or name not in os.listdir(root) or (held.st_dev, held.st_ino) != (after.st_dev, after.st_ino):
+                    print('undecidable')
+                else:
+                    print(json.dumps(state))
+            except (FileNotFoundError, ValueError, NotADirectoryError):
+                print('undecidable')
+            finally:
+                if pinned is not None:
+                    os.close(pinned)
         return
     if operation == 'list':
         with os.scandir(root) as entries:

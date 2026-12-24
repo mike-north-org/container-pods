@@ -2,6 +2,20 @@ import { describe, expect, it } from 'vitest';
 import { resolveCreation } from '../../src/creation-resolution.js';
 
 describe('creation token observations', () => {
+  it('reports an undecidable committed-slot observation', async () => {
+    expect(
+      await resolveCreation(
+        {
+          kind: 'bare-linux',
+          get: () => Promise.resolve(undefined),
+          observeCreation: () => Promise.resolve('undecidable' as const),
+        },
+        'work',
+        'token',
+        'mine',
+      ),
+    ).toEqual({ status: 'undecidable' });
+  });
   it('distinguishes absence, a matching token, and another pod while retaining identity', async () => {
     const pod = {
       name: 'work',

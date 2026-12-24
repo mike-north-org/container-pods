@@ -96,7 +96,7 @@ export interface BareDriver extends PodDriver {
   /** Discriminates the host command and prioritization semantics. */
   readonly kind: 'bare-macos' | 'bare-linux';
   /** Observe only the committed slot for creation recovery, without recovering its journal. */
-  observeCreation(name: string): Promise<PodInfo | undefined>;
+  observeCreation(name: string): Promise<PodInfo | undefined | 'undecidable'>;
   /**
    * Publish a stopped pod with the supplied metadata. To resolve an uncertain
    * outcome, choose a unique token before creation and use {@link resolveCreation}
@@ -282,6 +282,7 @@ function createBareDriver(
     async observeCreation(name) {
       validateInstanceName(name);
       const encoded = await fs('creation-read', name);
+      if (encoded.trim() === 'undecidable') return 'undecidable';
       return encoded === '' ? undefined : info(name, parseBareState(encoded, platform));
     },
     async create(image, name, options) {

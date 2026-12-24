@@ -165,6 +165,36 @@ export function runBareIntegration(
       expect(await driver.get('WORK')).toBeUndefined();
     });
 
+    it('does not attribute a differently cased replacement to a creation observation', async () => {
+      await driver.create(image, 'work', { metadata: { token: 'same' } });
+      const ready = join(directory, 'observing');
+      const proceed = join(directory, 'continue');
+      const observing = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'creation-read'
+              ? injectBareSource(
+                  request,
+                  '    directory(place)',
+                  `    if operation == 'creation-read':\n        write_exclusive(${JSON.stringify(ready)}, b'')\n        while entry(${JSON.stringify(proceed)}) is None:\n            time.sleep(.01)\n    directory(place)`,
+                )
+              : request,
+          ),
+      });
+      const observation = resolveCreation(observing, 'work', 'token', 'same');
+      try {
+        await vi.waitFor(() => lstat(ready), { timeout: 2000 });
+        await driver.remove('work');
+        await driver.create(image, 'WORK', { metadata: { token: 'same' } });
+      } finally {
+        await writeFile(proceed, '');
+      }
+      expect((await observation).status).toBe('undecidable');
+    });
+
     it('publishes initial metadata with both stopped and running pods', async () => {
       await driver.create(image, 'work', { metadata: { 'user.token': 'first' } });
       expect((await driver.get('work'))?.metadata).toEqual({ 'user.token': 'first' });
@@ -436,6 +466,7 @@ export function runBareIntegration(
       const creating = pair.first.create(image, 'work');
       await pair.entered;
       let presented: string | undefined;
+      const contention = join(directory, 'contention');
       const fenced = create({
         python,
         root,
@@ -444,14 +475,24 @@ export function runBareIntegration(
           presented = pod.instanceId;
           return true;
         },
-        exec: async (request) => {
-          const result = exec(request);
-          if (request.args?.[5] === 'read') await pair.proceed();
-          return result;
-        },
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'read'
+              ? injectBareSource(
+                  request,
+                  '        except FileExistsError:',
+                  `        except FileExistsError:\n            if operation == 'read' and entry(${JSON.stringify(contention)}) is None:\n                write_exclusive(${JSON.stringify(contention)}, b'')`,
+                )
+              : request,
+          ),
       });
-      await fenced.start('work');
-      await creating;
+      const starting = fenced.start('work');
+      try {
+        await vi.waitFor(() => lstat(contention), { timeout: 2000 });
+      } finally {
+        await pair.proceed();
+      }
+      await Promise.all([starting, creating]);
       expect(presented).toBe((await driver.get('work'))?.instanceId);
       expect(presented).toBeTruthy();
     });
