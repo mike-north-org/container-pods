@@ -11,11 +11,12 @@ import { isPodName } from '../pod-name.js';
 import {
   requireAuthority,
   DockerUnsupportedError,
+  DockerIndeterminateError,
   bindScope,
   dockerScope,
   type Scope,
 } from './scope.js';
-import { dispatch, option } from './transport.js';
+import { dispatch, option, DockerTransportError } from './transport.js';
 
 interface Options extends Scope {
   /** Preserve image defaults or replace both command vectors. */
@@ -33,7 +34,7 @@ function check(ok: unknown): asserts ok {
   if (!ok) throw TypeError('Invalid Docker lifecycle request');
 }
 function seconds(value: unknown) {
-  check(typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+  check(typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
   return value;
 }
 function expected(options?: PodIdentityOptions) {
@@ -75,7 +76,47 @@ type Methods = Pick<
   | 'remove'
   | 'forceRemove'
 >;
-/** Compose lifecycle with the immutable scope used for observations. @internal */
+/** Evidence for one complete invocation, including both legs of launch or restart. */
+type Outcome = 'not-applied' | 'failed' | 'indeterminate';
+class DockerMutationError extends Error {
+  constructor(
+    readonly outcome: Outcome,
+    cause: unknown,
+    readonly reason = 'operation',
+  ) {
+    super('Docker lifecycle mutation ' + outcome, { cause });
+  }
+}
+function canonical(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+/** Keep shared fence and replacement error identities for callers using instanceof. */
+function mutation<A extends unknown[]>(perform: (...args: A) => Promise<void>) {
+  return async (...args: A) => {
+    try {
+      await perform(...args);
+    } catch (error) {
+      if (error instanceof DockerIndeterminateError)
+        throw Object.assign(error, { outcome: 'indeterminate' as const });
+      if (error instanceof DockerMutationError) throw error;
+      if (
+        error instanceof PodReplacedError ||
+        error instanceof StartRefusedError ||
+        error instanceof DockerUnsupportedError
+      ) {
+        throw Object.assign(error, { outcome: 'not-applied' as const });
+      }
+      throw new DockerMutationError('not-applied', error);
+    }
+  };
+}
+/**
+ * Full-ID addressing requires caller serialization and stable socket and state
+ * directory authority. Each write needs a fresh grant confirming locality,
+ * exclusivity and quiescence. Reconcile indeterminate effects before granting
+ * another mutation. Fences run outside the lock and may refuse either step.
+ * @internal
+ */
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {
   const { connection, base, authorize: grant } = bindScope(input);
   const scope = dockerScope(input);
@@ -104,24 +145,46 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     authorize(name);
     requireAuthority(grant, name, base.dockerd);
     const request = { ...base, action: 'lifecycle', name, verb, expected: id, ...extra };
-    const result = await dispatch(connection, request);
-    if (result === 'unsupported') throw new DockerUnsupportedError();
-    if (
-      id !== undefined &&
-      typeof result === 'object' &&
-      result !== null &&
-      Object.hasOwn(result, 'replaced')
-    ) {
-      const actual = option(result, 'replaced');
-      check(actual === null || typeof actual === 'string');
-      throw new PodReplacedError(id, actual ?? undefined);
+    const result = await dispatch(connection, request).catch((error: unknown) => {
+      throw new DockerMutationError(
+        error instanceof DockerTransportError ? 'indeterminate' : 'not-applied',
+        error,
+      );
+    });
+    // An invalid receipt provides no evidence about whether the write ran.
+    if (typeof result === 'object' && result !== null && Object.hasOwn(result, 'phase')) {
+      const receipt = result as Record<string, unknown>;
+      const phase = receipt.phase;
+      if (Object.keys(receipt).length !== 2)
+        throw new DockerMutationError('indeterminate', new DockerTransportError());
+      if (phase === 'verified' && canonical(receipt.id) && (id === undefined || receipt.id === id))
+        return receipt.id;
+      if (phase === 'preflight') {
+        if (Object.hasOwn(receipt, 'replaced')) {
+          const actual = receipt.replaced;
+          if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
+            throw new PodReplacedError(id, actual ?? undefined);
+        } else {
+          if (receipt.reason === 'unsupported') throw new DockerUnsupportedError();
+          if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')
+            throw new DockerMutationError('indeterminate', new DockerTransportError());
+          throw new DockerMutationError(
+            'not-applied',
+            Error('Docker lifecycle preflight rejected'),
+          );
+        }
+      }
+      if (phase === 'refused' && verb === 'start' && receipt.status === 304)
+        throw new DockerMutationError('failed', Error('Engine reported already started'));
+      if (phase === 'sent' || phase === 'acknowledged') {
+        throw new DockerMutationError(
+          'indeterminate',
+          Error('Docker mutation ' + phase),
+          receipt.reason === 'timeout' ? 'timeout' : 'operation',
+        );
+      }
     }
-    check(
-      typeof result === 'string' &&
-        /^[a-f0-9]{64}$/.test(result) &&
-        (id === undefined || result === id),
-    );
-    return result;
+    throw new DockerMutationError('indeterminate', new DockerTransportError());
   }
   async function create(image: string, name: string) {
     check(
@@ -135,22 +198,34 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
-    if (!identity) await fence(name);
-    const actual = (await scope.get(name))?.instanceId;
+    if (!identity) {
+      await fence(name);
+      return write(name, verb, id, { timeout });
+    }
+    const observed = await dispatch(connection, { ...base, action: 'identity', name });
+    check(observed === null || canonical(observed));
+    const actual = observed ?? undefined;
     if (id !== undefined && actual !== id) throw new PodReplacedError(id, actual);
     check(actual);
-    if (identity) await fence(name, actual);
+    await fence(name, actual);
     return write(name, verb, actual, { timeout });
   }
-  return {
-    ...scope,
+  /** Once the first write succeeds, even a local refusal leaves a partial effect. */
+  async function finish(name: string, id: string) {
+    try {
+      await admit(name, 'start', id);
+    } catch (error) {
+      throw new DockerMutationError('indeterminate', error);
+    }
+  }
+  const methods: Methods = {
     async create(image, name) {
       await create(image, name);
     },
     async launch(image, name) {
       await fence(name);
       const id = await create(image, name);
-      await admit(name, 'start', id);
+      await finish(name, id);
     },
     async start(name, o) {
       await admit(name, 'start', expected(o));
@@ -160,7 +235,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     },
     async restart(name, o) {
       const id = await admit(name, 'stop', expected(o));
-      await admit(name, 'start', id);
+      await finish(name, id);
     },
     async stop(name, o) {
       await write(name, 'stop', expected(o), { timeout: seconds(option(o, 'timeoutSeconds')) });
@@ -177,5 +252,19 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     async forceRemove(name, o) {
       await write(name, 'forceRemove', expected(o));
     },
+  };
+  return {
+    ...scope,
+    setMetadata: mutation(scope.setMetadata),
+    create: mutation(methods.create),
+    launch: mutation(methods.launch),
+    start: mutation(methods.start),
+    restart: mutation(methods.restart),
+    resume: mutation(methods.resume),
+    stop: mutation(methods.stop),
+    pause: mutation(methods.pause),
+    forceStop: mutation(methods.forceStop),
+    remove: mutation(methods.remove),
+    forceRemove: mutation(methods.forceRemove),
   };
 }

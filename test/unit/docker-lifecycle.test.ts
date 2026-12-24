@@ -50,9 +50,8 @@ it('pins the observed identity across a fence and rejects a replacement', async 
     const data = Buffer.from(r.stdin ?? '')
       .subarray(4)
       .toString();
-    if (data.includes('"action":"get"'))
-      return receipt({ name: 'pod', instanceId: id, metadata: [], rawStatus: 'created' });
-    return receipt({ replaced: 'b'.repeat(64) });
+    if (data.includes('"action":"identity"')) return receipt(id);
+    return receipt({ phase: 'preflight', replaced: 'b'.repeat(64) });
   });
   const fence = vi.fn(() => true);
   await expect(
@@ -88,7 +87,7 @@ it('C19 attributes a failed graceful request without force', async () => {
         injected = true;
         return Promise.reject(Error('lost'));
       }
-      return receipt(id);
+      return receipt({ phase: 'verified', id });
     },
   });
   await contract.run({
@@ -100,6 +99,74 @@ it('C19 attributes a failed graceful request without force', async () => {
       prepared = true;
     },
     forceStopAttempts: () => forces,
-    isInjectedStopFailure: (error) => injected && error instanceof DockerTransportError,
+    isInjectedStopFailure: (error) =>
+      injected && error instanceof Error && error.cause instanceof DockerTransportError,
+  });
+});
+it('validates grace before dispatch and sends legacy admission straight to the lock', async () => {
+  const exec = vi.fn(() => receipt({ phase: 'verified', id }));
+  const driver = dockerLifecycle({ ...config, exec });
+  await expect(driver.stop('pod', { timeoutSeconds: 0 })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(exec).not.toHaveBeenCalled();
+  await driver.start('pod');
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it.each([id, 'bad', 42])('rejects invalid replacement receipts %s', async (replaced) => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase: 'preflight', replaced }),
+  });
+  await expect(driver.forceRemove('pod', { expectedInstanceId: id })).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
+});
+it.each([
+  ['preflight', 'not-applied'],
+  ['sent', 'indeterminate'],
+  ['acknowledged', 'indeterminate'],
+] as const)('classifies %s', async (phase, outcome) => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase, reason: 'operation' }),
+  });
+  await expect(driver.remove('pod')).rejects.toMatchObject({ outcome });
+});
+it('preserves the second fence denial as a cause after publication', async () => {
+  let calls = 0;
+  const driver = dockerLifecycle({
+    ...config,
+    canStart: () => ++calls === 1,
+    exec: () => receipt({ phase: 'verified', id }),
+  });
+  await expect(driver.launch('example:tag', 'pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: expect.any(StartRefusedError) as unknown,
+  });
+});
+it('classifies a lost delete reply and a structured start refusal separately', async () => {
+  const lost = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
+  await expect(lost.remove('pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: expect.any(DockerTransportError) as unknown,
+  });
+  const refused = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase: 'refused', status: 304 }),
+  });
+  await expect(refused.start('pod')).rejects.toMatchObject({ outcome: 'failed' });
+});
+it('classifies metadata evidence at the composed boundary', async () => {
+  const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
+  await expect(driver.setMetadata('pod', {})).rejects.toMatchObject({ outcome: 'indeterminate' });
+});
+it('does not let contradictory replacement fields prove a preflight refusal', async () => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase: 'preflight', replaced: null, id }),
+  });
+  await expect(driver.remove('pod', { expectedInstanceId: id })).rejects.toMatchObject({
+    outcome: 'indeterminate',
   });
 });

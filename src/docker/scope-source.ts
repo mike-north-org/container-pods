@@ -1,7 +1,7 @@
 /** Node-local critical sections for Docker inventory and private metadata. */
 import { engineSource } from './engine-source.js';
 
-/** Never mutate Engine here. Only an authorized metadata merge creates files. @internal */
+/** Shared Engine preflight and stable locks for metadata and lifecycle writes. @internal */
 export const scopePrelude =
   engineSource +
   String.raw`
@@ -20,7 +20,7 @@ directory = None
 
 def unsupported():
     require(not dispatched)
-    reply('unsupported')
+    reply(dict(phase='preflight',reason='unsupported') if action=='lifecycle' else 'unsupported')
     sys.exit(0)
 
 def verify_peer(client):
@@ -157,7 +157,7 @@ def checked(item):
     labels = strings(item['Config']['Labels'])
     binding = labels.get(label+'state')
     if binding is None:
-        if action=='metadata':
+        if writing:
             unsupported()
     elif binding!=root_identity():
         unsupported()
@@ -230,6 +230,8 @@ def observe(name, expected=None, preflight=False):
         if status in ('running','created','exited','paused','restarting','dead'):
             require(flags==[status in ('paused','running','restarting'),status=='paused',
                             status=='restarting',status=='dead'])
+        if action=='identity':
+            return ident
         if action=='pending':
             require(status in ('running','created','exited','paused','restarting','dead','removing'))
             return status in ('restarting','removing')
@@ -255,7 +257,7 @@ export const scopeSource =
 if action=='list':
     reply([observe(name, row) for name,row in inventory().items()])
 else:
-    require(action in ('get','pending','metadata'))
+    require(action in ('get','pending','identity','metadata'))
     expected = None
     if writing:
         try:

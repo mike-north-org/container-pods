@@ -23,6 +23,22 @@ def inspect(ident, labels):
     require(state['Dead'] is False and state['Restarting'] is False)
     return item
 
+# Only the mutating request can supply direct proof of a refusal.
+acknowledged = False
+class AlreadyStarted(Exception):
+    pass
+
+def mutate(path,method,payload=b'',expected=204):
+    global acknowledged
+    try:
+        result = read_engine(path,method,payload,expected)
+    except HttpError as error:
+        if verb=='start' and path.endswith(b'/start') and error.args==(304,):
+            raise AlreadyStarted()
+        raise
+    acknowledged = True
+    return result
+
 def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
@@ -49,7 +65,7 @@ def create():
         # Nonempty Cmd prevents image command inheritance.
         body.update(Entrypoint=[''], Cmd=argv)
     require(argv and argv[0])
-    result = read_engine(containers+b'create?name='+(prefix[1:]+name).encode(),
+    result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)
     ident = result['Id']
     require(re.fullmatch('[a-f0-9]{64}',ident))
@@ -65,7 +81,7 @@ def transition():
         return create()
     actual = selected[0] if selected else None
     if 'expected' in request and request['expected']!=actual:
-        return dict(replaced=actual)
+        return dict(phase='preflight',replaced=actual)
     ident, labels = selected
     item = inspect(ident,labels)
     status = item['State']['Status']
@@ -74,10 +90,8 @@ def transition():
         force = verb=='forceRemove'
         require(force or status in ('created','exited'))
         query = b'?force=true&v=false' if force else b'?force=false&v=false'
-        read_engine(path+query,b'DELETE',expected=204)
+        mutate(path+query,b'DELETE')
         require(name not in inventory(name))
-        if label+'state' not in labels:
-            return ident
         try:
             os.unlink(partition+'.'+ident+'.json',dir_fd=directory)
         except FileNotFoundError:
@@ -100,15 +114,51 @@ def transition():
         endpoint,goal = (b'/unpause' if status=='paused' else b'/start'),'running'
     else:
         raise ValueError()
-    deadline = time.monotonic()+request.get('timeout',0)
-    read_engine(path+endpoint,b'POST',expected=204)
-    while inspect(ident,labels)['State']['Status']!=goal:
-        require(verb=='stop' and time.monotonic()<deadline)
-        time.sleep(min(0.05,max(0,deadline-time.monotonic())))
-    return ident
+    if verb!='stop':
+        mutate(path+endpoint,b'POST')
+        require(inspect(ident,labels)['State']['Status']==goal)
+        return ident
+    return graceful(path+endpoint,ident,labels)
 
-# Reject a foreign root before creating a lock. Repeat selection under the lock.
-inventory(name)
-with locked(name):
-    reply(transition())
+# Interrupt blocked socket reads as well as polling. Never extend the original
+# management watchdog, even if an individual grace period is longer.
+class GraceExpired(BaseException):
+    pass
+
+def expire(*_):
+    raise GraceExpired()
+
+def graceful(endpoint,ident,labels):
+    duration = request['timeout']
+    deadline = time.monotonic()+duration
+    remaining = signal.getitimer(signal.ITIMER_REAL)[0]
+    if duration < remaining:
+        signal.signal(signal.SIGALRM,expire)
+        signal.setitimer(signal.ITIMER_REAL,max(0.000001,deadline-time.monotonic()))
+    mutate(endpoint,b'POST')
+    while time.monotonic()<deadline:
+        status = inspect(ident,labels)['State']['Status']
+        if time.monotonic()>=deadline:
+            break
+        if status=='exited':
+            return ident
+        time.sleep(min(0.05,max(0,deadline-time.monotonic())))
+    raise GraceExpired()
+
+def outcome():
+    try:
+        # Reject unbound targets before creating a lock, then select again under it.
+        inventory(name)
+        with locked(name):
+            result = transition()
+        if type(result) is dict:
+            return result
+        return dict(phase='verified',id=result)
+    except AlreadyStarted:
+        return dict(phase='refused',status=304)
+    except (GraceExpired,Exception) as error:
+        phase = 'acknowledged' if acknowledged else 'sent' if dispatched else 'preflight'
+        return dict(phase=phase,reason='timeout' if isinstance(error,GraceExpired) else 'operation')
+
+reply(outcome())
 `;
