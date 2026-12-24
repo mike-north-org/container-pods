@@ -52,6 +52,8 @@ it
     'terminal registration',
     'binary',
     'descendant',
+    'missing trailer',
+    'drained descendant',
     'raw',
     'diagnostic',
     'late diagnostic',
@@ -75,6 +77,8 @@ it
     throw Error('Hosted Engine required');
   const dir = await mkdtemp('/run/admission-');
   const config = {
+    guestPython: '/usr/bin/python3.12',
+    drainTimeoutMs: 1000,
     socket,
     python,
     daemonId,
@@ -143,8 +147,8 @@ it
 def inspect_exec(`,
               )
               .replace(
-                '        finish()',
-                `        finish()
+                '        guest_code = finish()',
+                `        guest_code = finish()
         open('${dir}/eof','w').close()`,
               )
               .replace(
@@ -194,6 +198,28 @@ def inspect_exec(`,
       expect(inspect('exec/' + (await marker(dir + '/registration')))).toMatchObject({
         Pid: 0,
         Running: false,
+      });
+      return;
+    }
+    if (scenario === 'drained descendant') {
+      const result = await dockerAdmission({ ...config, drainTimeoutMs: 8000 })(name, run, [
+        '/fixture',
+        'descendant',
+      ]);
+      expect(result).toMatchObject({ stdout: 'prefixsuffix', exitCode: 0 });
+      return;
+    }
+    if (scenario === 'missing trailer') {
+      // Remove exactly the supervisor trailer at a valid Engine boundary.
+      const exec = instrument(
+        '        code = decode_guest(',
+        '        del wire[0][-45:]\n        code = decode_guest(',
+      );
+      await expect(
+        dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'printf ok']),
+      ).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        untrusted: { stdout: Buffer.from('ok') },
       });
       return;
     }
@@ -248,7 +274,7 @@ def inspect_exec(`,
         dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed']),
       ).rejects.toMatchObject({
         outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.from('okexec attach failed: fault\r\n') },
+        untrusted: { stdout: Buffer.from('ok') },
       });
       return;
     }
@@ -304,6 +330,12 @@ def inspect_exec(`,
       const key = await marker(dir + '/pid');
       expect(inspect('exec/' + key)).toMatchObject({ Running: true, ContainerID: id });
       await failure;
+      // The helper can reject the missing trailer before the delayed write
+      // reaches the router and causes its independent failure status.
+      for (let i = 0; i < 200; i++) {
+        if (!(inspect('exec/' + key) as { Running: boolean }).Running) break;
+        await delay(20);
+      }
       expect(inspect('exec/' + key)).toMatchObject({ Running: false, ExitCode: 126 });
       return;
     }

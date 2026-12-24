@@ -58,6 +58,8 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
     if (!('engine' in observed) || observed.engine.status !== 'observed')
       throw Error('Missing Engine');
     const config = {
+      guestPython: '/usr/bin/python3.12',
+      drainTimeoutMs: 1000,
       ...connection,
       daemonId: observed.engine.id,
       namespace: 'case' + String(number),

@@ -74,7 +74,12 @@ mkdir -p guest/bin
 cp fixture guest/
 cp /bin/dash guest/bin/sh
 cp /usr/bin/cat /usr/bin/id guest/bin/
-for program in guest/bin/*; do
+# Use the runner's system interpreter and standard library for the guest
+# supervisor, independently of the host helper's Python version.
+mkdir -p guest/usr/bin guest/usr/lib
+cp /usr/bin/python3.12 guest/usr/bin/
+cp -r /usr/lib/python3.12 guest/usr/lib/
+for program in guest/bin/* guest/usr/bin/python3.12 /usr/lib/python3.12/lib-dynload/*.so; do
   ldd "$program" | awk '/=> \// {print $3} $1 ~ /^\// {print $1}' | xargs -r cp -L --parents -t guest/
 done
 tar -C guest -cf fixture.tar .
