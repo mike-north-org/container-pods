@@ -46,7 +46,7 @@ int main(int argc, char **argv) {
         }
         return 126;
     }
-    if (signal(SIGUSR1, strcmp(argv[1], "ignore") == 0 ? SIG_IGN : finish) == SIG_ERR)
+    if (signal(SIGUSR1, (!strcmp(argv[1], "exit") || !strcmp(argv[1], "cache")) ? finish : SIG_IGN) == SIG_ERR)
         return 3;
     /* Charge file cache to this cgroup independently of anonymous memory. */
     if (strcmp(argv[1], "cache") == 0) {

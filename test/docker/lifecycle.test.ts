@@ -194,6 +194,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
             .cpuNanoseconds,
         ).toBe(2n ** 64n - 1n);
         for (const change of [
+          "stats['os_type']='windows'",
           "stats['name']='/different'",
           "stats['read']='2000-01-01T00:00:00Z'",
           "stats['id']='0'*64",
@@ -245,14 +246,13 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
         const expectedInstanceId = (await driver.get(name))?.instanceId;
         if (!expectedInstanceId) throw Error('Missing original');
         await driver.remove(name);
-        const observe = dockerObservations(config);
-        await expect(observe.samples(name, { expectedInstanceId })).rejects.toBeInstanceOf(
+        await expect(driver.samples(name, { expectedInstanceId })).rejects.toBeInstanceOf(
           PodReplacedError,
         );
         await driver.launch(image, name);
         const actualInstanceId = (await driver.get(name))?.instanceId;
         expect(actualInstanceId).toBeTruthy();
-        await expect(observe.samples(name, { expectedInstanceId })).rejects.toMatchObject({
+        await expect(driver.samples(name, { expectedInstanceId })).rejects.toMatchObject({
           name: 'PodReplacedError',
           expectedInstanceId,
           actualInstanceId,

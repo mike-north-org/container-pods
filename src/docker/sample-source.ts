@@ -50,6 +50,8 @@ def empty_stats(stats):
     return {}
 
 def counters(stats,ident,name,token):
+    # Windows CPU totals use 100-nanosecond units. Only Linux counters apply.
+    require(stats.get('os_type','linux')=='linux')
     require(stats['id']==ident and stats['name']==prefix+name)
     if stats['read']=='0001-01-01T00:00:00Z':
         return empty_stats(stats)
