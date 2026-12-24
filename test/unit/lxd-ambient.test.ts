@@ -56,12 +56,24 @@ describe('ambient LXD CLI selection', () => {
     await driver.execTerminal('example', ['sh']);
     await driver.exec('example', ['true'], { cwd: '/work', env: { LABEL: 'value' } });
     const guide = readFileSync('docs/lxd-driver.md', 'utf8');
-    for (const call of calls) {
-      expect(guide).toContain(`lxc ${(call.args ?? []).join(' ')}`);
-    }
+    // The guide's complete command block is the contract, including order and executable.
+    const block = guide
+      .split(
+        'These calls use `example` as the instance name and show a 12-second timeout:\n\n```text\n',
+      )[1]
+      ?.split('\n```')[0];
+    expect(block).toBeDefined();
+    const lines = block?.split('\n') ?? [];
+    expect(calls).toHaveLength(24);
+    expect(lines).toHaveLength(calls.length + 1);
+    expect(lines.slice(0, -1)).toEqual(
+      calls.map((call) => [call.command, ...(call.args ?? [])].join(' ')),
+    );
     await driver.export('example', '/tmp/example.tar');
     expect(calls.at(-1)?.args?.[1]).toContain('lxc export --instance-only "$1" "$stage/archive"');
-    expect(guide).toContain('lxc export --instance-only NAME STAGING_PATH');
+    expect(calls).toHaveLength(25);
+    expect(calls.at(-1)?.command).toBe('sh');
+    expect(lines.at(-1)).toBe('lxc export --instance-only NAME STAGING_PATH');
   });
   it('rejects option-shaped operands and regex lookup names before dispatch', async () => {
     const calls: ExecRequest[] = [];
