@@ -251,9 +251,8 @@ describe('ambient LXD CLI selection', () => {
       canStart: () => true,
     });
     await expect(driver.requireInstance('example')).rejects.toMatchObject({
-      name: 'LxdInstanceNotFoundError',
+      name: 'LxdAmbientInstanceNotFoundError',
       instanceName: 'example',
-      project: undefined,
     });
     expect(calls).toHaveLength(1);
   });
@@ -290,7 +289,7 @@ describe('ambient LXD CLI selection', () => {
       canStart: () => true,
     });
     await expect(driver.get('example')).rejects.toMatchObject({
-      name: 'LxdWrongInstanceTypeError',
+      name: 'LxdAmbientWrongInstanceTypeError',
       instanceName: 'example',
       actualType: 'virtual-machine',
     });

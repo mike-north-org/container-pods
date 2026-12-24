@@ -44,6 +44,8 @@ export {
   StartRefusedError,
   LxdInventoryError,
   LxdWrongInstanceTypeError,
+  LxdAmbientWrongInstanceTypeError,
+  LxdAmbientInstanceNotFoundError,
   LxdInstanceNotFoundError,
   LxdImageNotFoundError,
 } from './lxd-driver.js';

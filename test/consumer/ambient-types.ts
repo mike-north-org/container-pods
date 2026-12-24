@@ -9,12 +9,10 @@ declare const exec: Exec;
 const takesString = (value: string): string => value;
 takesString(new LxdInstanceNotFoundError('example', 'project').project);
 takesString(new LxdWrongInstanceTypeError('example', 'project', 'virtual-machine').project);
-export const unknownProject: undefined = new LxdInstanceNotFoundError('example', undefined).project;
-export const unknownTypeProject: undefined = new LxdWrongInstanceTypeError(
-  'example',
-  undefined,
-  'virtual-machine',
-).project;
+export function caught(error: unknown): void {
+  if (error instanceof LxdInstanceNotFoundError) takesString(error.project);
+  if (error instanceof LxdWrongInstanceTypeError) takesString(error.project);
+}
 const ambient: AmbientLxdConnection = { kind: 'ambient-cli' };
 
 // Ambient selection is explicit and does not require a project.

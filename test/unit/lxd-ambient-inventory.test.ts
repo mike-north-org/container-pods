@@ -12,13 +12,18 @@ describe('ambient exact inventory', () => {
     expect(result?.instanceId).toBeUndefined();
   });
 
-  it('retains a reported project on a wrong-type error', () => {
+  it('does not attach a reported project to an ambient wrong-type error', () => {
     expect(() =>
       parseAmbientExactInventory(
         JSON.stringify([{ name: 'example', type: 'virtual-machine', project: 'chosen' }]),
         'example',
       ),
-    ).toThrow(expect.objectContaining({ project: 'chosen', actualType: 'virtual-machine' }));
+    ).toThrow(
+      expect.objectContaining({
+        name: 'LxdAmbientWrongInstanceTypeError',
+        actualType: 'virtual-machine',
+      }),
+    );
   });
 
   it('rejects a row without a valid name before selecting an exact match', () => {

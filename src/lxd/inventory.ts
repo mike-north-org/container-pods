@@ -82,11 +82,10 @@ export function parseAmbientExactInventory(output: string, name: string): PodInf
   if (matching.length > 1) throw new LxdInventoryError('ambiguous');
   const entry = matching[0];
   if (!entry) return undefined;
-  const project = typeof entry['project'] === 'string' ? entry['project'] : undefined;
   if (entry['type'] !== 'container') {
     if (typeof entry['type'] !== 'string' || !/^[a-z][a-z0-9-]*$/.test(entry['type']))
       throw new LxdInventoryError('invalid-response');
-    throw new LxdWrongInstanceTypeError(name, project, entry['type']);
+    throw new LxdAmbientWrongInstanceTypeError(name, entry['type']);
   }
   return parseInventory(JSON.stringify([entry]))[0];
 }
@@ -100,15 +99,26 @@ export class LxdInventoryError extends Error {
 }
 
 /** An exact instance exists but is not a container. */
-export class LxdWrongInstanceTypeError<P extends string | undefined = string> extends Error {
+export class LxdWrongInstanceTypeError extends Error {
   constructor(
     readonly instanceName: string,
     /** Project reported by the server, if known. */
-    readonly project: P,
+    readonly project: string,
     readonly actualType: string,
   ) {
     super(`LXD instance ${instanceName} is ${actualType}`);
     this.name = 'LxdWrongInstanceTypeError';
+  }
+}
+
+/** An ambient observation found a non-container without establishing project context. */
+export class LxdAmbientWrongInstanceTypeError extends Error {
+  constructor(
+    readonly instanceName: string,
+    readonly actualType: string,
+  ) {
+    super(`LXD instance ${instanceName} is ${actualType}`);
+    this.name = 'LxdAmbientWrongInstanceTypeError';
   }
 }
 

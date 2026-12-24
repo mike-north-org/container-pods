@@ -4,7 +4,6 @@ import { parse } from 'yaml';
 import { StartRefusedError, type PodIdentityOptions } from '../pod-driver.js';
 import { captureCreationConfig, validateImage } from './creation-input.js';
 import {
-  LxdInstanceNotFoundError,
   type AmbientLxdDriverOptions,
   type LxdCreateOptions,
   type LxdDriver,
@@ -46,6 +45,14 @@ function rejected(
   reason: LxdAmbientUnsupportedReason,
 ): Promise<never> {
   return Promise.reject(new LxdAmbientUnsupportedError(operation, reason));
+}
+
+/** Build the complete ambient facade without resolving a remote or project. */
+export class LxdAmbientInstanceNotFoundError extends Error {
+  constructor(readonly instanceName: string) {
+    super(`LXD instance ${instanceName} not found`);
+    this.name = 'LxdAmbientInstanceNotFoundError';
+  }
 }
 
 /** Build the complete ambient facade without resolving a remote or project. */
@@ -164,7 +171,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     get,
     async requireInstance(name) {
       const instance = await get(name);
-      if (!instance) throw new LxdInstanceNotFoundError(name, undefined);
+      if (!instance) throw new LxdAmbientInstanceNotFoundError(name);
       return instance;
     },
     // These operations need project context, conditional writes, or multiple commands.

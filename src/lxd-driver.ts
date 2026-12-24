@@ -21,6 +21,8 @@ import {
 } from './lxd/volume-identity.js';
 import { configuredEnvironment, diskDefinition, proxyDefinition } from './lxd/template-config.js';
 export { LxdInventoryError, LxdWrongInstanceTypeError } from './lxd/inventory.js';
+export { LxdAmbientWrongInstanceTypeError } from './lxd/inventory.js';
+export { LxdAmbientInstanceNotFoundError } from './lxd/ambient-driver.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import { requestLxd, waitLxdOperation } from './lxd/http.js';
 import { requireConditionalInstanceWrites, UnsupportedLxdVersionError } from './lxd/version.js';
@@ -95,11 +97,10 @@ function creationInput(config: Record<string, string> | undefined): string | und
 }
 
 /** A successful exact inventory observation found no instance. */
-export class LxdInstanceNotFoundError<P extends string | undefined = string> extends Error {
+export class LxdInstanceNotFoundError extends Error {
   constructor(
     readonly instanceName: string,
-    /** Known project, or undefined when the ambient client did not report it. */
-    readonly project: P,
+    readonly project: string,
   ) {
     super(`LXD instance ${instanceName} not found`);
     this.name = 'LxdInstanceNotFoundError';
