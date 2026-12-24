@@ -1,5 +1,5 @@
 /** Explicit connections must never fall back to another image remote. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLxdDriver, LxdCreateIndeterminateError } from '../../src/lxd-driver.js';
 import { UnsupportedLxdVersionError } from '../../src/lxd/version.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
@@ -18,6 +18,42 @@ function identityResponse(request: ExecRequest, extensions = identity.api_extens
     return `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { ...identity, api_extensions: extensions } })}`;
   return undefined;
 }
+
+it('retains the exact executor rejection after a creation deadline', async () => {
+  const deadline = new AbortController();
+  const reason = new Error('deadline');
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  try {
+    const exec: Exec = (request) => {
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      if (request.args?.at(-1)?.includes('/images/aliases/'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: 'a'.repeat(64) } })}`,
+          stderr: '',
+        });
+      deadline.abort(reason);
+      return Promise.reject(request.signal?.reason);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    const error: unknown = await driver.create('base', 'pod').catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
+    expect(error).toMatchObject({
+      outcome: 'indeterminate',
+      cause: { message: 'LXD operation timed out', cause: reason },
+    });
+  } finally {
+    timeout.mockRestore();
+  }
+});
 
 it.each([
   { status: 403, outcome: 'failed' },

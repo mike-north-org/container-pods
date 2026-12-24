@@ -8,8 +8,8 @@ import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invo
 
 /** A single HTTP request exhausted its time budget. */
 export class LxdRequestTimeoutError extends Error {
-  constructor() {
-    super('LXD operation timed out');
+  constructor(cause?: unknown) {
+    super('LXD operation timed out', cause === undefined ? undefined : { cause });
   }
 }
 /** A completed asynchronous operation returned a failure from the daemon. */
@@ -161,7 +161,7 @@ export async function requestLxd(
   const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
     (error: unknown) => {
       if (timeout.aborted && error === timeout.reason)
-        throw markLibraryError(new LxdRequestTimeoutError());
+        throw markLibraryError(new LxdRequestTimeoutError(error));
       // A rejected write has already crossed the dispatch boundary; retain its exact cause.
       if (write) throw error;
       signal?.throwIfAborted();
