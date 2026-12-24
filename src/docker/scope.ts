@@ -22,6 +22,8 @@ export interface Scope extends DockerConnection {
    * publication non-quiescent even after PID 1 exits and ExecIDs clears.
    * A grant issued earlier cannot cover it. Withhold start, restart and
    * resume until reconciled, then issue a fresh grant.
+   * Thrown errors are preserved as the cause of a not-applied failure.
+   * Their diagnostics belong to the caller and may appear in logs.
    */
   authorize?: (name: string) => false | { local: boolean; exclusive: boolean; quiescent: boolean };
 }

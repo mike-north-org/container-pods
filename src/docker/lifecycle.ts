@@ -27,9 +27,9 @@ interface Options extends Scope {
   stopSignal: 'TERM' | 'INT' | 'HUP' | 'QUIT' | 'USR1' | 'USR2';
   /** Grace period for restart. */
   timeoutSeconds: number;
-  /** Legacy admission before any executor call. */
+  /** Legacy admission before any executor call. Thrown errors are preserved as causes. */
   canStart: (name: string) => boolean | Promise<boolean>;
-  /** Opt into observation before admission. */
+  /** Opt into observation before admission. Thrown errors are preserved as causes. */
   canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 function check(ok: unknown): asserts ok {

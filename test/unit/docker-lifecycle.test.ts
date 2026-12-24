@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
+import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { DockerIndeterminateError } from '../../src/docker/scope.js';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
@@ -247,4 +248,23 @@ it('classifies executor rejection after submitting DELETE as uncertain without r
         .toString(),
     ),
   ).toMatchObject({ action: 'lifecycle', verb: 'remove' });
+});
+it('preserves callback causes even when their type describes an uncertain write', async () => {
+  const cause = new DockerIndeterminateError('caller diagnostic');
+  const fail = () => {
+    throw cause;
+  };
+  const exec = vi.fn(() => receipt(false));
+  const input = { ...config, exec, authorize: fail, canStart: fail };
+  for (const call of [
+    () => dockerLifecycle(input).start('pod'),
+    () => dockerLifecycle(input).remove('pod'),
+    () => dockerScope(input).setMetadata('pod', { key: 'value' }),
+  ]) {
+    const error: unknown = await call().catch((e: unknown) => e);
+    expect(error).toMatchObject({ outcome: 'not-applied' });
+    if (!(error instanceof Error)) throw Error('Expected rejection');
+    expect(error.cause).toBe(cause);
+  }
+  expect(exec).not.toHaveBeenCalled();
 });

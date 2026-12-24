@@ -5,6 +5,7 @@
 import { inspect, format } from 'node:util';
 import { expect, it, vi } from 'vitest';
 import { UncertainExec, dockerAdmission } from '../../src/docker/admission.js';
+import { DockerTransportError } from '../../src/docker/transport.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const id = 'a'.repeat(64);
@@ -125,6 +126,68 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
     instanceId: id,
   });
 });
+/** Reject extra fields even when inspection encodes bytes as numeric properties. */
+function checkDefaultError(error: UncertainExec) {
+  const fields = {
+    outcome: 'indeterminate',
+    reason: 'operation',
+    instanceId: id,
+    quiescent: false,
+  };
+  expect(Reflect.ownKeys(error).sort()).toEqual(
+    [...Object.keys(fields), 'cause', 'message', 'stack'].sort(),
+  );
+  expect(JSON.parse(JSON.stringify(error))).toStrictEqual(fields);
+  expect(error.message).toBe('Docker mutation indeterminate');
+  expect(error.cause).toBeInstanceOf(DockerTransportError);
+  if (!(error.cause instanceof DockerTransportError)) throw Error('Missing cause');
+  expect(Reflect.ownKeys(error.cause).sort()).toEqual(['message', 'name', 'stack']);
+  expect(error.cause.name).toBe('DockerTransportError');
+  expect(error.cause.message).toBe('Docker node transport failed or returned an invalid receipt');
+  expect(error.cause).not.toHaveProperty('cause');
+}
+it.each(['reject', 'malformed'])('limits library diagnostics on %s', async (scenario) => {
+  const bytes = new Uint8Array([222, 173, 190, 239]);
+  const failure = Object.assign(new DockerTransportError(), {
+    stdout: bytes,
+    cause: Error('guest-secret'),
+  });
+  const admit = dockerAdmission({
+    ...config,
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+    exec: () =>
+      scenario === 'reject'
+        ? Promise.reject(failure)
+        : Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stdout: 'guest-secret',
+            stderr: 'daemon-secret',
+            stdoutBytes: Buffer.from(bytes),
+          }),
+  });
+  const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
+  if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
+  checkDefaultError(error);
+  expect(error.untrustedOutput()).toBeUndefined();
+  expect(inspect(error)).not.toContain('guest-secret');
+});
+it('preserves authorization diagnostics without claiming dispatch', async () => {
+  const cause = Object.assign(new DockerTransportError(), { stdout: new Uint8Array([1, 2]) });
+  const exec = vi.fn(() => Promise.reject(Error('unexpected')));
+  const admit = dockerAdmission({
+    ...config,
+    exec,
+    authorize: () => {
+      throw cause;
+    },
+  });
+  const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
+  expect(error).toMatchObject({ outcome: 'not-applied' });
+  if (!(error instanceof Error)) throw Error('Expected rejection');
+  expect(error.cause).toBe(cause);
+  expect(exec).not.toHaveBeenCalled();
+});
 it('keeps partial guest and daemon bytes out of default error representations', async () => {
   const stdout = Buffer.from('guest-secret'),
     stderr = Buffer.from('daemon-secret');
@@ -154,7 +217,7 @@ it('keeps partial guest and daemon bytes out of default error representations', 
   });
   const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
   if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
-  expect(error).toMatchObject({ outcome: 'indeterminate', quiescent: false });
+  checkDefaultError(error);
   for (const printed of [
     inspect(error),
     format(error),
@@ -168,6 +231,7 @@ it('keeps partial guest and daemon bytes out of default error representations', 
         bytes.toString(),
         inspect(bytes),
         JSON.stringify(bytes),
+        JSON.stringify(new Uint8Array(bytes)),
         bytes.toString('base64'),
       ])
         expect(printed).not.toContain(representation);
@@ -176,6 +240,11 @@ it('keeps partial guest and daemon bytes out of default error representations', 
   const first = error.untrustedOutput();
   if (!first) throw Error('Missing captured output');
   expect(first).toEqual({ stdout, stderr });
+  const second = error.untrustedOutput();
+  if (!second) throw Error('Missing second capture');
+  const streams = [first.stdout, first.stderr, second.stdout, second.stderr];
+  expect(new Set(streams.map((stream) => stream.buffer)).size).toBe(4);
+  for (const stream of streams) expect(stream.buffer.byteLength).toBe(stream.length);
   first.stdout.fill(0);
   first.stderr.fill(0);
   expect(error.untrustedOutput()).toEqual({ stdout, stderr });

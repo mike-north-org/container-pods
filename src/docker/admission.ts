@@ -127,10 +127,9 @@ export class UncertainExec extends Error {
   readonly quiescent = false;
   constructor(
     readonly instanceId: string,
-    cause: unknown,
     output?: { stdout: Buffer; stderr: Buffer },
   ) {
-    super('Docker exec outcome is uncertain', { cause });
+    super('Docker exec outcome is uncertain', { cause: new DockerTransportError() });
     this.#output = output;
   }
   /**
@@ -140,7 +139,13 @@ export class UncertainExec extends Error {
    */
   untrustedOutput() {
     if (!this.#output) return undefined;
-    return { stdout: Buffer.from(this.#output.stdout), stderr: Buffer.from(this.#output.stderr) };
+    // Pooled copies can expose other streams through the backing ArrayBuffer.
+    const { stdout, stderr } = this.#output;
+    const out = Buffer.alloc(stdout.length),
+      err = Buffer.alloc(stderr.length);
+    stdout.copy(out);
+    stderr.copy(err);
+    return { stdout: out, stderr: err };
   }
 }
 
@@ -201,7 +206,7 @@ export function dockerAdmission(input: Scope) {
         });
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)
-          throw markLibraryError(new UncertainExec(publication, error));
+          throw markLibraryError(new UncertainExec(publication));
         throw error;
       }
       if (result && typeof result === 'object') {
@@ -237,7 +242,7 @@ export function dockerAdmission(input: Scope) {
             };
           }
           throw markLibraryError(
-            new UncertainExec(expected, new DockerTransportError(), {
+            new UncertainExec(expected, {
               stdout: stdoutBytes,
               stderr: stderrBytes,
             }),
@@ -254,7 +259,7 @@ export function dockerAdmission(input: Scope) {
             throw structuredRefusal(Error('Engine refused exec registration'));
         }
       }
-      throw markLibraryError(new UncertainExec(run.instanceId, new DockerTransportError()));
+      throw markLibraryError(new UncertainExec(run.instanceId));
     },
     (error): error is Error =>
       error instanceof UncertainExec ||
