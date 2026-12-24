@@ -17,7 +17,8 @@ import {
   type Scope,
 } from './scope.js';
 import { dispatch, option, DockerTransportError } from './transport.js';
-import { structuredRefusal, wrapMutation } from '../invocation-boundary.js';
+import { structuredRefusal, observeExecutor } from '../invocation-boundary.js';
+import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 
 interface Options extends Scope {
@@ -27,9 +28,9 @@ interface Options extends Scope {
   stopSignal: 'TERM' | 'INT' | 'HUP' | 'QUIT' | 'USR1' | 'USR2';
   /** Grace period for restart. */
   timeoutSeconds: number;
-  /** Legacy admission before any executor call. */
+  /** Legacy admission before any executor call. Thrown errors are preserved as causes. */
   canStart: (name: string) => boolean | Promise<boolean>;
-  /** Opt into observation before admission. */
+  /** Opt into observation before admission. Thrown errors are preserved as causes. */
   canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 function check(ok: unknown): asserts ok {
@@ -90,7 +91,7 @@ function canonical(value: unknown): value is string {
 }
 /** Keep shared fence and replacement error identities for callers using instanceof. */
 function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Promise<void>) {
-  return wrapMutation(
+  return dockerMutation(
     `docker.${name}`,
     (_boundary, ...args: A) => perform(...args),
     (error): error is Error =>
@@ -129,10 +130,18 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   }
   async function fence(name: string, id?: string) {
     authorize(name);
-    const allowed: unknown = identity
-      ? await identity(id === undefined ? { name } : { name, instanceId: id })
-      : await legacy(name);
-    if (allowed !== true) throw markLibraryError(new StartRefusedError(name));
+    try {
+      const allowed: unknown = await observeExecutor(async () =>
+        identity ? identity(id === undefined ? { name } : { name, instanceId: id }) : legacy(name),
+      );
+      if (allowed !== true) throw new StartRefusedError('Docker pod');
+    } catch (cause) {
+      if (types.isProxy(cause) || !(cause instanceof StartRefusedError)) throw cause;
+      // A caller's message can contain secrets or invoke a throwing getter.
+      const refusal = new StartRefusedError('Docker pod');
+      Object.defineProperty(refusal, 'cause', { value: cause, configurable: true, writable: true });
+      throw markLibraryError(refusal);
+    }
   }
   async function write(name: string, verb: string, id?: string, extra: object = {}) {
     authorize(name);
@@ -237,7 +246,6 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   };
   return {
     ...scope,
-    setMetadata: mutation('setMetadata', scope.setMetadata),
     create: mutation('create', methods.create),
     launch: mutation('launch', methods.launch),
     start: mutation('start', methods.start),

@@ -3,7 +3,12 @@ import type { GuestExecOptions } from '../pod-driver.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
-import { mutationCheckpoint, structuredRefusal, wrapMutation } from '../invocation-boundary.js';
+import {
+  mutationCheckpoint,
+  structuredRefusal,
+  isExecutorRejection,
+} from '../invocation-boundary.js';
+import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
@@ -119,16 +124,36 @@ function bytes(value: unknown) {
   return data.toString('base64') === value ? data : undefined;
 }
 
-/** Partial output can include daemon diagnostics and is never a guest result. */
-class UncertainExec extends Error {
+/** Partial output can include daemon diagnostics and is never a guest result. @internal */
+export class UncertainExec extends Error {
+  // Private storage keeps captured bytes out of default inspection and serialization.
+  readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
   /** This publication requires reconciliation before any new run grant. */
   readonly quiescent = false;
   constructor(
     readonly instanceId: string,
-    cause: unknown,
-    readonly untrusted?: { stdout: Buffer; stderr: Buffer },
+    output?: { stdout: Buffer; stderr: Buffer },
+    rejection?: { cause: unknown },
   ) {
-    super('Docker exec outcome is uncertain', { cause });
+    super('Docker exec outcome is uncertain', {
+      cause: rejection ? rejection.cause : new DockerTransportError(),
+    });
+    this.#output = output;
+  }
+  /**
+   * Return independent copies of unverified partial streams, or undefined
+   * when no bytes were reported. They may contain daemon text and anything
+   * the guest printed, including secrets. Do not log or persist them whole.
+   */
+  untrustedOutput() {
+    if (!this.#output) return undefined;
+    // Pooled copies can expose other streams through the backing ArrayBuffer.
+    const { stdout, stderr } = this.#output;
+    const out = Buffer.alloc(stdout.length),
+      err = Buffer.alloc(stderr.length);
+    stdout.copy(out);
+    stderr.copy(err);
+    return { stdout: out, stderr: err };
   }
 }
 
@@ -138,6 +163,10 @@ class UncertainExec extends Error {
  * command exits, the Engine can cut the stream. Bytes can be lost even when
  * the exit status is normal. The Engine emits exec_die after its stream wait,
  * so the interval between that event and EOF cannot identify a cutoff.
+ *
+ * Classified errors preserve callback failures as causes. Default inspection
+ * omits causes and providerDiagnostic, which can contain untrusted text.
+ * Read untrustedOutput() explicitly for partial attachment bytes.
  *
  * Trust the direct Engine to return this registration. Inspect cannot
  * distinguish substitutions with identical visible fields but different
@@ -157,7 +186,7 @@ class UncertainExec extends Error {
  */
 export function dockerAdmission(input: Scope) {
   const { base, connection, authorize } = bindScope(input);
-  return wrapMutation(
+  return dockerMutation(
     'docker.admission',
     async (
       _boundary,
@@ -189,7 +218,13 @@ export function dockerAdmission(input: Scope) {
         });
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)
-          throw markLibraryError(new UncertainExec(publication, error));
+          throw markLibraryError(
+            new UncertainExec(
+              publication,
+              undefined,
+              isExecutorRejection(error) ? { cause: error } : undefined,
+            ),
+          );
         throw error;
       }
       if (result && typeof result === 'object') {
@@ -225,7 +260,7 @@ export function dockerAdmission(input: Scope) {
             };
           }
           throw markLibraryError(
-            new UncertainExec(expected, new DockerTransportError(), {
+            new UncertainExec(expected, {
               stdout: stdoutBytes,
               stderr: stderrBytes,
             }),
@@ -242,7 +277,7 @@ export function dockerAdmission(input: Scope) {
             throw structuredRefusal(Error('Engine refused exec registration'));
         }
       }
-      throw markLibraryError(new UncertainExec(run.instanceId, new DockerTransportError()));
+      throw markLibraryError(new UncertainExec(run.instanceId));
     },
     (error): error is Error =>
       error instanceof UncertainExec ||

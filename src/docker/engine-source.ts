@@ -21,9 +21,14 @@ LIMIT = 4*1024*1024
 # Version checking precedes any filesystem probes or socket activity.
 python = '.'.join(map(str, sys.version_info[:3]))
 
+diagnostic = None
+
 def reply(result):
     # The receiver checks compact UTF-8 encoding to reject duplicate keys.
-    data = json.dumps(dict(protocol=1, result=result), ensure_ascii=False,
+    envelope = dict(protocol=1,result=result)
+    if diagnostic is not None:
+        envelope['providerDiagnostic'] = diagnostic
+    data = json.dumps(envelope, ensure_ascii=False,
                       separators=(',', ':'), allow_nan=False).encode()
     if len(data)>LIMIT: raise ValueError()
     sys.stdout.buffer.write(len(data).to_bytes(4, 'big') + data)
@@ -58,7 +63,8 @@ request = decode(frame)
 require(request['protocol']==1 and request['operation'] in ('inspect','scope'))
 
 class HttpError(Exception):
-    """Expose only the validated final status."""
+    """Status drives classification. Only the JSON message may accompany it."""
+    message = None
 
 def response(stream, array=False, expected=200, reuse=False, streaming=None):
     closing = False
@@ -136,7 +142,16 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
             if not count:
                 break
     if code!=expected:
-        raise HttpError(code)
+        error = HttpError(code)
+        if code>=400 and headers.get(b'content-type',b'').split(b';')[0]==b'application/json':
+            try:
+                message = decode(body).get('message')
+                if type(message) is str:
+                    message.encode('utf-8')
+                    error.message = message
+            except (ValueError,RecursionError):
+                pass
+        raise error
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
     if reuse:
         return decode(body), closing
@@ -162,7 +177,13 @@ def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     client.sendall(method+b' '+path+b' HTTP/1.1\r\nHost: localhost\r\n'+headers+b'\r\n'+payload)
     if path==b'/version':
         return response(stream,reuse=True)
-    return response(stream,path.startswith(b'/v1.47/containers/json?'),expected)
+    try:
+        return response(stream,path.startswith(b'/v1.47/containers/json?'),expected)
+    except HttpError as error:
+        global diagnostic
+        if method!=b'GET':
+            diagnostic = error.message
+        raise
 
 def read_engine(path,method=b'GET',payload=b'',expected=200):
     with connected() as client, client.makefile('rb') as stream:

@@ -3,8 +3,9 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
+import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
-import { DockerIndeterminateError } from '../../src/docker/scope.js';
+import { inspect } from 'node:util';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -178,6 +179,40 @@ it('wraps frozen fence refusals without changing the caller error', async () => 
   expect(exec).not.toHaveBeenCalled();
   expect(refusal).not.toHaveProperty('outcome');
 });
+it.each(['private', 'throwing'])('isolates a %s fence message on typed refusal', async (mode) => {
+  const refusal = new StartRefusedError('guest-secret');
+  const read = vi.fn(() => {
+    throw Error('message getter invoked');
+  });
+  if (mode === 'throwing') Object.defineProperty(refusal, 'message', { get: read });
+  const exec = vi.fn(() => receipt(false));
+  const driver = dockerLifecycle({
+    ...config,
+    exec,
+    canStart: () => {
+      throw refusal;
+    },
+  });
+  const error: unknown = await driver.start('pod').catch((cause: unknown) => cause);
+  expect(read).not.toHaveBeenCalled();
+  if (!(error instanceof StartRefusedError)) throw Error('Expected typed refusal');
+  expect(error.message).toBe('Start refused for Docker pod');
+  expect(error.stack).not.toContain('guest-secret');
+  expect(inspect(error)).not.toContain('guest-secret');
+  expect(read).not.toHaveBeenCalled();
+  expect(error.cause).toBe(refusal);
+  expect(Object.keys(error)).not.toContain('cause');
+  expect(error).toHaveProperty('outcome', 'not-applied');
+  expect(exec).not.toHaveBeenCalled();
+});
+it('uses fixed text on boolean fence denial', async () => {
+  const driver = dockerLifecycle({ ...config, exec: () => receipt(false), canStart: () => false });
+  await expect(driver.start('sensitive-pod')).rejects.toMatchObject({
+    message: 'Start refused for Docker pod',
+    cause: { message: 'Start refused for Docker pod' },
+    outcome: 'not-applied',
+  });
+});
 it('preserves the second fence denial after publication', async () => {
   let calls = 0;
   const driver = dockerLifecycle({
@@ -247,4 +282,24 @@ it('classifies executor rejection after submitting DELETE as uncertain without r
         .toString(),
     ),
   ).toMatchObject({ action: 'lifecycle', verb: 'remove' });
+});
+it('preserves callback causes even when their type describes an uncertain write', async () => {
+  const cause = new DockerIndeterminateError('caller diagnostic');
+  const fail = () => {
+    throw cause;
+  };
+  const exec = vi.fn(() => receipt(false));
+  const input = { ...config, exec, authorize: fail, canStart: fail };
+  for (const call of [
+    () => dockerLifecycle(input).start('pod'),
+    () => dockerLifecycle(input).remove('pod'),
+    () => dockerScope(input).setMetadata('pod', { key: 'value' }),
+  ]) {
+    const error: unknown = await call().catch((e: unknown) => e);
+    expect(error).toMatchObject({ outcome: 'not-applied' });
+    if (!(error instanceof Error)) throw Error('Expected rejection');
+    expect(error.cause).toBe(cause);
+    expect(inspect(error)).not.toContain('caller diagnostic');
+  }
+  expect(exec).not.toHaveBeenCalled();
 });
