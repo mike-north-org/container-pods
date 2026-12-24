@@ -666,6 +666,21 @@ describe('ambient LXD CLI selection', () => {
     ]);
   });
 
+  it('rejects an archive that could be parsed as a remote selector', async () => {
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    };
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
+    await expect(driver.import('remote:', 'example', 'pool')).rejects.toThrow(TypeError);
+    expect(calls).toEqual([]);
+  });
+
   it('reads a configured device address with one native CLI call', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {

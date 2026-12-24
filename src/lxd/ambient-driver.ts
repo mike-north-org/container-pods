@@ -297,7 +297,14 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     },
     async import(archive, name, storage) {
       validateInstanceName(name);
-      if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-'))
+      // LXD interprets a colon-terminated first operand as a remote selector.
+      if (
+        !archive ||
+        archive.startsWith('-') ||
+        archive.endsWith(':') ||
+        !storage ||
+        storage.startsWith('-')
+      )
         throw new TypeError('Invalid archive path or storage pool');
       await command(['import', '--storage', storage, '--', archive, name]);
     },
