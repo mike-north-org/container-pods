@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 /** Reject early failures and any cleanup failure alongside the intended one. */
 export function assertExpectedFailure(error) {
   const expected =
-    'Template launch failed: {"kind":"create","status":"failed","error":"induced failure after instance creation"}';
+    'Template launch failed: {"kind":"create","status":"failed","error":"Template step failed","providerDiagnostic":"induced failure after instance creation"}';
   if (
     !(error instanceof AggregateError) ||
     error.errors.length !== 1 ||
