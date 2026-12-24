@@ -143,7 +143,18 @@ it.each(['callback', 'descriptor'])(
   },
 );
 it('keeps unsupported namespaces independent and requires a fresh complete grant', async () => {
-  const exec = vi.fn<(r: ExecRequest) => Promise<never>>(() => Promise.reject(Error()));
+  const body = Buffer.from(JSON.stringify({ protocol: 1, result: 'enforced' }));
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length);
+  const exec = vi.fn(() =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: '',
+      stderr: '',
+      stdoutBytes: Buffer.concat([header, body]),
+    }),
+  );
   const authorize = vi.fn(() => ({ local: true, exclusive: true, quiescent: true }));
   const apply = dockerApply({ ...config, exec, authorize });
   for (const action of ['set', 'clear'] as const) {
@@ -173,7 +184,8 @@ it('keeps unsupported namespaces independent and requires a fresh complete grant
     expect((await apply('pod', request(64 * mib))).memoryMax?.status).toBe('unsupported');
   }
   expect(exec).not.toHaveBeenCalled();
-  await apply('pod', request(64 * mib));
+  expect((await apply('pod', request(64 * mib))).memoryMax).toEqual({ status: 'enforced' });
+  expect(exec).toHaveBeenCalledTimes(1);
   authorize.mockReturnValueOnce({ ...grant, quiescent: false });
   expect((await apply('pod', request(64 * mib))).memoryMax?.status).toBe('unsupported');
   expect(exec).toHaveBeenCalledTimes(1);
