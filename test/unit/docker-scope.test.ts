@@ -121,3 +121,10 @@ it('requires new authority after lost publication evidence', async () => {
   await expect(scope.setMetadata('A', {})).rejects.toBeInstanceOf(DockerUnsupportedError);
   expect(exec).toHaveBeenCalledTimes(1);
 });
+it('rejects oversized metadata before dispatch with a definite validation error', async () => {
+  const exec = fake(true);
+  await expect(
+    dockerScope({ ...config, exec }).setMetadata('A', { large: 'x'.repeat(4 * 1024 * 1024) }),
+  ).rejects.toBeInstanceOf(RangeError);
+  expect(exec).not.toHaveBeenCalled();
+});

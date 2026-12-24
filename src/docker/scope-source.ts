@@ -43,7 +43,7 @@ def verify_peer(client):
         unsupported()
 
 def verify_root(info):
-    # The operator publishes one path and filesystem identity in daemon configuration.
+    # Pin the supplied directory before comparing it with immutable container labels.
     global directory
     try:
         if writing:
@@ -59,10 +59,6 @@ def verify_root(info):
             os.close(directory)
             directory = child
         private(directory, True)
-        st = os.fstat(directory)
-        key = 'org.container-pods.state='
-        require([v for v in info['Labels'] if v.startswith(key)]==
-                [key+str(st.st_dev)+':'+str(st.st_ino)+':'+root])
     except (OSError,AttributeError,ValueError,TypeError,KeyError):
         unsupported()
 
@@ -150,9 +146,19 @@ def publish(path, data):
 prefix = '/cp.'+namespace+'.'
 label = 'org.container-pods.'
 
+def root_identity():
+    st = os.fstat(directory)
+    return str(st.st_dev)+':'+str(st.st_ino)
+
 def checked(item):
     ident = item['Id']
     labels = strings(item['Config']['Labels'])
+    binding = labels.get(label+'state')
+    if binding is None:
+        if action=='metadata':
+            unsupported()
+    elif binding!=root_identity():
+        unsupported()
     name = labels[label+'name']
     require(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',name))
     require(item['Name']==prefix+name and labels[label+'namespace']==namespace)
@@ -203,6 +209,8 @@ def observe(name, expected=None, preflight=False):
     from contextlib import nullcontext
     with (nullcontext(True) if preflight else locked(name)) as acquired:
         if not acquired:
+            # Contention alone does not establish the selected container's binding.
+            inventory(name)
             return True
         selected = inventory(name).get(name)
         require(expected is None or selected==expected)
@@ -225,7 +233,8 @@ def observe(name, expected=None, preflight=False):
             return status in ('restarting','removing')
         initial = strings(decode(labels[label+'metadata'].encode()))
         path = partition+'.'+ident+'.json'
-        changes = overrides(path)
+        # Legacy containers expose only their immutable baseline, never arbitrary local files.
+        changes = overrides(path) if label+'state' in labels else {}
         if preflight:
             return selected
         if writing:

@@ -4,7 +4,7 @@
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
 import { execFileSync } from 'node:child_process';
-import { chmod, readFile, readdir, mkdtemp, rm, access, writeFile } from 'node:fs/promises';
+import { stat, chmod, readFile, readdir, mkdtemp, rm, access, writeFile } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { createLocalExec, type Exec } from '../../src/exec.js';
@@ -61,13 +61,15 @@ it.skipIf(process.platform !== 'linux')(
       authorize: () => ({ exclusive: true, local: true, quiescent: true }),
     };
     const owned = new Set<string>();
-    function create(ns: string, n: string, foreign = false) {
+    const root = await stat(stateDirectory, { bigint: true });
+    function create(ns: string, n: string, foreign = false, bound = true) {
       const labels = {
         namespace: ns,
         name: n,
         schema: '1',
         generation: 'a'.repeat(32),
         metadata: '{}',
+        ...(bound ? { state: String(root.dev) + ':' + String(root.ino) } : {}),
       };
       const physical = 'cp.' + ns + '.' + n;
       const id = cli(
@@ -116,6 +118,13 @@ it.skipIf(process.platform !== 'linux')(
       } finally {
         await chmod('/run/pod-private', 0o755);
       }
+      const alternate = dockerScope({ ...config, stateDirectory: other });
+      await expect(alternate.get(name)).rejects.toThrow();
+      await expect(alternate.list()).rejects.toThrow();
+      await expect(alternate.pendingOperations(name)).rejects.toThrow();
+      create(namespace, 'Legacy', false, false);
+      expect((await scope.get('Legacy'))?.metadata).toEqual({});
+      await expect(scope.setMetadata('Legacy', {})).rejects.toBeInstanceOf(DockerUnsupportedError);
       create(namespace, 'Foreign', true);
       const before = await readdir(stateDirectory);
       for (const n of ['Foreign', 'Absent'])
@@ -148,11 +157,16 @@ it.skipIf(process.platform !== 'linux')(
         exec: instrument('os.replace(temp', pause('first') + 'os.replace(temp'),
       }).setMetadata(name, { one: '1' });
       await wait(other + '/first');
+      await expect(alternate.setMetadata(name, { split: 'no' })).rejects.toBeInstanceOf(
+        DockerUnsupportedError,
+      );
       const second = dockerScope({
         ...config,
         exec: instrument(
           'fcntl.flock(fd',
-          "open('" + other + "/second','w').close(); fcntl.flock(fd",
+          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                open('" +
+            other +
+            "/second','w').close()\n            else:\n                raise ValueError()\n            fcntl.flock(fd",
         ),
       }).setMetadata(name, { two: '2' });
       await wait(other + '/second');

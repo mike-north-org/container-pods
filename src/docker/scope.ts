@@ -6,7 +6,7 @@ import { dispatch, nodePath, option, type DockerConnection } from './transport.j
 
 /** Explicit node authority. The caller serializes lifecycle and fences uncertain writes. @internal */
 export interface Scope extends DockerConnection {
-  /** Existing private directory shared by every writer. */
+  /** Existing private directory bound to each managed container at creation. */
   stateDirectory: string;
   /** Logical partition of the daemon's physical names. */
   namespace: string;
@@ -106,7 +106,7 @@ export function bindScope(input: Scope) {
   return { connection, base, authorize };
 }
 /**
- * Inventory establishes identity under a shared, daemon-declared private root.
+ * Inventory establishes identity under the private root identified by each container.
  * Callers serialize lifecycle changes and protect that root and its stable locks.
  * Negative pending evidence cannot clear an outstanding caller operation.
  * @internal
@@ -124,6 +124,7 @@ export function dockerScope(
       const result = await run('get', name);
       return result === null ? undefined : pod(result, name);
     },
+    /** Rows are observed separately under per-name locks. They need not coexist at one instant. */
     async list() {
       const result = await run('list');
       check(Array.isArray(result));
@@ -157,7 +158,9 @@ export function dockerScope(
         return [key, value];
       });
       requireAuthority(authorize, name, base.dockerd);
-      const result = await run('metadata', name, pairs).catch(() => {
+      const result = await run('metadata', name, pairs).catch((error: unknown) => {
+        // Dispatch wraps executor failures. A frame size rejection precedes Exec.
+        if (error instanceof RangeError) throw error;
         throw new DockerIndeterminateError();
       });
       if (result === 'unsupported') throw new DockerUnsupportedError();

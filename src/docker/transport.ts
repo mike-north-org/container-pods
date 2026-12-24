@@ -58,7 +58,8 @@ export function nodePath(input: object, key: string): string {
 /** Length counts UTF-8 bytes. The protocol version is independent of the Engine API. */
 function frame(body: object): Buffer {
   const payload = Buffer.from(JSON.stringify(body));
-  if (payload.length > limit) throw new DockerTransportError();
+  if (payload.length > limit)
+    throw new RangeError('Docker request exceeds the control frame limit');
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32BE(payload.length);
   return Buffer.concat([prefix, payload]);
