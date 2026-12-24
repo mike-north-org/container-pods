@@ -18,10 +18,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BareDriverOptions } from '../../src/bare-driver.js';
+import type { BareDriver, BareDriverOptions } from '../../src/bare-driver.js';
 import { BareLockError, BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
-import { PodReplacedError, type PodDriver } from '../../src/pod-driver.js';
+import { resolveCreation } from '../../src/creation-resolution.js';
+import { PodReplacedError } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { bareTestPython } from '../support/bare-python.js';
 import { injectBareSource } from '../support/bare-injection.js';
@@ -63,7 +64,7 @@ function tarEntry(
 /** Run host-specific integration cases with the same image and root layout. */
 export function runBareIntegration(
   platform: 'darwin' | 'linux',
-  create: (options: BareDriverOptions) => PodDriver,
+  create: (options: BareDriverOptions) => BareDriver,
 ): void {
   describe.skipIf(process.platform !== platform)('bare host behavior', () => {
     const exec = createLocalExec();
@@ -71,7 +72,7 @@ export function runBareIntegration(
     let directory: string;
     let root: string;
     let image: string;
-    let driver: PodDriver;
+    let driver: BareDriver;
 
     beforeEach(async () => {
       python = bareTestPython();
@@ -85,6 +86,46 @@ export function runBareIntegration(
 
     afterEach(async () => {
       await rm(directory, { recursive: true, force: true });
+    });
+
+    it('resolves a creation interrupted after publication', async () => {
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  '            publish_pod(payload)',
+                  '            publish_pod(payload)\n            os.kill(os.getpid(), 9)',
+                )
+              : request,
+          ),
+      });
+      await expect(
+        interrupted.create(image, 'work', { metadata: { 'user.token': 'mine' } }),
+      ).rejects.toThrow();
+      await rm(join(root, '.container-pods-work.lock'));
+      const pod = await driver.get('work');
+      expect(pod?.instanceId).toBeTruthy();
+      expect(await resolveCreation(driver, 'work', 'user.token', 'mine')).toEqual({
+        status: 'matching',
+        instanceId: pod?.instanceId,
+      });
+      expect(await resolveCreation(driver, 'work', 'user.token', 'other')).toEqual({
+        status: 'different',
+        instanceId: pod?.instanceId,
+      });
+    });
+
+    it('publishes initial metadata with both stopped and running pods', async () => {
+      await driver.create(image, 'work', { metadata: { 'user.token': 'first' } });
+      expect((await driver.get('work'))?.metadata).toEqual({ 'user.token': 'first' });
+      await driver.remove('work');
+      await driver.launch(image, 'work', { metadata: { 'user.token': 'second' } });
+      expect((await driver.get('work'))?.metadata).toEqual({ 'user.token': 'second' });
     });
 
     it('refuses stale lifecycle expectations before changing a replacement', async () => {

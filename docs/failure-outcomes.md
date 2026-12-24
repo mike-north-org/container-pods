@@ -4,6 +4,8 @@ Mutation failures carry an `outcome`: `not-applied` means the mutation was not d
 
 An uncertain LXD create or launch raises `LxdCreateIndeterminateError`, which includes `operation`, `instanceName`, `project`, `outcome`, and `cause`. Keep the image from the request for recovery. LXD CLI failures after dispatch are indeterminate.
 
+Choose a unique token before creation and include it in the LXD initial `config` or bare initial `metadata`. Use `resolveCreation(driver, name, key, value)` to compare the current pod and retain the returned `instanceId` for subsequent identity-fenced operations. An absent observation does not rule out a later publication by a pending operation. Token reuse or later metadata changes can make a match ambiguous; callers control those choices and serialize lifecycle changes.
+
 Library-created error messages use fixed wording and identifiers. Provider output is untrusted and travels in `providerDiagnostic`; it may contain submitted configuration. Errors raised by the caller's executor are caller-owned and are retained unchanged as the cause of a `MutationError`. Causes may contain submitted values. A library-created typed error with no existing outcome retains its identity when it can be annotated; other errors and values are wrapped with the original as cause. An annotation is verified before it is returned.
 
 Drivers may restrict `providerDiagnostic`. The Docker driver permits only the Engine error's `message` field there; it does not place request or response bodies, environment, or build context in errors.

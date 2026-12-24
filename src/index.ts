@@ -3,6 +3,8 @@ export { LxdAmbientUnsupportedError } from './lxd/ambient-error.js';
 export type { LxdAmbientOperation, LxdAmbientUnsupportedReason } from './lxd/ambient-error.js';
 export type { AmbientLxdConnection } from './lxd/ambient-connection.js';
 export { createLocalExec } from './exec.js';
+export { resolveCreation } from './creation-resolution.js';
+export type { CreationResolution } from './creation-resolution.js';
 export { MutationError, isMutationError } from './mutation-error.js';
 export type { MutationOutcome, ProviderDiagnosticError } from './mutation-error.js';
 export type {
@@ -84,7 +86,7 @@ export {
   createBareLinuxDriver,
   bareMacosBackground,
 } from './bare-driver.js';
-export type { BareDriver, BareDriverOptions } from './bare-driver.js';
+export type { BareCreateOptions, BareDriver, BareDriverOptions } from './bare-driver.js';
 export { inspectBareNode } from './bare/inspect.js';
 export type { BareInspection, BareInspectOptions, BareObservation } from './bare/inspect.js';
 export {

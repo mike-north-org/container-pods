@@ -115,7 +115,11 @@ export interface LxdCreateOptions {
   readonly signal?: AbortSignal;
 }
 
-/** A dispatched create may have succeeded despite the missing successful reply. */
+/**
+ * A dispatched create may have succeeded despite the missing successful reply.
+ * Choose a unique user configuration token before creation and use resolveCreation
+ * to compare it with the observed pod; retain the observed instanceId for fencing.
+ */
 export class LxdCreateIndeterminateError extends Error {
   /** Dispatch evidence assigned by the public mutation boundary. */
   declare readonly outcome: 'indeterminate';

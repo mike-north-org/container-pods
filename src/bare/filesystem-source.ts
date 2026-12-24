@@ -550,7 +550,7 @@ def staged_operation():
                 raise ValueError('Image contains the bare root')
             payload = create_stage('create')
             copy_image(image, os.path.join(payload, 'workspace'))
-            write_state(payload, {'status': status, 'metadata': {}, 'instanceId': instance_id})
+            write_state(payload, {'status': status, 'metadata': json.load(sys.stdin), 'instanceId': instance_id})
             publish_pod(payload)
         elif operation == 'export':
             read_state(pod)

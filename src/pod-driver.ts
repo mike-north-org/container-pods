@@ -127,9 +127,14 @@ export interface PodDriver {
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */
   readonly kind: string;
-  /** Create and start a pod's place from an image. */
+  /**
+   * Create and start a pod's place from an image. Where supported, supply a
+   * unique creation token in provider-specific initial metadata and compare it
+   * with a later observation after an uncertain failure. Keep the observed
+   * instanceId for subsequent identity-fenced operations.
+   */
   launch(image: string, name: string): Promise<void>;
-  /** Create without starting. */
+  /** Create without starting; the same creation-token recovery recipe applies. */
   create(image: string, name: string): Promise<void>;
   /** Start a stopped place; a frozen place is resumed. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
