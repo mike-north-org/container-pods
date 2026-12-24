@@ -126,6 +126,9 @@ class UncertainExec extends DockerMutationError {
 }
 
 /**
+ * Trust the direct Engine to return this registration. Inspect cannot
+ * distinguish substitutions with identical visible fields but different
+ * environment, working directory or inherited user.
  * Execute once in the selected run. The caller maintains stable socket, root
  * and daemon ownership and reconciles uncertainty before granting further writes.
  * The caller timer covers dispatch. The executor must honor cancellation before

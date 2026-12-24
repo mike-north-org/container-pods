@@ -53,6 +53,9 @@ def event(code,action='exec_die',ident='container',key='exec'):
 def verify(data):
     require(witness(io.BufferedReader(io.BytesIO(data)),'container','exec')==126)
 verify(event('126'))
+# A matching line and a conflicting prefix share the last available chunk.
+line=json.dumps(dict(Type='container',Action='exec_die',Actor=dict(ID='container',Attributes=dict(execID='exec',exitCode='126')))).encode()
+reject(verify,chunk(line+b'\n'+line[:-5]))
 for data in (event('127'),event('126','exec_detach'),event('126',ident='other'),event('126',key='other'),event('0126'),event('256'),event('126')+event('127'),event('126')[:-3],b'0\r\n\r\n'):
     reject(verify,data)
 `,

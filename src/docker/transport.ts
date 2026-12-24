@@ -108,6 +108,7 @@ export async function dispatch(
   input: DockerConnection,
   request: {
     readonly action?: string;
+    readonly discardPendingExecs?: boolean;
     readonly verb?: string;
     readonly expected?: string | undefined;
     readonly image?: string;
@@ -151,6 +152,7 @@ export async function dispatch(
     operation: request.operation,
     action: request.action,
     verb: request.verb,
+    discardPendingExecs: request.discardPendingExecs,
     expected: request.expected,
     image: request.image,
     signal: request.signal,
@@ -170,6 +172,7 @@ export async function dispatch(
     entries: request.entries,
     stateDirectory: nodePath(request, 'stateDirectory'),
   });
+  const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -208,7 +211,10 @@ export async function dispatch(
       }),
     ]);
     signal.throwIfAborted();
-    return receipt(result);
+    const value = receipt(result);
+    // A synchronous executor can prevent timer delivery until after resolution.
+    if (performance.now() >= deadline) throw new DockerTransportError();
+    return value;
   } catch {
     throw new DockerTransportError();
   } finally {

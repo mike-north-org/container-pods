@@ -71,6 +71,7 @@ def witness(stream,ident,exec_id,client=None):
                 client.setblocking(False)
             if stream.peek(1):
                 continue
+            require(not pending)
             return found
 
 def pump(client,stream,tty,outputs,ended):
