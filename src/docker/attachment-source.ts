@@ -44,6 +44,7 @@ def witness(stream,ident,exec_id,client=None):
     # include exits from previously admitted commands in this same container.
     pending = bytearray()
     found = None
+    matched = None
     while True:
         line = stream.readline(19)
         require(re.fullmatch(rb'[0-9a-fA-F]{1,16}\r\n',line))
@@ -60,12 +61,17 @@ def witness(stream,ident,exec_id,client=None):
             attrs = actor['Attributes']
             if attrs['execID']!=exec_id:
                 continue
+            # Only an identical timestamped replay can duplicate a live exit.
+            # Separate exits with the same code are still ambiguous.
+            if matched is not None and record==matched and type(event.get('timeNano')) is int:
+                continue
             require(found is None and event['Action']=='exec_die')
+            matched = record
             code = attrs['exitCode']
             require(re.fullmatch(r'0|[1-9][0-9]{0,2}',code) and int(code)<=255)
             found = int(code)
         if found is not None:
-            # Reject duplicate evidence already queued without waiting for
+            # Check additional evidence already queued without waiting for
             # another event on a subscription that normally stays open.
             if client is not None:
                 client.setblocking(False)

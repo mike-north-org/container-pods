@@ -30,11 +30,24 @@ def running(selected):
     require(type(pid) is int and pid>0 and valid(stamp) and not stamp.startswith('0001-'))
     return pid, stamp
 
-def subscribe(stack, ident):
+def replay_start():
+    # Moby flushes headers before registering the listener. Include the
+    # Engine's current second in replay, independent of caller clock skew.
+    from datetime import datetime
+    info = read_engine(b'/v1.47/info')
+    require(info['ID']==engine['id'])
+    stamp = info['SystemTime']
+    require(re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)',stamp))
+    whole = re.sub(r'\.\d+', '', stamp).replace('Z','+00:00')
+    since = int(datetime.fromisoformat(whole).timestamp())
+    require(since>0)
+    return str(since).encode()
+
+def subscribe(stack, ident, since):
     filters = quote(json.dumps({'type':['container'],'container':[ident],'event':['exec_die','exec_detach']}),safe='')
     client = stack.enter_context(connected())
     stream = stack.enter_context(client.makefile('rb'))
-    client.sendall(b'GET /v1.47/events?filters='+filters.encode()+b' HTTP/1.1\r\nHost: localhost\r\n\r\n')
+    client.sendall(b'GET /v1.47/events?since='+since+b'&filters='+filters.encode()+b' HTTP/1.1\r\nHost: localhost\r\n\r\n')
     response(stream,streaming='events')
     return client,stream
 
@@ -65,7 +78,8 @@ def register(stack,selected,ended):
     ident = selected[0]
     run = (request['initPid'],request['startedAt'])
     require(running(selected)==run)
-    subscription,events = subscribe(stack,ident)
+    since = replay_start()
+    subscription,events = subscribe(stack,ident,since)
     require(running(selected)==run)
     body = dict(Cmd=request['argv'],AttachStdout=True,AttachStderr=True,
                 AttachStdin='input' in request,Tty=request['tty'],Env=request['env'],

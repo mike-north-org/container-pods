@@ -107,7 +107,7 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
             break
         require(code!=101 and length is None and coding is None)
     # Events are a live JSON stream: admission needs the successful headers,
-    # never a replay from history or a wait for the end of this response.
+    # then consumes replay and the live tail without waiting for stream closure.
     if streaming is not None:
         require(streaming=='events' and code==200 and not closing)
         require(coding==b'chunked' and length is None)

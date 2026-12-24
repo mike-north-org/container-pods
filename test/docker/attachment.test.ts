@@ -48,11 +48,13 @@ reject(observe,b'exec atta',True)
 def chunk(data):
     return b'%x\r\n'%len(data)+data+b'\r\n'
 def event(code,action='exec_die',ident='container',key='exec'):
-    record=json.dumps(dict(Type='container',Action=action,Actor=dict(ID=ident,Attributes=dict(execID=key,exitCode=code)))).encode()+b'\n'
+    record=json.dumps(dict(timeNano=123,Type='container',Action=action,Actor=dict(ID=ident,Attributes=dict(execID=key,exitCode=code)))).encode()+b'\n'
     return chunk(record[:3])+chunk(record[3:])
 def verify(data):
     require(witness(io.BufferedReader(io.BytesIO(data)),'container','exec')==126)
 verify(event('126'))
+verify(event('126')+event('126'))
+reject(verify,event('126')+event('126').replace(b'123',b'124'))
 # A matching line and a conflicting prefix share the last available chunk.
 line=json.dumps(dict(Type='container',Action='exec_die',Actor=dict(ID='container',Attributes=dict(execID='exec',exitCode='126')))).encode()
 reject(verify,chunk(line+b'\n'+line[:-5]))

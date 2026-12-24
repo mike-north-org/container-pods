@@ -58,6 +58,7 @@ it
     'late diagnostic',
     'mode mismatch',
     'missing event',
+    'replay',
     'attach failure',
     'release',
     'loss',
@@ -280,6 +281,24 @@ def inspect_exec(`,
       }
       expect(live).toBeDefined();
       expect(await result).toMatchObject({ ...live, exitCode: 126, stdout: 'ok', signal: null });
+      return;
+    }
+    if (scenario === 'replay') {
+      // Force the subscriber to join after the immediate exit has already
+      // been published. Only the Engine's history can supply this event.
+      const open = 'subscription,events = subscribe(stack,ident,since)';
+      const delayed = instrument(
+        '        subscription.settimeout',
+        `        while inspect_exec(exec_id,ident)['ExitCode'] is None:
+            time.sleep(0.01)
+        ${open}
+        subscription.settimeout`,
+      );
+      const exec: Exec = (req) =>
+        delayed({ ...req, args: req.args?.map((arg) => arg.replace(open, 'pass')) });
+      await expect(
+        dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 7']),
+      ).resolves.toMatchObject({ exitCode: 7 });
       return;
     }
     if (scenario === 'missing event') {
