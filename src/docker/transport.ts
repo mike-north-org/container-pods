@@ -1,4 +1,5 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
+import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
 const limit = 4 * 1024 * 1024;
 import { types } from 'node:util';
@@ -26,7 +27,7 @@ export class DockerTransportError extends Error {
 }
 
 /** Read only an ordinary own data property, before yielding to the executor. @internal */
-function option(input: unknown, key: string): unknown {
+export function option(input: unknown, key: string): unknown {
   if (typeof input !== 'object' || input === null || types.isProxy(input)) {
     throw new TypeError('Invalid Docker options');
   }
@@ -57,7 +58,8 @@ export function nodePath(input: object, key: string): string {
 /** Length counts UTF-8 bytes. The protocol version is independent of the Engine API. */
 function frame(body: object): Buffer {
   const payload = Buffer.from(JSON.stringify(body));
-  if (payload.length > limit) throw new DockerTransportError();
+  if (payload.length > limit)
+    throw new RangeError('Docker request exceeds the control frame limit');
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32BE(payload.length);
   return Buffer.concat([prefix, payload]);
@@ -103,7 +105,13 @@ function receipt({ exitCode, signal, stdoutBytes }: ExecResult): unknown {
 export async function dispatch(
   input: DockerConnection,
   request: {
-    readonly operation: 'inspect';
+    readonly action?: string;
+    readonly namespace?: string;
+    readonly daemonId?: string;
+    readonly dockerd?: string | undefined;
+    readonly name?: string | undefined;
+    readonly entries?: string[][] | undefined;
+    readonly operation: 'inspect' | 'scope';
     readonly stateDirectory: string;
   },
 ): Promise<unknown> {
@@ -125,7 +133,13 @@ export async function dispatch(
     protocol: 1,
     socket,
     timeoutMs,
-    operation: 'inspect',
+    operation: request.operation,
+    action: request.action,
+    namespace: request.namespace,
+    daemonId: request.daemonId,
+    dockerd: request.dockerd,
+    name: request.name,
+    entries: request.entries,
     stateDirectory: nodePath(request, 'stateDirectory'),
   });
   const controller = new AbortController();
@@ -142,7 +156,14 @@ export async function dispatch(
       expired,
       (exec as Exec)({
         command: python,
-        args: ['-I', '-S', '-B', '-c', inspectSource, String(timeoutMs)],
+        args: [
+          '-I',
+          '-S',
+          '-B',
+          '-c',
+          request.operation === 'inspect' ? inspectSource : scopeSource,
+          String(timeoutMs),
+        ],
         cwd: '/',
         env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
         stdin,

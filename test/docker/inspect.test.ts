@@ -14,6 +14,7 @@ import { join } from 'node:path';
 
 import { afterEach, beforeEach, expect, it } from 'vitest';
 
+import { dockerScope } from '../../src/docker/scope.js';
 import { inspectDockerNode } from '../../src/docker/inspect.js';
 import { createLocalExec } from '../../src/exec.js';
 
@@ -68,6 +69,16 @@ it.skipIf(process.platform !== 'linux')(
     }
     expect(result.controllers).toEqual(expect.arrayContaining(['cpu', 'memory']));
     expect(result.engine.id).toBe(process.env.DOCKER_TEST_ID);
+    const scope = dockerScope({
+      ...options(),
+      socket,
+      stateDirectory: '/run/pod-private/state',
+      namespace: 'fixture',
+      daemonId: result.engine.id,
+    });
+    expect(await scope.list()).toEqual([]);
+    expect(await scope.get('absent')).toBeUndefined();
+    expect(await scope.pendingOperations('absent')).toEqual({ pending: false, skipped: 0 });
     expect(await readdir(root)).toEqual(['state']);
     expect(await readdir(join(root, 'state'))).toEqual([]);
   },

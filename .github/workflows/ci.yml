@@ -144,7 +144,15 @@ jobs:
           IMAGE_STORE: ${{ matrix.store }}
           DOCKER_TEST_SOCKET: /run/pod-engine.sock
         run: bash .github/scripts/docker-engine.sh
-      - run: npm run test:docker
+      # Reading the root daemon's procfs identity requires elevated access.
+      - run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo env PATH="$PATH" GITHUB_ACTIONS=true DOCKER_TEST_PYTHON="$DOCKER_TEST_PYTHON" \
+              DOCKER_TEST_SOCKET="$DOCKER_TEST_SOCKET" DOCKER_TEST_ID="$DOCKER_TEST_ID" \
+              DOCKER_TEST_IMAGE="$DOCKER_TEST_IMAGE" npm run test:docker
+          else
+            npm run test:docker
+          fi
         env:
           DOCKER_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
           DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && '/run/pod-engine.sock' || '' }}
