@@ -1,8 +1,14 @@
 /** Read-only Docker counters and static provider limits. */
-import type { PodDriver, PodSample } from '../pod-driver.js';
+import { types } from 'node:util';
+import {
+  PodReplacedError,
+  type PodIdentityOptions,
+  type PodDriver,
+  type PodSample,
+} from '../pod-driver.js';
 import { isPodName } from '../pod-name.js';
 import { bindScope, DockerUnsupportedError, type Scope } from './scope.js';
-import { dispatch, DockerTransportError } from './transport.js';
+import { dispatch, DockerTransportError, option } from './transport.js';
 
 /** CPU travels as decimal text because JSON numbers can lose nanoseconds. */
 function sample(value: unknown): PodSample {
@@ -16,11 +22,22 @@ function sample(value: unknown): PodSample {
       BigInt(n) < 2n ** 64n
     )
       result.cpuNanoseconds = BigInt(n);
-    else if (key === 'memory' && typeof n === 'number' && Number.isSafeInteger(n) && n >= 0)
-      result.memoryBytes = n;
-    else throw new DockerTransportError();
+    else if (key === 'memory' && typeof n === 'number' && Number.isSafeInteger(n) && n >= 0) {
+      if (n) result.memoryBytes = n;
+    } else throw new DockerTransportError();
   }
   return result;
+}
+
+interface DockerSamples {
+  /** Select the named publication under its lock, optionally requiring its full
+   * instance ID. Missing or replaced selections with an expected ID raise
+   * PodReplacedError. Report cumulative CPU nanoseconds and charged memory
+   * including file cache. Omit zero sentinels and unavailable measurements.
+   * Stopped, paused, no-stats and unproven process lifetimes yield empty samples.
+   * Inconsistent identity, malformed observations and transport failures reject.
+   */
+  samples(name: string, options?: PodIdentityOptions): Promise<PodSample>;
 }
 
 /**
@@ -34,12 +51,37 @@ function sample(value: unknown): PodSample {
  */
 export function dockerObservations(
   input: Scope,
-): Pick<PodDriver, 'samples' | 'capabilities' | 'export' | 'import'> {
+): DockerSamples & Pick<PodDriver, 'capabilities' | 'export' | 'import'> {
   const { base, connection } = bindScope(input);
   return {
-    async samples(name) {
+    async samples(name, options) {
       if (!isPodName(name)) throw TypeError('Invalid Docker pod name');
-      return sample(await dispatch(connection, { ...base, action: 'samples', name }));
+      if (options !== undefined && (typeof options !== 'object' || types.isProxy(options)))
+        throw TypeError('Invalid Docker identity options');
+      let expected: string | undefined;
+      if (options !== undefined && 'expectedInstanceId' in options) {
+        const id = option(options, 'expectedInstanceId');
+        if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))
+          throw TypeError('Invalid Docker instance ID');
+        expected = id;
+      }
+      const result = await dispatch(connection, { ...base, action: 'samples', name, expected });
+      if (result === 'unsupported') throw new DockerUnsupportedError();
+      if (
+        expected &&
+        result &&
+        typeof result === 'object' &&
+        Object.keys(result).length === 1 &&
+        'replaced' in result
+      ) {
+        const actual = result.replaced;
+        if (
+          actual === null ||
+          (typeof actual === 'string' && /^[0-9a-f]{64}$/.test(actual) && actual !== expected)
+        )
+          throw new PodReplacedError(expected, actual ?? undefined);
+      }
+      return sample(result);
     },
     capabilities: () => ['pause', 'memory-cap'],
     export: () =>

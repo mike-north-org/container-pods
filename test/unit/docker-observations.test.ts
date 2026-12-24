@@ -26,7 +26,7 @@ it('reports mechanisms and refuses both archive directions without touching the 
   expect(exec).not.toHaveBeenCalled();
 });
 
-it('retains uint64 CPU precision and measured zero and rejects malformed counter receipts', async () => {
+it('retains uint64 CPU precision and omits unproven zero and rejects malformed counter receipts', async () => {
   let value: unknown;
   const exec = vi.fn((req: ExecRequest) => {
     expect(
@@ -49,7 +49,13 @@ it('retains uint64 CPU precision and measured zero and rejects malformed counter
   });
   const driver = dockerObservations({ ...base, exec });
   value = { cpu: '18446744073709551615', memory: 0 };
-  expect(await driver.samples('pod')).toEqual({ cpuNanoseconds: 2n ** 64n - 1n, memoryBytes: 0 });
+  expect(await driver.samples('pod')).toEqual({ cpuNanoseconds: 2n ** 64n - 1n });
+  value = 'unsupported';
+  await expect(driver.samples('pod')).rejects.toBeInstanceOf(DockerUnsupportedError);
+  value = { replaced: null };
+  await expect(driver.samples('pod', { expectedInstanceId: 'a'.repeat(64) })).rejects.toMatchObject(
+    { name: 'PodReplacedError', actualInstanceId: undefined },
+  );
   value = {};
   expect(await driver.samples('pod')).toEqual({});
   for (value of [
