@@ -79,7 +79,7 @@ function forceOptions(o?: ForceOptions) {
 }
 interface CreationOptions extends PodIdentityOptions {
   /** Immutable creation keys. Labels are visible to Engine clients.
-   * The encoded label may occupy at most 2 MiB of the inspect response. */
+   * The encoded label shares a 2 MiB budget with configuration in inspect and with expanded exposed ports in the named summary. */
   readonly metadata?: Readonly<Record<string, string>>;
 }
 
@@ -228,8 +228,9 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       ...(memorySwap === undefined ? {} : { memorySwap }),
       entries,
     });
+    if (digest === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
     if (digest === 'too-large')
-      throw new RangeError('Docker configuration exceeds the inspect budget');
+      throw new RangeError('Docker configuration exceeds the response budget');
     check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
     if (image.startsWith('sha256:')) check(image === digest);
     return write(name, 'create', id, {

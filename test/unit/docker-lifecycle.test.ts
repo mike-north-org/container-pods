@@ -3,7 +3,11 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
-import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
+import {
+  dockerScope,
+  DockerIndeterminateError,
+  DockerUnsupportedError,
+} from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { DockerTransportError } from '../../src/docker/transport.js';
 import { inspect } from 'node:util';
@@ -451,3 +455,17 @@ it('refuses inherited configuration overflow without a create dispatch', async (
   ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   expect(exec).toHaveBeenCalledTimes(1);
 });
+
+it.each(['create', 'launch'] as const)(
+  '%s preserves the typed unsupported image preflight refusal',
+  async (method) => {
+    const exec = vi.fn(() => receipt('unsupported'));
+    const driver = dockerLifecycle({ ...config, exec });
+    const failure: unknown = await driver[method]('example:tag', 'pod').catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(DockerUnsupportedError);
+    expect(failure).toMatchObject({ outcome: 'not-applied' });
+    expect(exec).toHaveBeenCalledTimes(1);
+  },
+);
