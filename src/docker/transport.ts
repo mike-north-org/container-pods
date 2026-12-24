@@ -1,4 +1,5 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
+import { lifecycleSource } from './lifecycle-source.js';
 import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
 const limit = 4 * 1024 * 1024;
@@ -106,6 +107,12 @@ export async function dispatch(
   input: DockerConnection,
   request: {
     readonly action?: string;
+    readonly verb?: string;
+    readonly expected?: string | undefined;
+    readonly image?: string;
+    readonly signal?: string;
+    readonly argv?: string[] | 'image';
+    readonly timeout?: number;
     readonly namespace?: string;
     readonly daemonId?: string;
     readonly dockerd?: string | undefined;
@@ -135,6 +142,12 @@ export async function dispatch(
     timeoutMs,
     operation: request.operation,
     action: request.action,
+    verb: request.verb,
+    expected: request.expected,
+    image: request.image,
+    signal: request.signal,
+    argv: request.argv,
+    timeout: request.timeout,
     namespace: request.namespace,
     daemonId: request.daemonId,
     dockerd: request.dockerd,
@@ -161,7 +174,11 @@ export async function dispatch(
           '-S',
           '-B',
           '-c',
-          request.operation === 'inspect' ? inspectSource : scopeSource,
+          request.operation === 'inspect'
+            ? inspectSource
+            : request.action === 'lifecycle'
+              ? lifecycleSource
+              : scopeSource,
           String(timeoutMs),
         ],
         cwd: '/',

@@ -1,8 +1,8 @@
 /** Node-local critical sections for Docker inventory and private metadata. */
 import { engineSource } from './engine-source.js';
 
-/** Never mutate Engine here. Only an authorized metadata merge creates files. @internal */
-export const scopeSource =
+/** Shared Engine preflight and stable locks for metadata and lifecycle writes. @internal */
+export const scopePrelude =
   engineSource +
   String.raw`
 import fcntl, hashlib, secrets, struct, time
@@ -12,13 +12,15 @@ from contextlib import contextmanager
 require(request['operation']=='scope')
 action = request['action']
 namespace = request['namespace']
-writing = action=='metadata'
+writing = action in ('metadata','lifecycle')
+dispatched = False
 root = request['stateDirectory']
 peer = None
 directory = None
 
 def unsupported():
-    reply('unsupported')
+    require(not dispatched)
+    reply(dict(phase='preflight',reason='unsupported') if action=='lifecycle' else 'unsupported')
     sys.exit(0)
 
 def verify_peer(client):
@@ -155,7 +157,7 @@ def checked(item):
     labels = strings(item['Config']['Labels'])
     binding = labels.get(label+'state')
     if binding is None:
-        if action=='metadata':
+        if writing:
             unsupported()
     elif binding!=root_identity():
         unsupported()
@@ -228,6 +230,8 @@ def observe(name, expected=None, preflight=False):
         if status in ('running','created','exited','paused','restarting','dead'):
             require(flags==[status in ('paused','running','restarting'),status=='paused',
                             status=='restarting',status=='dead'])
+        if action=='identity':
+            return ident
         if action=='pending':
             require(status in ('running','created','exited','paused','restarting','dead','removing'))
             return status in ('restarting','removing')
@@ -244,10 +248,16 @@ def observe(name, expected=None, preflight=False):
         initial.update(changes)
         return dict(name=name, instanceId=ident, rawStatus=status, metadata=list(initial.items()))
 
+`;
+
+/** Inventory reads and authorized metadata merges share the name lock. @internal */
+export const scopeSource =
+  scopePrelude +
+  String.raw`
 if action=='list':
     reply([observe(name, row) for name,row in inventory().items()])
 else:
-    require(action in ('get','pending','metadata'))
+    require(action in ('get','pending','identity','metadata'))
     expected = None
     if writing:
         try:

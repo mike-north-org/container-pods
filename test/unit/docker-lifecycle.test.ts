@@ -1,0 +1,187 @@
+/**
+ * Verify admission and the absence of implicit escalation.
+ * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ */
+import { expect, it, vi } from 'vitest';
+import { dockerLifecycle } from '../../src/docker/lifecycle.js';
+import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
+import type { ExecRequest } from '../../src/exec.js';
+import { podDriverConformance } from '../../src/conformance.js';
+import type { PodDriver } from '../../src/pod-driver.js';
+import { DockerTransportError } from '../../src/docker/transport.js';
+const id = 'a'.repeat(64);
+const config = {
+  socket: '/socket',
+  python: '/python',
+  stateDirectory: '/state',
+  timeoutMs: 1000,
+  namespace: 'test',
+  daemonId: 'fixture',
+  dockerd: '/trusted/dockerd',
+  authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+  command: ['/fixture'],
+  stopSignal: 'TERM' as const,
+  timeoutSeconds: 1,
+  canStart: () => true,
+};
+function receipt(result: unknown) {
+  const data = Buffer.from(JSON.stringify({ protocol: 1, result })),
+    header = Buffer.alloc(4);
+  header.writeUInt32BE(data.length);
+  return Promise.resolve({
+    exitCode: 0,
+    signal: null,
+    stdout: '',
+    stderr: '',
+    stdoutBytes: Buffer.concat([header, data]),
+  });
+}
+it('rejects unsafe create inputs and denied launch before Exec', async () => {
+  const exec = vi.fn(() => receipt(false));
+  const d = dockerLifecycle({ ...config, exec, canStart: () => false });
+  await expect(d.launch('example:tag', 'pod')).rejects.toBeInstanceOf(StartRefusedError);
+  await expect(d.create('../image', 'pod')).rejects.toThrow();
+  expect(() => dockerLifecycle({ ...config, exec, stopSignal: 'KILL' as 'TERM' })).toThrow();
+  expect(() => dockerLifecycle({ ...config, exec, command: ['', 'bad'] })).toThrow();
+  expect(exec).not.toHaveBeenCalled();
+});
+it('pins the observed identity across a fence and rejects a replacement', async () => {
+  const exec = vi.fn((r: ExecRequest) => {
+    const data = Buffer.from(r.stdin ?? '')
+      .subarray(4)
+      .toString();
+    if (data.includes('"action":"identity"')) return receipt(id);
+    return receipt({ phase: 'preflight', replaced: 'b'.repeat(64) });
+  });
+  const fence = vi.fn(() => true);
+  await expect(
+    dockerLifecycle({ ...config, exec, canStartIdentity: fence }).start('pod'),
+  ).rejects.toBeInstanceOf(PodReplacedError);
+  expect(fence).toHaveBeenCalledWith({ name: 'pod', instanceId: id });
+  expect(Buffer.from(exec.mock.calls[1]?.[0].stdin ?? '').toString()).toContain(id);
+});
+it('never dispatches a second write after uncertain graceful stop', async () => {
+  const exec = vi.fn(() => Promise.reject(Error('lost')));
+  await expect(
+    dockerLifecycle({ ...config, exec }).stop('pod', { timeoutSeconds: 1 }),
+  ).rejects.toThrow();
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
+it('C19 attributes a failed graceful request without force', async () => {
+  const contract = podDriverConformance.find((c) => c.id === 'C19');
+  if (!contract) throw Error('Missing C19');
+  let injected = false,
+    forces = 0,
+    prepared = false;
+  const driver = dockerLifecycle({
+    ...config,
+    exec: (request) => {
+      const frame = Buffer.from(request.stdin ?? '')
+        .subarray(4)
+        .toString();
+      if (frame.includes('"action":"get"'))
+        return receipt({ name: 'pod', instanceId: id, metadata: [], rawStatus: 'running' });
+      if (frame.includes('"verb":"forceStop"')) forces++;
+      if (prepared && frame.includes('"verb":"stop"')) {
+        injected = true;
+        return Promise.reject(Error('lost'));
+      }
+      return receipt({ phase: 'verified', id });
+    },
+  });
+  await contract.run({
+    driver: driver as PodDriver,
+    name: 'pod',
+    image: 'example:tag',
+    timeoutSeconds: 1,
+    prepare: () => {
+      prepared = true;
+    },
+    forceStopAttempts: () => forces,
+    isInjectedStopFailure: (error) =>
+      injected && error instanceof Error && error.cause instanceof DockerTransportError,
+  });
+});
+it('validates grace before dispatch and sends legacy admission straight to the lock', async () => {
+  const exec = vi.fn(() => receipt({ phase: 'verified', id }));
+  const driver = dockerLifecycle({ ...config, exec });
+  await expect(driver.stop('pod', { timeoutSeconds: 0 })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(exec).not.toHaveBeenCalled();
+  await driver.start('pod');
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it.each([id, 'bad', 42])('rejects invalid replacement receipts %s', async (replaced) => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase: 'preflight', replaced }),
+  });
+  await expect(driver.forceRemove('pod', { expectedInstanceId: id })).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
+});
+it('wraps frozen fence refusals without changing the caller error', async () => {
+  const refusal = new StartRefusedError('pod');
+  Object.freeze(refusal);
+  const exec = vi.fn(() => receipt(false));
+  const driver = dockerLifecycle({
+    ...config,
+    exec,
+    canStart: () => {
+      throw refusal;
+    },
+  });
+  const result = driver.start('pod');
+  await expect(result).rejects.toBeInstanceOf(StartRefusedError);
+  await expect(result).rejects.toMatchObject({ outcome: 'not-applied', cause: refusal });
+  await result.catch((error: unknown) => {
+    if (!(error instanceof Error)) throw Error('Expected typed refusal');
+    expect(error.cause).toBe(refusal);
+  });
+  expect(exec).not.toHaveBeenCalled();
+  expect(refusal).not.toHaveProperty('outcome');
+});
+it('preserves the second fence denial as a cause after publication', async () => {
+  let calls = 0;
+  const driver = dockerLifecycle({
+    ...config,
+    canStart: () => ++calls === 1,
+    exec: () => receipt({ phase: 'verified', id }),
+  });
+  await expect(driver.launch('example:tag', 'pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: expect.any(StartRefusedError) as unknown,
+  });
+});
+it('classifies metadata evidence at the composed boundary', async () => {
+  const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
+  await expect(driver.setMetadata('pod', {})).rejects.toMatchObject({ outcome: 'indeterminate' });
+});
+it('does not let contradictory replacement fields prove a preflight refusal', async () => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () => receipt({ phase: 'preflight', replaced: null, id }),
+  });
+  await expect(driver.remove('pod', { expectedInstanceId: id })).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
+});
+it('classifies executor rejection after submitting DELETE as uncertain without retry', async () => {
+  const exec = vi.fn<(request: ExecRequest) => Promise<never>>(() =>
+    Promise.reject(Error('lost helper response')),
+  );
+  await expect(dockerLifecycle({ ...config, exec }).remove('pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: expect.any(DockerTransportError) as unknown,
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+  expect(
+    JSON.parse(
+      Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '')
+        .subarray(4)
+        .toString(),
+    ),
+  ).toMatchObject({ action: 'lifecycle', verb: 'remove' });
+});

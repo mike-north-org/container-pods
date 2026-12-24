@@ -432,6 +432,9 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       const first = (await c.driver.get(c.name))?.instanceId;
       assert.ok(first);
       await assert.rejects(() => c.driver.launch(c.image, c.name));
+      const survivor = await c.driver.get(c.name);
+      assert.equal(survivor?.instanceId, first);
+      assert.equal(survivor.status, 'running');
       await c.driver.forceRemove(c.name);
       assert.equal((await c.driver.get(sibling))?.name, sibling);
       await c.driver.launch(c.image, c.name);

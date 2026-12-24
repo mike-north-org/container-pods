@@ -142,7 +142,9 @@ def connected():
 
 def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     headers = b''
+    global dispatched
     if method!=b'GET':
+        dispatched = True
         headers = b'Content-Type: application/json\r\nContent-Length: '+str(len(payload)).encode()+b'\r\n'
     client.sendall(method+b' '+path+b' HTTP/1.1\r\nHost: localhost\r\n'+headers+b'\r\n'+payload)
     if path==b'/version':
