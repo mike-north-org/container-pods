@@ -216,10 +216,12 @@ def preflight(selected,prior):
 def classify(ack,stored,live,stable,running):
     if not stable:
         return 'uncertain'
+    # A failed update can change live swap alone. Even unchanged stored
+    # limits cannot establish that a disconnected POST had no effect.
+    if not ack:
+        return 'uncertain-stored' if stored==wanted else 'uncertain'
     if stored!=wanted:
         return 'persistence'
-    if not ack:
-        return 'uncertain-stored'
     if any(actual is not None and actual!=target for actual,target in zip(live,limits)):
         return 'contradiction'
     return 'enforced' if running and live==limits else 'stored'
