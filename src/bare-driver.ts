@@ -8,6 +8,7 @@ import { randomUUID } from 'node:crypto';
 import { markLibraryError } from './error-ownership.js';
 import {
   BareJournalError,
+  BareDrainRefusedError,
   BareLockError,
   BarePythonVersionError,
   BareStorageError,
@@ -84,6 +85,7 @@ export const bareMacosBackground = 'darwinBackground';
  * host user's access and the workspace as their working directory. Start opens
  * command admission. Stop, forceStop and restart do not signal commands that
  * already started, and stop's timeout does not wait for processes to exit.
+ * Stopped admission does not establish that the workspace is drained.
  *
  * A node-side lock serializes changes and guest admission across instances.
  * After bounded contention a {@link BareLockError} names the occupied lock.
@@ -247,6 +249,32 @@ function createBareDriver(
     if (encoded === '') return undefined;
     return parseBareState(encoded, platform);
   };
+  /** A failed or malformed observation cannot establish that a pod is drained. */
+  const drain = async (name: string): Promise<NonNullable<PodInfo['drain']>> => {
+    try {
+      const value: unknown = parseProviderJson(await fs('drain', name));
+      if (value && typeof value === 'object' && !Array.isArray(value)) {
+        const result = value as Record<string, unknown>;
+        if (result.status === 'drained') return { status: 'drained', scope: 'current-user' };
+        if (
+          result.status === 'not-drained' &&
+          Array.isArray(result.pids) &&
+          result.pids.length > 0 &&
+          result.pids.every((pid: unknown) => Number.isSafeInteger(pid) && (pid as number) > 0)
+        )
+          return { status: 'not-drained', scope: 'current-user', pids: result.pids as number[] };
+        if (result.status === 'undetermined' && typeof result.reason === 'string' && result.reason)
+          return { status: 'undetermined', scope: 'current-user', reason: result.reason };
+      }
+      return { status: 'undetermined', scope: 'current-user', reason: 'Invalid drain observation' };
+    } catch {
+      return {
+        status: 'undetermined',
+        scope: 'current-user',
+        reason: 'Drain observation unavailable',
+      };
+    }
+  };
 
   /** Complete a prepared transaction with its ownership token and the caller's decision. */
   const finishFenced = async (
@@ -359,7 +387,7 @@ function createBareDriver(
     async get(name) {
       validateInstanceName(name);
       const state = await read(name);
-      return state && info(name, state);
+      return state && { ...info(name, state), drain: await drain(name) };
     },
     async list() {
       const entries = parseProviderJson(await fs('list', ''));
@@ -370,7 +398,7 @@ function createBareDriver(
         // Non-label entries, including staging paths, are outside the inventory.
         if (!isPodName(name)) continue;
         const state = await read(name);
-        if (state) pods.push(info(name, state));
+        if (state) pods.push({ ...info(name, state), drain: await drain(name) });
       }
       return pods;
     },
@@ -452,6 +480,7 @@ function createBareDriver(
         error instanceof PodReplacedError ||
         error instanceof BareLockError ||
         error instanceof BareJournalError ||
+        error instanceof BareDrainRefusedError ||
         error instanceof BarePythonVersionError ||
         error instanceof BareUnsupportedError ||
         error instanceof BareStorageError,

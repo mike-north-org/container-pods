@@ -73,7 +73,13 @@ def read_state(place):
     directory(os.path.join(place, 'workspace'))
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
-        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId'}
+        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId', 'processes'}
+        or ('processes' in data and (not isinstance(data['processes'], list) or any(
+            not isinstance(item, dict) or set(item) != {'pid', 'pgid', 'start'}
+            or type(item['pid']) is not int or item['pid'] <= 0 or item['pid'] > 9007199254740991
+            or type(item['pgid']) is not int or item['pgid'] <= 0 or item['pgid'] > 9007199254740991
+            or not isinstance(item['start'], str) or not item['start']
+            for item in data['processes'])))
         or ('creationInstanceId' in data and (not isinstance(data['creationInstanceId'], str) or not data['creationInstanceId']))
         or ('instanceId' in data and (not isinstance(data['instanceId'], str) or not data['instanceId']))
         or data.get('status') not in ('stopped', 'running')
@@ -95,6 +101,118 @@ def write_state(place, state):
     finally:
         if entry(temp) is not None:
             os.unlink(temp)
+
+def process_start(pid):
+    """Identify a process incarnation without trusting a PID alone."""
+    if platform == 'linux':
+        with open('/proc/' + str(pid) + '/stat', encoding='ascii') as stream:
+            value = stream.read()
+        end = value.rfind(')')
+        if end < 0 or value[end + 1:end + 2] != ' ':
+            raise ValueError('Invalid process stat')
+        tail = value[end + 2:].split()
+        if len(tail) < 20 or not tail[19].isdigit():
+            raise ValueError('Invalid process stat')
+        return tail[19]
+    import subprocess
+    result = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)],
+                            capture_output=True, text=True)
+    if result.returncode != 0 or result.stderr:
+        raise ValueError('Process start time unavailable')
+    value = result.stdout.strip()
+    if not value:
+        raise ValueError('Missing process start time')
+    return value
+
+def recorded_processes(state):
+    """Find live recorded incarnations, refusing to guess on inspection errors."""
+    live = set()
+    for item in state.get('processes', []):
+        pid = item['pid']
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError:
+            return None
+        try:
+            if process_start(pid) == item['start']:
+                live.add(pid)
+        except (OSError, ValueError):
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError:
+                return None
+            return None
+    return live
+
+def linux_workspace_processes(workspace):
+    """Observe workspace working directories visible in the process filesystem."""
+    live = set()
+    base = os.path.realpath(workspace)
+    for name in os.listdir('/proc'):
+        if not name.isdigit():
+            continue
+        try:
+            if os.stat('/proc/' + name).st_uid != os.geteuid():
+                continue
+            target = os.readlink('/proc/' + name + '/cwd')
+        except FileNotFoundError:
+            if not os.path.exists('/proc/' + name):
+                continue
+            return None
+        except OSError:
+            return None
+        if target == base or target.startswith(base + '/'):
+            live.add(int(name))
+    return live
+
+def macos_workspace_processes(workspace):
+    """Read lsof's process fields for working directories under the workspace."""
+    import subprocess
+    result = subprocess.run(['/usr/sbin/lsof', '+w', '-a', '-u', str(os.geteuid()), '-d', 'cwd', '-Fpn', '+D', workspace],
+                            capture_output=True, text=True)
+    if result.returncode not in (0, 1) or result.stderr:
+        return None
+    live = set()
+    pid = None
+    field = None
+    for line in result.stdout.splitlines():
+        if line.startswith('p'):
+            if not line[1:].isdigit() or int(line[1:]) <= 0 or (pid is not None and field != 'name'):
+                return None
+            pid = int(line[1:])
+            field = 'pid'
+        elif line == 'fcwd' and field == 'pid':
+            field = 'cwd'
+        elif line.startswith('n') and len(line) > 1 and field == 'cwd':
+            live.add(pid)
+            field = 'name'
+        else:
+            return None
+    if pid is not None and field != 'name':
+        return None
+    return live
+
+def observe_drain(state):
+    """Combine recorded incarnations and visible workspace working directories."""
+    try:
+        recorded = recorded_processes(state)
+        workspace = os.path.join(pod, 'workspace')
+        try:
+            observed = linux_workspace_processes(workspace) if platform == 'linux' else macos_workspace_processes(workspace)
+        except (OSError, ValueError):
+            observed = None
+        if recorded or observed:
+            return {'status': 'not-drained', 'pids': sorted((recorded or set()) | (observed or set()))}
+        if recorded is None or observed is None:
+            return {'status': 'undetermined', 'reason': 'Process inspection unavailable or incomplete'}
+        pids = sorted(recorded | observed)
+        return {'status': 'not-drained', 'pids': pids} if pids else {'status': 'drained'}
+    except (OSError, ValueError):
+        return {'status': 'undetermined', 'reason': 'Process inspection failed'}
 
 def acquire_lock():
     """Claim the pod on the node, even when the caller loses its connection."""
@@ -567,6 +685,7 @@ def staged_operation():
             extract_archive(source, payload)
             state = read_state(payload)
             state['instanceId'] = instance_id
+            state.pop('processes', None)
             write_state(payload, state)
             print(state['status'], flush=True)
             print(json.dumps(state.get('instanceId')), flush=True)
@@ -627,10 +746,17 @@ def manage():
     elif operation == 'sample':
         read_state(pod)
         sample_workspace(os.path.join(pod, 'workspace'))
+    elif operation == 'drain':
+        print(json.dumps(observe_drain(read_state(pod))))
     elif operation == 'remove':
         state = read_state(pod)
         if operands == ['ordinary'] and state['status'] == 'running':
             raise ValueError('Cannot remove running bare pod: ' + name)
+        if operands == ['ordinary']:
+            observed = observe_drain(state)
+            if observed['status'] != 'drained':
+                print('drain-refused:' + json.dumps(observed), flush=True)
+                sys.exit(3)
         erase(pod)
     else:
         raise ValueError('Unknown bare filesystem operation')

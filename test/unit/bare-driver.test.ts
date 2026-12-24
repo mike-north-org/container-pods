@@ -370,6 +370,86 @@ it('never removes a running workspace without force', async () => {
   expect(calls.map((call) => call.args?.[5])).toEqual(['remove']);
 });
 
+it.each(['live', 'unknown'] as const)(
+  'reports a pre-effect drain refusal when observation is %s',
+  async (reason) => {
+    const driver = createBareMacosDriver({
+      exec: () =>
+        Promise.resolve({
+          ...success,
+          exitCode: 3,
+          stdout: `drain-refused:${JSON.stringify(reason === 'live' ? { status: 'not-drained', pids: [123] } : { status: 'undetermined', reason: 'inspection unavailable' })}\n`,
+        }),
+      python,
+      root: '/pods',
+      startFence: () => true,
+    });
+    await expect(driver.remove('work')).rejects.toMatchObject({
+      name: 'BareDrainRefusedError',
+      reason,
+      outcome: 'not-applied',
+      ...(reason === 'unknown' ? { detail: 'inspection unavailable' } : {}),
+    });
+  },
+);
+
+it('reports an unknown drain observation without changing stopped status', async () => {
+  const driver = createBareMacosDriver({
+    exec: (call) =>
+      Promise.resolve({
+        ...success,
+        stdout: call.args?.[5] === 'read' ? '{"status":"stopped","metadata":{}}\n' : 'unknown\n',
+      }),
+    python,
+    root: '/pods',
+    startFence: () => true,
+  });
+  await expect(driver.get('work')).resolves.toMatchObject({
+    status: 'stopped',
+    drain: { status: 'undetermined', reason: 'Drain observation unavailable' },
+  });
+});
+
+it.each([
+  { status: 'drained' },
+  { status: 'not-drained', pids: [123, 456] },
+  { status: 'undetermined', reason: 'permission denied' },
+] as const)('returns the node drain observation $status', async (observation) => {
+  const driver = createBareMacosDriver({
+    exec: (call) =>
+      Promise.resolve({
+        ...success,
+        stdout:
+          call.args?.[5] === 'read'
+            ? '{"status":"stopped","metadata":{}}\n'
+            : JSON.stringify(observation),
+      }),
+    python,
+    root: '/pods',
+    startFence: () => true,
+  });
+  await expect(driver.get('work')).resolves.toMatchObject({ drain: observation });
+});
+
+it.each(['[0]', '[]'])('does not accept invalid process identifiers %s', async (pids) => {
+  const driver = createBareMacosDriver({
+    exec: (call) =>
+      Promise.resolve({
+        ...success,
+        stdout:
+          call.args?.[5] === 'read'
+            ? '{"status":"stopped","metadata":{}}\n'
+            : `{"status":"not-drained","pids":${pids}}`,
+      }),
+    python,
+    root: '/pods',
+    startFence: () => true,
+  });
+  await expect(driver.get('work')).resolves.toMatchObject({
+    drain: { status: 'undetermined' },
+  });
+});
+
 it('checks the start fence before opening admission', async () => {
   const exec: Exec = () => Promise.resolve(success);
   const driver = createBareMacosDriver({ exec, python, root: '/pods', startFence: () => false });

@@ -91,6 +91,7 @@ export { inspectBareNode } from './bare/inspect.js';
 export type { BareInspection, BareInspectOptions, BareObservation } from './bare/inspect.js';
 export {
   BareAdmissionError,
+  BareDrainRefusedError,
   BareExecutorError,
   BareJournalError,
   BareLockError,

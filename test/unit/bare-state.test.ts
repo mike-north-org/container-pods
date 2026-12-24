@@ -2,6 +2,22 @@ import { describe, expect, it } from 'vitest';
 import { parseBareState } from '../../src/bare/state.js';
 
 describe('bare admission state', () => {
+  it('accepts complete process identities and rejects malformed records', () => {
+    const state = {
+      status: 'stopped',
+      metadata: {},
+      processes: [{ pid: 123, pgid: 123, start: '456' }],
+    };
+    expect(parseBareState(JSON.stringify(state), 'linux').processes).toEqual(state.processes);
+    for (const process of [
+      { pid: 0, pgid: 1, start: '1' },
+      { pid: 1, pgid: 1, start: '' },
+    ]) {
+      expect(() =>
+        parseBareState(JSON.stringify({ ...state, processes: [process] }), 'linux'),
+      ).toThrow();
+    }
+  });
   it('retains valid creation provenance and rejects malformed provenance', () => {
     expect(
       parseBareState('{"status":"stopped","metadata":{},"creationInstanceId":"origin"}', 'linux')

@@ -55,6 +55,15 @@ export interface PodInfo {
   readonly status: PodStatus;
   /** Unmodified provider state. */
   readonly rawStatus: string;
+  /** Snapshot of attributable processes, when supported; undetermined means inspection was incomplete. Independent of lifecycle status. */
+  readonly drain?:
+    | { readonly status: 'drained'; readonly scope: 'current-user' }
+    | {
+        readonly status: 'not-drained';
+        readonly scope: 'current-user';
+        readonly pids: readonly number[];
+      }
+    | { readonly status: 'undetermined'; readonly scope: 'current-user'; readonly reason: string };
   /** Configuration entries reported by the provider. */
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
@@ -140,7 +149,7 @@ export interface PodDriver {
   create(image: string, name: string): Promise<void>;
   /** Start a stopped place; a frozen place is resumed. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
-  /** Gracefully stop without forcing after the caller's timeout. */
+  /** Gracefully stop without forcing after the caller's timeout. Bare stop closes admission without waiting for existing processes. */
   stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
   /** Stop forcibly. */
   forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
@@ -150,9 +159,9 @@ export interface PodDriver {
   resume(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Restart the place. */
   restart(name: string, options?: PodIdentityOptions): Promise<void>;
-  /** Remove without forcing a running place. */
+  /** Remove without forcing a running place; bare removal requires an established drain observation. */
   remove(name: string, options?: PodIdentityOptions): Promise<void>;
-  /** Remove even if running. */
+  /** Remove even if running; bare removal can delete a workspace under live processes. */
   forceRemove(name: string, options?: PodIdentityOptions): Promise<void>;
   /** List observed places. */
   list(): Promise<PodInfo[]>;

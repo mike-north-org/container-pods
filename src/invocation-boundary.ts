@@ -26,6 +26,8 @@ export interface InvocationBoundary {
   dispatch<T>(execute: () => Promise<T>): Promise<T>;
   /** Record a structured pre-effect refusal of the most recent request. */
   refusal(cause: unknown): unknown;
+  /** Record a node-confirmed refusal before the dispatched mutation took effect. */
+  preEffectRefusal(cause: unknown): unknown;
   /** Retain the provenance of an executor rejection. */
   reject(error: unknown): void;
   /** Whether this invocation observed this exact executor rejection. */
@@ -45,6 +47,11 @@ export function dispatchMutation<T>(execute: () => Promise<T>): Promise<T> {
 /** Retain a refusal receipt only within the invocation that received it. */
 export function structuredRefusal(cause: unknown): unknown {
   return activeBoundary.getStore()?.refusal(cause) ?? cause;
+}
+
+/** Retain a node-confirmed pre-effect refusal within its owning invocation. */
+export function preEffectRefusal(cause: unknown): unknown {
+  return activeBoundary.getStore()?.preEffectRefusal(cause) ?? cause;
 }
 
 /** Resolve a caught failure for an operation that reports structured results. */
@@ -113,7 +120,7 @@ export async function classifyInvocation<T>(
   mutationBoundaryRegistry.add(name);
   let dispatched = 0;
   const executorRejections: unknown[] = [];
-  const refusals = new WeakMap<object, { cause: unknown; dispatch: number }>();
+  const refusals = new WeakMap<object, { cause: unknown; dispatch: number; preEffect: boolean }>();
   const boundary: InvocationBoundary = {
     dispatch: async (execute) => {
       dispatched++;
@@ -126,7 +133,12 @@ export async function classifyInvocation<T>(
     },
     refusal: (cause) => {
       const evidence = {};
-      refusals.set(evidence, { cause, dispatch: dispatched });
+      refusals.set(evidence, { cause, dispatch: dispatched, preEffect: false });
+      return evidence;
+    },
+    preEffectRefusal: (cause) => {
+      const evidence = {};
+      refusals.set(evidence, { cause, dispatch: dispatched, preEffect: true });
       return evidence;
     },
     reject: (error) => {
@@ -143,7 +155,9 @@ export async function classifyInvocation<T>(
           dispatched === checkpoint
             ? 'not-applied'
             : evidence?.dispatch === checkpoint + 1 && dispatched === checkpoint + 1
-              ? 'failed'
+              ? evidence.preEffect
+                ? 'not-applied'
+                : 'failed'
               : 'indeterminate',
       };
     },

@@ -5,10 +5,10 @@ import { posix } from 'node:path';
 import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
 import { PodReplacedError } from '../pod-driver.js';
 import { runBareCommand, runBarePython } from './command.js';
-import { BareJournalError, BareLockError } from './error.js';
+import { BareDrainRefusedError, BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
 import { parseProviderJson, providerError, withProviderDiagnostic } from '../mutation-error.js';
-import { dispatchMutation, observeExecutor } from '../invocation-boundary.js';
+import { dispatchMutation, observeExecutor, preEffectRefusal } from '../invocation-boundary.js';
 
 /** A transport failure whose original rejection must remain distinguishable. */
 export class BareExecError extends BareLockError {
@@ -100,6 +100,20 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
     holder?: string,
   ): Promise<string> => {
     const result = await node(filesystem, operation, name, operands, stdin, holder);
+    if (operation === 'remove' && result.exitCode === 3) {
+      if (result.stdout.startsWith('drain-refused:')) {
+        const value: unknown = parseProviderJson(result.stdout.slice('drain-refused:'.length));
+        if (value && typeof value === 'object' && !Array.isArray(value)) {
+          const observation = value as Record<string, unknown>;
+          if (observation.status === 'not-drained')
+            throw preEffectRefusal(markLibraryError(new BareDrainRefusedError('live')));
+          if (observation.status === 'undetermined' && typeof observation.reason === 'string')
+            throw preEffectRefusal(
+              markLibraryError(new BareDrainRefusedError('unknown', observation.reason)),
+            );
+        }
+      }
+    }
     if (result.exitCode === 2 && result.stdout.startsWith('replaced:')) {
       const [expected, actual] = parseProviderJson(result.stdout.slice('replaced:'.length)) as [
         string,

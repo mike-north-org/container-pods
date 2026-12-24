@@ -16,6 +16,12 @@ export interface BareState {
   readonly nice?: number;
   /** Whether later commands require their internal Darwin background mark set or cleared. */
   readonly background?: boolean;
+  /** Identities recorded at guest admission, retained to detect PID reuse. */
+  readonly processes?: readonly {
+    readonly pid: number;
+    readonly pgid: number;
+    readonly start: string;
+  }[];
 }
 
 /** Parse state conservatively so malformed data cannot admit commands. */
@@ -36,11 +42,32 @@ export function parseBareState(input: string, platform: 'macos' | 'linux'): Bare
     (data.nice !== undefined && !supportsBareSetting(platform, 'nice', data.nice)) ||
     (data.background !== undefined &&
       !supportsBareSetting(platform, 'background', data.background)) ||
+    (data.processes !== undefined &&
+      (!Array.isArray(data.processes) ||
+        data.processes.some((entry: unknown) => {
+          if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return true;
+          const record = entry as Record<string, unknown>;
+          return (
+            Object.keys(record).sort().join(',') !== 'pgid,pid,start' ||
+            !Number.isSafeInteger(record.pid) ||
+            (record.pid as number) <= 0 ||
+            !Number.isSafeInteger(record.pgid) ||
+            (record.pgid as number) <= 0 ||
+            typeof record.start !== 'string' ||
+            record.start.length === 0
+          );
+        }))) ||
     Object.keys(data).some(
       (key) =>
-        !['status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId'].includes(
-          key,
-        ),
+        ![
+          'status',
+          'metadata',
+          'nice',
+          'background',
+          'instanceId',
+          'creationInstanceId',
+          'processes',
+        ].includes(key),
     )
   )
     throw new TypeError('Invalid bare state');

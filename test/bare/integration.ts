@@ -1,5 +1,7 @@
 /** Verify node filesystem boundaries and process settings against the node interpreter. */
 import { createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import {
   chmod,
   link,
@@ -137,6 +139,70 @@ export function runBareIntegration(
         interrupted.create(image, 'work', { metadata: { token: 'mine' } }),
       ).rejects.toMatchObject({ outcome: 'indeterminate' });
       expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({ status: 'absent' });
+    });
+
+    it('refuses ordinary removal when process inspection is unavailable', async () => {
+      await driver.create(image, 'work');
+      const unavailable = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              'def observe_drain(state):',
+              "def observe_drain(state):\n    return {'status': 'undetermined', 'reason': 'inspection unavailable'}\n\ndef unused_observe_drain(state):",
+            ),
+          ),
+      });
+      await expect(unavailable.remove('work')).rejects.toMatchObject({
+        name: 'BareDrainRefusedError',
+        reason: 'unknown',
+        outcome: 'not-applied',
+      });
+      expect(await driver.get('work')).toBeDefined();
+      await unavailable.forceRemove('work');
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('does not attribute a reused PID with a different start time', async () => {
+      await driver.create(image, 'work');
+      const statePath = join(root, 'work', 'state.json');
+      const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      state.processes = [{ pid: process.pid, pgid: process.pid, start: 'different incarnation' }];
+      await writeFile(statePath, JSON.stringify(state));
+      expect((await driver.get('work'))?.drain).toEqual({
+        status: 'drained',
+        scope: 'current-user',
+      });
+      await driver.remove('work');
+    });
+
+    it('observes an independent process in the workspace', async () => {
+      await driver.create(image, 'work');
+      const child = spawn(
+        python,
+        ['-c', 'import sys,time; print("ready", flush=True); time.sleep(30)'],
+        {
+          cwd: join(root, 'work', 'workspace'),
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      try {
+        await once(child.stdout, 'data');
+        const observation = (await driver.get('work'))?.drain;
+        expect(observation).toMatchObject({ status: 'not-drained' });
+        if (observation?.status !== 'not-drained') throw new Error('Missing process observation');
+        expect(observation.pids).toContain(child.pid);
+        await expect(driver.remove('work')).rejects.toMatchObject({
+          name: 'BareDrainRefusedError',
+        });
+      } finally {
+        child.kill();
+        await once(child, 'exit');
+      }
+      await driver.remove('work');
     });
 
     it('does not match a restored incarnation while preserving metadata', async () => {

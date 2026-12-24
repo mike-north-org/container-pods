@@ -64,6 +64,21 @@ A crashed holder can leave the lock
 behind. Remove that lock only after confirming the holder and any in-flight
 node command are gone.
 
+Stopped describes admission, not process drainage. Guest admission records the
+PID, process group and start time; a matching PID and start time identifies the
+recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
+`/proc/*/cwd`. macOS reads start time with `ps` and scans working directories
+with `lsof`. An inaccessible process, unavailable tool or failed scan leaves
+the observation undetermined. Working-directory scans cover processes owned by
+the current user; other users' processes are outside that scope. Recorded guest
+identities are checked separately. Observations report `scope: 'current-user'`.
+A scan is a snapshot, not process isolation:
+processes can change working directories, and descendants that leave the
+workspace are not necessarily attributable. PID reuse is checked against the
+recorded start time. Force removal can delete a workspace under live processes.
+Import assigns a new pod identity and discards recorded process identities from
+the archive; those identities describe the source node and incarnation.
+
 The filesystem boundary covers inputs supplied to the library, including pod
 names, paths, archive contents and argv. A concurrent process running as the
 same host user already has that user's access. Races with changes that process

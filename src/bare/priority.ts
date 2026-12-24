@@ -114,18 +114,44 @@ def admit(env):
         # Python's pipe descriptors are non-inheritable across exec. The
         # standard output and error descriptors are inherited as supplied.
         receipt, report = os.pipe()
+        gate_read, gate_write = os.pipe()
         pid = os.fork()
         if pid == 0:
             # The child must never unwind the parent's lock cleanup, even if
             # descriptor setup or a priority probe fails unexpectedly.
             try:
                 os.close(receipt)
+                os.close(gate_write)
+                if os.read(gate_read, 1) != b'1':
+                    os._exit(1)
+                os.close(gate_read)
                 run_guest(report, state, env)
             finally:
                 os._exit(1)
 
         can_release = False
         try:
+            os.close(gate_read)
+            admitted = False
+            try:
+                identity = {'pid': pid, 'pgid': os.getpgid(pid), 'start': process_start(pid)}
+                state.setdefault('processes', []).append(identity)
+                write_state(pod, state)
+                os.write(gate_write, b'1')
+                admitted = True
+            except BaseException:
+                os.close(gate_write)
+                gate_write = None
+                os.close(report)
+                os.close(receipt)
+                if not admitted:
+                    os.waitpid(pid, 0)
+                    pid = None
+                    can_release = True
+                raise
+            finally:
+                if gate_write is not None:
+                    os.close(gate_write)
             os.close(report)
             # EOF means the child crossed exec or died. In either case it can
             # make no further admission decision using the old state.
