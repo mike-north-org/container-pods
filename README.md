@@ -130,8 +130,11 @@ accepted and do not count as skipped.
 A nonzero guest exit is returned in the result. A rejected operation may leave
 changes behind; serialize lifecycle operations and inspect the node before
 retrying or cleaning up. See [error and recovery details](docs/bare-drivers.md)
-and [LXD operations](docs/lxd-driver.md). More detailed failure outcomes are
-being tracked in [issue #43](https://github.com/mike-north-org/container-pods/issues/43).
+and [LXD operations](docs/lxd-driver.md). Mutation errors report whether a request was
+not applied, refused, or has an uncertain outcome; see [failure outcomes](docs/failure-outcomes.md)
+for recovery observations. Library-created error messages contain fixed wording and
+identifiers; `providerDiagnostic` and caller-provided error causes are untrusted and may
+contain submitted configuration.
 
 ## Reference
 

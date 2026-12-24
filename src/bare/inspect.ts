@@ -4,8 +4,8 @@ import { posix } from 'node:path';
 import { createBareLinuxDriver, createBareMacosDriver } from '../bare-driver.js';
 import { invokeExec, type Exec, type ExecResult } from '../exec.js';
 import { bareEnvironment, barePythonSupported } from './command.js';
-import { BareExecError } from './filesystem.js';
 import { normalizeBarePath } from './path.js';
+import { providerDiagnosticText, providerError } from '../mutation-error.js';
 
 /** One observed requirement; unknown means it could not be checked. */
 export interface BareObservation<T> {
@@ -33,7 +33,12 @@ export interface BareInspection {
     uid: number | null;
   }>;
   /** Whether create, remove, and image cleanup succeeded. */
-  readonly ready: BareObservation<{ name: string; error?: string; message?: string } | null>;
+  readonly ready: BareObservation<{
+    name: string;
+    error?: string;
+    message?: string;
+    /** Untrusted provider detail, possibly containing configuration. */ providerDiagnostic?: string;
+  } | null>;
 }
 
 /** Caller-selected node and paths. */
@@ -222,8 +227,15 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
     return current;
   const name = `inspect-${randomUUID()}`;
   const image = posix.join(safeRoot, `.container-pods-${name}.image`);
+  const executorFailure: { rejected: boolean; value?: unknown } = { rejected: false };
+  const observedExec: Exec = (request) =>
+    invokeExec(exec, request).catch((error: unknown) => {
+      if (!executorFailure.rejected) executorFailure.value = error;
+      executorFailure.rejected = true;
+      throw error;
+    });
   const driver = (system === 'darwin' ? createBareMacosDriver : createBareLinuxDriver)({
-    exec,
+    exec: observedExec,
     python: safePython,
     root: safeRoot,
     startFence: () => true,
@@ -236,19 +248,17 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
     });
   let failure: unknown;
   let failed = false;
-  let executorFailure: BareExecError | undefined;
   const setup = await run('import os, sys; os.mkdir(sys.argv[1], 0o700)');
   const made = setup.exitCode === 0 && setup.signal === null;
   if (!made) {
     failed = true;
-    failure = new Error(termination(setup));
+    failure = providerError('Bare readiness setup failed', termination(setup));
   } else {
     try {
       await driver.create(image, name);
       await driver.remove(name);
     } catch (error) {
-      if (error instanceof BareExecError) executorFailure = error;
-      else {
+      if (!executorFailure.rejected) {
         failed = true;
         failure = error;
       }
@@ -256,15 +266,15 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
   }
   if (made) {
     const cleanup = await run('import os, sys; os.rmdir(sys.argv[1])').catch((error: unknown) => {
-      if (executorFailure) throw executorFailure.rejection;
+      if (executorFailure.rejected) throw executorFailure.value;
       throw error;
     });
     if (cleanup.exitCode !== 0 || cleanup.signal !== null) {
-      if (!failed) failure = new Error(termination(cleanup));
+      if (!failed) failure = providerError('Bare readiness cleanup failed', termination(cleanup));
       failed = true;
     }
   }
-  if (executorFailure) throw executorFailure.rejection;
+  if (executorFailure.rejected) throw executorFailure.value;
   return {
     ...current,
     ready: !failed
@@ -274,7 +284,8 @@ if [ "$s" -ne 0 ]; then printf '\ninterpreter exited with status %s\n' "$s" >&2;
           value: {
             name,
             error: failure instanceof Error ? failure.name : 'Error',
-            message: `${name}: ${failure instanceof Error ? failure.message : 'Unknown failure'}`,
+            message: `Bare readiness failed: ${name}`,
+            providerDiagnostic: providerDiagnosticText(failure),
           },
         },
   };

@@ -1,5 +1,6 @@
 /** Validation of the persisted admission and command settings for a bare pod. */
 import { supportsBareSetting } from './setting.js';
+import { parseProviderJson } from '../mutation-error.js';
 
 /** State owned by the driver, stored outside the caller's workspace. */
 export interface BareState {
@@ -17,7 +18,7 @@ export interface BareState {
 
 /** Parse state conservatively so malformed data cannot admit commands. */
 export function parseBareState(input: string, platform: 'macos' | 'linux'): BareState {
-  const value: unknown = JSON.parse(input);
+  const value = parseProviderJson(input);
   if (typeof value !== 'object' || value === null || Array.isArray(value))
     throw new TypeError('Invalid bare state');
   const data = value as Record<string, unknown>;

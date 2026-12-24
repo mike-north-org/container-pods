@@ -10,6 +10,7 @@ import {
 import type { ExecRequest, ExecResult } from '../../src/exec.js';
 import { guestUpdateDriver } from '../../src/lxd/guest-update-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { MutationError } from '../../src/mutation-error.js';
 import { templateExec } from '../support/template-exec.js';
 
 const fingerprint = 'a'.repeat(64);
@@ -155,6 +156,30 @@ it.each([
   });
   expect(events).toEqual(['observe']);
   expect(apply).not.toHaveBeenCalled();
+});
+
+it('retains a completed shell phase when settings are refused', async () => {
+  const { driver, apply, writes } = fixture();
+  const failure = new MutationError('failed', 'provider refused settings');
+  apply.mockRejectedValue(failure);
+  const result = await convergeTemplate(
+    driver,
+    template({ remoteUser: 'root', userEnvProbe: 'loginShell', customizations: settings }),
+    'guest',
+    { ...options, steps: [templateRun] },
+  );
+  expect(result).toMatchObject({
+    status: 'partial',
+    shellProbe: { status: 'completed', dispatches: 1 },
+    settingsFailure: {
+      outcome: 'failed',
+      message: 'Settings change failed',
+      providerDiagnostic: failure.message,
+      cause: failure,
+    },
+    steps: [{ status: 'skipped' }],
+  });
+  expect(writes).toEqual([]);
 });
 
 it('reports mixed launch drift before any settings or guest command', async () => {
@@ -480,6 +505,34 @@ it('preserves acknowledged settings when another outcome stops the guest plan', 
   expect(events).toEqual(['observe', 'probe', 'observe', 'settings']);
 });
 
+it.each([
+  ['not-applied', 'partial'],
+  ['failed', 'partial'],
+  ['indeterminate', 'indeterminate'],
+] as const)('retains a %s settings failure as %s', async (outcome, status) => {
+  const { driver, apply, writes } = fixture();
+  const original = new Error('settings provider diagnostic');
+  const failure = new MutationError(outcome, original.message, { cause: original });
+  apply.mockRejectedValue(failure);
+  const result = await convergeTemplate(
+    driver,
+    template({ customizations: settings }),
+    'guest',
+    options,
+  );
+  expect(result).toMatchObject({
+    status,
+    settingsFailure: {
+      outcome,
+      message: 'Settings change failed',
+      providerDiagnostic: original.message,
+      cause: failure,
+    },
+    steps: [{ status: 'skipped' }],
+  });
+  expect(writes).toEqual([]);
+});
+
 it.each([false, true])(
   'dispatches one conditional settings write before guest execution (lost reply: %s)',
   async (lost) => {
@@ -545,7 +598,11 @@ it.each([false, true])(
         ? {
             status: 'indeterminate',
             steps: [{ step: [0], status: 'skipped' }],
-            applyResult: { memoryMax: { status: 'failed' } },
+            settingsFailure: {
+              outcome: 'indeterminate',
+              message: 'Settings change failed',
+              providerDiagnostic: 'reply lost',
+            },
           }
         : {
             status: 'completed',

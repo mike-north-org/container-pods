@@ -1,5 +1,7 @@
 /** Create explicitly requested node resources without changing existing resources. */
 import type { Exec } from '../exec.js';
+import { providerError, type MutationOutcome } from '../mutation-error.js';
+import { finalizeMutationFailure, mutationCheckpoint } from '../invocation-boundary.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
 /** Resource categories used in preparation outcomes. */
@@ -29,6 +31,10 @@ export type PrepareOutcome =
       readonly name: string;
       readonly status: 'failed' | 'created-unverified';
       readonly error: string;
+      /** Dispatch evidence for this resource's attempted creation. */
+      readonly outcome: MutationOutcome;
+      /** Original error, when a creation or its verification did not complete. */
+      readonly cause: unknown;
       readonly alsoCreated?: readonly ImplicitResource[];
     };
 
@@ -78,7 +84,15 @@ export async function prepareLxd(
   ] as const;
   for (const collection of collections) {
     for (const item of collection.items) {
+      const checkpoint = mutationCheckpoint();
       const identity = { kind: collection.kind, name: item.name };
+      const parse = (text: string): unknown => {
+        try {
+          return JSON.parse(text) as unknown;
+        } catch (error) {
+          throw providerError('Invalid LXD response', error);
+        }
+      };
       let alsoCreated: readonly ImplicitResource[] | undefined;
       let acknowledged = false;
       try {
@@ -116,8 +130,8 @@ export async function prepareLxd(
             args: ['query', `/1.0/projects/${encodeURIComponent(project)}`],
           });
           if (projectResponse.exitCode !== 0)
-            throw new Error(projectResponse.stderr || 'Project read failed');
-          const data: unknown = JSON.parse(projectResponse.stdout);
+            throw providerError('Project read failed', projectResponse.stderr);
+          const data = parse(projectResponse.stdout);
           if (
             typeof data !== 'object' ||
             data === null ||
@@ -135,8 +149,9 @@ export async function prepareLxd(
           command: 'lxc',
           args: ['query', `${collection.path}${separator}recursion=1`],
         });
-        if (response.exitCode !== 0) throw new Error(response.stderr || 'Resource listing failed');
-        const listed: unknown = JSON.parse(response.stdout);
+        if (response.exitCode !== 0)
+          throw providerError('Resource listing failed', response.stderr);
+        const listed = parse(response.stdout);
         if (!Array.isArray(listed)) throw new Error('Invalid resource listing');
         if (
           listed.some(
@@ -157,7 +172,7 @@ export async function prepareLxd(
         if (matches.length > 1) throw new Error('Ambiguous resource listing');
         const isNew = matches.length === 0;
         if (isNew) {
-          const created = await exec({
+          const request = {
             command: 'lxc',
             args: [
               'query',
@@ -168,8 +183,10 @@ export async function prepareLxd(
               JSON.stringify(item),
               '--wait',
             ],
-          });
-          if (created.exitCode !== 0) throw new Error(created.stderr || 'Resource creation failed');
+          };
+          const created = await exec(request);
+          if (created.exitCode !== 0)
+            throw providerError('Resource creation failed', created.stderr);
           acknowledged = true;
           if (
             collection.kind === 'projects' &&
@@ -182,8 +199,8 @@ export async function prepareLxd(
               args: ['query', `/1.0/profiles/default?project=${encodeURIComponent(item.name)}`],
             });
             if (implicit.exitCode !== 0)
-              throw new Error(implicit.stderr || 'Implicit profile read failed');
-            const observed: unknown = JSON.parse(implicit.stdout);
+              throw providerError('Implicit profile read failed', implicit.stderr);
+            const observed = parse(implicit.stdout);
             if (
               typeof observed !== 'object' ||
               observed === null ||
@@ -197,8 +214,8 @@ export async function prepareLxd(
         const parts = collection.path.split('?');
         const readPath = `${parts[0] ?? ''}/${encodeURIComponent(item.name)}${parts[1] ? `?${parts[1]}` : ''}`;
         const read = await exec({ command: 'lxc', args: ['query', readPath] });
-        if (read.exitCode !== 0) throw new Error(read.stderr || 'Resource read-back failed');
-        const observed: unknown = JSON.parse(read.stdout);
+        if (read.exitCode !== 0) throw providerError('Resource read-back failed', read.stderr);
+        const observed = parse(read.stdout);
         if (typeof observed !== 'object' || observed === null || Array.isArray(observed))
           throw new Error('Invalid resource read-back');
         const state = observed as Record<string, unknown>;
@@ -216,7 +233,7 @@ export async function prepareLxd(
           (collection.kind === 'networks' || collection.kind === 'storagePools') &&
           state.status !== 'Created'
         )
-          throw new Error(`Resource not ready: ${String(state.status)}`);
+          throw providerError('Resource not ready', state.status);
         const differingKeys = differences(item, observed);
         results.push(
           differingKeys.length
@@ -229,11 +246,14 @@ export async function prepareLxd(
             : { ...identity, ...extra, status: isNew ? 'created' : 'present' },
         );
       } catch (error) {
+        const failure = finalizeMutationFailure(error, checkpoint);
         results.push({
           ...identity,
           ...(alsoCreated ? { alsoCreated } : {}),
           status: acknowledged ? 'created-unverified' : 'failed',
-          error: error instanceof Error ? error.message : String(error),
+          error: 'Preparation failed',
+          outcome: failure.outcome,
+          cause: failure.cause,
         });
       }
     }

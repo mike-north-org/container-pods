@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
+import { failureMessage } from './mutation-error.js';
 
 /** Optional provider and image capabilities needed by selected cases. */
 export type ConformanceFeature =
@@ -14,7 +15,8 @@ export type ConformanceFeature =
   | 'runtime-tmpfs'
   | 'fenced-restart-resume'
   | 'archive-failure-injection'
-  | 'unsupported-apply-observation';
+  | 'unsupported-apply-observation'
+  | 'mutation-outcomes';
 
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
@@ -25,6 +27,20 @@ export type ConformanceScenario =
 
 /** Dependencies supplied by a backend for an independent test case. */
 export interface ConformanceContext {
+  /** Independent drivers with failures injected at the named stop boundary. */
+  readonly mutationOutcomes?: {
+    readonly refused: { readonly driver: PodDriver; readonly writes: () => number };
+    readonly providerRefusal: {
+      readonly driver: PodDriver;
+      readonly writes: () => number;
+      readonly diagnostic: string;
+    };
+    readonly lostReply: {
+      readonly driver: PodDriver;
+      readonly writes: () => number;
+      readonly diagnostic: string;
+    };
+  };
   /** Count backend writes for an extension known to be unsupported. */
   readonly unsupportedApply?: { readonly key: string; readonly writes: () => number };
   /** Driver under test. */
@@ -94,6 +110,36 @@ async function prepare(context: ConformanceContext, scenario: ConformanceScenari
 
 /** Contract cases usable from any JavaScript test runner. */
 export const podDriverConformance: readonly ConformanceCase[] = [
+  {
+    id: 'C31',
+    title: 'classifies failures at the mutation boundary',
+    fabricated: true,
+    requires: ['mutation-outcomes'],
+    async run(c) {
+      const fixture = c.mutationOutcomes;
+      assert.ok(fixture);
+      const deniedBefore = fixture.refused.writes();
+      await assert.rejects(fixture.refused.driver.start(c.name), { outcome: 'not-applied' });
+      assert.equal(fixture.refused.writes(), deniedBefore);
+      for (const [item, outcome] of [
+        [fixture.providerRefusal, 'failed'],
+        [fixture.lostReply, 'indeterminate'],
+      ] as const) {
+        const before = item.writes();
+        await assert.rejects(item.driver.forceStop(c.name), (error: unknown) => {
+          assert.ok(error instanceof Error);
+          assert.equal((error as Error & { outcome?: string }).outcome, outcome);
+          const detail =
+            (error as Error & { providerDiagnostic?: unknown }).providerDiagnostic ??
+            error.cause ??
+            error.message;
+          assert.ok(failureMessage(detail).includes(item.diagnostic));
+          return true;
+        });
+        assert.equal(item.writes(), before + 1);
+      }
+    },
+  },
   {
     id: 'C30',
     requires: ['identity'],

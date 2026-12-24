@@ -200,7 +200,13 @@ describe('LXD targeting and aliases', () => {
     const unguardedStop = await local({ command: 'lxc', args: stopArgs });
     expect(unguardedStop.exitCode).not.toBe(0);
     expect(unguardedStop.stderr).toMatch(/unknown flag.*request/i);
-    await expect(driver.stop(aliasName, { timeoutSeconds: 5 })).rejects.toThrow(
+    const stopError: unknown = await driver
+      .stop(aliasName, { timeoutSeconds: 5 })
+      .catch((error: unknown) => error);
+    expect(['LXD operation failed', 'LXD operation wait failed']).toContain(
+      (stopError as Error).message,
+    );
+    expect((stopError as { providerDiagnostic: string }).providerDiagnostic).toMatch(
       /timed?\s*out|timeout|deadline exceeded/i,
     );
     expect((await driver.get(aliasName))?.status).toBe('running');
@@ -211,7 +217,10 @@ describe('LXD targeting and aliases', () => {
     });
     expect(unguardedDelete.exitCode).not.toBe(0);
     expect(unguardedDelete.stderr).toMatch(/unknown flag.*request/i);
-    await expect(driver.remove(aliasName)).rejects.toThrow(/instance is running/i);
+    await expect(driver.remove(aliasName)).rejects.toMatchObject({
+      outcome: 'failed',
+      providerDiagnostic: expect.stringMatching(/instance is running/i) as string,
+    });
     expect((await driver.get(aliasName))?.status).toBe('running');
     await driver.forceStop(aliasName);
     expect((await driver.get(aliasName))?.status).toBe('stopped');

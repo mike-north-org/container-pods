@@ -5,6 +5,21 @@ import { createBareLinuxDriver } from '../../src/bare-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 
 const ok = (stdout = '') => ({ exitCode: 0, signal: null, stdout, stderr: '' });
+
+it('separates readiness provider output from fixed wording', async () => {
+  let calls = 0;
+  const report = await inspectBareNode({
+    python: '/python',
+    root: '/root',
+    exec: () =>
+      Promise.resolve(
+        ++calls === 1 ? ok(facts) : { ...ok(), exitCode: 1, stderr: 'provider-sentinel-42' },
+      ),
+  });
+  expect(report.ready.status).toBe('unsupported');
+  expect(report.ready.value?.message).not.toContain('provider-sentinel-42');
+  expect(report.ready.value?.providerDiagnostic).toBe('provider-sentinel-42');
+});
 const facts = JSON.stringify({
   version: '3.12.0',
   supported: true,
@@ -107,7 +122,7 @@ it('preserves synchronous executor throws from create and remove', async () => {
   }
 });
 
-it('wraps synchronous lifecycle executor throws in the driver lock error', async () => {
+it('wraps synchronous lifecycle executor throws at the mutation boundary', async () => {
   const cause = new Error('adapter unavailable');
   const driver = createBareLinuxDriver({
     python: '/python',
@@ -118,10 +133,15 @@ it('wraps synchronous lifecycle executor throws in the driver lock error', async
     },
   });
   await expect(driver.create('/image', 'work')).rejects.toMatchObject({
-    name: 'BareLockError',
+    name: 'MutationError',
+    outcome: 'indeterminate',
     cause,
   });
-  await expect(driver.remove('work')).rejects.toMatchObject({ name: 'BareLockError', cause });
+  await expect(driver.remove('work')).rejects.toMatchObject({
+    name: 'MutationError',
+    outcome: 'indeterminate',
+    cause,
+  });
 });
 
 it('reports shell 126 and 127, and keeps silent termination details', async () => {
@@ -236,8 +256,8 @@ it('does not retry an uncertain removal or remove after a failed create', async 
     expect(report.ready.value?.error).toBe('BareLockError');
     const name = report.ready.value?.name;
     if (!name) throw new Error('Missing probe name');
-    expect(report.ready.value.message).toContain(`/root/.container-pods-${name}.lock`);
-    expect(report.ready.value.message).toContain('Bare pod lock ownership requires confirmation');
+    expect(report.ready.value.message).toBe(`Bare readiness failed: ${name}`);
+    expect(report.ready.value.providerDiagnostic).toBe('lock-error');
     const setup = calls.find(
       (request) => request.args?.[4] === 'import os, sys; os.mkdir(sys.argv[1], 0o700)',
     );

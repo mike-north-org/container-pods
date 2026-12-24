@@ -5,7 +5,7 @@ import { assertExpectedFailure } from './assert-lxd-failure.mjs';
 
 test('requires exactly the expected post-creation failure', () => {
   const expected = new Error(
-    'Template launch failed: {"kind":"create","status":"failed","error":"induced failure after instance creation"}',
+    'Template launch failed: {"kind":"create","status":"failed","error":"Template step failed","providerDiagnostic":"induced failure after instance creation"}',
   );
   assert.doesNotThrow(() => assertExpectedFailure(new AggregateError([expected])));
   assert.throws(() =>

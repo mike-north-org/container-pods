@@ -19,7 +19,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BareDriverOptions } from '../../src/bare-driver.js';
-import { BareSettingError } from '../../src/bare/error.js';
+import { BareLockError, BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
 import { PodReplacedError, type PodDriver } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
@@ -165,7 +165,10 @@ export function runBareIntegration(
         () => driver.remove('work', options),
         () => driver.forceRemove('work', options),
       ];
-      for (const call of calls) await expect(call()).rejects.toThrow(/does not exist/);
+      for (const call of calls)
+        await expect(call()).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/does not exist/) as string,
+        });
     });
 
     it('gives an archive restore a fresh identity and refuses an old removal', async () => {
@@ -347,7 +350,9 @@ export function runBareIntegration(
       const pair = interleave('start', '    write_state(pod, state)');
       const starting = pair.first.start('work');
       await pair.entered;
-      const removing = expect(pair.second.remove('work')).rejects.toThrow(/running/);
+      const removing = expect(pair.second.remove('work')).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/running/) as string,
+      });
       await pair.attempted;
       await pair.proceed();
       await starting;
@@ -463,11 +468,17 @@ export function runBareIntegration(
       });
       try {
         await expect(disconnected.remove('work')).rejects.toMatchObject({
-          name: 'BareLockError',
-          path: join(root, '.container-pods-work.lock'),
+          name: 'MutationError',
+          outcome: 'indeterminate',
           cause: { message: 'lost removal reply' },
         });
-        await expect(driver.start('work')).rejects.toMatchObject({ name: 'BareLockError' });
+        const startError: unknown = await driver.start('work').catch((error: unknown) => error);
+        expect(startError).toBeInstanceOf(BareLockError);
+        expect(startError).toMatchObject({
+          name: 'BareLockError',
+          path: join(root, '.container-pods-work.lock'),
+          outcome: 'not-applied',
+        });
       } finally {
         await writeFile(release, '');
         if (pending) expect((await pending).exitCode).toBe(0);
@@ -491,8 +502,9 @@ export function runBareIntegration(
       });
       const lock = join(root, '.container-pods-work.lock');
       await expect(disconnected.restart('work')).rejects.toMatchObject({
-        name: 'BareLockError',
-        path: lock,
+        name: 'MutationError',
+        outcome: 'indeterminate',
+        cause: { message: 'lost restart reply' },
       });
       expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
       expect(operations).toEqual(['prepare-restart']);
@@ -515,11 +527,68 @@ export function runBareIntegration(
       await expect(wrongOwner.restart('work')).rejects.toMatchObject({
         name: 'BareLockError',
         path: lock,
+        outcome: 'indeterminate',
       });
       expect(await readFile(lock, 'utf8')).toMatch(/^[\da-f-]{36}$/);
       expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
         status: 'stopped',
       });
+    });
+
+    it('reports an occupied lock as a structured refusal before closing admission', async () => {
+      await driver.launch(image, 'work');
+      const lock = join(root, '.container-pods-work.lock');
+      await writeFile(lock, 'another-holder');
+      const calls: string[] = [];
+      const guarded = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          calls.push(request.args?.[5] ?? '');
+          return exec(request);
+        },
+      });
+      await expect(guarded.forceStop('work')).rejects.toMatchObject({
+        outcome: 'failed',
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(calls).toEqual(['stop']);
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        status: 'running',
+      });
+    });
+
+    it('reports lock-release failure after closing admission as indeterminate', async () => {
+      await driver.launch(image, 'work');
+      const calls: string[] = [];
+      const guarded = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          calls.push(request.args?.[5] ?? '');
+          return exec(
+            injectBareSource(
+              request,
+              '            release_lock()',
+              '            raise LockError()',
+            ),
+          );
+        },
+      });
+      const lock = join(root, '.container-pods-work.lock');
+      await expect(guarded.forceStop('work')).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        name: 'BareLockError',
+        path: lock,
+      });
+      expect(calls).toEqual(['stop']);
+      expect(JSON.parse(await readFile(join(root, 'work', 'state.json'), 'utf8'))).toMatchObject({
+        status: 'stopped',
+      });
+      expect(await readFile(lock, 'utf8')).toBeTruthy();
     });
 
     it('refuses a journal naming a sibling pod without deleting either entry', async () => {
@@ -568,7 +637,9 @@ export function runBareIntegration(
         ]),
       ]) {
         await writeFile(archive, Buffer.concat([...prefix, tail]));
-        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive/i);
+        await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/archive/i) as string,
+        });
         expect(await readdir(root)).toEqual([]);
       }
     });
@@ -589,7 +660,9 @@ export function runBareIntegration(
             Buffer.alloc(1024),
           ]),
         );
-        await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+        await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/archive.*UTF-8/i) as string,
+        });
         expect(await readdir(root)).toEqual([]);
       },
     );
@@ -612,7 +685,9 @@ export function runBareIntegration(
           Buffer.alloc(1024),
         ]),
       );
-      await expect(driver.import(archive, 'work', root)).rejects.toThrow(/archive.*UTF-8/i);
+      await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/archive.*UTF-8/i) as string,
+      });
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -1033,7 +1108,8 @@ raise SystemExit(42)
         name: 'BarePythonVersionError',
         path: python,
         version: '3.9.6',
-        message: `Bare node requires Python 3.12 or later at ${python}; found 3.9.6`,
+        message: `Bare node requires Python 3.12 or later at ${python}`,
+        providerDiagnostic: '3.9.6',
       });
       expect(operations).toEqual(['create']);
       expect(await readdir(root)).toEqual([]);
@@ -1089,7 +1165,9 @@ raise SystemExit(42)
         socket.listen(address, resolve);
       });
       try {
-        await expect(driver.export('work', archive)).rejects.toThrow(/unsupported archive entry/i);
+        await expect(driver.export('work', archive)).rejects.toMatchObject({
+          providerDiagnostic: expect.stringMatching(/unsupported archive entry/i) as string,
+        });
         expect(await readFile(archive, 'utf8')).toBe('existing backup');
       } finally {
         await new Promise<void>((resolve) => {
@@ -1195,9 +1273,9 @@ raise SystemExit(42)
                   : request,
               ),
           });
-          await expect(failing.create(image, 'work')).rejects.toThrow(
-            'injected publication failure',
-          );
+          await expect(failing.create(image, 'work')).rejects.toMatchObject({
+            providerDiagnostic: expect.stringContaining('injected publication failure') as string,
+          });
           expect(await readdir(root)).toEqual([]);
           expect(await readFile(source, 'utf8')).toBe('kept');
           expect((await exec({ command: '/bin/ls', args: ['-lO', source] })).stdout).toContain(
@@ -1228,7 +1306,8 @@ raise SystemExit(42)
         startFence: () => true,
       });
       await expect(interrupted.export('work', archive)).rejects.toMatchObject({
-        name: 'BareLockError',
+        name: 'MutationError',
+        outcome: 'indeterminate',
         cause: { message: 'lost publication reply' },
       });
       await driver.import(archive, 'restored', root);
@@ -1351,9 +1430,9 @@ raise SystemExit(42)
           Buffer.alloc(1024),
         ]),
       );
-      await expect(driver.import(archive, 'work', root)).rejects.toThrow(
-        /unsupported archive entry/i,
-      );
+      await expect(driver.import(archive, 'work', root)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/unsupported archive entry/i) as string,
+      });
       expect(await readdir(root)).toEqual([]);
     });
 
@@ -1383,7 +1462,9 @@ raise SystemExit(42)
         root,
         startFence: () => true,
       });
-      await expect(failing.export('work', archive)).rejects.toThrow('injected archive failure');
+      await expect(failing.export('work', archive)).rejects.toMatchObject({
+        providerDiagnostic: expect.stringContaining('injected archive failure') as string,
+      });
       expect(wroteStage).toBe(true);
       expect(await readFile(archive, 'utf8')).toBe('existing backup');
       expect((await readdir(directory)).sort()).toEqual(before);

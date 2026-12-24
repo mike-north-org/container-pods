@@ -49,7 +49,7 @@ it('accounts for every shared case exactly once', () => {
   const deferred = [27, 28];
   // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
   const unsupported = [17, 18, 21, 22, 26];
-  const fabricated = [7, 14, 15, 19];
+  const fabricated = [7, 14, 15, 19, 31];
   expect(
     [...cases, ...unsupported, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort(),
   ).toEqual(podDriverConformance.map((c) => c.id).sort());
@@ -347,7 +347,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
               () => driver.remove(name),
               () => driver.forceRemove(name),
             ]) {
-              await expect(call()).rejects.toMatchObject({ outcome: 'not-applied' });
+              await expect(call()).rejects.toMatchObject({ outcome: 'indeterminate' });
               expect(cli('inspect', '--format', '{{.Id}} {{.State.Status}}', physical)).toBe(
                 foreign + ' created',
               );
@@ -369,7 +369,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
           await expect(other.setMetadata(name, { binding: 'changed' })).rejects.toBeInstanceOf(
             DockerUnsupportedError,
           );
-          await expect(other.forceRemove(name)).rejects.toMatchObject({ outcome: 'not-applied' });
+          await expect(other.forceRemove(name)).rejects.toMatchObject({ outcome: 'indeterminate' });
           await expect(other.start(name)).rejects.toThrow();
           expect(await readdir(alternate)).toEqual([]);
           expect(await driver.get(name)).toMatchObject({
@@ -404,7 +404,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
         await idle.launch(image, name);
         await expect(idle.stop(name, { timeoutSeconds: 1 })).rejects.toMatchObject({
           outcome: 'indeterminate',
-          reason: 'timeout',
+          cause: { message: 'Docker operation timed out' },
         });
         expect((await idle.get(name))?.status).toBe('running');
         await idle.pause(name);
@@ -423,10 +423,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
           ...config,
           canStartIdentity: (p) => Boolean(p.instanceId) && ++calls === 1,
         });
-        await expect(late.restart(name)).rejects.toMatchObject({
-          outcome: 'indeterminate',
-          cause: expect.any(StartRefusedError) as unknown,
-        });
+        const failure: unknown = await late.restart(name).catch((error: unknown) => error);
+        expect(failure).toBeInstanceOf(StartRefusedError);
+        expect(failure).toMatchObject({ outcome: 'indeterminate' });
         expect((await driver.get(name))?.status).toBe('stopped');
       }
     } finally {

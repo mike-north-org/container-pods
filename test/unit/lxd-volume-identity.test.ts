@@ -1,4 +1,5 @@
 import { expect, it } from 'vitest';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 import {
   readRootVolumeIdentity,
   rootVolumePool,
@@ -273,7 +274,7 @@ it('allows a name-only start without storage-volume access and refuses condition
   const driver = createLxdDriver({
     project: 'default',
     canStart: () => true,
-    exec: (request) => {
+    exec: lxdHttpFixture((request) => {
       if (request.args?.includes('list'))
         return Promise.resolve({
           exitCode: 0,
@@ -283,7 +284,12 @@ it('allows a name-only start without storage-volume access and refuses condition
         });
       if (request.args?.includes('PUT')) {
         writes++;
-        return Promise.resolve({ exitCode: 0, signal: null, stderr: '', stdout: '' });
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: '{"type":"sync"}',
+        });
       }
       volumeReads++;
       return Promise.resolve({
@@ -292,7 +298,7 @@ it('allows a name-only start without storage-volume access and refuses condition
         stderr: 'Error: not authorized\n',
         stdout: '',
       });
-    },
+    }, 'default'),
   });
   await expect(driver.start('pod')).resolves.toBeUndefined();
   expect(volumeReads).toBe(0);
@@ -392,5 +398,8 @@ it('does not treat a failed volume read as an absent identity', async () => {
       'pod',
       'default',
     ),
-  ).rejects.toThrow('unavailable');
+  ).rejects.toMatchObject({
+    message: 'LXD volume observation failed',
+    providerDiagnostic: 'unavailable',
+  });
 });

@@ -1,6 +1,8 @@
 /** Isolated interpreter invocation and version negotiation for bare node operations. */
 import type { Exec, ExecRequest, ExecResult } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
 import { BarePythonVersionError } from './error.js';
+import { providerError } from '../mutation-error.js';
 
 /** Environment shared by trusted node programs before guest admission. */
 export const bareEnvironment = {
@@ -37,7 +39,7 @@ export async function runBarePython(
   });
   const version = /^python-version:(\d+\.\d+\.\d+)\n$/.exec(result.stdout)?.[1];
   if (result.exitCode === 78 && version !== undefined) {
-    throw new BarePythonVersionError(python, version);
+    throw markLibraryError(new BarePythonVersionError(python, version));
   }
   return result;
 }
@@ -52,8 +54,6 @@ export async function runBareCommand(
 ): Promise<ExecResult> {
   const result = await runBarePython(exec, python, source, operands, { stdin });
   if (result.exitCode !== 0)
-    throw new Error(
-      `${python} failed: ${result.stderr || result.signal || String(result.exitCode)}`,
-    );
+    throw providerError('Bare command failed', result.stderr || result.signal || result.exitCode);
   return result;
 }

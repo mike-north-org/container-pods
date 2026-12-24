@@ -25,6 +25,24 @@ const withFreshUnit =
     request.command === 'systemctl' ? Promise.resolve(fresh) : exec(request);
 
 describe('systemd process launch', () => {
+  it('keeps provider output outside a launch refusal message', async () => {
+    const sentinel = 'provider-sentinel-42';
+    const exec = withFreshUnit(() =>
+      Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: sentinel }),
+    );
+    const error: unknown = await launchSystemdProcess({
+      exec,
+      unit: 'test',
+      user: 'root',
+      argv: ['/bin/true'],
+    }).catch((caught: unknown) => caught);
+    assert.ok(error instanceof ProcessLaunchRefusedError);
+    assert.ok(!error.message.includes(sentinel));
+    assert.equal(
+      (error as ProcessLaunchRefusedError & { providerDiagnostic: unknown }).providerDiagnostic,
+      sentinel,
+    );
+  });
   it('checks cgroup membership regardless of later PIDs and refuses missing files', async () => {
     let script = '';
     const exec: Exec = (request) => {

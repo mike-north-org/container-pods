@@ -20,6 +20,15 @@ import { parseAmbientExactInventory, parseInventory } from './inventory.js';
 import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './name.js';
 import { configuredEnvironment, diskDefinition, proxyDefinition } from './template-config.js';
 import { registerGuestUpdateRefusal } from './guest-update-driver.js';
+import {
+  dispatchMutation,
+  observeExecutor,
+  observeInput,
+  wrapMutation,
+} from '../invocation-boundary.js';
+import { markLibraryError } from '../error-ownership.js';
+import { isProviderError, providerError } from '../mutation-error.js';
+import { LxdCreateIndeterminateError } from '../lxd-driver.js';
 
 /** Stage privately alongside the destination so publication is an atomic rename. */
 const exportScript = `set -eu
@@ -42,7 +51,7 @@ function assignments(entries: Readonly<Record<string, string>>): string[] {
 
 /** Refuse a guarantee that cannot be provided within one native invocation. */
 function refuse(operation: LxdAmbientOperation, reason: LxdAmbientUnsupportedReason): never {
-  throw new LxdAmbientUnsupportedError(operation, reason);
+  throw markLibraryError(new LxdAmbientUnsupportedError(operation, reason));
 }
 
 /** Keep asynchronous method refusals in the driver's promise-based contract. */
@@ -50,7 +59,7 @@ function rejected(
   operation: LxdAmbientOperation,
   reason: LxdAmbientUnsupportedReason,
 ): Promise<never> {
-  return Promise.reject(new LxdAmbientUnsupportedError(operation, reason));
+  return Promise.reject(markLibraryError(new LxdAmbientUnsupportedError(operation, reason)));
 }
 
 /** Build the complete ambient facade without resolving a remote or project. */
@@ -67,18 +76,22 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
 
   /** Preserve command diagnostics and use the executor's ordinary client environment. */
   async function command(args: readonly string[], signal?: AbortSignal): Promise<void> {
-    await ambientCommand(exec, args, signal);
+    await ambientCommand(
+      (request) => dispatchMutation(() => observeExecutor(() => exec(request))),
+      args,
+      signal,
+    );
   }
 
   /** Use only name-based authorization, before submitting a start-capable command. */
   function fence(name: string): void | Promise<void> {
-    const decision = canStart.call(options, name);
+    const decision = observeInput(() => canStart.call(options, name));
     if (typeof decision === 'boolean') {
-      if (!decision) throw new StartRefusedError(name);
+      if (!decision) throw markLibraryError(new StartRefusedError(name));
       return;
     }
-    return Promise.resolve(decision).then((allowed) => {
-      if (!allowed) throw new StartRefusedError(name);
+    return observeExecutor(() => Promise.resolve(decision)).then((allowed) => {
+      if (!allowed) throw markLibraryError(new StartRefusedError(name));
     });
   }
 
@@ -118,10 +131,22 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       const pending = fence(name);
       if (pending) await pending;
     }
-    await command(
-      [operation, image, name, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair])],
-      signal,
-    );
+    signal?.throwIfAborted();
+    try {
+      await command(
+        [operation, image, name, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair])],
+        signal,
+      );
+    } catch (cause) {
+      throw markLibraryError(
+        new LxdCreateIndeterminateError(
+          operation === 'init' ? 'create' : 'launch',
+          name,
+          '',
+          cause,
+        ),
+      );
+    }
   }
 
   /** Pass a regex-literal DNS label and resolve prefix matches locally. */
@@ -318,11 +343,21 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       validateInstanceName(name);
       if (!archive) throw new TypeError('Invalid archive path');
       operand(archive);
-      const result = await exec({
-        command: 'sh',
-        args: ['-c', exportScript, 'container-pods-export', name, archive, posix.dirname(archive)],
-      });
-      if (result.exitCode !== 0) throw new Error(`lxc export failed: ${result.stderr}`);
+      const result = await dispatchMutation(() =>
+        exec({
+          command: 'sh',
+          args: [
+            '-c',
+            exportScript,
+            'container-pods-export',
+            name,
+            archive,
+            posix.dirname(archive),
+          ],
+        }),
+      );
+      if (result.exitCode !== 0 || result.signal !== null)
+        throw providerError('lxc export failed', result.stderr || result.signal);
     },
     async import(archive, name, storage) {
       validateInstanceName(name);
@@ -338,6 +373,38 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       await command(['import', archive, name, '--storage', storage]);
     },
   };
+  function classify<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+    return wrapMutation(
+      `lxd-ambient.${name}`,
+      (_boundary, ...args: A) => fn(...args),
+      (error): error is Error =>
+        isProviderError(error) ||
+        error instanceof StartRefusedError ||
+        error instanceof LxdAmbientUnsupportedError ||
+        error instanceof LxdCreateIndeterminateError,
+    );
+  }
+  driver.create = classify('create', driver.create.bind(driver));
+  driver.createWithOptions = classify('createWithOptions', driver.createWithOptions.bind(driver));
+  driver.launch = classify('launch', driver.launch.bind(driver));
+  driver.start = classify('start', driver.start.bind(driver));
+  driver.stop = classify('stop', driver.stop.bind(driver));
+  driver.forceStop = classify('forceStop', driver.forceStop.bind(driver));
+  driver.restart = classify('restart', driver.restart.bind(driver));
+  driver.pause = classify('pause', driver.pause.bind(driver));
+  driver.resume = classify('resume', driver.resume.bind(driver));
+  driver.remove = classify('remove', driver.remove.bind(driver));
+  driver.forceRemove = classify('forceRemove', driver.forceRemove.bind(driver));
+  driver.apply = classify('apply', driver.apply.bind(driver));
+  driver.prepare = classify('prepare', driver.prepare.bind(driver));
+  driver.pinIPv4 = classify('pinIPv4', driver.pinIPv4.bind(driver));
+  driver.setMetadata = classify('setMetadata', driver.setMetadata.bind(driver));
+  driver.setEnvironment = classify('setEnvironment', driver.setEnvironment.bind(driver));
+  driver.addDiskDevice = classify('addDiskDevice', driver.addDiskDevice.bind(driver));
+  driver.addProxyDevice = classify('addProxyDevice', driver.addProxyDevice.bind(driver));
+  driver.addTunDevice = classify('addTunDevice', driver.addTunDevice.bind(driver));
+  driver.export = classify('export', driver.export.bind(driver));
+  driver.import = classify('import', driver.import.bind(driver));
   registerGuestUpdateRefusal(driver, () => refuse('updateGuest', 'multi-command-required'));
   return driver;
 }

@@ -175,15 +175,23 @@ function integerToken(token: string): boolean {
 /** Preserve the exact scale token until its integer constraint has been checked. */
 function parseSchema(json: string): readonly ISeries[] {
   const invalidScales = new WeakSet<object>();
-  const value: unknown = JSON.parse(
-    json,
-    function (this: object, key: string, value: unknown, context?: { source?: string }) {
-      if (key === 'scale' && typeof value === 'number') {
-        if (context?.source === undefined || !integerToken(context.source)) invalidScales.add(this);
-      }
-      return value;
-    },
-  );
+  let value: unknown;
+  try {
+    value = JSON.parse(
+      json,
+      function (this: object, key: string, value: unknown, context?: { source?: string }) {
+        if (key === 'scale' && typeof value === 'number') {
+          if (context?.source === undefined || !integerToken(context.source))
+            invalidScales.add(this);
+        }
+        return value;
+      },
+    );
+  } catch (error) {
+    throw Object.assign(new Error('Invalid schema JSON'), {
+      providerDiagnostic: { text: json, error },
+    });
+  }
   const rows = parseSeries(value);
   requireWire(
     rows.every((row) => !invalidScales.has(row)),

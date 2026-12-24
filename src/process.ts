@@ -2,6 +2,7 @@
 import type { Exec } from './exec.js';
 import { isParsedSettings } from './settings.js';
 import type { Settings, SettingResult } from './settings.js';
+import { withProviderDiagnostic } from './mutation-error.js';
 
 /** Inputs to a system-manager transient service launch. */
 export interface SystemdProcessOptions {
@@ -190,7 +191,10 @@ export async function launchSystemdProcess(
     throw new ProcessLaunchRefusedError('escaped ExecStart too long');
   const result = await exec({ command: 'systemd-run', args: commandArgs });
   if (result.exitCode !== 0)
-    throw new ProcessLaunchRefusedError(`systemd-run failed: ${result.stderr}`);
+    throw withProviderDiagnostic(
+      new ProcessLaunchRefusedError('systemd-run failed'),
+      result.stderr,
+    );
   // systemd 255 reads the unit's InvocationID after its start job completes.
   // Concurrent replacement can race even that read, so callers must serialize
   // lifecycle changes during launch. Do not add a later, wider-race read.

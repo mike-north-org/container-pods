@@ -41,6 +41,312 @@ const batch = {
 } as const;
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
+
+it.each(['buffered', 'stream'] as const)(
+  'reports exactly one transport record for each incomplete %s phase',
+  async (mode) => {
+    for (const receipts of ['none', 'partial', 'all', 'terminal'] as const) {
+      for (const termination of [
+        'success',
+        'missing-done',
+        'nonzero',
+        'signal',
+        'rejection',
+      ] as const) {
+        const records: unknown[][] =
+          receipts === 'none'
+            ? []
+            : receipts === 'terminal'
+              ? [['lock', 'lock-busy']]
+              : receipts === 'partial'
+                ? [['result', 0, 'changed']]
+                : [
+                    ['result', 0, 'changed'],
+                    mode === 'stream'
+                      ? ['result', 1, 'completed', 0, null]
+                      : ['result', 1, 'changed'],
+                  ];
+        if (termination !== 'missing-done') records.push(['done']);
+        const framed = frames(...records);
+        const cause = new Error('connection lost');
+        const exitCode = termination === 'nonzero' ? 1 : termination === 'signal' ? null : 0;
+        const signal = termination === 'signal' ? ('SIGTERM' as const) : null;
+        const { driver } = fixture({
+          write: () =>
+            termination === 'rejection'
+              ? Promise.reject(cause)
+              : Promise.resolve({
+                  ...result(framed),
+                  exitCode,
+                  signal,
+                  stderr: 'client diagnostic',
+                }),
+          stream: async (_request, sink) => {
+            await sink('stderr', Buffer.from('client diagnostic'));
+            await sink('stdout', Buffer.from(framed));
+            if (termination === 'rejection') throw cause;
+            return { exitCode, signal };
+          },
+        });
+        const steps = [
+          {
+            ...batch,
+            steps:
+              mode === 'stream'
+                ? [install, { ...run, output: 'stream' as const }]
+                : [install, install],
+          },
+        ];
+        const outcome = await updateGuest(driver, 'guest', {
+          expectedInstanceId: id,
+          steps,
+          onOutput: () => {},
+        });
+        if (outcome.status === 'refused') throw new Error('unexpected refusal');
+        const complete =
+          termination === 'success' && (receipts === 'all' || receipts === 'terminal');
+        expect(outcome.transportFailures ?? [], `${mode}/${receipts}/${termination}`).toHaveLength(
+          complete ? 0 : 1,
+        );
+        if (!complete) {
+          expect(outcome.status).toBe('indeterminate');
+          const returned = outcome.transportFailures?.[0];
+          const unreturned =
+            termination === 'rejection' ||
+            (mode === 'stream' &&
+              (receipts === 'none' || receipts === 'partial') &&
+              termination !== 'missing-done');
+          expect(returned).toMatchObject({
+            phase: 0,
+            providerDiagnostic: {
+              exitCode: unreturned ? null : exitCode,
+              signal: unreturned ? null : signal,
+              stderr: termination === 'rejection' && mode === 'buffered' ? '' : 'client diagnostic',
+            },
+          });
+          if (
+            termination === 'rejection' &&
+            (mode === 'buffered' || receipts === 'all' || receipts === 'terminal')
+          )
+            expect(returned?.cause).toBe(cause);
+        }
+      }
+    }
+  },
+);
+
+it('retains transport failure after a lock refusal without done', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve({
+        ...result(frames(['lock', 'lock-busy'])),
+        exitCode: 1,
+        stderr: 'client diagnostic',
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps[0]).toMatchObject({ status: 'lock-busy' });
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    providerDiagnostic: { exitCode: 1, signal: null, stderr: 'client diagnostic' },
+  });
+});
+
+it('retains buffered termination when frame parsing fails', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve({
+        ...result('invalid'),
+        exitCode: null,
+        signal: 'SIGTERM',
+        stderr: 'client diagnostic',
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    providerDiagnostic: { exitCode: null, signal: 'SIGTERM', stderr: 'client diagnostic' },
+  });
+});
+
+it.each(['buffered', 'stream'] as const)(
+  'retains a failed %s transport after the last unlocked receipt without done',
+  async (mode) => {
+    const framed =
+      mode === 'buffered'
+        ? frames(['result', 0, 'changed'])
+        : frames(['result', 0, 'completed', 0, null]);
+    const { driver } = fixture({
+      write: () => Promise.resolve({ ...result(framed), exitCode: 1, stderr: 'connection lost' }),
+      stream: async (_request, sink) => {
+        await sink('stdout', Buffer.from(framed));
+        await sink('stderr', Buffer.from('connection lost'));
+        return { ...result(''), exitCode: 1 };
+      },
+    });
+    const outcome = await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: mode === 'buffered' ? [install] : [{ ...run, output: 'stream' }],
+      onOutput: () => {},
+    });
+    expect(outcome.status).toBe('indeterminate');
+    if (outcome.status === 'refused') throw new Error('unexpected refusal');
+    expect(outcome.steps).toEqual([
+      { step: [0], status: mode === 'buffered' ? 'changed' : 'completed' },
+    ]);
+    expect(outcome.transportFailures?.[0]).toMatchObject({
+      phase: 0,
+      providerDiagnostic: { stderr: 'connection lost', exitCode: 1, signal: null },
+    });
+  },
+);
+
+it('keeps failed guest transport diagnostics separate from fixed outcome wording', async () => {
+  const sentinel = 'guest-provider-sentinel';
+  const { driver } = fixture({
+    write: () => Promise.resolve({ ...result(''), exitCode: 1, stderr: sentinel }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps[0]).toMatchObject({
+    reason: 'Guest update acknowledgement was lost',
+    providerDiagnostic: sentinel,
+  });
+});
+
+it('retains streaming stderr and the original rejection after acknowledgement', async () => {
+  const cause = new Error('client interrupted');
+  const { driver } = fixture({
+    stream: async (_request, sink) => {
+      await sink(
+        'stdout',
+        Buffer.from(
+          frames(['result', 0, 'changed'], ['result', 1, 'completed', 0, null], ['done']),
+        ),
+      );
+      await sink('stderr', Buffer.from('LXD connection closed by peer'));
+      throw cause;
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...batch, steps: [install, { ...run, output: 'stream' }] }],
+    onOutput: () => {},
+  });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.steps).toEqual([
+    { step: [0, 0], status: 'changed' },
+    { step: [0, 1], status: 'completed' },
+  ]);
+  expect(outcome.transportFailures).toHaveLength(1);
+  expect(outcome.transportFailures?.[0]).toMatchObject({
+    phase: 0,
+    reason: 'Guest phase completion was not confirmed',
+    providerDiagnostic: { exitCode: null, signal: null, stderr: 'LXD connection closed by peer' },
+  });
+  expect(outcome.transportFailures?.[0]?.cause).toBe(cause);
+});
+
+it.each(['buffered', 'stream'] as const)(
+  'retains a failed %s transport after done',
+  async (mode) => {
+    const diagnostic = 'client failed after done';
+    const framed =
+      mode === 'stream'
+        ? frames(['result', 0, 'changed'], ['result', 1, 'completed', 0, null], ['done'])
+        : frames(['result', 0, 'changed'], ['done']);
+    const { driver } = fixture({
+      write: () => Promise.resolve({ ...result(framed), exitCode: 1, stderr: diagnostic }),
+      stream: async (_request, sink) => {
+        await sink('stdout', Buffer.from(framed));
+        await sink('stderr', Buffer.from(diagnostic));
+        return { ...result(''), exitCode: 1 };
+      },
+    });
+    const steps =
+      mode === 'stream'
+        ? [{ ...batch, steps: [install, { ...run, output: 'stream' as const }] }]
+        : [install];
+    const outcome = await updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps,
+      onOutput: () => {},
+    });
+    expect(outcome.status).toBe('indeterminate');
+    if (outcome.status === 'refused') throw new Error('unexpected refusal');
+    expect(outcome.steps).toEqual(
+      mode === 'stream'
+        ? [
+            { step: [0, 0], status: 'changed' },
+            { step: [0, 1], status: 'completed' },
+          ]
+        : [{ step: [0], status: 'changed' }],
+    );
+    expect(outcome.transportFailures).toEqual([
+      {
+        phase: 0,
+        reason: 'Guest phase completion was not confirmed',
+        providerDiagnostic: { stderr: diagnostic, exitCode: 1, signal: null },
+        cause: expect.objectContaining({
+          message: 'Guest client failed',
+          providerDiagnostic: { stderr: diagnostic, exitCode: 1, signal: null },
+        }) as Error,
+      },
+    ]);
+  },
+);
+
+it('preserves the executor diagnostic when a guest update reply is lost', async () => {
+  const { driver } = fixture({ write: () => Promise.reject(new Error('transport disconnected')) });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      {
+        status: 'indeterminate',
+        reason: 'Guest update acknowledgement was lost',
+        cause: expect.objectContaining({ message: 'transport disconnected' }) as Error,
+      },
+    ],
+  });
+});
+
+it('retains an uninspectable rejection when a guest update is cancelled after dispatch', async () => {
+  const controller = new AbortController();
+  const cause: unknown = new Proxy(
+    {},
+    {
+      getPrototypeOf() {
+        throw new Error('inspection failed');
+      },
+    },
+  );
+  const { driver } = fixture({
+    write: () => {
+      controller.abort();
+      // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
+      return Promise.reject(cause);
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [install],
+    signal: controller.signal,
+  });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status !== 'indeterminate') throw new Error('Expected indeterminate outcome');
+  const step = outcome.steps[0];
+  if (step?.status !== 'indeterminate') throw new Error('Expected indeterminate step');
+  expect(step.cause === cause).toBe(true);
+});
 const frames = (...rows: readonly unknown[][]): string =>
   rows.map((row) => `${JSON.stringify(row)}\n`).join('');
 
@@ -139,13 +445,13 @@ it('validates the entire plan and streaming capability before any dispatch', asy
       expectedInstanceId: id,
       steps: [install, { ...install, path: '/etc/../file' }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   await expect(
     updateGuest(driver, 'guest', {
       expectedInstanceId: id,
       steps: [{ ...batch, steps: [{ ...install, path: batch.path }] }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   const streaming = { ...run, output: 'stream' } as const;
   expect(
     await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install, streaming] }),
@@ -336,7 +642,8 @@ it.each(['lock-busy', 'failed'])(
     expect(
       await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [batch, install] }),
     ).toMatchObject({
-      status: 'partial',
+      status: 'indeterminate',
+      transportFailures: [{ phase: 0 }],
       steps: [
         { step: [0], status },
         { step: [0, 0], status: 'skipped' },
@@ -362,7 +669,12 @@ it('preserves publication evidence and stops after staging cleanup fails', async
   ).toMatchObject({
     status: 'partial',
     steps: [
-      { step: [0, 0], status: 'changed-with-cleanup-failure', reason },
+      {
+        step: [0, 0],
+        status: 'changed-with-cleanup-failure',
+        reason: 'Guest step failed',
+        providerDiagnostic: reason,
+      },
       { step: [0, 1], status: 'skipped' },
       { step: [0, 2], status: 'skipped' },
       { step: [1], status: 'skipped' },
@@ -388,6 +700,122 @@ it('keeps the acknowledged prefix and marks a submitted batch suffix uncertain o
     ],
   });
   expect(writes).toHaveLength(1);
+});
+
+it('preserves stderr from a failed client exit without supervisor frames', async () => {
+  const { driver } = fixture({
+    write: () => Promise.resolve({ ...result(''), exitCode: 1, stderr: 'LXD client diagnostic' }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      {
+        status: 'indeterminate',
+        reason: 'Guest update acknowledgement was lost',
+        providerDiagnostic: 'LXD client diagnostic',
+      },
+    ],
+  });
+});
+
+it('retains client stderr even when buffered frame decoding fails', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve({
+        ...result('invalid\n'),
+        exitCode: 1,
+        stderr: 'client decoding diagnostic',
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      {
+        status: 'indeterminate',
+        reason: 'Guest update acknowledgement was lost',
+        providerDiagnostic: 'client decoding diagnostic',
+      },
+    ],
+  });
+});
+
+it('retains the cause when a locked phase loses its release receipt', async () => {
+  const cause = new Error('connection after child receipts');
+  const { driver } = fixture({
+    stream: async (_request, sink) => {
+      await sink(
+        'stdout',
+        Buffer.from(
+          frames(
+            ['result', 0, 'changed'],
+            ['result', 1, 'completed', 0, null],
+            ['result', 2, 'changed'],
+          ),
+        ),
+      );
+      throw cause;
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...batch, steps: [install, { ...run, output: 'stream' }, install] }],
+    onOutput: () => {},
+  });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      { step: [0, 0], status: 'changed' },
+      { step: [0, 1], status: 'completed' },
+      { step: [0, 2], status: 'changed' },
+      {
+        step: [0],
+        status: 'indeterminate',
+        cause,
+        reason: 'Guest lock release was not acknowledged',
+      },
+    ],
+  });
+});
+
+it('retains raw transport stderr if a locked streaming phase loses its reply', async () => {
+  const cause = new Error('transport closed');
+  const { driver } = fixture({
+    stream: async (_request, sink) => {
+      await sink(
+        'stdout',
+        Buffer.from(
+          frames(
+            ['result', 0, 'changed'],
+            ['result', 1, 'completed', 0, null],
+            ['result', 2, 'changed'],
+          ),
+        ),
+      );
+      await sink('stderr', Buffer.from('client transport detail'));
+      throw cause;
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...batch, steps: [install, { ...run, output: 'stream' }, install] }],
+    onOutput: () => {},
+  });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      {},
+      {},
+      {},
+      {
+        status: 'indeterminate',
+        cause,
+        reason: 'Guest lock release was not acknowledged',
+        providerDiagnostic: 'client transport detail',
+      },
+    ],
+  });
 });
 
 it('applies output backpressure before exit and treats sink failure as uncertain', async () => {
@@ -465,7 +893,12 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
   ).toMatchObject({
     status: 'indeterminate',
     steps: [
-      { step: [0], status: 'indeterminate', reason: 'Guest update was cancelled after dispatch' },
+      {
+        step: [0],
+        status: 'indeterminate',
+        reason: 'Guest update was cancelled after dispatch',
+        cause: reason,
+      },
       { step: [1], status: 'skipped' },
     ],
   });
@@ -476,8 +909,22 @@ it('propagates pre-dispatch cancellation and reports cancellation during dispatc
       signal: aborted.signal,
       steps: [install],
     }),
-  ).rejects.toBe(reason);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: reason });
   expect(calls).toHaveLength(before);
+});
+
+it('keeps a typed cancellation reason as the cause before guest dispatch', async () => {
+  const controller = new AbortController();
+  const reason = new TypeError('cancelled by caller');
+  controller.abort(reason);
+  const { driver, writes } = fixture();
+  const error: unknown = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    signal: controller.signal,
+    steps: [install],
+  }).catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ outcome: 'not-applied', cause: reason });
+  expect(writes).toHaveLength(0);
 });
 
 it.each([
@@ -493,7 +940,7 @@ it.each([
       expectedInstanceId: id,
       steps: [install, { kind: 'systemd', action: 'enable', unit }],
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as TypeError });
   expect(calls).toEqual([]);
 });
 

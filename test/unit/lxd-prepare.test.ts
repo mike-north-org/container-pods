@@ -1,20 +1,27 @@
 /** Preparation must never replace an existing differing resource. */
 import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 import { parseNodeProfile } from '../../src/node-profile.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 
 it('sends preparation reads and writes to the explicit remote', async () => {
   const calls: ExecRequest[] = [];
-  const exec: Exec = (request) => {
-    calls.push(request);
+  const fake: Exec = (request) => {
     const args = request.args ?? [];
     const path = args.at(-1) ?? '';
     const stdout = path.includes('/storage-pools/pool')
       ? '{"name":"pool","driver":"dir","config":{},"status":"Created"}'
       : '[]';
     return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+  };
+  const routed = lxdHttpFixture(fake, 'scope');
+  const exec: Exec = (request) => {
+    calls.push(request);
+    if (request.command === 'env' && request.args?.at(-1) === 'node:/1.0?project=scope')
+      return routed({ ...request, args: [...request.args.slice(0, -1), '/1.0?project=scope'] });
+    return routed(request);
   };
   const profile = parseNodeProfile({ storagePools: [{ name: 'pool', driver: 'dir', config: {} }] });
   if (!profile.ok) throw new Error(profile.error);
@@ -24,23 +31,95 @@ it('sends preparation reads and writes to the explicit remote', async () => {
     canStart: () => true,
     connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
-  expect((await driver.prepare(profile.value))[0]?.status).toBe('created');
-  expect(calls.map((call) => call.args)).toEqual([
-    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools?recursion=1'],
-    [
-      'LXC_ALIASES=1',
-      'lxc',
-      'query',
-      '--request',
-      'POST',
-      '--data',
-      '{"name":"pool","config":{},"driver":"dir"}',
-      '--wait',
-      '--',
-      'node:/1.0/storage-pools',
-    ],
-    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools/pool'],
-  ]);
+  expect((await driver.prepare(profile.value))[0]).toEqual({
+    kind: 'storagePools',
+    name: 'pool',
+    status: 'created',
+  });
+  const write = calls.filter((call) => call.command === 'curl' && call.args?.includes('POST'));
+  expect(write).toHaveLength(1);
+  expect(write[0]?.args).toContain('/run/lxd/socket');
+  expect(write[0]?.args?.at(-1)).toBe('http://lxd/1.0/storage-pools?project=scope');
+  expect(JSON.parse(String(write[0]?.stdin))).toMatchObject({ name: 'pool', driver: 'dir' });
+  expect(calls.some((call) => call.args?.includes('node:/1.0/storage-pools?recursion=1'))).toBe(
+    true,
+  );
+  expect(calls.some((call) => call.args?.includes('node:/1.0/storage-pools/pool'))).toBe(true);
+});
+
+it.each(['preflight', 'write'] as const)(
+  'classifies a preparation %s failure at its dispatch boundary',
+  async (phase) => {
+    const cause = new Error(`${phase} unavailable`);
+    const calls: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request);
+      if (phase === 'preflight' || request.args?.includes('POST')) return Promise.reject(cause);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
+    };
+    const profile = parseNodeProfile({
+      storagePools: [{ name: 'pool', driver: 'dir', config: {} }],
+    });
+    if (!profile.ok) throw new Error(profile.error);
+    const driver = createLxdDriver({
+      exec: lxdHttpFixture(exec, 'default'),
+      project: 'default',
+      canStart: () => true,
+    });
+    expect(await driver.prepare(profile.value)).toMatchObject([
+      { status: 'failed', outcome: phase === 'preflight' ? 'not-applied' : 'indeterminate', cause },
+    ]);
+    expect(calls.filter((call) => call.args?.includes('POST'))).toHaveLength(
+      phase === 'preflight' ? 0 : 1,
+    );
+  },
+);
+
+it('does not expose submitted configuration in preparation diagnostics', async () => {
+  const cause = new Error('provider diagnostic secret-value');
+  const profile = parseNodeProfile({
+    storagePools: [{ name: 'pool', driver: 'dir', config: { 'user.token': 'secret-value' } }],
+  });
+  if (!profile.ok) throw new Error(profile.error);
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: lxdHttpFixture(
+      (request) =>
+        request.args?.includes('POST')
+          ? Promise.reject(cause)
+          : Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' }),
+      'default',
+    ),
+  });
+  const result = await driver.prepare(profile.value);
+  expect(result[0]).toMatchObject({
+    status: 'failed',
+    outcome: 'indeterminate',
+    error: 'Preparation failed',
+  });
+  expect(String(result[0]?.status === 'failed' && result[0].error)).not.toContain('secret-value');
+  if (result[0]?.status !== 'failed') throw new Error('Expected failure');
+  expect(result[0].cause).toBe(cause);
+});
+
+it('does not compose config echoed by a failed preparation read', async () => {
+  const secret = 'secret-value';
+  const profile = parseNodeProfile({
+    storagePools: [{ name: 'pool', driver: 'dir', config: { 'user.token': secret } }],
+  });
+  if (!profile.ok) throw new Error(profile.error);
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: () =>
+      Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: `diagnostic ${secret}` }),
+  });
+  const result = await driver.prepare(profile.value);
+  expect(result[0]?.status).toBe('failed');
+  if (result[0]?.status !== 'failed') throw new Error('Expected failure');
+  expect(result[0].error).not.toContain(secret);
+  expect(String(result[0].cause)).not.toContain(secret);
 });
 
 it('prepares each resource kind through the fake LXD and repeats without writes', async () => {
@@ -79,6 +158,7 @@ it('creates absent resources, compares listed keys, and continues after failures
     if (post) {
       const args = request.args ?? [];
       created.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     }
     if (path === '/1.0/projects/scope')
       return Promise.resolve({
@@ -87,7 +167,7 @@ it('creates absent resources, compares listed keys, and continues after failures
         stdout: JSON.stringify({ config: { 'features.profiles': 'true' } }),
         stderr: '',
       });
-    if (path.startsWith('/1.0/storage-pools') && !post)
+    if (path.startsWith('/1.0/storage-pools'))
       return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'unavailable' });
     const existing = path.startsWith('/1.0/projects')
       ? [
@@ -116,7 +196,11 @@ it('creates absent resources, compares listed keys, and continues after failures
     profiles: [{ name: 'dev', config: {}, devices: {} }],
   });
   if (!parsed.ok) throw new Error(parsed.error);
-  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'scope'),
+    project: 'scope',
+    canStart: () => true,
+  });
   const result = await driver.prepare(parsed.value);
   expect(result.map((item) => item.status)).toEqual([
     'present',
@@ -154,6 +238,7 @@ it('is repeatable and reports a changed listed key without writing', async () =>
       writes++;
       const args = request.args ?? [];
       resources.push(JSON.parse(args[args.indexOf('--data') + 1] ?? '') as Record<string, unknown>);
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
     }
     return Promise.resolve({
       exitCode: 0,
@@ -164,7 +249,11 @@ it('is repeatable and reports a changed listed key without writing', async () =>
       stderr: '',
     });
   };
-  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'scope'),
+    project: 'scope',
+    canStart: () => true,
+  });
   const first = parseNodeProfile({
     projects: [{ name: 'work', config: { 'features.images': 'true' } }],
   });
@@ -189,7 +278,11 @@ it('does not create from an incomplete resource listing', async () => {
   };
   const profile = parseNodeProfile({ projects: [{ name: 'work', config: {} }] });
   if (!profile.ok) throw new Error(profile.error);
-  const driver = createLxdDriver({ exec, project: 'scope', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'scope'),
+    project: 'scope',
+    canStart: () => true,
+  });
   expect((await driver.prepare(profile.value))[0]?.status).toBe('failed');
   expect(writes).toBe(0);
 });

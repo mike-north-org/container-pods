@@ -164,7 +164,12 @@ it('injects the CI fault only after the create operation returns', async () => {
       } catch (error) {
         return {
           steps: [
-            { kind: 'create', status: 'failed', error: String(error).replace(/^Error: /, '') },
+            {
+              kind: 'create',
+              status: 'failed',
+              error: 'Template step failed',
+              providerDiagnostic: String(error).replace(/^Error: /, ''),
+            },
           ],
         };
       }
@@ -189,6 +194,6 @@ it('injects the CI fault only after the create operation returns', async () => {
   expect(error).toBeInstanceOf(AggregateError);
   if (!(error instanceof AggregateError)) throw new Error('Expected lifecycle failure');
   expect(error.errors.map(String)).toEqual([
-    'Error: Template launch failed: {"kind":"create","status":"failed","error":"induced failure after instance creation"}',
+    'Error: Template launch failed: {"kind":"create","status":"failed","error":"Template step failed","providerDiagnostic":"induced failure after instance creation"}',
   ]);
 });

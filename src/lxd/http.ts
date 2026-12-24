@@ -1,12 +1,33 @@
 /** Send bounded LXD HTTP requests and observe daemon operations. */
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Exec } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
+import { providerError, withProviderDiagnostic } from '../mutation-error.js';
+import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
 
 /** A single HTTP request exhausted its time budget. */
-class LxdRequestTimeoutError extends Error {
-  constructor() {
-    super('curl transport failed: request timed out');
+export class LxdRequestTimeoutError extends Error {
+  constructor(cause?: unknown) {
+    super('LXD operation timed out', cause === undefined ? undefined : { cause });
+  }
+}
+/** A completed asynchronous operation returned a failure from the daemon. */
+export class LxdCompletedOperationError extends Error {
+  /** Untrusted daemon operation detail, which may contain submitted configuration. */
+  readonly providerDiagnostic: unknown;
+  constructor(diagnostic: unknown) {
+    super('LXD operation failed');
+    this.providerDiagnostic = diagnostic;
+  }
+}
+
+/** The accepted operation could not be observed conclusively. */
+export class LxdWaitError extends Error {
+  constructor(diagnostic?: string) {
+    super('LXD operation wait failed');
+    if (diagnostic !== undefined)
+      Object.defineProperty(this, 'providerDiagnostic', { value: diagnostic, enumerable: true });
   }
 }
 
@@ -15,6 +36,54 @@ export interface LxdHttpResponse {
   readonly status: number;
   readonly etag: string | undefined;
   readonly body: string;
+}
+
+/** Return the daemon's refusal only when the complete envelope excludes an operation. */
+export function lxdRefusal(response: LxdHttpResponse): string | undefined {
+  // LXD uses these statuses for refusals before applying the request; server errors may follow effects.
+  // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L215-L231
+  if (![400, 403, 404, 409, 412].includes(response.status)) return undefined;
+  let envelope: unknown;
+  try {
+    envelope = JSON.parse(response.body);
+  } catch {
+    return undefined;
+  }
+  if (
+    typeof envelope === 'object' &&
+    envelope !== null &&
+    'type' in envelope &&
+    envelope.type === 'error' &&
+    'error_code' in envelope &&
+    envelope.error_code === response.status &&
+    'error' in envelope &&
+    typeof envelope.error === 'string' &&
+    (!('operation' in envelope) || envelope.operation === '')
+  )
+    return envelope.error;
+  return undefined;
+}
+
+/** Submit one mutation and confirm its operation, preserving uncertainty after acceptance. */
+export async function writeLxd(
+  exec: Exec,
+  remote: LxdRemote,
+  project: string,
+  path: string,
+  method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
+  body?: string,
+): Promise<void> {
+  const response = await requestLxd(exec, remote, path, {
+    method,
+    ...(body === undefined ? {} : { body }),
+  });
+  if (response.status < 200 || response.status >= 300) {
+    const refusal = lxdRefusal(response);
+    if (refusal !== undefined)
+      throw structuredRefusal(providerError('LXD refused the request', refusal));
+    throw providerError('LXD request failed', response.body);
+  }
+  await waitLxdOperation(exec, remote, project, response.body);
 }
 
 /** Parse final headers, skipping informational responses and rejecting transport failures. */
@@ -41,7 +110,7 @@ export function parseLxdHttpResponse(output: string, exitCode: number | null): L
 /** Conditional updates require an exact version. Creation and lifecycle writes carry JSON only. */
 type LxdWrite =
   | { readonly method?: undefined; readonly etag: string; readonly body: string }
-  | { readonly method: 'POST' | 'PUT'; readonly body: string };
+  | { readonly method: 'POST' | 'PUT' | 'PATCH' | 'DELETE'; readonly body?: string };
 
 /** Send a project-scoped request using a previously resolved remote. */
 export async function requestLxd(
@@ -63,7 +132,7 @@ export async function requestLxd(
     throw new Error('Invalid ETag');
   signal?.throwIfAborted();
   const timeout = AbortSignal.timeout(60000);
-  const result = await exec({
+  const request: Parameters<Exec>[0] = {
     command: 'curl',
     // Bound wrappers as well as curl, including descendants holding output pipes.
     signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
@@ -91,22 +160,35 @@ export async function requestLxd(
             ...(etag === undefined ? [] : ['--header', `If-Match: ${etag}`]),
             '--header',
             'Content-Type: application/json',
-            '--data-binary',
-            '@-',
+            ...(write.body === undefined ? [] : ['--data-binary', '@-']),
           ]
         : []),
       `${remote.baseUrl}${path}`,
     ],
-    ...(write ? { stdin: write.body } : {}),
-  }).catch((error: unknown) => {
-    signal?.throwIfAborted();
-    if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
-    throw error;
-  });
+    ...(write?.body === undefined ? {} : { stdin: write.body }),
+  };
+  const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
+    (error: unknown) => {
+      if (timeout.aborted && error === timeout.reason)
+        throw markLibraryError(new LxdRequestTimeoutError(error));
+      // A rejected write has already crossed the dispatch boundary; retain its exact cause.
+      if (write) throw error;
+      signal?.throwIfAborted();
+      throw error;
+    },
+  );
   signal?.throwIfAborted();
   // Curl reports exit 28 for either its connection or total request timeout.
-  if (timeout.aborted || result.exitCode === 28) throw new LxdRequestTimeoutError();
-  return parseLxdHttpResponse(result.stdout, result.exitCode);
+  if (timeout.aborted || result.exitCode === 28)
+    throw markLibraryError(new LxdRequestTimeoutError());
+  if (result.signal !== null)
+    throw providerError('curl interrupted', result.stderr || result.signal);
+  try {
+    return parseLxdHttpResponse(result.stdout, result.exitCode);
+  } catch (error) {
+    if (error instanceof Error) throw withProviderDiagnostic(error, result.stderr);
+    throw providerError('Invalid curl response', { error, stderr: result.stderr });
+  }
 }
 
 /** Only a confirmed terminal status or daemon error settles the outcome. */
@@ -167,34 +249,64 @@ export async function waitLxdOperation(
   body: string,
   signal?: AbortSignal,
 ): Promise<void> {
-  const response: unknown = JSON.parse(body);
+  let response: unknown;
+  try {
+    response = JSON.parse(body);
+  } catch (error) {
+    throw providerError('Invalid LXD response', { body, error });
+  }
   if (typeof response !== 'object' || response === null || !('type' in response))
     throw new Error('Invalid LXD response');
   if (response.type === 'sync') return;
   if (
     response.type !== 'async' ||
     !('operation' in response) ||
-    typeof response.operation !== 'string' ||
-    !/^\/1\.0\/operations\/[A-Za-z0-9-]+$/.test(response.operation)
+    typeof response.operation !== 'string'
   )
     throw new Error('Invalid LXD operation');
-  const waitPath = `${response.operation}/wait?project=${encodeURIComponent(project)}&timeout=45`;
-  const statusPath = `${response.operation}?project=${encodeURIComponent(project)}`;
+  const operation = /^\/(1\.0\/operations\/[A-Za-z0-9-]+)(?:\?project=([^&#]+))?$/.exec(
+    response.operation,
+  );
+  if (!operation || (operation[2] !== undefined && operation[2] !== encodeURIComponent(project)))
+    throw new Error('Invalid LXD operation');
+  const waitPath = `/${operation[1] ?? ''}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  const statusPath = `/${operation[1] ?? ''}?project=${encodeURIComponent(project)}`;
+  const mutation = mutationInProgress();
   let path = waitPath;
   // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
   let backoff = 25;
-  // 35 consecutive answers span at least 29.575 seconds at the capped backoff.
   let consecutiveNotFound = 0;
   for (;;) {
-    const observed = await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
+    const observed = mutation
+      ? await requestLxd(exec, remote, path, undefined, signal)
+      : await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
     signal?.throwIfAborted();
     consecutiveNotFound = observed?.status === 404 ? consecutiveNotFound + 1 : 0;
     if (consecutiveNotFound >= 35) throw new Error('Operation HTTP 404');
     const outcome = classifyObservation(observed);
     if (outcome.kind === 'success') return;
-    if (outcome.kind === 'failed') throw new Error(outcome.message);
+    if (outcome.kind === 'failed')
+      throw markLibraryError(new LxdCompletedOperationError(outcome.message));
+    if (mutation && outcome.kind === 'unknown') {
+      let diagnostic: string | undefined;
+      try {
+        const envelope: unknown = JSON.parse(observed?.body ?? '');
+        if (
+          typeof envelope === 'object' &&
+          envelope !== null &&
+          'type' in envelope &&
+          envelope.type === 'error' &&
+          'error' in envelope &&
+          typeof envelope.error === 'string' &&
+          envelope.error
+        )
+          diagnostic = envelope.error;
+      } catch {
+        /* An unreadable response has no attributable diagnostic. */
+      }
+      throw markLibraryError(new LxdWaitError(diagnostic));
+    }
 
-    // Probe status when a wait yields no state, then open a fresh wait window if still unresolved.
     path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
     await delay(backoff, undefined, { signal }).catch((error: unknown) => {
       signal?.throwIfAborted();

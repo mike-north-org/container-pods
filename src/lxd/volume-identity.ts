@@ -1,13 +1,16 @@
 /** Decode the root volume association and its provider-assigned incarnation identity. */
 import type { Exec } from '../exec.js';
+import { markLibraryError } from '../error-ownership.js';
+import { providerError } from '../mutation-error.js';
 
 /** The volume endpoint explicitly denied visibility or reported absence. */
 export class LxdVolumeObservationError extends Error {
   constructor(
     readonly reason: 'denied' | 'absent',
-    message: string,
+    /** Untrusted provider output; it may contain submitted configuration. */
+    readonly providerDiagnostic: string,
   ) {
-    super(message);
+    super('LXD volume observation failed');
   }
 }
 
@@ -30,13 +33,19 @@ export async function readRootVolumeIdentity(
   if (result.exitCode !== 0 && result.signal === null) {
     const message = result.stderr.trim();
     if (/^Error: (?:not authorized|permission denied|forbidden)$/i.test(message))
-      throw new LxdVolumeObservationError('denied', message);
+      throw markLibraryError(new LxdVolumeObservationError('denied', message));
     if (/^Error: (?:not found|storage volume not found|storage pool not found)$/i.test(message))
-      throw new LxdVolumeObservationError('absent', message);
+      throw markLibraryError(new LxdVolumeObservationError('absent', message));
   }
   if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(`LXD volume observation failed: ${result.stderr}`);
-  return volumeIdentity(JSON.parse(result.stdout) as unknown);
+    throw providerError('LXD volume observation failed', result.stderr);
+  let data: unknown;
+  try {
+    data = JSON.parse(result.stdout);
+  } catch (error) {
+    throw providerError('Invalid LXD volume response', error);
+  }
+  return volumeIdentity(data);
 }
 
 /** Require a single root disk with an explicit storage pool. */

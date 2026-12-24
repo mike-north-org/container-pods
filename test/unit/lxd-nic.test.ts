@@ -32,9 +32,12 @@ it('refuses a conditional write when the explicit endpoint has a different ident
     connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     canStart: () => true,
   });
-  await expect(driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' })).rejects.toThrow(
-    'identity mismatch',
-  );
+  await expect(
+    driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' }),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: expect.stringContaining('identity mismatch') as string },
+  });
   expect(calls).toHaveLength(2);
 });
 
@@ -132,6 +135,49 @@ function withServerVersion(exec: Exec): Exec {
   };
 }
 
+it('does not compose a NIC address echoed by the provider in an error', async () => {
+  const address = '203.0.113.7';
+  const exec: Exec = (request) => {
+    const args = request.args ?? [];
+    if (args.includes('get-default'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: 'local\n', stderr: '' });
+    if (args.includes('remote'))
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }),
+        stderr: '',
+      });
+    if (args.includes('PATCH'))
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: `HTTP/1.1 500 Error\r\n\r\n${address}`,
+        stderr: '',
+      });
+    return Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout:
+        'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+        JSON.stringify({
+          metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
+        }),
+      stderr: '',
+    });
+  };
+  const driver = createLxdDriver({
+    exec: withServerVersion(exec),
+    project: 'p',
+    canStart: () => true,
+  });
+  const error: unknown = await driver
+    .pinIPv4('pod', { device: 'uplink', address })
+    .catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
+  expect(String(error)).not.toContain(address);
+});
+
 it.each([
   { type: 'nic', 'ipv4.address': '192.0.2.4' },
   { type: 'disk', 'ipv4.address': '203.0.113.7' },
@@ -167,7 +213,10 @@ it.each([
         address: '203.0.113.7',
       },
     ),
-  ).rejects.toThrow('may have been committed');
+  ).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: { message: expect.stringContaining('Post-write NIC') as string },
+  });
   expect(writes).toBe(1);
 });
 
@@ -258,44 +307,53 @@ it.each([false, true])('conditionally pins a NIC with local ownership %s', async
   });
 });
 
-it('reports a version conflict without retrying the NIC write', async () => {
-  let writes = 0;
-  let waits = 0;
-  const exec: Exec = (request) => {
-    const args = request.args ?? [];
-    const ok = (stdout: string) =>
-      Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
-    if (args.includes('get-default')) return ok('local\n');
-    if (args.includes('remote'))
-      return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
-    if (args.includes('PATCH')) {
-      writes++;
-      return Promise.resolve({
-        exitCode: 22,
-        signal: null,
-        stdout: 'HTTP/1.1 412 Precondition Failed\r\n\r\n{}',
-        stderr: '',
-      });
-    }
-    if (args.some((arg) => arg.includes('/operations/'))) waits++;
-    return ok(
-      'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
-        JSON.stringify({
-          metadata: { description: '', devices: {}, expanded_devices: { uplink: { type: 'nic' } } },
-        }),
-    );
-  };
-  const driver = createLxdDriver({
-    exec: withServerVersion(exec),
-    project: 'project-a',
-    canStart: () => true,
-  });
-  await expect(
-    driver.pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' }),
-  ).rejects.toBeInstanceOf(LxdConflictError);
-  expect(writes).toBe(1);
-  expect(waits).toBe(0);
-});
+it.each([true, false])(
+  'classifies a NIC version response with structured refusal=%s without retrying',
+  async (structured) => {
+    let writes = 0;
+    let waits = 0;
+    const exec: Exec = (request) => {
+      const args = request.args ?? [];
+      const ok = (stdout: string) =>
+        Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+      if (args.includes('get-default')) return ok('local\n');
+      if (args.includes('remote'))
+        return ok(JSON.stringify({ local: { Addr: 'unix:///tmp/lxd.socket' } }));
+      if (args.includes('PATCH')) {
+        writes++;
+        return Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stdout: `HTTP/1.1 412 Precondition Failed\r\n\r\n${structured ? '{"type":"error","error_code":412,"error":"precondition failed"}' : '{}'}`,
+          stderr: '',
+        });
+      }
+      if (args.some((arg) => arg.includes('/operations/'))) waits++;
+      return ok(
+        'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n' +
+          JSON.stringify({
+            metadata: {
+              description: '',
+              devices: {},
+              expanded_devices: { uplink: { type: 'nic' } },
+            },
+          }),
+      );
+    };
+    const driver = createLxdDriver({
+      exec: withServerVersion(exec),
+      project: 'project-a',
+      canStart: () => true,
+    });
+    const error: unknown = await driver
+      .pinIPv4('ctr-1', { device: 'uplink', address: '203.0.113.7' })
+      .catch((caught: unknown) => caught);
+    if (structured) expect(error).toBeInstanceOf(LxdConflictError);
+    expect(error).toMatchObject({ outcome: structured ? 'failed' : 'indeterminate' });
+    expect(writes).toBe(1);
+    expect(waits).toBe(0);
+  },
+);
 
 it('reports that a NIC write may have committed when the operation fails', async () => {
   let writes = 0;
@@ -331,7 +389,10 @@ it('reports that a NIC write may have committed when the operation fails', async
         address: '203.0.113.7',
       },
     ),
-  ).rejects.toThrow('may have been committed');
+  ).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    message: expect.stringContaining('failed') as string,
+  });
   expect(writes).toBe(1);
 });
 

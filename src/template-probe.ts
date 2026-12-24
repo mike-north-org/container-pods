@@ -1,5 +1,6 @@
 /** Interpret the marked environment returned by a guest user's shell probe. */
 import type { ExecResult } from './exec.js';
+import { providerError } from './mutation-error.js';
 
 /** Guest account fields needed to select credentials, home and shell. */
 export interface GuestAccount {
@@ -72,13 +73,13 @@ export function resolveGuestFiles(passwd: string, group: string, selector: strin
     .split('\n')
     .map((line) => line.replace(/^[ \t\n\v\f\r]+/, '').split(':')[0])
     .find((name) => name === String(account.uid));
-  if (userCollision) throw new Error(`Ambiguous numeric user entry ${userCollision}`);
+  if (userCollision) throw providerError('Ambiguous numeric user entry', userCollision);
   for (const id of [account.gid, ...ids]) {
     const collision = group
       .split('\n')
       .map((line) => line.replace(/^[ \t\n\v\f\r]+/, '').split(':')[0])
       .find((name) => name === String(id));
-    if (collision) throw new Error(`Ambiguous numeric group entry ${collision}`);
+    if (collision) throw providerError('Ambiguous numeric group entry', collision);
   }
   return { ...account, groups: ids };
 }
@@ -89,7 +90,8 @@ export function resolveGuestGroups(
   _name: string,
   account: GuestAccount,
 ): readonly number[] {
-  if (account.groups === undefined) throw new Error(`Cannot resolve groups for ${account.name}`);
+  if (account.groups === undefined)
+    throw providerError('Cannot resolve guest groups', account.name);
   return account.groups;
 }
 
@@ -168,9 +170,7 @@ export async function observeGuestEnvironment(
 ): Promise<Record<string, string>> {
   const result = await exec(name, ['/usr/bin/env', '-0']);
   if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(
-      `Guest environment read with /usr/bin/env failed: ${result.stderr || 'command failed'}`,
-    );
+    throw providerError('Guest environment read with /usr/bin/env failed', result.stderr);
   const environment: Record<string, string> = Object.create(null) as Record<string, string>;
   for (const entry of result.stdout.split('\0')) {
     const separator = entry.indexOf('=');
@@ -188,9 +188,7 @@ export async function readGuestEnvironment(
   if (!Object.hasOwn(environment, 'HOSTNAME')) {
     const hostname = await exec(name, ['/usr/bin/env', '-i', '--', '/usr/bin/hostname']);
     if (hostname.exitCode !== 0 || hostname.signal !== null || !hostname.stdout.trim())
-      throw new Error(
-        `Guest hostname read with /usr/bin/hostname failed: ${hostname.stderr || 'empty hostname'}`,
-      );
+      throw providerError('Guest hostname read with /usr/bin/hostname failed', hostname.stderr);
     environment.HOSTNAME = hostname.stdout.trim();
   }
   return environment;
@@ -268,7 +266,7 @@ export async function probeGuestEnvironment(
   const shellName = account.shell.split('/').at(-1) ?? '';
   const powershell = /^pwsh(-preview)?$/.test(shellName);
   if (!powershell && !['sh', 'bash', 'dash', 'ash', 'ksh', 'zsh'].includes(shellName))
-    throw new Error(`Unsupported probe shell: ${account.shell}`);
+    throw providerError('Unsupported probe shell', account.shell);
   // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L802-L819
   const args = powershell
     ? mode === 'loginInteractiveShell' || mode === 'loginShell'
@@ -287,9 +285,7 @@ export async function probeGuestEnvironment(
       ? await exec(name, argv, lifetime.signal ? { signal: lifetime.signal } : {})
       : await legacyProbe((signal) => exec(name, argv, { signal }));
     if (result.exitCode !== 0 || result.signal !== null)
-      throw new Error(
-        `Shell probe using ${account.shell}, /usr/bin/env and /usr/bin/setpriv failed: ${result.stderr || 'command failed'}`,
-      );
+      throw providerError('Shell probe failed', result.stderr);
     try {
       return parseProbeOutput(result.stdout, marker, separator);
     } catch (error) {
@@ -358,9 +354,7 @@ export async function verifyGuestCredentials(
 ): Promise<void> {
   const result = await exec(name, guestCommand(account, ['/bin/true'], undefined, cwd));
   if (result.exitCode !== 0 || result.signal !== null)
-    throw new Error(
-      `Guest credential setup using /usr/bin/env, /usr/bin/setpriv and /bin/true failed: ${result.stderr || 'command failed'}`,
-    );
+    throw providerError('Guest credential setup failed', result.stderr);
 }
 
 /** Interpret one passwd database entry, refusing identities that cannot be used safely. */
@@ -400,9 +394,7 @@ export async function resolveGuestAccount(
     )
       return '';
     if (result.exitCode !== 0 || result.signal !== null)
-      throw new Error(
-        `Cannot read ${path} with /usr/bin/cat: ${result.stderr || 'command failed'}`,
-      );
+      throw providerError(`Cannot read ${path} with /usr/bin/cat`, result.stderr);
     return result.stdout;
   };
   return resolveGuestFiles(await read('/etc/passwd'), await read('/etc/group'), user);

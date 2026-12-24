@@ -6,6 +6,7 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { templateExec } from '../support/template-exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 it('persists LXD CPU weight before starting when live enforcement is unavailable', async () => {
   const fake = new FakeLxd('scope');
@@ -40,10 +41,10 @@ it('writes a literal dash as structured project-scoped environment', async () =>
   const driver = createLxdDriver({
     project: 'scope',
     canStart: () => true,
-    exec: (request) => {
+    exec: lxdHttpFixture((request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-    },
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
+    }, 'scope'),
   });
   await driver.setEnvironment('pod', { VALUE: '-' });
   expect(calls[0]?.args).toEqual([
@@ -54,10 +55,24 @@ it('writes a literal dash as structured project-scoped environment', async () =>
     'PATCH',
     '--data',
     '{"config":{"environment.VALUE":"-"}}',
-    '--wait',
+    '--raw',
     '--',
     '/1.0/instances/pod?project=scope',
   ]);
+});
+
+it('passes through caller-owned errors from an environment write unchanged', async () => {
+  const cause = new Error('provider rejected secret-token');
+  const driver = createLxdDriver({
+    project: 'scope',
+    canStart: () => true,
+    exec: () => Promise.reject(cause),
+  });
+  const error: unknown = await driver
+    .setEnvironment('pod', { TOKEN: 'secret-token' })
+    .catch((caught: unknown) => caught);
+  expect(error).toMatchObject({ outcome: 'not-applied', cause });
+  expect(cause.message).toBe('provider rejected secret-token');
 });
 
 it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
@@ -116,6 +131,10 @@ it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
     expect(events[0]).toBe('create');
     expect(events.at(-1)).toBe(failure);
     expect(result.steps.at(-1)?.kind).toBe(failure);
+    const failed = result.steps.at(-1);
+    expect(failed).toMatchObject({ providerDiagnostic: 'injected' });
+    if (!failed || !('error' in failed)) throw new Error('Expected failed step');
+    expect(failed.error).not.toContain('injected');
     expect(instances.get('pod')).toBe(failure === 'hook' ? 'running' : 'stopped');
     expect(driver.remove).not.toHaveBeenCalled();
   },

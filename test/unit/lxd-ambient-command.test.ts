@@ -12,6 +12,6 @@ it('passes the request unchanged and surfaces client diagnostics', async () => {
       },
       ['start', '--', 'example'],
     ),
-  ).rejects.toThrow('denied');
+  ).rejects.toMatchObject({ message: 'lxc failed', providerDiagnostic: 'denied' });
   expect(calls).toEqual([{ command: 'lxc', args: ['start', '--', 'example'] }]);
 });

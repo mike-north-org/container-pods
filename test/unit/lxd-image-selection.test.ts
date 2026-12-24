@@ -1,5 +1,5 @@
 /** Explicit connections must never fall back to another image remote. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLxdDriver, LxdCreateIndeterminateError } from '../../src/lxd-driver.js';
 import { UnsupportedLxdVersionError } from '../../src/lxd/version.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
@@ -18,6 +18,85 @@ function identityResponse(request: ExecRequest, extensions = identity.api_extens
     return `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { ...identity, api_extensions: extensions } })}`;
   return undefined;
 }
+
+it('retains the exact executor rejection after a creation deadline', async () => {
+  const deadline = new AbortController();
+  const reason = new Error('deadline');
+  const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(deadline.signal);
+  try {
+    const exec: Exec = (request) => {
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      if (request.args?.at(-1)?.includes('/images/aliases/'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: 'a'.repeat(64) } })}`,
+          stderr: '',
+        });
+      deadline.abort(reason);
+      const rejection: unknown = request.signal?.reason;
+      if (!(rejection instanceof Error)) throw Error('Expected deadline reason');
+      return Promise.reject(rejection);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    const error: unknown = await driver.create('base', 'pod').catch((value: unknown) => value);
+    expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
+    expect(error).toMatchObject({
+      outcome: 'indeterminate',
+      cause: { message: 'LXD operation timed out', cause: reason },
+    });
+    expect(((error as Error).cause as Error).cause).toBe(reason);
+  } finally {
+    timeout.mockRestore();
+  }
+});
+
+it.each([
+  { status: 403, outcome: 'failed' },
+  { status: 500, outcome: 'indeterminate' },
+] as const)(
+  'classifies explicit creation HTTP $status using its own response',
+  async ({ status, outcome }) => {
+    const writes: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      if (request.args?.at(-1)?.includes('/images/aliases/'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: 'a'.repeat(64) } })}`,
+          stderr: '',
+        });
+      writes.push(request);
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: `HTTP/1.1 ${String(status)} Error\r\n\r\n${JSON.stringify({ type: 'error', error_code: status, error: 'daemon refusal' })}`,
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    const error: unknown = await driver.create('base', 'pod').catch((value: unknown) => value);
+    expect(writes).toHaveLength(1);
+    expect(error).toMatchObject({ outcome });
+    if (status === 500) expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
+    else expect(error).toMatchObject({ providerDiagnostic: 'daemon refusal' });
+  },
+);
 
 it('resolves a fingerprint prefix to the full fingerprint on the selected daemon', async () => {
   const calls: ExecRequest[] = [];
@@ -94,7 +173,10 @@ it('refuses image resolution when the selected client and endpoint disagree', as
     canStart: () => true,
     connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
-  await expect(driver.create('base', 'pod')).rejects.toThrow('LXD identity mismatch');
+  await expect(driver.create('base', 'pod')).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: 'LXD identity mismatch' },
+  });
   expect(calls.some((call) => call.args?.includes('init'))).toBe(false);
 });
 
@@ -249,14 +331,15 @@ function launchFixture(scenario: string) {
 }
 
 it.each(['deadline', 'deadline pending'])(
-  'continues observing the same operation after %s',
+  'reports uncertainty when operation observation fails after %s',
   async (scenario) => {
     const fixture = launchFixture(scenario);
-    await fixture.launch();
+    await expect(fixture.launch()).rejects.toMatchObject({
+      name: 'LxdCreateIndeterminateError',
+      outcome: 'indeterminate',
+    });
     expect(fixture.posts).toHaveLength(1);
     expect(fixture.waits).toEqual([
-      'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-      'http://lxd/1.0/operations/launch-pod?project=chosen',
       'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
     ]);
   },
@@ -268,16 +351,18 @@ it('starts only the instance created by the pinned POST when the name is reused'
   expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
 });
 
-it('observes the same launch through a pending status and a transport timeout', async () => {
+it('reports uncertainty after a pending status and a transport timeout', async () => {
   const fixture = launchFixture('slow');
-  await fixture.launch();
+  await expect(fixture.launch()).rejects.toMatchObject({
+    name: 'LxdCreateIndeterminateError',
+    outcome: 'indeterminate',
+  });
   expect(fixture.posts).toHaveLength(1);
   expect(fixture.waits).toEqual([
     'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
     'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-    'http://lxd/1.0/operations/launch-pod?project=chosen',
   ]);
-  expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
+  expect(fixture.state).toEqual({ createdRunning: false, replacementRunning: false });
 });
 
 it('refuses launch before dispatch when the daemon lacks create-and-start', async () => {
@@ -288,7 +373,10 @@ it('refuses launch before dispatch when the daemon lacks create-and-start', asyn
 
 it('preserves the caller abort reason before dispatch', async () => {
   const fixture = launchFixture('before dispatch');
-  await expect(fixture.launch()).rejects.toBe(fixture.abortReason);
+  await expect(fixture.launch()).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: fixture.abortReason,
+  });
   expect(fixture.posts).toEqual([]);
 });
 

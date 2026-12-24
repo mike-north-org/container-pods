@@ -1,6 +1,9 @@
 /** Apply explicit ordered changes to a caller-identified running LXD container. */
 import type { ExecResult } from './exec.js';
+import { providerError } from './mutation-error.js';
+import { dispatchMutation, wrapMutation } from './invocation-boundary.js';
 import type { LxdDriver } from './lxd-driver.js';
+import { LxdAmbientUnsupportedError } from './lxd/ambient-error.js';
 import type { PodInfo } from './pod-driver.js';
 import {
   checkGuestUpdateSupport,
@@ -126,6 +129,8 @@ export type GuestUpdateOutcome = {
   readonly step: readonly number[];
   /** Buffered run output and exit evidence, when received. */
   readonly result?: ExecResult;
+  /** Untrusted provider output; it can contain submitted configuration. */
+  readonly providerDiagnostic?: unknown;
 } & (
   | { readonly status: 'changed' | 'already-satisfied' | 'completed' }
   | {
@@ -136,6 +141,8 @@ export type GuestUpdateOutcome = {
   | {
       readonly status: 'lock-busy' | 'precondition-failed' | 'failed' | 'indeterminate' | 'skipped';
       readonly reason: string;
+      /** Original transport or sink failure, when available. */
+      readonly cause?: unknown;
     }
 );
 
@@ -145,6 +152,14 @@ export type GuestUpdateResult =
   | {
       readonly status: 'completed' | 'partial' | 'indeterminate';
       readonly steps: readonly GuestUpdateOutcome[];
+      /** Client failures after a phase's acknowledgement, separate from guest step evidence. */
+      readonly transportFailures?: readonly {
+        readonly phase: number;
+        readonly reason: string;
+        readonly cause?: unknown;
+        /** Untrusted provider output; it can contain submitted configuration. */
+        readonly providerDiagnostic?: unknown;
+      }[];
     };
 
 /** A snapshotted helper dispatch and metadata for interpreting its records. */
@@ -411,16 +426,51 @@ function stepPath(phase: Phase, local: number): readonly number[] {
   return phase.locked ? [phase.index, local] : [phase.index];
 }
 
+/** A phase is transport-complete only after a valid completion frame and successful exit. */
+function phaseTransportFailure(
+  phase: number,
+  done: boolean,
+  failed: boolean,
+  termination: { exitCode: number | null; signal: string | null } | undefined,
+  stderr: string,
+  cause: unknown,
+) {
+  if (done && !failed && termination?.exitCode === 0 && termination.signal === null)
+    return undefined;
+  return {
+    phase,
+    reason: 'Guest phase completion was not confirmed',
+    providerDiagnostic: {
+      exitCode: termination?.exitCode ?? null,
+      signal: termination?.signal ?? null,
+      stderr,
+    },
+    ...(cause === undefined ? {} : { cause }),
+  };
+}
+
 /** Preserve acknowledged results within a phase even when the client loses the remainder. */
 async function dispatch(
   scope: GuestUpdateScope,
   phase: Phase,
   signal: AbortSignal | undefined,
   onOutput: GuestUpdateOptions['onOutput'],
-): Promise<{ readonly outcomes: readonly GuestUpdateOutcome[]; readonly canContinue: boolean }> {
+): Promise<{
+  readonly outcomes: readonly GuestUpdateOutcome[];
+  readonly canContinue: boolean;
+  readonly transportFailure?: {
+    readonly phase: number;
+    readonly reason: string;
+    readonly cause?: unknown;
+    readonly providerDiagnostic?: unknown;
+  };
+}> {
   const decoder = new GuestUpdateFrames();
   const outcomes: GuestUpdateOutcome[] = [];
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  const transportStderr: Buffer[] = [];
+  let failure: unknown;
+  let termination: { exitCode: number | null; signal: string | null } | undefined;
   // Transport callbacks advance this state only after validating and delivering each record.
   const state = {
     cursor: 0,
@@ -492,7 +542,14 @@ async function dispatch(
         status === 'changed-with-cleanup-failure';
       outcomes.push(
         failed
-          ? { ...base, status, reason: frame.reason ?? commandFailure(frame.exit) }
+          ? {
+              ...base,
+              status,
+              reason: 'Guest step failed',
+              ...(frame.reason === undefined && frame.exit === undefined
+                ? {}
+                : { providerDiagnostic: frame.reason ?? frame.exit }),
+            }
           : { ...base, status },
       );
       state.stopped = failed;
@@ -506,23 +563,38 @@ async function dispatch(
       ...(signal ? { signal } : {}),
     };
     if (phase.streaming) {
-      await scope.execStream(supervisor, settings, async (channel, chunk) => {
-        // Transport stderr is outside the supervisor protocol. Only framed
-        // payload bytes are delivered to the caller's output sink.
-        if (channel === 'stdout') await read(chunk);
-      });
+      const result = await dispatchMutation(() =>
+        scope.execStream(supervisor, settings, async (channel, chunk) => {
+          // Transport stderr is outside the supervisor protocol. Only framed
+          // payload bytes are delivered to the caller's output sink.
+          if (channel === 'stdout') await read(chunk);
+          else transportStderr.push(Buffer.from(chunk));
+        }),
+      );
+      termination = { exitCode: result.exitCode, signal: result.signal };
+      if (result.exitCode !== 0 || result.signal !== null)
+        throw providerError('Guest client failed', {
+          ...termination,
+          stderr: Buffer.concat(transportStderr).toString('utf8'),
+        });
     } else {
-      const result = await scope.exec(supervisor, settings);
+      const result = await dispatchMutation(() => scope.exec(supervisor, settings));
+      termination = { exitCode: result.exitCode, signal: result.signal };
+      if (result.stderr) transportStderr.push(Buffer.from(result.stderr, 'utf8'));
       await read(Buffer.from(result.stdout, 'utf8'));
+      if (result.exitCode !== 0 || result.signal !== null)
+        throw providerError('Guest client failed', { ...termination, stderr: result.stderr });
     }
     decoder.finish();
-  } catch {
+  } catch (error) {
     // A transport or sink can fail after the supervisor has already acted.
     // Only complete, validated records establish which effects were confirmed.
     state.transportFailed = true;
+    failure = error;
   }
 
   const { stopped, done, cursor } = state;
+  const stderr = Buffer.concat(transportStderr).toString('utf8');
   const reason = state.sinkRejected
     ? 'Guest output sink rejected delivery'
     : signal?.aborted
@@ -534,6 +606,8 @@ async function dispatch(
       step: [phase.index],
       status: 'indeterminate',
       reason: 'Guest lock release was not acknowledged',
+      ...(stderr ? { providerDiagnostic: stderr } : {}),
+      ...(failure === undefined ? {} : { cause: failure }),
     });
   }
   for (let local = cursor; local < phase.kinds.length; local += 1) {
@@ -544,10 +618,28 @@ async function dispatch(
             status: 'skipped',
             reason: 'Guest phase stopped on an earlier failure',
           }
-        : { step: stepPath(phase, local), status: 'indeterminate', reason },
+        : {
+            step: stepPath(phase, local),
+            status: 'indeterminate',
+            reason,
+            ...(stderr ? { providerDiagnostic: stderr } : {}),
+            ...(failure === undefined ? {} : { cause: failure }),
+          },
     );
   }
-  return { outcomes, canContinue: done && !stopped && !state.transportFailed };
+  const transportFailure = phaseTransportFailure(
+    phase.index,
+    done,
+    state.transportFailed,
+    termination,
+    stderr,
+    failure,
+  );
+  return {
+    outcomes,
+    canContinue: done && !stopped && !state.transportFailed,
+    ...(transportFailure ? { transportFailure } : {}),
+  };
 }
 
 /** Accumulate only explicitly buffered payloads and expose their original bytes. */
@@ -564,13 +656,6 @@ function buffered(
     stdout: stdoutBytes.toString('utf8'),
     stderr: stderrBytes.toString('utf8'),
   };
-}
-
-/** Retain useful exit evidence even for streaming commands without buffered output. */
-function commandFailure(exit: Pick<ExecResult, 'exitCode' | 'signal'> | undefined): string {
-  if (exit?.exitCode != null) return `Guest command exited with status ${String(exit.exitCode)}`;
-  if (exit?.signal) return `Guest command ended with signal ${exit.signal}`;
-  return 'Guest command did not complete successfully';
 }
 
 /** Validate and snapshot the entire plan before capability or instance observations. @internal */
@@ -696,12 +781,13 @@ export async function executeGuestUpdate(
 ): Promise<GuestUpdateResult> {
   const { id, signal, scope, onOutput, phases } = plan;
   const steps: GuestUpdateOutcome[] = [];
+  const transportFailures: { phase: number; reason: string; cause?: unknown }[] = [];
   let skipReason: string | undefined;
   for (const phase of phases) {
     if (!skipReason) {
       const blocker = signal?.aborted ? undefined : await observeGuest(scope, id, signal);
       if (signal?.aborted) {
-        if (!executionStarted && steps.length === 0) signal.throwIfAborted();
+        if (!executionStarted && steps.length === 0) throw signal.reason;
         skipReason = 'Guest update was cancelled before dispatch';
       } else if (blocker) {
         if (!executionStarted && steps.length === 0)
@@ -716,17 +802,19 @@ export async function executeGuestUpdate(
       continue;
     }
     const evidence = await dispatch(scope, phase, signal, onOutput);
+    if (evidence.transportFailure) transportFailures.push(evidence.transportFailure);
     for (const outcome of evidence.outcomes) {
       steps.push(outcome);
     }
     if (!evidence.canContinue) skipReason = 'Guest update stopped at an earlier phase';
   }
-  const status = steps.some((step) => step.status === 'indeterminate')
-    ? 'indeterminate'
-    : steps.some((step) => 'reason' in step)
-      ? 'partial'
-      : 'completed';
-  return { status, steps };
+  const status =
+    transportFailures.length > 0 || steps.some((step) => step.status === 'indeterminate')
+      ? 'indeterminate'
+      : steps.some((step) => 'reason' in step)
+        ? 'partial'
+        : 'completed';
+  return { status, steps, ...(transportFailures.length ? { transportFailures } : {}) };
 }
 
 /**
@@ -734,19 +822,25 @@ export async function executeGuestUpdate(
  * @throws LxdAmbientUnsupportedError In ambient CLI mode.
  * @public
  */
-export async function updateGuest(
-  driver: LxdDriver,
-  name: string,
-  options: GuestUpdateOptions,
-): Promise<GuestUpdateResult> {
-  const planned = planGuestUpdate(driver, name, options);
-  if ('kind' in planned) return { status: 'refused', blockers: [planned] };
-  const plan = await openGuestUpdate(planned);
-  if ('kind' in plan) return { status: 'refused', blockers: [plan] };
-  const initial = await observeGuest(plan.scope, plan.id, plan.signal);
-  plan.signal?.throwIfAborted();
-  if (initial) return { status: 'refused', blockers: [initial] };
-  const prerequisites = await probeGuestUpdate(plan);
-  if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
-  return executeGuestUpdate(plan);
-}
+export const updateGuest = wrapMutation(
+  'guest.update',
+  async (
+    _boundary,
+    driver: LxdDriver,
+    name: string,
+    options: GuestUpdateOptions,
+  ): Promise<GuestUpdateResult> => {
+    const planned = planGuestUpdate(driver, name, options);
+    if ('kind' in planned) return { status: 'refused', blockers: [planned] };
+    const opened = await openGuestUpdate(planned);
+    if ('kind' in opened) return { status: 'refused', blockers: [opened] };
+    const plan = opened;
+    const initial = await observeGuest(plan.scope, plan.id, plan.signal);
+    plan.signal?.throwIfAborted();
+    if (initial) return { status: 'refused', blockers: [initial] };
+    const prerequisites = await probeGuestUpdate(plan);
+    if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
+    return executeGuestUpdate(plan);
+  },
+  (error): error is LxdAmbientUnsupportedError => error instanceof LxdAmbientUnsupportedError,
+);

@@ -1,11 +1,14 @@
 /** Pod state, staging and archives are managed entirely on the node. */
 import { randomUUID } from 'node:crypto';
+import { markLibraryError } from '../error-ownership.js';
 import { posix } from 'node:path';
 import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
 import { PodReplacedError } from '../pod-driver.js';
 import { runBareCommand, runBarePython } from './command.js';
 import { BareJournalError, BareLockError } from './error.js';
 import { filesystem } from './filesystem-source.js';
+import { parseProviderJson, providerError, withProviderDiagnostic } from '../mutation-error.js';
+import { dispatchMutation, observeExecutor } from '../invocation-boundary.js';
 
 /** A transport failure whose original rejection must remain distinguishable. */
 export class BareExecError extends BareLockError {
@@ -17,6 +20,9 @@ export class BareExecError extends BareLockError {
   }
 }
 
+/** The helper reported that it could not acquire the lock before making changes. */
+export class BareLockRefusedError extends BareLockError {}
+
 /** Reserved path for ownership of all mutations and guest admission for one pod. */
 export function bareLockPath(root: string, name: string): string {
   return posix.join(root, `.container-pods-${name}.lock`);
@@ -24,9 +30,15 @@ export function bareLockPath(root: string, name: string): string {
 
 /** Map trusted node control receipts to the artifacts whose ownership needs attention. */
 export function bareControlError(root: string, name: string, receipt: string) {
-  if (receipt === 'lock-error') return new BareLockError(bareLockPath(root, name));
+  if (receipt === 'lock-refused')
+    return withProviderDiagnostic(new BareLockRefusedError(bareLockPath(root, name)), receipt);
+  if (receipt === 'lock-error')
+    return withProviderDiagnostic(new BareLockError(bareLockPath(root, name)), receipt);
   if (receipt === 'journal-error') {
-    return new BareJournalError(posix.join(root, `.container-pods-${name}.stage`));
+    return withProviderDiagnostic(
+      new BareJournalError(posix.join(root, `.container-pods-${name}.stage`)),
+      receipt,
+    );
   }
 }
 
@@ -43,8 +55,24 @@ export function bareNode(exec: Exec, python: string, root: string, platform: 'ma
     const args = [operation, root, name, holder, platform, ...operands];
     if (operation === 'list') return runBareCommand(exec, python, source, args);
     const lock = bareLockPath(root, name);
+    const mutating = [
+      'create',
+      'start',
+      'stop',
+      'remove',
+      'prepare-restart',
+      'finish-restart',
+      'setting',
+      'metadata',
+      'export',
+      'prepare-import',
+      'finish-import',
+    ].includes(operation);
     const transportExec: Exec = (request) =>
-      invokeExec(exec, request).catch((cause: unknown) => {
+      (mutating
+        ? dispatchMutation(() => observeExecutor(() => invokeExec(exec, request)))
+        : observeExecutor(() => invokeExec(exec, request))
+      ).catch((cause: unknown) => {
         // A missing reply leaves lock ownership uncertain.
         throw new BareExecError(lock, cause);
       });
@@ -73,11 +101,11 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
   ): Promise<string> => {
     const result = await node(filesystem, operation, name, operands, stdin, holder);
     if (result.exitCode === 2 && result.stdout.startsWith('replaced:')) {
-      const [expected, actual] = JSON.parse(result.stdout.slice('replaced:'.length)) as [
+      const [expected, actual] = parseProviderJson(result.stdout.slice('replaced:'.length)) as [
         string,
         string | null,
       ];
-      throw new PodReplacedError(expected, actual ?? undefined);
+      throw markLibraryError(new PodReplacedError(expected, actual ?? undefined));
     }
     if (
       ['create', 'export', 'finish-import'].includes(operation) &&
@@ -86,10 +114,13 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       return result.stdout;
     }
     if (result.signal) {
-      throw new BareLockError(bareLockPath(root, name), { cause: result.signal });
+      throw markLibraryError(new BareLockError(bareLockPath(root, name), { cause: result.signal }));
     }
     if (result.exitCode !== 0) {
-      throw new Error(`Bare ${operation} failed: ${result.stderr || String(result.exitCode)}`);
+      throw providerError(
+        `Bare ${operation} failed`,
+        result.stderr || result.signal || result.exitCode,
+      );
     }
     return result.stdout;
   };

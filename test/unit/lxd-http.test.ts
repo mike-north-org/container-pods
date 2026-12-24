@@ -1,8 +1,105 @@
 /** HTTP framing retains the response ETag and distinguishes a rejected precondition. */
 import { expect, it, vi } from 'vitest';
-import { parseLxdHttpResponse, requestLxd, waitLxdOperation } from '../../src/lxd/http.js';
+import {
+  parseLxdHttpResponse,
+  LxdRequestTimeoutError,
+  requestLxd,
+  waitLxdOperation,
+  writeLxd,
+} from '../../src/lxd/http.js';
 import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
+import { classifyInvocation } from '../../src/invocation-boundary.js';
+
+it('does not infer a timeout from daemon text', async () => {
+  const diagnostic = 'context deadline exceeded: provider detail';
+  await expect(
+    waitLxdOperation(
+      () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status_code: 400, err: diagnostic } })}`,
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    ),
+  ).rejects.toMatchObject({ message: 'LXD operation failed', providerDiagnostic: diagnostic });
+});
+
+it('exposes the library timeout wording through the mutation boundary', async () => {
+  await expect(
+    classifyInvocation(
+      'fixture.timeout',
+      () =>
+        requestLxd(
+          () => Promise.resolve({ exitCode: 28, signal: null, stdout: '', stderr: 'curl detail' }),
+          { baseUrl: 'http://lxd', curlArgs: [] },
+          '/1.0/instances/x?project=p',
+          { method: 'PUT' },
+        ),
+      (error): error is Error => error instanceof LxdRequestTimeoutError,
+    ),
+  ).rejects.toMatchObject({ outcome: 'indeterminate', message: 'LXD operation timed out' });
+});
+
+it('classifies a lost HTTP write reply at the public invocation boundary', async () => {
+  const cause = new Error('provider-sentinel-42');
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    requestLxd(
+      () => Promise.reject(cause),
+      { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', '/tmp/lxd.socket'] },
+      '/1.0/instances/x/state?project=p',
+      { method: 'PUT', body: '{}' },
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ outcome: 'indeterminate', message: 'Mutation failed', cause });
+});
+
+it('retains the executor rejection when a dispatched write is aborted', async () => {
+  const controller = new AbortController();
+  const rejection = new Error('client disconnected');
+  const reason = new Error('caller cancelled');
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    requestLxd(
+      () => {
+        controller.abort(reason);
+        return Promise.reject(rejection);
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      '/1.0/instances/x/state?project=p',
+      { method: 'PUT', body: '{}' },
+      controller.signal,
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ outcome: 'indeterminate', cause: rejection });
+});
+
+it('uses this invocation’s structured refusal as evidence before any effect', async () => {
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    writeLxd(
+      () =>
+        Promise.resolve({
+          exitCode: 22,
+          signal: null,
+          stderr: '',
+          stdout:
+            'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"provider-sentinel-42"}',
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '/1.0/instances/x/state?project=p',
+      'PUT',
+      '{}',
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({
+    outcome: 'failed',
+    cause: { providerDiagnostic: 'provider-sentinel-42' },
+  });
+});
 
 // Use the fake clock for the same abortable delays used by operation observation.
 vi.mock('node:timers/promises', () => ({
@@ -118,7 +215,7 @@ it('reports a curl transfer timeout as a transport failure', async () => {
       { baseUrl: 'http://lxd', curlArgs: [] },
       '/1.0/instances/a?project=p',
     ),
-  ).rejects.toThrow('transport failed');
+  ).rejects.toThrow('LXD operation timed out');
 });
 
 it('bounds a response that stalls after its headers', async () => {
@@ -146,7 +243,7 @@ it('bounds a response that stalls after its headers', async () => {
         { baseUrl: `http://127.0.0.1:${String(address.port)}`, curlArgs: [] },
         '/1.0/instances/a?project=p',
       ),
-    ).rejects.toThrow('transport failed');
+    ).rejects.toThrow('LXD operation timed out');
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
@@ -222,6 +319,108 @@ it('sends the read version in a conditional PATCH through Exec', async () => {
   expect(calls[0]?.stdin).toBe('{"config":{"limits.memory":"1"}}');
 });
 
+it('sends a lifecycle write once through the resolved HTTP endpoint', async () => {
+  const calls: import('../../src/exec.js').ExecRequest[] = [];
+  const response = await requestLxd(
+    (request) => {
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"denied"}',
+      });
+    },
+    { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', '/tmp/lxd.socket'] },
+    '/1.0/instances/pod/state?project=p',
+    { method: 'PUT', body: '{"action":"stop"}' },
+  );
+  expect(response.status).toBe(403);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]?.args).toContain('PUT');
+  expect(calls[0]?.stdin).toBe('{"action":"stop"}');
+});
+
+it('classifies an HTTP refusal before an operation is created', async () => {
+  let calls = 0;
+  await expect(
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () => {
+          calls++;
+          return Promise.resolve({
+            exitCode: 22,
+            signal: null,
+            stderr: '',
+            stdout:
+              'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
+          });
+        },
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
+    ),
+  ).rejects.toMatchObject({
+    outcome: 'failed',
+    cause: { message: 'LXD refused the request', providerDiagnostic: 'refused' },
+  });
+  expect(calls).toBe(1);
+});
+
+it('treats a signalled client as indeterminate even with a complete-looking response', async () => {
+  await expect(
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () =>
+          Promise.resolve({
+            exitCode: 22,
+            signal: 'SIGTERM',
+            stderr: 'interrupted',
+            stdout:
+              'HTTP/1.1 403 Forbidden\r\n\r\n{"type":"error","error_code":403,"error":"refused"}',
+          }),
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
+    ),
+  ).rejects.toMatchObject({ outcome: 'indeterminate' });
+});
+
+it('classifies a lost operation wait after acceptance as indeterminate', async () => {
+  let calls = 0;
+  const cause = new Error('wait lost');
+  await expect(
+    classifyInvocation('fixture.write', () =>
+      writeLxd(
+        () => {
+          calls++;
+          return calls === 1
+            ? Promise.resolve({
+                exitCode: 0,
+                signal: null,
+                stderr: '',
+                stdout:
+                  'HTTP/1.1 202 Accepted\r\n\r\n{"type":"async","operation":"/1.0/operations/abc"}',
+              })
+            : Promise.reject(cause);
+        },
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '/1.0/instances/pod/state?project=p',
+        'PUT',
+        '{}',
+      ),
+    ),
+  ).rejects.toMatchObject({ outcome: 'indeterminate', cause });
+  expect(calls).toBe(2);
+});
+
 it.each(['*', 'W/"version"', 'version', '"x\r\nInjected: yes"'])(
   'rejects unsafe ETag %s before a write',
   async (etag) => {
@@ -260,6 +459,25 @@ it('waits for an asynchronous operation in the same project', async () => {
   expect(calls[0]?.args).toContain('http://lxd/1.0/operations/abc/wait?project=p&timeout=45');
 });
 
+it('accepts an operation URL qualified with the selected project', async () => {
+  const calls: import('../../src/exec.js').ExecRequest[] = [];
+  await waitLxdOperation(
+    (request) => {
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":200}}',
+      });
+    },
+    { baseUrl: 'http://lxd', curlArgs: [] },
+    'p',
+    '{"type":"async","operation":"/1.0/operations/abc?project=p"}',
+  );
+  expect(calls[0]?.args).toContain('http://lxd/1.0/operations/abc/wait?project=p&timeout=45');
+});
+
 it('disables ambient proxies for HTTPS requests', async () => {
   let args: readonly string[] = [];
   await requestLxd(
@@ -293,7 +511,7 @@ it('reports an operation failure', async () => {
       'p',
       '{"type":"async","operation":"/1.0/operations/abc"}',
     ),
-  ).rejects.toThrow('denied');
+  ).rejects.toMatchObject({ message: 'LXD operation failed', providerDiagnostic: 'denied' });
 });
 
 /** Exercise the same observation contract through both daemon endpoints. */
@@ -377,7 +595,10 @@ it.each(
 
   if (outcome.abort) await expect(result).rejects.toBe(abortReason);
   else if (outcome.stop && outcome.stop !== 'success')
-    await expect(result).rejects.toThrow(outcome.stop);
+    await expect(result).rejects.toMatchObject({
+      message: 'LXD operation failed',
+      providerDiagnostic: outcome.stop,
+    });
   else await expect(result).resolves.toBeUndefined();
 
   const next = outcome.kind === 'status' || outcome.name === 'pending' ? wait : status;

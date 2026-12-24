@@ -1,5 +1,6 @@
 /** Decode bounded ASCII records from the updater supervisor's reserved stdout. */
 import type { ExecResult } from '../exec.js';
+import { parseProviderJson } from '../mutation-error.js';
 
 /** Acknowledgements describe guest work independently of transport exit status. @internal */
 export type GuestUpdateFrame =
@@ -25,7 +26,7 @@ const maxRecord = 32 * 1024;
 
 /** Reject malformed records without interpreting any payload as control data. */
 function decode(line: Buffer): GuestUpdateFrame {
-  const value: unknown = JSON.parse(line.toString('utf8'));
+  const value = parseProviderJson(line.toString('utf8'));
   if (!Array.isArray(value)) throw new Error('Invalid guest update record');
   const [kind, index, data, detail, signal] = value as unknown[];
   if (kind === 'done' && value.length === 1) return { kind };

@@ -1,5 +1,6 @@
 /** Resolve the lxc client's selected server for requests that require HTTP headers. */
 import type { Exec } from '../exec.js';
+import { parseProviderJson, providerError } from '../mutation-error.js';
 import { posix } from 'node:path';
 import { createHash, X509Certificate } from 'node:crypto';
 import { lxdUsesHttpsProxy } from './proxy.js';
@@ -21,7 +22,7 @@ export async function resolveLxdRemote(exec: Exec, remoteName?: string): Promise
   if (configured.includes('$')) throw new Error('Unsupported LXD_CONF expansion');
   async function lxc(args: readonly string[]): Promise<string> {
     const result = await exec({ command: 'env', args: ['LXC_ALIASES=1', 'lxc', ...args] });
-    if (result.exitCode !== 0) throw new Error(`Cannot resolve LXD remote: ${result.stderr}`);
+    if (result.exitCode !== 0) throw providerError('Cannot resolve LXD remote', result.stderr);
     return result.stdout;
   }
   async function isSnapLxc(): Promise<boolean> {
@@ -37,7 +38,7 @@ export async function resolveLxdRemote(exec: Exec, remoteName?: string): Promise
     return false;
   }
   const name = remoteName ?? (await lxc(['remote', 'get-default'])).trim();
-  const list: unknown = JSON.parse(await lxc(['remote', 'list', '--format', 'json']));
+  const list = parseProviderJson(await lxc(['remote', 'list', '--format', 'json']));
   // The JSON form is the client's remotes map, not the rendered table rows.
   // https://github.com/canonical/lxd/blob/main/lxc/remote.go
   if (!name || typeof list !== 'object' || list === null || Array.isArray(list))

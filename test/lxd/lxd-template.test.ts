@@ -158,7 +158,8 @@ it('fails before a hook when its account home does not exist', async () => {
     expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
     const last = result.steps.at(-1);
     if (!last || !('error' in last)) throw new Error('Missing preparation failure');
-    expect(last.error).toContain('/nonexistent-ctp-home');
+    expect(last.error).not.toContain('/nonexistent-ctp-home');
+    expect(last.providerDiagnostic).toContain('/nonexistent-ctp-home');
   } finally {
     try {
       if (await driver.get(name)) await driver.forceRemove(name);
@@ -388,7 +389,8 @@ it('reports a busy forwarded port at start without running hooks', async () => {
     const failure = result.steps.at(-1);
     if (!failure || !('error' in failure) || !failure.error)
       throw new Error('Missing start failure');
-    expect(failure.error).toContain(String(address.port));
+    expect(failure.error).not.toContain(String(address.port));
+    expect(failure.providerDiagnostic).toContain(String(address.port));
     expect(result.steps.some((step) => step.kind === 'hook')).toBe(false);
     expect(await driver.get(name)).toBeDefined();
     await new Promise<void>((resolve, reject) =>

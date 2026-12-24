@@ -9,7 +9,9 @@ The library's supported settings can be applied through `apply`; other LXD setti
 are outside this API. Config strings must be well-formed Unicode. A failed dispatched command raises
 `LxdCreateIndeterminateError`: creation may have succeeded. The caller chooses
 markers, recovery, retries and cleanup. The executor must provide non-terminal
-stdin for these commands and keep stdin out of request diagnostics. Config values are omitted from errors. Recovery reads
+stdin for these commands and keep stdin out of request diagnostics. Library-created error
+messages contain fixed wording and identifiers; `providerDiagnostic` and caller-provided
+error causes may contain submitted configuration. Recovery reads
 are point-in-time observations, and a mismatched marker does not establish
 ownership. Callers relying on a marker must ensure later writers preserve it.
 `launchTemplate` accepts `{ create: options }` for the stopped creation step;

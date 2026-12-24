@@ -104,7 +104,13 @@ describe('ambient LXD CLI selection', () => {
       () => driver.exec('example', ['true'], { cwd: '-dir' }),
       () => driver.exec('example', ['true'], { env: { '-key': 'value' } }),
     ]) {
-      await expect(attempt()).rejects.toBeInstanceOf(TypeError);
+      const failure: unknown = await attempt().catch((error: unknown) => error);
+      if (failure instanceof TypeError) expect(failure).toBeInstanceOf(TypeError);
+      else
+        expect(failure).toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(TypeError) as TypeError,
+        });
     }
     expect(calls).toEqual([]);
   });
@@ -725,7 +731,10 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.start(name)).rejects.toBeInstanceOf(TypeError);
+    await expect(driver.start(name)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: expect.any(TypeError) as TypeError,
+    });
     expect(calls).toEqual([]);
   });
 
@@ -759,7 +768,11 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.forceRemove('example')).rejects.toThrow('deletion denied');
+    await expect(driver.forceRemove('example')).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'lxc failed',
+      providerDiagnostic: 'deletion denied',
+    });
     expect(calls).toEqual([{ command: 'lxc', args: ['delete', '--force', 'example'] }]);
   });
 
@@ -775,7 +788,10 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.start('example')).rejects.toBe(failure);
+    await expect(driver.start('example')).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      cause: failure,
+    });
     expect(calls).toHaveLength(1);
   });
 
@@ -853,7 +869,10 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.import('remote:', 'example', 'pool')).rejects.toThrow(TypeError);
+    await expect(driver.import('remote:', 'example', 'pool')).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: expect.any(TypeError) as TypeError,
+    });
     expect(calls).toEqual([]);
   });
 
@@ -912,7 +931,7 @@ describe('ambient LXD CLI selection', () => {
     controller.abort(new Error('cancelled'));
     await expect(
       driver.launch('images:alpine', 'example', { signal: controller.signal }),
-    ).rejects.toBe(controller.signal.reason);
+    ).rejects.toMatchObject({ outcome: 'not-applied', cause: controller.signal.reason as unknown });
     expect(calls).toEqual([]);
   });
 

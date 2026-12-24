@@ -8,6 +8,7 @@ const limit = 4 * 1024 * 1024;
 import { types } from 'node:util';
 
 import type { Exec, ExecResult } from '../exec.js';
+import { dispatchMutation, observeExecutor } from '../invocation-boundary.js';
 
 /** Trusted node dependencies shared by Docker operations. @internal */
 export interface DockerConnection {
@@ -23,8 +24,11 @@ export interface DockerConnection {
 
 /** The executor did not supply an attributable, complete control receipt. @internal */
 export class DockerTransportError extends Error {
-  constructor() {
-    super('Docker node transport failed or returned an invalid receipt');
+  constructor(cause?: unknown) {
+    super(
+      'Docker node transport failed or returned an invalid receipt',
+      cause === undefined ? undefined : { cause },
+    );
     this.name = 'DockerTransportError';
   }
 }
@@ -176,6 +180,7 @@ export async function dispatch(
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const { signal } = controller;
+  const executorRejections: unknown[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -184,42 +189,60 @@ export async function dispatch(
     }, timeoutMs);
   });
   try {
+    const execute = () =>
+      observeExecutor(() =>
+        (exec as Exec)({
+          command: python,
+          args: [
+            '-I',
+            '-S',
+            '-B',
+            '-c',
+            request.operation === 'inspect'
+              ? inspectSource
+              : request.action === 'admission' || request.action === 'run'
+                ? admissionSource
+                : request.action === 'samples'
+                  ? sampleSource
+                  : request.action === 'lifecycle'
+                    ? lifecycleSource
+                    : scopeSource,
+            String(timeoutMs),
+          ],
+          cwd: '/',
+          env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+          stdin,
+          captureOutputBytes: true,
+          signal,
+          killSignal: 'SIGKILL',
+          killProcessGroup: true,
+        }),
+      ).catch((error: unknown) => {
+        executorRejections.push(error);
+        throw error;
+      });
     const result = await Promise.race([
       expired,
-      (exec as Exec)({
-        command: python,
-        args: [
-          '-I',
-          '-S',
-          '-B',
-          '-c',
-          request.operation === 'inspect'
-            ? inspectSource
-            : request.action === 'admission' || request.action === 'run'
-              ? admissionSource
-              : request.action === 'samples'
-                ? sampleSource
-                : request.action === 'lifecycle'
-                  ? lifecycleSource
-                  : scopeSource,
-          String(timeoutMs),
-        ],
-        cwd: '/',
-        env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
-        stdin,
-        captureOutputBytes: true,
-        signal,
-        killSignal: 'SIGKILL',
-        killProcessGroup: true,
-      }),
+      request.action === 'lifecycle' ||
+      request.action === 'metadata' ||
+      request.action === 'admission'
+        ? dispatchMutation(execute)
+        : execute(),
     ]);
     signal.throwIfAborted();
     const value = receipt(result);
     // A synchronous executor can prevent timer delivery until after resolution.
     if (performance.now() >= deadline) throw new DockerTransportError();
     return value;
-  } catch {
-    throw new DockerTransportError();
+  } catch (cause) {
+    if (
+      executorRejections.some((error) => Object.is(cause, error)) &&
+      (request.action === 'lifecycle' ||
+        request.action === 'metadata' ||
+        request.action === 'admission')
+    )
+      throw cause;
+    throw new DockerTransportError(cause);
   } finally {
     clearTimeout(timer);
   }

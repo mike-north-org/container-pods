@@ -1,5 +1,9 @@
 import { expect, it } from 'vitest';
 import { conformanceSkipReason, podDriverConformance } from '../../src/conformance.js';
+import { createLxdDriver } from '../../src/lxd-driver.js';
+import { createBareLinuxDriver } from '../../src/bare-driver.js';
+import type { Exec, ExecRequest } from '../../src/exec.js';
+import { FakeLxd } from '../support/fake-lxd.js';
 
 it('offers unique runnable cases with stable neutral identifiers', () => {
   expect(podDriverConformance.length).toBeGreaterThanOrEqual(15);
@@ -14,6 +18,68 @@ it('offers unique runnable cases with stable neutral identifiers', () => {
     expect(typeof testCase.run).toBe('function');
   }
 });
+
+it('includes a shared mutation outcome case for injected write boundaries', () => {
+  const testCase = podDriverConformance.find((item) => item.id === 'C31');
+  expect(testCase?.requires).toContain('mutation-outcomes');
+  if (!testCase) throw new Error('Missing mutation outcome case');
+  expect(conformanceSkipReason(testCase, [])).toContain('mutation-outcomes');
+});
+
+it.each(['lxd', 'bare'] as const)(
+  'runs the shared outcome case at the %s write boundary',
+  async (kind) => {
+    const testCase = podDriverConformance.find((item) => item.id === 'C31');
+    if (!testCase) throw new Error('Missing case');
+    const create = (exec: Exec, allowed = true) =>
+      kind === 'lxd'
+        ? createLxdDriver({ project: 'default', canStart: () => allowed, exec })
+        : createBareLinuxDriver({
+            python: '/python',
+            root: '/pods',
+            startFence: () => allowed,
+            exec,
+          });
+    function fixture(mode: 'denied' | 'refusal' | 'lost') {
+      let writes = 0;
+      const host = new FakeLxd('default');
+      const diagnostic = mode === 'refusal' ? 'provider refusal' : 'lost reply';
+      const exec: Exec = (request: ExecRequest) => {
+        if (kind === 'lxd' && !(request.command === 'curl' && request.args?.includes('PUT')))
+          return host.exec(request);
+        if (kind === 'lxd') expect(request.args).toContain('PUT');
+        else expect(request.args?.[5]).toBe('stop');
+        writes++;
+        if (mode === 'lost') return Promise.reject(new Error(diagnostic));
+        return Promise.resolve(
+          kind === 'lxd'
+            ? {
+                exitCode: 22,
+                signal: null,
+                stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ type: 'error', error_code: 403, error: diagnostic })}`,
+                stderr: diagnostic,
+              }
+            : { exitCode: 1, signal: null, stdout: 'lock-refused\n', stderr: '' },
+        );
+      };
+      return {
+        driver: create(exec, mode !== 'denied'),
+        writes: () => writes,
+        diagnostic: kind === 'bare' && mode === 'refusal' ? 'lock-refused' : diagnostic,
+      };
+    }
+    const refused = fixture('denied');
+    const providerRefusal = fixture('refusal');
+    const lostReply = fixture('lost');
+    await testCase.run({
+      driver: refused.driver,
+      name: 'pod',
+      image: 'image',
+      timeoutSeconds: 1,
+      mutationOutcomes: { refused, providerRefusal, lostReply },
+    });
+  },
+);
 
 it('explains when a backend lacks an optional feature', () => {
   const pauseCase = podDriverConformance.find((item) => item.id === 'C6');

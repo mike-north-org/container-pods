@@ -5,6 +5,7 @@
  * races with such changes are outside the threat model.
  */
 import { randomUUID } from 'node:crypto';
+import { markLibraryError } from './error-ownership.js';
 import {
   BareJournalError,
   BareLockError,
@@ -12,13 +13,27 @@ import {
   BareStorageError,
   BareUnsupportedError,
 } from './bare/error.js';
-import { bareFilesystem, bareLockPath, bareNode } from './bare/filesystem.js';
+import {
+  BareExecError,
+  BareLockRefusedError,
+  bareFilesystem,
+  bareLockPath,
+  bareNode,
+} from './bare/filesystem.js';
+import { isProviderError, parseProviderJson } from './mutation-error.js';
+import {
+  observeExecutor,
+  observeInput,
+  structuredRefusal,
+  wrapMutation,
+} from './invocation-boundary.js';
 import { normalizeBarePath } from './bare/path.js';
 import { runPrioritized } from './bare/priority.js';
 import { supportsBareSetting } from './bare/setting.js';
 import { parseBareState, type BareState } from './bare/state.js';
 import type { Exec, ExecResult } from './exec.js';
 import {
+  PodReplacedError,
   StartRefusedError,
   type GuestExecOptions,
   type PodDriver,
@@ -163,12 +178,39 @@ function createBareDriver(
   const root = nodePath(suppliedRoot);
   const interpreter = nodePath(python);
   const node = bareNode(exec, interpreter, root, platform);
-  const fs = bareFilesystem(node, root);
+  const rawFs = bareFilesystem(node, root);
+  /** Distinguish management requests from observations before classifying their failures. */
+  const fs: typeof rawFs = async (operation, ...args) => {
+    const mutating = [
+      'create',
+      'start',
+      'stop',
+      'remove',
+      'prepare-restart',
+      'finish-restart',
+      'setting',
+      'metadata',
+      'export',
+      'prepare-import',
+      'finish-import',
+    ].includes(operation);
+    try {
+      return await rawFs(operation, ...args);
+    } catch (error) {
+      if (error instanceof BareExecError) throw error.rejection;
+      if (!mutating) throw error;
+      if (error instanceof BareLockRefusedError || error instanceof BarePythonVersionError)
+        throw structuredRefusal(error);
+      throw error;
+    }
+  };
 
   const fence = async (name: string, instanceId?: string): Promise<void> => {
     const pod = { name, ...(instanceId === undefined ? {} : { instanceId }) };
-    if (!(await (startFenceIdentity ? startFenceIdentity(pod) : startFence(name))))
-      throw new StartRefusedError(name);
+    const permitted = await observeExecutor(() =>
+      Promise.resolve(startFenceIdentity ? startFenceIdentity(pod) : startFence(name)),
+    );
+    if (!permitted) throw markLibraryError(new StartRefusedError(name));
   };
   const read = async (name: string): Promise<BareState | undefined> => {
     const encoded = await fs('read', name);
@@ -192,8 +234,10 @@ function createBareDriver(
     }
     await fs(operation, name, ['allow'], undefined, holder);
   };
-  const expectation = (options?: PodIdentityOptions): string[] =>
-    options?.expectedInstanceId === undefined ? [] : [`expected:${options.expectedInstanceId}`];
+  const expectation = (options?: PodIdentityOptions): string[] => {
+    const expected = observeInput(() => options?.expectedInstanceId);
+    return expected === undefined ? [] : [`expected:${expected}`];
+  };
   const remove = async (
     name: string,
     force: boolean,
@@ -203,7 +247,7 @@ function createBareDriver(
     await fs('remove', name, [...expectation(options), force ? 'force' : 'ordinary']);
   };
 
-  return {
+  const driver: BareDriver = {
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
     async create(image, name) {
       validateInstanceName(name);
@@ -218,7 +262,7 @@ function createBareDriver(
     },
     async start(name, options) {
       validateInstanceName(name);
-      const expected = options?.expectedInstanceId;
+      const expected = observeInput(() => options?.expectedInstanceId);
       if (!startFenceIdentity) await fence(name);
       if (expected !== undefined)
         await fs('identity-check', name, expectation({ expectedInstanceId: expected }));
@@ -246,24 +290,24 @@ function createBareDriver(
       await fs('stop', name, expectation(options));
     },
     async pause(name, options) {
-      if (options?.expectedInstanceId !== undefined) {
+      if (observeInput(() => options?.expectedInstanceId) !== undefined) {
         validateInstanceName(name);
         await fs('identity-check', name, expectation(options));
       }
-      throw new BareUnsupportedError('pause');
+      throw markLibraryError(new BareUnsupportedError('pause'));
     },
     async resume(name, options) {
-      if (options?.expectedInstanceId !== undefined) {
+      if (observeInput(() => options?.expectedInstanceId) !== undefined) {
         validateInstanceName(name);
         await fs('identity-check', name, expectation(options));
       }
-      throw new BareUnsupportedError('resume');
+      throw markLibraryError(new BareUnsupportedError('resume'));
     },
     async restart(name, options) {
       validateInstanceName(name);
       const holder = randomUUID();
       const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
-      const actual: unknown = identity === '' ? undefined : JSON.parse(identity);
+      const actual = identity === '' ? undefined : parseProviderJson(identity);
       if (actual !== undefined && actual !== null && typeof actual !== 'string')
         throw new TypeError('Invalid bare identity');
       await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
@@ -276,7 +320,7 @@ function createBareDriver(
       return state && info(name, state);
     },
     async list() {
-      const entries: unknown = JSON.parse(await fs('list', ''));
+      const entries = parseProviderJson(await fs('list', ''));
       if (!Array.isArray(entries)) throw new TypeError('Invalid bare inventory');
       const pods: PodInfo[] = [];
       for (const name of entries as unknown[]) {
@@ -336,14 +380,14 @@ function createBareDriver(
     async import(archive, name, storage) {
       validateInstanceName(name);
       const source = archivePath(archive);
-      if (storage !== suppliedRoot) throw new BareStorageError();
+      if (storage !== suppliedRoot) throw markLibraryError(new BareStorageError());
       const holder = randomUUID();
       const receipt = await fs('prepare-import', name, [source, randomUUID()], undefined, holder);
       const [status, identity] = receipt.trimEnd().split('\n');
       if (status !== 'running' && status !== 'stopped') {
-        throw new BareLockError(bareLockPath(root, name));
+        throw markLibraryError(new BareLockError(bareLockPath(root, name)));
       }
-      const actual: unknown = identity === undefined ? undefined : JSON.parse(identity);
+      const actual = identity === undefined ? undefined : parseProviderJson(identity);
       if (actual !== undefined && actual !== null && typeof actual !== 'string')
         throw new TypeError('Invalid bare identity');
       await finishFenced('finish-import', name, holder, status === 'running', actual ?? undefined);
@@ -355,6 +399,37 @@ function createBareDriver(
       });
     },
   };
+  /** Preflight errors occur before the management request. */
+  function classify<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+    return wrapMutation(
+      `bare.${name}`,
+      (_boundary, ...args: A) => fn(...args),
+      (error): error is Error =>
+        isProviderError(error) ||
+        error instanceof StartRefusedError ||
+        error instanceof PodReplacedError ||
+        error instanceof BareLockError ||
+        error instanceof BareJournalError ||
+        error instanceof BarePythonVersionError ||
+        error instanceof BareUnsupportedError ||
+        error instanceof BareStorageError,
+    );
+  }
+  driver.create = classify('create', driver.create.bind(driver));
+  driver.launch = classify('launch', driver.launch.bind(driver));
+  driver.start = classify('start', driver.start.bind(driver));
+  driver.stop = classify('stop', driver.stop.bind(driver));
+  driver.forceStop = classify('forceStop', driver.forceStop.bind(driver));
+  driver.pause = classify('pause', driver.pause.bind(driver));
+  driver.resume = classify('resume', driver.resume.bind(driver));
+  driver.restart = classify('restart', driver.restart.bind(driver));
+  driver.remove = classify('remove', driver.remove.bind(driver));
+  driver.forceRemove = classify('forceRemove', driver.forceRemove.bind(driver));
+  driver.apply = classify('apply', driver.apply.bind(driver));
+  driver.setMetadata = classify('setMetadata', driver.setMetadata.bind(driver));
+  driver.export = classify('export', driver.export.bind(driver));
+  driver.import = classify('import', driver.import.bind(driver));
+  return driver;
 }
 
 /** Check parser ownership, then persist each supported set or clear independently. */
@@ -375,18 +450,8 @@ async function applySettings(
     if (action.action === 'set' && !supportsBareSetting(platform, key, action.value)) {
       return unsupported;
     }
-    try {
-      await update(key, action.action === 'set' ? action.value : undefined);
-      return { status: 'configured-only', reason: 'Stored for later command admission' };
-    } catch (error) {
-      if (
-        error instanceof BareLockError ||
-        error instanceof BarePythonVersionError ||
-        error instanceof BareJournalError
-      )
-        throw error;
-      return { status: 'failed', error: error instanceof Error ? error.message : String(error) };
-    }
+    await update(key, action.action === 'set' ? action.value : undefined);
+    return { status: 'configured-only', reason: 'Stored for later command admission' };
   }
 
   const extensions = Object.create(null) as Record<string, SettingResult>;

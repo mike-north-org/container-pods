@@ -168,7 +168,8 @@ os.supports_dir_fd.add(fail_stage_cleanup)
     steps: [
       {
         status: 'changed-with-cleanup-failure',
-        reason: 'Guest file was published but staging cleanup failed',
+        reason: 'Guest step failed',
+        providerDiagnostic: 'Guest file was published but staging cleanup failed',
       },
       { status: 'skipped' },
     ],

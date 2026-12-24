@@ -1,6 +1,7 @@
 /** Apply reports only observed enforcement and preserves independent outcomes. */
 import { describe, expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { MutationError } from '../../src/mutation-error.js';
 import { isApplyResultForRequest, parseApplyRequest } from '../../src/settings.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import type { ParsedApplyRequest } from '../../src/settings.js';
@@ -36,10 +37,12 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    await expect(driver.apply('pod', request.value)).resolves.toMatchObject({
+      cpuWeight: { status: 'configured-only' },
+    });
     expect(fake.cpuWeight).toBe('777');
   });
-  it('leaves a nested matching cgroup unchanged and reports configured-only', async () => {
+  it('leaves a nested matching cgroup unchanged after the persistent write', async () => {
     const fake = new FakeLxd('apply-test');
     fake.nestedCpuNamespace = true;
     fake.cpuWeight = '777';
@@ -51,7 +54,9 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('configured-only');
+    await expect(driver.apply('pod', request.value)).resolves.toMatchObject({
+      cpuWeight: { status: 'configured-only' },
+    });
     expect(fake.cpuWeight).toBe('777');
   });
   it('checks the server version once for a memory apply', async () => {
@@ -130,9 +135,7 @@ describe('LXD apply', () => {
       memoryMax: { action: 'set', value: 268435456 },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({ outcome: 'failed' });
     expect(patches).toBe(1);
   });
   it('does not retry an unconfirmed combined write', async () => {
@@ -154,9 +157,10 @@ describe('LXD apply', () => {
       memoryMax: { action: 'set', value: 268435456 },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'curl transport failed',
+    });
     expect(patches).toBe(1);
   });
   it('uses the pinned profile for a combined memory clear after the default remote changes', async () => {
@@ -271,7 +275,7 @@ describe('LXD apply', () => {
           const envelope = JSON.parse(body ?? '') as {
             metadata: { config: Record<string, unknown> };
           };
-          envelope.metadata.config['raw.lxc'] = 'lxc.cgroup2.cpu.weight = 99';
+          envelope.metadata.config['raw.lxc'] = 'provider-sentinel-42';
           return { ...response, stdout: `${headers ?? ''}\r\n\r\n${JSON.stringify(envelope)}` };
         }
         return response;
@@ -280,9 +284,49 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'Persistent CPU weight read-back did not match',
+      providerDiagnostic: 'provider-sentinel-42',
+    });
     expect(fake.cpuWeight).toBe('100');
     expect(fake.cpuWeightWriteAttempts).toBe(0);
+  });
+  it('keeps a mismatched memory read-back in the diagnostic rather than the message', async () => {
+    const fake = new FakeLxd('apply-test');
+    let written = false;
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: async (request) => {
+        const response = await fake.exec(request);
+        if (request.command === 'curl' && request.args?.includes('PATCH')) written = true;
+        else if (
+          written &&
+          request.command === 'curl' &&
+          request.args?.some((arg) => arg.endsWith('/1.0/instances/pod?project=apply-test'))
+        ) {
+          const [headers, body] = response.stdout.split('\r\n\r\n');
+          const envelope = JSON.parse(body ?? '') as {
+            metadata: { expanded_config: Record<string, unknown> };
+          };
+          envelope.metadata.expanded_config['limits.memory'] = 'provider-sentinel-42';
+          return { ...response, stdout: `${headers ?? ''}\r\n\r\n${JSON.stringify(envelope)}` };
+        }
+        return response;
+      },
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!request.ok) throw new Error(request.error);
+    const failure: unknown = await driver
+      .apply('pod', request.value)
+      .catch((error: unknown) => error);
+    expect(failure).toMatchObject({
+      outcome: 'indeterminate',
+      message: 'Post-write memory configuration differs',
+      providerDiagnostic: 'provider-sentinel-42',
+    });
   });
   it('does not retry an unconfirmed combined update', async () => {
     const fake = new FakeLxd('apply-test');
@@ -309,9 +353,9 @@ describe('LXD apply', () => {
       memoryMax: { action: 'set', value: 268435456 },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
     expect(writes).toBe(1);
   });
   it('reports uncertainty without retrying when a combined write reply is lost', async () => {
@@ -335,9 +379,9 @@ describe('LXD apply', () => {
       memoryMax: { action: 'set', value: 268435456 },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
     expect(writes).toBe(1);
   });
   it.each([null, ''])('does not treat raw.lxc %s as confirmed removal', async (value) => {
@@ -368,7 +412,9 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'clear' } });
     if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
     expect(fake.cpuWeight).toBe('777');
     expect(fake.cpuWeightWriteAttempts).toBe(0);
   });
@@ -558,6 +604,41 @@ describe('LXD apply', () => {
     expect((await driver.apply('pod', request.value)).cpuWeight?.status).toBe('enforced');
     expect(fake.writes - before).toBe(2);
   });
+  it('reports a lost live CPU write reply after the persistent write as indeterminate', async () => {
+    const fake = new FakeLxd('apply-test');
+    const driver = createLxdDriver({
+      exec: (request) =>
+        request.command === 'sh'
+          ? Promise.reject(new Error('live reply lost'))
+          : fake.exec(request),
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'Mutation failed',
+      cause: { message: 'live reply lost' },
+    });
+  });
+  it('retains the exact live write rejection even if it already has an outcome', async () => {
+    const fake = new FakeLxd('apply-test');
+    const cause = new MutationError('failed', 'older failure');
+    const driver = createLxdDriver({
+      project: 'apply-test',
+      canStart: () => true,
+      exec: (request) => (request.command === 'sh' ? Promise.reject(cause) : fake.exec(request)),
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+    if (!request.ok) throw new Error(request.error);
+    const error: unknown = await driver
+      .apply('pod', request.value)
+      .catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ outcome: 'indeterminate', cause });
+  });
   it.each(['', 'lxc.uts.name = example\n'])(
     'clears CPU weight while preserving other lines: %s',
     async (prefix) => {
@@ -604,9 +685,9 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
-    expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toBeTruthy();
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
     expect(fake.cpuWeight).toBe('100');
   });
   it.each([0, 10001])('rejects CPU weight %i without writes', async (value) => {
@@ -769,9 +850,11 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    const outcome = (await driver.apply('pod', request.value)).cpuWeight;
-    expect(outcome?.status).toBe('failed');
-    if (outcome?.status === 'failed') expect(outcome.error).toContain('write denied');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'failed',
+      message: 'LXD write failed',
+      providerDiagnostic: expect.stringContaining('write denied') as string,
+    });
   });
   it('reports both settings failed when the combined CPU configuration is refused', async () => {
     const fake = new FakeLxd('apply-test');
@@ -787,9 +870,7 @@ describe('LXD apply', () => {
       memoryMax: { action: 'set', value: 268435456 },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.memoryMax?.status).toBe('failed');
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({ outcome: 'failed' });
   });
   it('persists a replacement while preserving unrelated raw LXC lines on a stopped container', async () => {
     const fake = new FakeLxd('apply-test');
@@ -924,29 +1005,37 @@ describe('LXD apply', () => {
     expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('enforced');
   });
 
-  it('fails before writing when clustered placement is unavailable', async () => {
-    const fake = new FakeLxd('apply-test');
-    const driver = createLxdDriver({
-      project: 'apply-test',
-      canStart: () => true,
-      exec: (request) =>
-        httpPath(request) === '/1.0?project=apply-test'
-          ? Promise.resolve({
-              exitCode: 0,
-              signal: null,
-              stdout:
-                'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":true,"server_name":"node","server_pid":42,"certificate_fingerprint":"fp"}}}',
-              stderr: '',
-            })
-          : fake.exec(request),
-    });
-    await driver.launch('image', 'pod');
-    const before = fake.writes;
-    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
-    if (!request.ok) throw new Error(request.error);
-    expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('failed');
-    expect(fake.writes).toBe(before);
-  });
+  it.each([false, true])(
+    'fails before writing when clustered placement is unavailable (CPU: %s)',
+    async (includeCpu) => {
+      const fake = new FakeLxd('apply-test');
+      const driver = createLxdDriver({
+        project: 'apply-test',
+        canStart: () => true,
+        exec: (request) =>
+          httpPath(request) === '/1.0?project=apply-test'
+            ? Promise.resolve({
+                exitCode: 0,
+                signal: null,
+                stdout:
+                  'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"auth":"trusted","auth_user_name":"user","environment":{"server_version":"5.21.11","server_clustered":true,"server_name":"node","server_pid":42,"certificate_fingerprint":"fp"}}}',
+                stderr: '',
+              })
+            : fake.exec(request),
+      });
+      await driver.launch('image', 'pod');
+      const before = fake.writes;
+      const request = parseApplyRequest({
+        memoryMax: { action: 'set', value: 268435456 },
+        ...(includeCpu ? { cpuWeight: { action: 'set', value: 500 } } : {}),
+      });
+      if (!request.ok) throw new Error(request.error);
+      await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+        outcome: 'not-applied',
+      });
+      expect(fake.writes).toBe(before);
+    },
+  );
   it('does not mistake an unchanged fallback for an enforced limit', async () => {
     const fake = new FakeLxd('apply-test');
     fake.memoryObservation = '268435456';
@@ -1092,7 +1181,7 @@ describe('LXD apply', () => {
     const result = await driver.apply('pod', request.value);
     expect(result.memoryMax?.status).toBe('configured-only');
     if (result.memoryMax?.status === 'configured-only')
-      expect(result.memoryMax.reason).toContain('123');
+      expect(result.memoryMax.providerDiagnostic).toContain('123');
   });
   it('does not clear a limit supplied by an attached profile', async () => {
     const fake = new FakeLxd('apply-test');
@@ -1174,7 +1263,10 @@ describe('LXD apply', () => {
       project: 'apply-test',
       canStart: () => true,
     });
-    await expect(driver.apply('pod', {} as ParsedApplyRequest)).rejects.toThrow(TypeError);
+    await expect(driver.apply('pod', {} as ParsedApplyRequest)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: expect.any(TypeError) as TypeError,
+    });
     const request = parseApplyRequest({ memoryMax: { action: 'clear' } });
     if (!request.ok) throw new Error(request.error);
     await expect(driver.apply('../bad', request.value)).rejects.toThrow();
@@ -1216,7 +1308,10 @@ describe('LXD apply', () => {
     fake.memoryObservation = '123';
     const outcome = (await driver.apply('pod', request.value)).memoryMax;
     expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('123');
+    if (outcome?.status === 'configured-only') {
+      expect(outcome.reason).not.toContain('123');
+      expect(outcome.providerDiagnostic).toContain('123');
+    }
     await driver.pause('pod');
     expect((await driver.apply('pod', request.value)).memoryMax?.status).toBe('configured-only');
   });
@@ -1241,7 +1336,11 @@ describe('LXD apply', () => {
     if (!request.ok) throw new Error(request.error);
     const outcome = (await driver.apply('pod', request.value)).memoryMax;
     expect(outcome?.status).toBe('configured-only');
-    if (outcome?.status === 'configured-only') expect(outcome.reason).toContain('transport failed');
+    if (outcome?.status === 'configured-only')
+      expect(outcome).toMatchObject({
+        reason: 'Cannot observe memory.max',
+        providerDiagnostic: 'unreadable',
+      });
   });
 
   it('continues after a refusal and never writes unsupported settings', async () => {
@@ -1260,14 +1359,11 @@ describe('LXD apply', () => {
       extensions: { example: { action: 'set', value: true }, untouched: { action: 'leave' } },
     });
     if (!request.ok) throw new Error(request.error);
-    const result = await driver.apply('pod', request.value);
-    expect(result.memoryMax?.status).toBe('failed');
-    if (result.memoryMax?.status === 'failed') expect(result.memoryMax.error).toContain('denied');
-    expect(result.cpuWeight?.status).toBe('failed');
-    expect(result.nice?.status).toBe('unsupported');
-    expect(result.extensions?.['example']?.status).toBe('unsupported');
-    expect(result.extensions?.['untouched']).toBeUndefined();
-    expect(isApplyResultForRequest(result, request.value)).toBe(true);
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'failed',
+      message: 'LXD write failed',
+      providerDiagnostic: expect.stringContaining('denied') as string,
+    });
     expect(fake.memoryWrites).toBe(1);
     const unsupported = parseApplyRequest({
       cpuWeight: { action: 'clear' },

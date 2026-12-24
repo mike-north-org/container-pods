@@ -1,6 +1,7 @@
 import { expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 it('captures the validated project rather than reading mutable options later', async () => {
   const calls: ExecRequest[] = [];
@@ -26,11 +27,19 @@ it('targets the selected project for state reads and unfreeze', async () => {
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: request.args?.includes('list') ? '[]' : '{"status":"Frozen"}',
+      stdout: request.args?.includes('list')
+        ? '[]'
+        : request.args?.includes('PUT')
+          ? '{"type":"sync"}'
+          : '{"status":"Frozen"}',
       stderr: '',
     });
   };
-  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'project-a'),
+    project: 'project-a',
+    canStart: () => true,
+  });
   await driver.resume('ctr-1');
   expect(calls).toHaveLength(2);
   for (const call of calls) {
@@ -52,11 +61,17 @@ it('unfreezes only the selected project when names coincide', async () => {
     return Promise.resolve({
       exitCode: 0,
       signal: null,
-      stdout: JSON.stringify({ status: states[selected] }),
+      stdout: JSON.stringify(
+        args.includes('PUT') ? { type: 'sync' } : { status: states[selected] },
+      ),
       stderr: '',
     });
   };
-  const driver = createLxdDriver({ exec, project: 'project-a', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'project-a'),
+    project: 'project-a',
+    canStart: () => true,
+  });
   await driver.resume('ctr-1');
   expect(states).toEqual({ default: 'Frozen', 'project-a': 'Running' });
 });
