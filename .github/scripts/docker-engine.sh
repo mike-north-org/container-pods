@@ -28,6 +28,7 @@ verify_engine() {
     .Driver == $driver and .DefaultRuntime == "runc" and .CgroupVersion == "2" and
     (any(.DriverStatus[]; . == ["driver-type","io.containerd.snapshotter.v1"]) == $expected)
   ' "$info"
+  jq -er '.ID | select(test("^[A-Za-z0-9:-]+$")) | "DOCKER_TEST_ID="+.' "$info" >> "$GITHUB_ENV"
   jq '.Components[] | {Name,Version}' "$version"
   jq '{Driver,DefaultRuntime,CgroupVersion}' "$info"
 }

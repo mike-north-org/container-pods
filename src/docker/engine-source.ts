@@ -1,14 +1,18 @@
 /** Node-side Engine reads. No CLI configuration, forwarding proxy or redirect handling. */
 
 /**
- * A private control channel with one bounded HTTP/1.1 response per Unix connection.
- * Both length and chunk framing must account for the complete message. Reading to
- * close also detects a second response smuggled behind an otherwise valid body.
+ * Bounded HTTP/1.1 Engine JSON. Only plain chunks without extensions or trailers
+ * are accepted. An explicit length or chunk coding is required for bodies.
  * @see https://www.rfc-editor.org/rfc/rfc9112#section-6.3
  * @internal
  */
 export const engineSource = String.raw`
-import json, os, re, signal, socket, stat, sys
+import signal, sys
+signal.signal(signal.SIGALRM, signal.SIG_DFL)
+signal.pthread_sigmask(signal.SIG_UNBLOCK,{signal.SIGALRM})
+signal.setitimer(signal.ITIMER_REAL,int(sys.argv[1])/1000)
+import json, os, re, socket, stat
+LIMIT = 4*1024*1024
 
 # Version checking precedes any filesystem probes or socket activity.
 python = '.'.join(map(str, sys.version_info[:3]))
@@ -17,6 +21,7 @@ def reply(result):
     # The receiver checks compact UTF-8 encoding to reject duplicate keys.
     data = json.dumps(dict(protocol=1, result=result), ensure_ascii=False,
                       separators=(',', ':'), allow_nan=False).encode()
+    if len(data)>LIMIT: raise ValueError()
     sys.stdout.buffer.write(len(data).to_bytes(4, 'big') + data)
 
 # Strict realpath must propagate errors instead of returning a partial path.
@@ -40,99 +45,129 @@ def decode(data):
     require(type(value) is dict)
     return value
 
-frame = sys.stdin.buffer.read()
-require(len(frame) >= 4 and int.from_bytes(frame[:4], 'big') == len(frame) - 4)
-request = decode(frame[4:])
-require(request['protocol'] == 1 and request['operation'] == 'inspect')
-# An executor can lose its cancellation channel. The helper also bounds itself.
-signal.signal(signal.SIGALRM, signal.SIG_DFL)
-signal.setitimer(signal.ITIMER_REAL, request['timeoutMs'] / 1000)
-
-# Bound wire bytes, including chunk overhead, even when no length was supplied.
-MAX_REPLY = 4 * 1024 * 1024
-
-def unchunk(data):
-    # Engine JSON responses have neither chunk extensions nor trailers.
-    body = bytearray()
-    offset = 0
-    while True:
-        end = data.find(b'\r\n', offset)
-        require(end >= 0 and re.fullmatch(rb'[0-9a-fA-F]{1,16}', data[offset:end]))
-        size = int(data[offset:end], 16)
-        start = end + 2
-        offset = start + size + 2
-        require(data[offset-2:offset] == b'\r\n')
-        if not size:
-            require(offset == len(data))
-            return body
-        body.extend(data[start:offset-2])
+prefix = sys.stdin.buffer.read(4)
+size = int.from_bytes(prefix,'big')
+require(len(prefix)==4 and size<=LIMIT)
+frame = sys.stdin.buffer.read(size+1)
+require(len(frame)==size)
+request = decode(frame)
+require(request['protocol']==1 and request['operation']=='inspect')
 
 class HttpError(Exception):
-    """Only a numeric status can cross the control channel on rejection."""
+    """Expose only the validated final status."""
 
-def response(data):
-    head, separator, body = data.partition(b'\r\n\r\n')
-    require(separator and len(head) <= 65536)
-    status, *lines = head.split(b'\r\n')
-    require(re.fullmatch(rb'HTTP/1\.1 [1-5][0-9]{2} [^\r\n]*', status))
-    code = int(status[9:12])
-    if code != 200:
+def response(stream, array=False, expected=200):
+    remaining = LIMIT
+    def line():
+        nonlocal remaining
+        data = stream.readline(min(remaining,65536))
+        remaining -= len(data)
+        require(data.endswith(b'\r\n'))
+        return data[:-2]
+    def take(count):
+        nonlocal remaining
+        require(count<=remaining)
+        remaining -= count
+        data = stream.read(count)
+        require(len(data)==count)
+        return data
+    while True:
+        start = remaining
+        status = line()
+        require(re.fullmatch(rb'HTTP/1\.1 [1-5][0-9]{2} [\t\x20-\x7e\x80-\xff]*',status))
+        code = int(status[9:12])
+        headers = {}
+        while True:
+            field = line()
+            require(start-remaining<=65536)
+            if not field:
+                break
+            key,colon,value = field.partition(b':')
+            require(colon and re.fullmatch(rb"[!#$%&'*+.^_\x60|~a-zA-Z0-9-]+",key))
+            require(re.fullmatch(rb'[\t\x20-\x7e\x80-\xff]*',value))
+            key = key.lower()
+            if key in (b'content-length',b'transfer-encoding',b'content-type',b'connection'):
+                require(key not in headers)
+                headers[key] = value.strip(b' \t').lower()
+        length = headers.get(b'content-length')
+        coding = headers.get(b'transfer-encoding')
+        if code>=200:
+            break
+        require(code!=101 and length is None and coding is None)
+    if code==204:
+        require(length is None and coding is None)
+        if expected==204:
+            return
         raise HttpError(code)
-    headers = {}
-    for line in lines:
-        key, colon, value = line.partition(b':')
-        require(colon and re.fullmatch(rb'[A-Za-z0-9_-]+', key))
-        key = key.lower()
-        if key in (b'content-length', b'transfer-encoding', b'content-type'):
-            require(key not in headers)
-            headers[key] = value.strip(b' \t').lower()
-    require(headers.get(b'content-type', b'').split(b';')[0] == b'application/json')
-    size = headers.get(b'content-length')
-    coding = headers.get(b'transfer-encoding')
-    if coding is not None:
-        require(size is None and coding == b'chunked')
-        body = unchunk(body)
+    if coding is None:
+        require(length and length.isdigit() and len(length)<=16)
+        body = take(int(length))
     else:
-        require(size and size.isdigit() and int(size) == len(body))
+        require(length is None and coding==b'chunked')
+        body = bytearray()
+        while True:
+            token = line()
+            require(re.fullmatch(rb'[0-9a-fA-F]{1,16}',token))
+            count = int(token,16)
+            body.extend(take(count))
+            require(take(2)==b'\r\n')
+            if not count:
+                break
+    if code!=expected:
+        raise HttpError(code)
+    require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
     return decode(body)
 
-def read_engine(path):
-    # The only request targets are library constants. The socket is never a URL.
-    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
+def connected():
+    client = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
+    try:
         client.connect(request['socket'])
-        client.sendall(b'GET ' + path + b' HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
-        wire = bytearray()
-        while True:
-            chunk = client.recv(65536)
-            if not chunk:
-                return response(bytes(wire))
-            wire.extend(chunk)
-            require(len(wire) <= MAX_REPLY)
+        return client
+    except BaseException:
+        client.close()
+        raise
+
+def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
+    headers = b''
+    if method!=b'GET':
+        headers = b'Content-Type: application/json\r\nContent-Length: '+str(len(payload)).encode()+b'\r\n'
+    client.sendall(method+b' '+path+b' HTTP/1.1\r\nHost: localhost\r\n'+headers+b'\r\n'+payload)
+    return response(stream,path==b'/v1.47/containers/json?all=1',expected)
+
+def valid(value):
+    return type(value) is str and value.strip() and len(value)<=4096 and not re.search(r'[\x00-\x1f\x7f-\x9f\ud800-\udfff]',value)
 
 def api(value):
-    require(re.fullmatch(r'[0-9]+\.[0-9]+', value))
+    require(valid(value) and re.fullmatch(r'[0-9]{1,12}\.[0-9]{1,12}', value))
     return tuple(map(int, value.split('.')))
 
 def inspect_engine():
     # Do not expose unselected /info fields such as registry and proxy settings.
     stage = 'version'
     try:
-        version = read_engine(b'/version')
-        require(type(version['Version']) is str and version['Version'].strip())
-        minimum, maximum = version['MinAPIVersion'], version['ApiVersion']
-        require(api(minimum) <= api(maximum))
-        if not api(minimum) <= (1, 47) <= api(maximum):
-            return dict(status='unavailable', stage=stage, reason='unsupported-api',
-                        minimumApi=minimum, maximumApi=maximum)
-        stage = 'info'
-        info = read_engine(b'/v1.47/info')
+        with connected() as client, client.makefile('rb') as stream:
+            version = exchange(client,stream,b'/version')
+            require(valid(version['Version']))
+            minimum, maximum = version['MinAPIVersion'], version['ApiVersion']
+            require(api(minimum) <= api(maximum))
+            if not api(minimum) <= (1, 47) <= api(maximum):
+                return dict(status='unavailable', stage=stage, reason='unsupported-api',
+                            minimumApi=minimum, maximumApi=maximum)
+            stage = 'info'
+            info = exchange(client,stream,b'/v1.47/info')
         require(info['ServerVersion'] == version['Version'])
         for key in ('ID', 'OSType', 'Architecture'):
-            require(type(info[key]) is str and info[key].strip())
+            require(valid(info[key]))
         for key in ('CPUShares', 'MemoryLimit', 'SwapLimit'):
             require(info.get(key) is None or type(info[key]) is bool)
         commit = info.get('RuncCommit')
         require(commit is None or type(commit) is dict)
+        for key in ('CgroupVersion','CgroupDriver','DefaultRuntime'):
+            require(info.get(key) is None or valid(info[key]))
+        require(not commit or commit.get('ID') is None or valid(commit['ID']))
+        security = info.get('SecurityOptions')
+        require(security is None or (type(security) is list and len(security)<=256 and all(map(valid,security))))
+        require(len(json.dumps(security,ensure_ascii=False).encode())<=LIMIT//2)
         return dict(status='observed', id=info['ID'], version=version['Version'],
                     minimumApi=minimum, maximumApi=maximum, os=info['OSType'],
                     architecture=info['Architecture'], cgroupVersion=info.get('CgroupVersion'),

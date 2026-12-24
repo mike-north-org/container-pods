@@ -6,7 +6,8 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://www.rfc-editor.org/rfc/rfc9112#section-6.3
  */
-import { chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
+import { spawn } from 'node:child_process';
+import { writeFile, chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -66,7 +67,7 @@ it.skipIf(process.platform !== 'linux')(
       throw new Error('Expected live Engine observations');
     }
     expect(result.controllers).toEqual(expect.arrayContaining(['cpu', 'memory']));
-    expect(result.engine.id).toMatch(/\S/);
+    expect(result.engine.id).toBe(process.env.DOCKER_TEST_ID);
     expect(await readdir(root)).toEqual(['state']);
     expect(await readdir(join(root, 'state'))).toEqual([]);
   },
@@ -101,8 +102,8 @@ const info = JSON.stringify({
   IndexServerAddress: 'not for output',
 });
 
-/** One connection per response, with no redirect target and no reply on a stalled read. */
-async function scripted(replies: string[], timeoutMs = 5000) {
+/** Keep both replies on one connection, with no redirect target and no reply on a stalled read. */
+async function scripted(replies: string[], timeoutMs = 5000, keep = false) {
   const paths: string[] = [];
   const input = options();
   const server = createServer((client) => {
@@ -113,9 +114,14 @@ async function scripted(replies: string[], timeoutMs = 5000) {
     client.on('data', (data: Buffer) => {
       request += data.toString();
       if (!request.includes('\r\n\r\n')) return;
+      request = request.trimStart();
       paths.push(request.split('\r\n')[0] ?? '');
       const reply = replies[paths.length - 1];
-      if (reply !== undefined) client.end(reply);
+      request = '';
+      if (reply !== undefined) {
+        if (keep || paths.length < replies.length) client.write(reply);
+        else client.end(reply);
+      }
     });
   });
   await new Promise<void>((resolve, reject) => {
@@ -174,7 +180,8 @@ it.each([
     version.replace('Content-Length:', 'Transfer-Encoding: chunked\r\nContent-Length:'),
     'invalid-response',
   ],
-  [version + 'extra', 'invalid-response'],
+  [response('hello', 403).slice(0, -4), 'invalid-response'],
+  [version.replace('Content-Type:', 'X-Test: \x01\r\nContent-Type:'), 'invalid-response'],
   ['HTTP/1.1 200 OK\r\nContent-Length: 99999999\r\n\r\n', 'invalid-response'],
   [response('private details', 403), 'http'],
   [
@@ -195,7 +202,15 @@ it.each([
   response(info.replace('"fixture"', '""')),
   response(info.replace('"27.5.1"', '"28.0.0"')),
   response(info.replace('false', '"false"')),
-  'HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n',
+  response(info.replace('["name=rootless"]', '{}')),
+  response(info.replace('fixture', '\\ud800')),
+  response(info.replace('cgroupfs', '\\u0001')),
+  ...['2;ext=yes\r\n{}\r\n0\r\n\r\n', '2\r\n{}\r\n0\r\nTrailer: x\r\n\r\n'].map(
+    (body) =>
+      'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n' +
+      body,
+  ),
+  'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n',
 ])('rejects malformed or inconsistent daemon evidence %#', async (reply) => {
   const { result } = await scripted([version, reply]);
   expect(result).toMatchObject({
@@ -223,3 +238,113 @@ it('reports missing paths and symlink ancestors without changing them', async ()
 it('bounds a stalled read even when the server never sends headers', async () => {
   await expect(scripted([], 500)).rejects.toMatchObject({ name: 'DockerTransportError' });
 });
+it('consumes interim responses and completes without EOF', async () => {
+  expect(
+    (await scripted(['HTTP/1.1 103 Early Hints\r\n\r\n' + version, response(info)], 2000, true))
+      .result,
+  ).toMatchObject({ engine: { status: 'observed' } });
+});
+it('never accepts a same-version replacement at the socket path', async () => {
+  const input = options();
+  const replacement = createServer((client) => client.end(response(info)));
+  const first = createServer((client) =>
+    client.once('data', () => {
+      first.close();
+      replacement.listen(input.socket, () => client.end(version));
+    }),
+  );
+  await new Promise<void>((resolve) => first.listen(input.socket, resolve));
+  try {
+    expect(await inspectDockerNode(input)).toMatchObject({ engine: { status: 'unavailable' } });
+  } finally {
+    replacement.close();
+  }
+});
+it('stops at dangling and alias ancestors before looking for a missing child', async () => {
+  for (const target of [root, join(root, 'absent')]) {
+    const alias = join(root, target === root ? 'alias' : 'dangling');
+    await symlink(target, alias);
+    expect(
+      await inspectDockerNode({ ...options(), stateDirectory: join(alias, 'missing') }),
+    ).toMatchObject({ state: { kind: 'symlink' } });
+  }
+});
+it.each([true, false])(
+  'node alarm survives inherited masking and disabled cancellation, open input %s',
+  async (open) => {
+    const input = options();
+    const server = createServer((client) => client.resume());
+    await new Promise<void>((resolve) => server.listen(input.socket, resolve));
+    try {
+      let exit: Promise<NodeJS.Signals | null> | undefined;
+      await expect(
+        inspectDockerNode({
+          ...input,
+          timeoutMs: 500,
+          exec: (r) => {
+            const child = spawn(input.python, [
+              '-I',
+              '-S',
+              '-c',
+              'import os,signal,sys;signal.pthread_sigmask(signal.SIG_BLOCK,[signal.SIGALRM]);os.execv(sys.executable,[sys.executable]+sys.argv[1:])',
+              ...(r.args ?? []),
+            ]);
+            if (!open) child.stdin.end(r.stdin);
+            exit = new Promise((resolve) =>
+              child.once('exit', (_, sig) => {
+                resolve(sig);
+              }),
+            );
+            const timer = setTimeout(() => child.kill('SIGKILL'), 2500);
+            child.once('exit', () => {
+              clearTimeout(timer);
+            });
+            return new Promise(() => {});
+          },
+        }),
+      ).rejects.toThrow();
+      expect(await exit).toBe('SIGALRM');
+    } finally {
+      server.close();
+    }
+  },
+);
+it.skipIf(process.platform !== 'linux')(
+  'rejects regular files and symlinks as controller evidence',
+  async () => {
+    const input = options();
+    const file = join(root, 'controllers');
+    await writeFile(file, 'cpu memory');
+    const link = join(root, 'alias');
+    await symlink('/sys/fs/cgroup/cgroup.controllers', link);
+    for (const path of [file, link]) {
+      const result = await inspectDockerNode({
+        ...input,
+        exec: (req) =>
+          input.exec({
+            ...req,
+            args:
+              req.args?.map((arg) => arg.replace('/sys/fs/cgroup/cgroup.controllers', path)) ?? [],
+          }),
+      });
+      expect(result).toMatchObject({ controllers: null });
+    }
+  },
+);
+it.each([true, false])(
+  'refuses non-plain chunks even with valid Engine JSON %s',
+  async (extension) => {
+    const chunk =
+      'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n' +
+      Buffer.byteLength(info).toString(16) +
+      (extension ? ';test=yes' : '') +
+      '\r\n' +
+      info +
+      '\r\n0\r\n' +
+      (extension ? '' : 'Trailer: x\r\n') +
+      '\r\n';
+    expect((await scripted([version, chunk])).result).toMatchObject({
+      engine: { reason: 'invalid-response' },
+    });
+  },
+);

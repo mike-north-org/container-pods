@@ -1,4 +1,6 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
+import { inspectSource } from './inspect-source.js';
+const limit = 4 * 1024 * 1024;
 import { types } from 'node:util';
 
 import type { Exec, ExecResult } from '../exec.js';
@@ -55,6 +57,7 @@ export function nodePath(input: object, key: string): string {
 /** Length counts UTF-8 bytes. The protocol version is independent of the Engine API. */
 function frame(body: object): Buffer {
   const payload = Buffer.from(JSON.stringify(body));
+  if (payload.length > limit) throw new DockerTransportError();
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32BE(payload.length);
   return Buffer.concat([prefix, payload]);
@@ -62,7 +65,13 @@ function frame(body: object): Buffer {
 
 /** Reject wrapper output, partial delivery and lossy text-only execution. */
 function receipt({ exitCode, signal, stdoutBytes }: ExecResult): unknown {
-  if (exitCode !== 0 || signal !== null || !stdoutBytes || stdoutBytes.length < 4) {
+  if (
+    exitCode !== 0 ||
+    signal !== null ||
+    !stdoutBytes ||
+    stdoutBytes.length < 4 ||
+    stdoutBytes.length > limit + 4
+  ) {
     throw new DockerTransportError();
   }
   const data = Buffer.from(stdoutBytes);
@@ -93,7 +102,6 @@ function receipt({ exitCode, signal, stdoutBytes }: ExecResult): unknown {
  */
 export async function dispatch(
   input: DockerConnection,
-  source: string,
   request: {
     readonly operation: 'inspect';
     readonly stateDirectory: string;
@@ -113,23 +121,42 @@ export async function dispatch(
   ) {
     throw new TypeError('Invalid Docker deadline or executor');
   }
-  const stdin = frame({ protocol: 1, socket, timeoutMs, ...request });
-  const signal = AbortSignal.timeout(timeoutMs);
+  const stdin = frame({
+    protocol: 1,
+    socket,
+    timeoutMs,
+    operation: 'inspect',
+    stateDirectory: nodePath(request, 'stateDirectory'),
+  });
+  const controller = new AbortController();
+  const { signal } = controller;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const expired = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => {
+      reject(new DockerTransportError());
+      controller.abort();
+    }, timeoutMs);
+  });
   try {
-    const result = await (exec as Exec)({
-      command: python,
-      args: ['-I', '-S', '-B', '-c', source],
-      cwd: '/',
-      env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
-      stdin,
-      captureOutputBytes: true,
-      signal,
-      killSignal: 'SIGKILL',
-      killProcessGroup: true,
-    });
+    const result = await Promise.race([
+      expired,
+      (exec as Exec)({
+        command: python,
+        args: ['-I', '-S', '-B', '-c', inspectSource, String(timeoutMs)],
+        cwd: '/',
+        env: { PATH: '/usr/bin:/bin', LC_ALL: 'C' },
+        stdin,
+        captureOutputBytes: true,
+        signal,
+        killSignal: 'SIGKILL',
+        killProcessGroup: true,
+      }),
+    ]);
     signal.throwIfAborted();
     return receipt(result);
   } catch {
     throw new DockerTransportError();
+  } finally {
+    clearTimeout(timer);
   }
 }

@@ -1,5 +1,4 @@
 /** Read-only Docker node observations, separate from resource configuration or preparation. */
-import { engineSource } from './engine-source.js';
 import { dispatch, DockerTransportError, nodePath } from './transport.js';
 import type { DockerConnection } from './transport.js';
 
@@ -73,43 +72,6 @@ export type DockerNodeInspection =
       readonly engine: Engine | Unavailable;
     };
 
-/**
- * The state directory must have a single canonical spelling on the node.
- * Strict resolution (Python 3.10+) never treats a partial walk as canonical.
- * @see https://docs.python.org/3/library/os.path.html#os.path.realpath
- */
-const inspectSource =
-  engineSource +
-  String.raw`
-def directory(path):
-    try:
-        entry = os.lstat(path)
-        if stat.S_ISLNK(entry.st_mode) or os.path.realpath(path, strict=True) != path:
-            return dict(kind='symlink')
-        if not stat.S_ISDIR(entry.st_mode):
-            return dict(kind='other')
-        return dict(kind='directory', owned=entry.st_uid == os.geteuid(),
-                    mode=stat.S_IMODE(entry.st_mode))
-    except FileNotFoundError:
-        return dict(kind='missing')
-    except OSError:
-        return dict(kind='unknown')
-
-def controllers():
-    # A VM's cgroups cannot be inferred from the Mac running the helper.
-    if sys.platform == 'linux':
-        try:
-            with open('/sys/fs/cgroup/cgroup.controllers', encoding='ascii') as file:
-                return file.read().split()
-        except (OSError, UnicodeError):
-            pass
-    return None
-
-host = os.uname()
-reply(dict(python=python, host=host.sysname, architecture=host.machine,
-           controllers=controllers(), state=directory(request['stateDirectory']), engine=inspect_engine()))
-`;
-
 /** JSON object fields are consulted only when actually returned by the helper. */
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -170,7 +132,7 @@ function engine(value: unknown): value is Engine | Unavailable {
         return (
           typeof value.httpStatus === 'number' &&
           Number.isInteger(value.httpStatus) &&
-          value.httpStatus >= 100 &&
+          value.httpStatus >= 200 &&
           value.httpStatus < 600 &&
           value.httpStatus !== 200
         );
@@ -207,7 +169,7 @@ export async function inspectDockerNode(
   input: DockerInspectionOptions,
 ): Promise<DockerNodeInspection> {
   const stateDirectory = nodePath(input, 'stateDirectory');
-  const result = await dispatch(input, inspectSource, {
+  const result = await dispatch(input, {
     operation: 'inspect',
     stateDirectory,
   });

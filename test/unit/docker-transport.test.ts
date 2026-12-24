@@ -72,7 +72,7 @@ it('sends a single isolated, bounded read with all caller data in stdin', async 
   expect(call?.signal).toBeInstanceOf(AbortSignal);
   expect(Object.keys(call?.env ?? {}).sort()).toEqual(['LC_ALL', 'PATH']);
   expect(call?.args?.slice(0, 4)).toEqual(['-I', '-S', '-B', '-c']);
-  expect(call?.args).toHaveLength(5);
+  expect(call?.args).toHaveLength(6);
   expect(call?.args?.[4]).not.toContain(options.socket);
   if (!(call?.stdin instanceof Uint8Array)) throw new Error('Expected binary frame');
   const frame = Buffer.from(call.stdin);
@@ -203,4 +203,28 @@ it('does not replay or surface executor exception text after a lost reply', asyn
     message: 'Docker node transport failed or returned an invalid receipt',
   });
   expect(exec).toHaveBeenCalledTimes(1);
+});
+it('settles independently of an executor ignoring cancellation', async () => {
+  let signal: AbortSignal | undefined;
+  await expect(
+    inspectDockerNode({
+      ...options,
+      timeoutMs: 25,
+      exec: (r) => {
+        signal = r.signal;
+        return new Promise(() => {});
+      },
+    }),
+  ).rejects.toThrow();
+  expect(signal?.aborted).toBe(true);
+});
+it('limits control frames in both directions', async () => {
+  const exec = vi.fn(() =>
+    Promise.resolve(receipt({ ...observation, extra: 'x'.repeat(4200000) })),
+  );
+  await expect(
+    inspectDockerNode({ ...options, exec, stateDirectory: '/' + 'a'.repeat(4200000) }),
+  ).rejects.toThrow();
+  expect(exec).not.toHaveBeenCalled();
+  await expect(inspectDockerNode({ ...options, exec })).rejects.toThrow();
 });
