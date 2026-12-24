@@ -1,5 +1,6 @@
 /**
  * Paired Engine and kernel observations on both hosted stores.
+ * @see https://man7.org/linux/man-pages/man2/pidfd_open.2.html
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://docs.docker.com/engine/containers/resource_constraints/
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
@@ -131,6 +132,7 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
         expect(await readFile('/proc/' + String(pid) + '/cgroup', 'utf8')).toContain(
           '0::/podtest.slice/docker-',
         );
+        expect((await apply(32 * mib, postGuard(exec)))?.status).toBe('unsupported');
         await inherited.forceRemove(name);
         await driver.create(image, name);
       }
@@ -246,6 +248,38 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
       await verify(64 * mib);
       if (memorySwap === 128 * mib) {
         const before = inspect();
+        // Keep real membership and limits but substitute a pidfd for an exited,
+        // unreaped child. procfs still exposes the zombie until waitpid.
+        const postRead = '            live = live_pair(ident,observed[1])';
+        const zombie = fault(
+          postRead,
+          `            child=os.fork()
+            if not child: os._exit(0)
+            os.waitid(os.P_PID,child,os.WEXITED|os.WNOWAIT)
+            original=os.pidfd_open
+            opened=[]
+            def zombie_handle(pid):
+                fd=original(child)
+                opened.append(fd)
+                return fd
+            os.pidfd_open=zombie_handle
+            try:
+    ${postRead}
+            finally:
+                os.waitpid(child,0)
+                if not opened: os._exit(94)`,
+        );
+        expect((await apply(64 * mib, zombie))?.status).toBe('configured-only');
+        const delegation =
+          "            if b'memory' not in read_at(leaf,'cgroup.subtree_control').split():";
+        expect(
+          (
+            await apply(
+              64 * mib,
+              postGuard(fault(delegation, '            return None,None\n' + delegation)),
+            )
+          )?.status,
+        ).toBe('unsupported');
         const state = "\n    status = state['Status']";
         for (const after of [false, true]) {
           const restarting = fault(
@@ -376,18 +410,20 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           status: 'failed',
           error: 'Docker memory update indeterminate',
         });
-        // Restart outside the cooperating lock at each observation boundary.
-        for (const phase of ['pre', 'post', 'replace', 'vanish']) {
+        // Pause at the exact boundary where the selected run or publication can change.
+        for (const phase of ['exit', 'pre', 'post', 'replace', 'vanish', 'alias']) {
           const dir = await mkdtemp('/run/change-');
           try {
             const line =
-              phase === 'vanish'
-                ? '        prior = version(selected)'
-                : phase === 'replace'
-                  ? '    with locked(name):\n        return change'
-                  : phase === 'pre'
-                    ? '            existing = live_pair'
-                    : '        observed,stored = version(selected)';
+              phase === 'exit'
+                ? '    if current!=prior:'
+                : phase === 'vanish' || phase === 'alias'
+                  ? '        prior = version(selected)'
+                  : phase === 'replace'
+                    ? '    with locked(name):\n        return change'
+                    : phase === 'pre'
+                      ? '            existing = live_pair'
+                      : '        observed,stored = version(selected)';
             const indent = line.slice(0, line.length - line.trimStart().length);
             const barrier =
               indent +
@@ -398,7 +434,18 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
               "while not os.path.exists('" +
               dir +
               "/go'): time.sleep(0.01)\n";
-            const delayed = fault(line, barrier + line);
+            // Remove swap evidence only on the parent. The leaf remains intact.
+            const delayedBase = fault(line, barrier + line);
+            const delayed: Exec =
+              phase === 'exit'
+                ? (req) =>
+                    delayedBase({
+                      ...req,
+                      args: req.args?.map((a) =>
+                        a.replace(delegation, '            pair=pair[0],None\n' + delegation),
+                      ),
+                    })
+                : delayedBase;
             const traced: Exec = (req) =>
               delayed({
                 ...req,
@@ -430,11 +477,20 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
               }
             }
             await access(dir + '/ready');
-            if (phase === 'replace' || phase === 'vanish') {
+            const cli = (...args: string[]) =>
+              execFileSync('docker', ['--host', 'unix://' + socket, ...args]);
+            if (phase === 'exit') cli('stop', 'cp.memory.workspace');
+            else if (phase === 'replace' || phase === 'vanish' || phase === 'alias') {
               // A cooperating writer can replace the target between the initial
               // snapshot and lock acquisition, even with the same swap choice.
               await driver.forceRemove(name);
               await driver.launch(image, name);
+              if (phase === 'alias') {
+                const foreign = cli('create', '--name', opt, '--label', 'fixture=foreign', image)
+                  .toString()
+                  .trim();
+                expect(cli('inspect', '--format', '{{.Id}}', opt).toString().trim()).toBe(foreign);
+              }
             } else
               execFileSync('docker', [
                 '--host',
@@ -443,7 +499,13 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
                 'cp.memory.workspace',
               ]);
             await writeFile(dir + '/go', '');
-            expect((await result)?.status).toBe(phase === 'post' ? 'failed' : 'conflict');
+            const receipt = await result;
+            if (phase === 'alias') cli('rm', opt);
+            if (phase === 'exit') {
+              expect(receipt?.status).toBe('unsupported');
+              expect(inspect().split(' ')[2]).toBe('0');
+              await driver.start(name);
+            } else expect(receipt?.status).toBe(phase === 'post' ? 'failed' : 'conflict');
             if (phase === 'post')
               expect(await readFile(dir + '/pid', 'utf8')).toBe(inspect().split(' ')[2]);
           } finally {

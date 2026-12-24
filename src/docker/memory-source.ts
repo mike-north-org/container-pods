@@ -1,4 +1,5 @@
 /** Paired memory updates and descriptor-relative Linux cgroup observations. */
+import { initSource } from './init-source.js';
 import { scopePrelude } from './scope-source.js';
 
 /**
@@ -10,6 +11,7 @@ import { scopePrelude } from './scope-source.js';
  */
 export const memorySource =
   scopePrelude +
+  initSource +
   String.raw`
 from contextlib import ExitStack
 require(action=='memory')
@@ -37,7 +39,7 @@ def read_at(parent,key):
     finally:
         os.close(fd)
 
-def member(proc):
+def proc_snapshot(proc):
     # Field 22 follows a parenthesized comm that can itself contain ')'.
     start = read_at(proc,'stat').rsplit(b') ',1)[1].split()[19]
     require(start.isdigit())
@@ -73,8 +75,11 @@ def live_pair(ident,pid):
             # Only an explicitly selected system.slice reaches this branch.
             parts = ['system.slice']
         else:
+            handle = os.pidfd_open(pid)
+            stack.callback(os.close,handle)
+            require(alive(handle,pid,ident))
             proc = folder(str(pid),folder('/proc'))
-            identity = member(proc)
+            identity = proc_snapshot(proc)
             candidates = [['docker',ident],['system.slice','docker-'+ident+'.scope']]
             matches = [p for p in candidates if identity[1]==('0::/'+'/'.join(p)+'\n').encode()]
             if not matches:
@@ -93,12 +98,15 @@ def live_pair(ident,pid):
             if b'memory' not in read_at(leaf,'cgroup.subtree_control').split():
                 return None,None
         else:
-            require(member(proc)==identity)
+            require(proc_snapshot(proc)==identity and alive(handle,pid,ident))
         return pair
 
 def version(selected):
     ident = selected[0]
     item = read_engine(b'/v1.47/containers/'+ident.encode()+b'/json')
+    # Moby may resolve a vanished full ID as another container's name.
+    # Do not evaluate that container's authority before locked reselection.
+    require(item['Id']==ident)
     require(checked(item)==(name,selected))
     state = item['State']
     status = state['Status']
@@ -142,23 +150,23 @@ def change(selected,prior):
     if run[4] not in (None,'','runc'):
         return 'unsupported'
     # Engine info cannot establish the effective daemon-wide cgroup-parent.
-    # Running tasks prove their placement via procfs. A stopped task must
-    # explicitly override daemon placement with a supported hierarchy.
-    if run[0] in ('created','exited') and (engine['cgroupDriver']!='systemd' or run[3]!='system.slice'):
+    # Init can exit between the last inspect and POST. Every write must
+    # prove the next start's placement as well as any existing task's leaf.
+    if engine['cgroupDriver']!='systemd' or run[3]!='system.slice':
         return 'unsupported'
     if old!=(0,0) and old[1]!=total:
         return 'unsupported'
     restriction = False
     failed = False
     try:
+        parent_probe = True
+        restriction = None in live_pair(ident,None)
+        parent_probe = False
         if run[0] in ('running','paused'):
             existing = live_pair(ident,run[1])
-            restriction = total==-1 and existing[1]!='max'
-        else:
-            existing = live_pair(ident,None)
-        restriction = restriction or None in existing
+            restriction = restriction or None in existing or (total==-1 and existing[1]!='max')
     except FileNotFoundError:
-        restriction = run[0] in ('created','exited')
+        restriction = parent_probe
         failed = not restriction
     except Exception:
         failed = True
