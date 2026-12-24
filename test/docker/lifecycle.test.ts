@@ -15,14 +15,32 @@ import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { PodReplacedError, StartRefusedError, type PodDriver } from '../../src/pod-driver.js';
 
-/** Fail if a shared case starts depending on an unavailable mechanism. */
-function guarded(driver: ReturnType<typeof dockerLifecycle>): PodDriver {
+/** A normal exit can accompany stream cutoff when descendants retain output. */
+interface DockerExecResult {
+  /** Guest status corroborated by the Engine event and terminal inspection. */
+  readonly exitCode: number;
+  /** The Engine status does not establish a guest signal. */
+  readonly signal: null;
+  /** UTF-8 decoding of only the stdout bytes delivered by the Engine. */
+  readonly stdout: string;
+  /** UTF-8 decoding of only the stderr bytes delivered by the Engine. */
+  readonly stderr: string;
+  /** Engine-delivered stdout, potentially truncated after the two-second stream wait. */
+  readonly stdoutBytes: Uint8Array;
+  /** Engine-delivered stderr, potentially truncated after the two-second stream wait. */
+  readonly stderrBytes: Uint8Array;
+}
+
+/** Preserve implemented signatures and fail on access to unavailable mechanisms. */
+function guarded<T extends ReturnType<typeof dockerLifecycle>>(
+  driver: T,
+): T & Omit<PodDriver, keyof T> {
   return new Proxy(driver, {
     get(target, key) {
       if (!Object.hasOwn(target, key)) throw Error(String(key));
       return Reflect.get(target, key) as unknown;
     },
-  }) as PodDriver;
+  }) as T & Omit<PodDriver, keyof T>;
 }
 const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 16, 20, 23, 24, 29, 30];
 it('accounts for every shared case exactly once', () => {
@@ -73,7 +91,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
      * keeping output open more than two seconds after exit can cause stream
      * cutoff and lost bytes even when the exit status is normal.
      */
-    const guest: PodDriver['exec'] = async (pod, argv, settings) =>
+    const guest = async (
+      ...[pod, argv, settings]: Parameters<PodDriver['exec']>
+    ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
     const driver = guarded(Object.assign(dockerLifecycle(config), { exec: guest }));
     let count = 0;

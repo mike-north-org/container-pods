@@ -305,7 +305,7 @@ def inspect_exec(`,
       const exec = instrument("['exec_die','exec_detach']", "['exec_detach']");
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 7']),
-      ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      ).rejects.toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
       return;
     }
     if (scenario === 'attach failure') {
