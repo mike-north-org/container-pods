@@ -4,7 +4,17 @@
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
 import { execFileSync } from 'node:child_process';
-import { stat, chmod, readFile, readdir, mkdtemp, rm, access, writeFile } from 'node:fs/promises';
+import {
+  stat,
+  chmod,
+  copyFile,
+  readFile,
+  readdir,
+  mkdtemp,
+  rm,
+  access,
+  writeFile,
+} from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { expect, it } from 'vitest';
 import { createLocalExec, type Exec } from '../../src/exec.js';
@@ -68,7 +78,7 @@ it.skipIf(process.platform !== 'linux')(
         name: n,
         schema: '1',
         generation: 'a'.repeat(32),
-        metadata: '{}',
+        metadata: bound ? '{}' : JSON.stringify({ source: 'baseline' }),
         ...(bound ? { state: String(root.dev) + ':' + String(root.ino) } : {}),
       };
       const physical = 'cp.' + ns + '.' + n;
@@ -122,8 +132,24 @@ it.skipIf(process.platform !== 'linux')(
       await expect(alternate.get(name)).rejects.toThrow();
       await expect(alternate.list()).rejects.toThrow();
       await expect(alternate.pendingOperations(name)).rejects.toThrow();
-      create(namespace, 'Legacy', false, false);
-      expect((await scope.get('Legacy'))?.metadata).toEqual({});
+      const legacy = create(namespace, 'Legacy', false, false);
+      // Reuse a proven override in the same daemon partition so a missing or
+      // malformed file cannot accidentally satisfy the baseline-only assertion.
+      const override = { source: 'disk', extra: 'disk-only' };
+      await scope.setMetadata(name.toLowerCase(), override);
+      expect((await scope.get(name.toLowerCase()))?.metadata).toEqual(override);
+      const source = (await readdir(stateDirectory)).find((f) => f.endsWith(sibling + '.json'));
+      if (!source) throw Error('Missing sibling override');
+      const destination = stateDirectory + '/' + source.replace(sibling, legacy);
+      await copyFile(stateDirectory + '/' + source, destination);
+      try {
+        expect((await scope.get('Legacy'))?.metadata).toEqual({ source: 'baseline' });
+        expect((await scope.list()).find((row) => row.instanceId === legacy)?.metadata).toEqual({
+          source: 'baseline',
+        });
+      } finally {
+        await rm(destination);
+      }
       await expect(scope.setMetadata('Legacy', {})).rejects.toBeInstanceOf(DockerUnsupportedError);
       create(namespace, 'Foreign', true);
       const before = await readdir(stateDirectory);
