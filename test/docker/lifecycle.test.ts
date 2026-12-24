@@ -3,6 +3,8 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
+import { mkdtemp, rm, readdir } from 'node:fs/promises';
+import { DockerUnsupportedError } from '../../src/docker/scope.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
@@ -64,6 +66,24 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0])('lifecycle case %i',
       if (!test) throw Error('Missing case');
       await test.run({ driver, fenced, image, name, timeoutSeconds: 5 });
     } else {
+      await driver.create(image, name);
+      await driver.setMetadata(name, { binding: 'original' });
+      const alternate = await mkdtemp('/run/other-root-');
+      try {
+        const other = dockerLifecycle({ ...config, stateDirectory: alternate });
+        await expect(other.setMetadata(name, { binding: 'changed' })).rejects.toBeInstanceOf(
+          DockerUnsupportedError,
+        );
+        await expect(other.start(name)).rejects.toThrow();
+        expect(await readdir(alternate)).toEqual([]);
+        expect(await driver.get(name)).toMatchObject({
+          status: 'stopped',
+          metadata: { binding: 'original' },
+        });
+      } finally {
+        await rm(alternate, { recursive: true, force: true });
+      }
+      await driver.remove(name);
       const idle = dockerLifecycle({ ...config, command: 'image' });
       await idle.launch(image, name);
       await expect(idle.stop(name, { timeoutSeconds: 1 })).rejects.toThrow();

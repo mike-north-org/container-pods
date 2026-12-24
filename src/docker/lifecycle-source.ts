@@ -35,7 +35,8 @@ def create():
     require(not config.get('Volumes'))
     labels = strings(config.get('Labels') or {})
     require(not any(key.startswith(label) for key in labels))
-    labels.update({label+'schema':'1',label+'namespace':namespace,label+'name':name,
+    # Bind the publication to the opened directory in the create request itself.
+    labels.update({label+'state':root_identity(),label+'schema':'1',label+'namespace':namespace,label+'name':name,
                    label+'generation':secrets.token_hex(16),label+'metadata':'{}'})
     sig = 'SIG'+request['signal']
     require(sig in signals)
@@ -75,6 +76,8 @@ def transition():
         query = b'?force=true&v=false' if force else b'?force=false&v=false'
         read_engine(path+query,b'DELETE',expected=204)
         require(name not in inventory(name))
+        if label+'state' not in labels:
+            return ident
         try:
             os.unlink(partition+'.'+ident+'.json',dir_fd=directory)
         except FileNotFoundError:
@@ -104,6 +107,8 @@ def transition():
         time.sleep(min(0.05,max(0,deadline-time.monotonic())))
     return ident
 
+# Reject a foreign root before creating a lock. Repeat selection under the lock.
+inventory(name)
 with locked(name):
     reply(transition())
 `;
