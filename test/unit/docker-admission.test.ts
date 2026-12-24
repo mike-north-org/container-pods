@@ -127,18 +127,22 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
   });
 });
 /** Reject extra fields even when inspection encodes bytes as numeric properties. */
-function checkDefaultError(error: UncertainExec) {
+function checkDefaultError(error: UncertainExec, rejection?: Error) {
   const fields = {
-    outcome: 'indeterminate',
-    reason: 'operation',
     instanceId: id,
     quiescent: false,
   };
-  expect(Reflect.ownKeys(error).sort()).toEqual(
-    [...Object.keys(fields), 'cause', 'message', 'stack'].sort(),
+  expect(Object.getOwnPropertySymbols(error)).toEqual([inspect.custom]);
+  expect(error).toHaveProperty('outcome', 'indeterminate');
+  expect(Object.getOwnPropertyNames(error).sort()).toEqual(
+    [...Object.keys(fields), 'outcome', 'cause', 'message', 'stack'].sort(),
   );
   expect(JSON.parse(JSON.stringify(error))).toStrictEqual(fields);
-  expect(error.message).toBe('Docker mutation indeterminate');
+  expect(error.message).toBe('Docker exec outcome is uncertain');
+  if (rejection) {
+    expect(error.cause).toBe(rejection);
+    return;
+  }
   expect(error.cause).toBeInstanceOf(DockerTransportError);
   if (!(error.cause instanceof DockerTransportError)) throw Error('Missing cause');
   expect(Reflect.ownKeys(error.cause).sort()).toEqual(['message', 'name', 'stack']);
@@ -168,7 +172,7 @@ it.each(['reject', 'malformed'])('limits library diagnostics on %s', async (scen
   });
   const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
   if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
-  checkDefaultError(error);
+  checkDefaultError(error, scenario === 'reject' ? failure : undefined);
   expect(error.untrustedOutput()).toBeUndefined();
   expect(inspect(error)).not.toContain('guest-secret');
 });
@@ -186,6 +190,7 @@ it('preserves authorization diagnostics without claiming dispatch', async () => 
   expect(error).toMatchObject({ outcome: 'not-applied' });
   if (!(error instanceof Error)) throw Error('Expected rejection');
   expect(error.cause).toBe(cause);
+  expect(inspect(error)).not.toContain('stdout');
   expect(exec).not.toHaveBeenCalled();
 });
 it('keeps partial guest and daemon bytes out of default error representations', async () => {
@@ -248,4 +253,31 @@ it('keeps partial guest and daemon bytes out of default error representations', 
   first.stdout.fill(0);
   first.stderr.fill(0);
   expect(error.untrustedOutput()).toEqual({ stdout, stderr });
+});
+it('keeps Engine diagnostics opt-in and separate from the classified error', async () => {
+  const data = Buffer.from(
+    JSON.stringify({
+      protocol: 1,
+      result: { phase: 'refused', status: 409 },
+      providerDiagnostic: 'daemon-secret',
+    }),
+  );
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(data.length);
+  const admit = dockerAdmission({
+    ...config,
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+    exec: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        stdoutBytes: Buffer.concat([header, data]),
+      }),
+  });
+  const error: unknown = await admit('pod', run, ['true']).catch((e: unknown) => e);
+  expect(error).toMatchObject({ outcome: 'failed', providerDiagnostic: 'daemon-secret' });
+  for (const printed of [inspect(error), format(error), String(error), JSON.stringify(error)])
+    expect(printed).not.toContain('daemon-secret');
 });

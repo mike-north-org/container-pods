@@ -4,7 +4,8 @@ import { isPodName } from '../pod-name.js';
 import type { PodDriver, PodInfo } from '../pod-driver.js';
 import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
 import { markLibraryError } from '../error-ownership.js';
-import { isExecutorRejection } from '../invocation-boundary.js';
+import { dockerMutation } from './mutation.js';
+import { isExecutorRejection, observeInput } from '../invocation-boundary.js';
 
 /** Explicit node authority. The caller serializes lifecycle and fences uncertain writes. @internal */
 export interface Scope extends DockerConnection {
@@ -75,7 +76,7 @@ export class DockerUnsupportedError extends Error {}
 export class DockerIndeterminateError extends Error {}
 /** Require a fresh synchronous decision after any asynchronous admission. @internal */
 export function requireAuthority(authorize: Scope['authorize'], name: string, dockerd?: string) {
-  const grant = authorize?.(name);
+  const grant = observeInput(() => authorize?.(name));
   if (
     !dockerd ||
     !grant ||
@@ -151,33 +152,38 @@ export function dockerScope(
       // The helper rejects inconclusive observations instead of skipping rows.
       return { pending: result, skipped: 0 };
     },
-    async setMetadata(name, entries: unknown) {
-      check(
-        isPodName(name) &&
-          typeof entries === 'object' &&
-          entries !== null &&
-          !types.isProxy(entries) &&
-          !Array.isArray(entries) &&
-          (Object.getPrototypeOf(entries) === Object.prototype ||
-            Object.getPrototypeOf(entries) === null),
-      );
-      const pairs = Reflect.ownKeys(entries).map((key) => {
-        check(typeof key === 'string');
-        const value = option(entries, key);
-        check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
-        return [key, value];
-      });
-      requireAuthority(authorize, name, base.dockerd);
-      const result = await run('metadata', name, pairs).catch((error: unknown) => {
-        if (isExecutorRejection(error)) throw error;
-        if (error instanceof RangeError) throw error;
-        throw markLibraryError(
-          new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
+    setMetadata: dockerMutation(
+      'docker.setMetadata',
+      async (_boundary, name: string, entries: unknown) => {
+        check(
+          isPodName(name) &&
+            typeof entries === 'object' &&
+            entries !== null &&
+            !types.isProxy(entries) &&
+            !Array.isArray(entries) &&
+            (Object.getPrototypeOf(entries) === Object.prototype ||
+              Object.getPrototypeOf(entries) === null),
         );
-      });
-      if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
-      if (result === 'failed') throw Error('Docker metadata preflight failed');
-      if (result !== true) throw markLibraryError(new DockerIndeterminateError());
-    },
+        const pairs = Reflect.ownKeys(entries).map((key) => {
+          check(typeof key === 'string');
+          const value = option(entries, key);
+          check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
+          return [key, value];
+        });
+        requireAuthority(authorize, name, base.dockerd);
+        const result = await run('metadata', name, pairs).catch((error: unknown) => {
+          if (isExecutorRejection(error)) throw error;
+          if (error instanceof RangeError) throw error;
+          throw markLibraryError(
+            new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
+          );
+        });
+        if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+        if (result === 'failed') throw Error('Docker metadata preflight failed');
+        if (result !== true) throw markLibraryError(new DockerIndeterminateError());
+      },
+      (error): error is Error =>
+        error instanceof DockerUnsupportedError || error instanceof DockerIndeterminateError,
+    ),
   };
 }

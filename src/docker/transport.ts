@@ -1,4 +1,5 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
+import { recordEngineMessage } from './mutation.js';
 import { admissionSource } from './admission-source.js';
 import { sampleSource } from './sample-source.js';
 import { lifecycleSource } from './lifecycle-source.js';
@@ -24,11 +25,8 @@ export interface DockerConnection {
 
 /** The executor did not supply an attributable, complete control receipt. @internal */
 export class DockerTransportError extends Error {
-  constructor(cause?: unknown) {
-    super(
-      'Docker node transport failed or returned an invalid receipt',
-      cause === undefined ? undefined : { cause },
-    );
+  constructor() {
+    super('Docker node transport failed or returned an invalid receipt');
     this.name = 'DockerTransportError';
   }
 }
@@ -100,6 +98,11 @@ function receipt({ exitCode, signal, stdoutBytes }: ExecResult): unknown {
   // projected. A repeated field cannot survive this exact compact round trip.
   if (JSON.stringify(body) !== payload || option(body, 'protocol') !== 1) {
     throw new DockerTransportError();
+  }
+  if (typeof body === 'object' && body !== null && Object.hasOwn(body, 'providerDiagnostic')) {
+    const diagnostic = option(body, 'providerDiagnostic');
+    if (typeof diagnostic !== 'string') throw new DockerTransportError();
+    recordEngineMessage(diagnostic);
   }
   return option(body, 'result');
 }
@@ -242,7 +245,8 @@ export async function dispatch(
         request.action === 'admission')
     )
       throw cause;
-    throw new DockerTransportError(cause);
+    // Parser exceptions may quote malformed control frames.
+    throw new DockerTransportError();
   } finally {
     clearTimeout(timer);
   }

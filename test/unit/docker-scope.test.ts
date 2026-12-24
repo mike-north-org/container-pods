@@ -3,11 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
-import {
-  dockerScope,
-  DockerUnsupportedError,
-  DockerIndeterminateError,
-} from '../../src/docker/scope.js';
+import { dockerScope, DockerUnsupportedError } from '../../src/docker/scope.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const config = {
@@ -84,7 +80,7 @@ it('requires explicit authority and snapshots metadata before dispatch', async (
         throw Error('getter');
       },
     }),
-  ).rejects.toThrow(TypeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(TypeError) as unknown });
   expect(exec).not.toHaveBeenCalled();
   const entries = { key: 'line\nnext' };
   const write = scope.setMetadata('A', entries);
@@ -116,7 +112,10 @@ it('requires new authority after lost publication evidence', async () => {
     exec,
     authorize: () => ({ local: true, exclusive: true, quiescent: permitted }),
   });
-  await expect(scope.setMetadata('A', {})).rejects.toBeInstanceOf(DockerIndeterminateError);
+  await expect(scope.setMetadata('A', {})).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: { message: 'lost' },
+  });
   permitted = false;
   await expect(scope.setMetadata('A', {})).rejects.toBeInstanceOf(DockerUnsupportedError);
   expect(exec).toHaveBeenCalledTimes(1);
@@ -125,6 +124,6 @@ it('rejects oversized metadata before dispatch with a definite validation error'
   const exec = fake(true);
   await expect(
     dockerScope({ ...config, exec }).setMetadata('A', { large: 'x'.repeat(4 * 1024 * 1024) }),
-  ).rejects.toBeInstanceOf(RangeError);
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   expect(exec).not.toHaveBeenCalled();
 });

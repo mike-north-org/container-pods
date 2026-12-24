@@ -3,7 +3,12 @@ import type { GuestExecOptions } from '../pod-driver.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
-import { mutationCheckpoint, structuredRefusal, wrapMutation } from '../invocation-boundary.js';
+import {
+  mutationCheckpoint,
+  structuredRefusal,
+  isExecutorRejection,
+} from '../invocation-boundary.js';
+import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
@@ -128,8 +133,11 @@ export class UncertainExec extends Error {
   constructor(
     readonly instanceId: string,
     output?: { stdout: Buffer; stderr: Buffer },
+    rejection?: { cause: unknown },
   ) {
-    super('Docker exec outcome is uncertain', { cause: new DockerTransportError() });
+    super('Docker exec outcome is uncertain', {
+      cause: rejection ? rejection.cause : new DockerTransportError(),
+    });
     this.#output = output;
   }
   /**
@@ -156,6 +164,10 @@ export class UncertainExec extends Error {
  * the exit status is normal. The Engine emits exec_die after its stream wait,
  * so the interval between that event and EOF cannot identify a cutoff.
  *
+ * Classified errors preserve callback failures as causes. Default inspection
+ * omits causes and providerDiagnostic, which can contain untrusted text.
+ * Read untrustedOutput() explicitly for partial attachment bytes.
+ *
  * Trust the direct Engine to return this registration. Inspect cannot
  * distinguish substitutions with identical visible fields but different
  * environment, working directory or inherited user.
@@ -174,7 +186,7 @@ export class UncertainExec extends Error {
  */
 export function dockerAdmission(input: Scope) {
   const { base, connection, authorize } = bindScope(input);
-  return wrapMutation(
+  return dockerMutation(
     'docker.admission',
     async (
       _boundary,
@@ -206,7 +218,13 @@ export function dockerAdmission(input: Scope) {
         });
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)
-          throw markLibraryError(new UncertainExec(publication));
+          throw markLibraryError(
+            new UncertainExec(
+              publication,
+              undefined,
+              isExecutorRejection(error) ? { cause: error } : undefined,
+            ),
+          );
         throw error;
       }
       if (result && typeof result === 'object') {

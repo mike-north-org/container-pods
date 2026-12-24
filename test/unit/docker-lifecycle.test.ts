@@ -5,7 +5,7 @@
 import { expect, it, vi } from 'vitest';
 import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
-import { DockerIndeterminateError } from '../../src/docker/scope.js';
+import { inspect } from 'node:util';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -198,14 +198,20 @@ it.each(['private', 'throwing'])('isolates a %s fence message on typed refusal',
   if (!(error instanceof StartRefusedError)) throw Error('Expected typed refusal');
   expect(error.message).toBe('Start refused for Docker pod');
   expect(error.stack).not.toContain('guest-secret');
+  expect(inspect(error)).not.toContain('guest-secret');
+  expect(read).not.toHaveBeenCalled();
   expect(error.cause).toBe(refusal);
   expect(Object.keys(error)).not.toContain('cause');
   expect(error).toHaveProperty('outcome', 'not-applied');
   expect(exec).not.toHaveBeenCalled();
 });
-it('uses fixed text on boolean fence denial',async()=>{
-const driver=dockerLifecycle({...config,exec:()=>receipt(false),canStart:()=>false});
-await expect(driver.start('sensitive-pod')).rejects.toMatchObject({message:'Start refused for Docker pod',outcome:'not-applied'});
+it('uses fixed text on boolean fence denial', async () => {
+  const driver = dockerLifecycle({ ...config, exec: () => receipt(false), canStart: () => false });
+  await expect(driver.start('sensitive-pod')).rejects.toMatchObject({
+    message: 'Start refused for Docker pod',
+    cause: { message: 'Start refused for Docker pod' },
+    outcome: 'not-applied',
+  });
 });
 it('preserves the second fence denial after publication', async () => {
   let calls = 0;
@@ -293,6 +299,7 @@ it('preserves callback causes even when their type describes an uncertain write'
     expect(error).toMatchObject({ outcome: 'not-applied' });
     if (!(error instanceof Error)) throw Error('Expected rejection');
     expect(error.cause).toBe(cause);
+    expect(inspect(error)).not.toContain('caller diagnostic');
   }
   expect(exec).not.toHaveBeenCalled();
 });

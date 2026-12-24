@@ -16,7 +16,7 @@ import { createLocalExec, type Exec } from '../../src/exec.js';
 async function partial(call: Promise<unknown>) {
   const error: unknown = await call.catch((e: unknown) => e);
   if (!(error instanceof UncertainExec)) throw Error('Expected uncertain exec');
-  expect(error.outcome).toBe('indeterminate');
+  expect(error).toHaveProperty('outcome', 'indeterminate');
   const output = error.untrustedOutput();
   if (!output) throw Error('Expected partial output');
   return output;
@@ -407,15 +407,31 @@ def inspect_exec(`,
           "/go'): time.sleep(0.01)\n" +
           anchor,
       );
-      const refused = expect(
-        dockerAdmission({ ...config, exec })(name, run, argv),
-      ).rejects.toMatchObject({ outcome: 'failed' });
+      // Compare with the exact JSON field independently of the receipt decoder.
+      const echo: Exec = (req) =>
+        exec({
+          ...req,
+          args: req.args?.map((a) =>
+            a.replace(
+              '        error = HttpError(code)',
+              `        open('${dir}/body','wb').write(body)
+        error = HttpError(code)`,
+            ),
+          ),
+        });
+      const refused = dockerAdmission({ ...config, exec: echo })(name, run, argv).catch(
+        (error: unknown) => error,
+      );
       await marker(dir + '/ready');
       const before = inspect('containers/' + id) as { ExecIDs: unknown };
       execFileSync('docker', ['--host', 'unix://' + socket, 'pause', id]);
       try {
         await writeFile(dir + '/go', '');
-        await refused;
+        const failure = await refused;
+        const body = JSON.parse(await readFile(dir + '/body', 'utf8')) as { message: string };
+        expect(body.message).toMatch(/paused/i);
+        expect(failure).toMatchObject({ outcome: 'failed', providerDiagnostic: body.message });
+        expect(JSON.stringify(failure)).not.toContain(body.message);
         expect(inspect('containers/' + id)).toMatchObject({ ExecIDs: before.ExecIDs });
       } finally {
         execFileSync('docker', ['--host', 'unix://' + socket, 'unpause', id]);
