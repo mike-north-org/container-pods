@@ -20,6 +20,10 @@ directory = None
 
 def unsupported():
     require(not dispatched)
+    # Failure to establish a memory snapshot cannot prove a restriction.
+    if action=='memory':
+        reply('preflight')
+        sys.exit(0)
     reply(dict(phase='preflight',reason='unsupported') if action in ('lifecycle','admission') else 'unsupported')
     sys.exit(0)
 

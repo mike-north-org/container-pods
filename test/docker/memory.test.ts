@@ -20,7 +20,7 @@ import { parseApplyRequest } from '../../src/settings.js';
 const mib = 1024 ** 2;
 it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' as const])(
   'verifies memory with combined limit %s',
-  { timeout: 90_000 },
+  { timeout: 180_000 },
   async (memorySwap) => {
     const {
       DOCKER_TEST_SOCKET: socket,
@@ -286,7 +286,74 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
                 os.waitpid(child,0)
                 if not opened: os._exit(94)`,
         );
-        expect((await apply(64 * mib, zombie))?.status).toBe('configured-only');
+        const uncertain = { status: 'failed', error: 'Docker memory update indeterminate' };
+        expect(await apply(64 * mib, zombie)).toEqual(uncertain);
+        // Discover read occurrences on both paths, including repeated probes.
+        const traceDir = await mkdtemp('/run/probes-');
+        try {
+          const log = traceDir + '/reads';
+          async function replay(index: number, restricted: boolean) {
+            await writeFile(log, '');
+            const entry = 'engine = inspect_engine()';
+            const trace = fault(
+              entry,
+              `reads=[]
+def trace(frame,event,arg):
+    if event!='call' or frame.f_globals is not globals(): return
+    fn=frame.f_code.co_name
+    if fn=='exchange' and frame.f_locals.get('method')!=b'GET':
+        return
+    if fn not in ('exchange','read_at','controller','folder','mount','hierarchy','alive','member','check_daemon','proc_snapshot'): return
+    phase='post' if dispatched else 'locked' if globals().get('locked_name') else 'initial'
+    reads.append(fn)
+    with open('${log}','a') as out: print(phase,fn,file=out)
+    if len(reads)==${String(index)}:
+        if fn in ('read_at','mount'): raise ProcessLookupError()
+        raise FileNotFoundError()
+sys.settrace(trace)
+${entry}`,
+            );
+            // Raising from a trace function disables tracing, so count POSTs separately.
+            const result = await apply(64 * mib, (req) =>
+              trace({
+                ...req,
+                args: req.args?.map((a) => {
+                  const counted = a.replace(
+                    '        dispatched = True',
+                    `        with open('${log}','a') as out: print('POST',file=out)
+        dispatched = True`,
+                  );
+                  return restricted
+                    ? counted.replace(
+                        controllerRead,
+                        "        if key=='memory.swap.max': raise FileNotFoundError()\\n" +
+                          controllerRead,
+                      )
+                    : counted;
+                }),
+              }),
+            );
+            return { result, rows: (await readFile(log, 'utf8')).trim().split('\\n') };
+          }
+          for (const restricted of [false, true]) {
+            const baseline = await replay(0, restricted);
+            expect(baseline.result?.status).toBe(restricted ? 'unsupported' : 'enforced');
+            const reads = baseline.rows.filter((row) => row !== 'POST');
+            expect(baseline.rows.filter((r) => r === 'POST')).toHaveLength(restricted ? 0 : 1);
+            expect(reads).toContain('initial exchange');
+            expect(reads).toContain('locked exchange');
+            if (!restricted) expect(reads).toContain('post hierarchy');
+            for (const [i, row] of reads.entries()) {
+              const { result, rows } = await replay(i + 1, restricted);
+              expect(rows.filter((r) => r !== 'POST')[i]).toBe(row);
+              const after = row.startsWith('post ');
+              expect(rows.filter((r) => r === 'POST')).toHaveLength(after ? 1 : 0);
+              expect(result, row + ' ' + String(i)).toEqual(after ? uncertain : notApplied);
+            }
+          }
+        } finally {
+          await rm(traceDir, { recursive: true, force: true });
+        }
         const delegation =
           "            if b'memory' not in read_at(leaf,'cgroup.subtree_control').split():";
         expect(
@@ -301,6 +368,38 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
         const finalInspect = '        current = version(selected)';
         const lateFailure = fault(finalInspect, "        raise OSError(5,'final inspect')");
         expect(await apply(48 * mib, postGuard(lateFailure))).toEqual(notApplied);
+        // Even a validated parent restriction is provisional until full-ID
+        // inspection succeeds. A 404 alone does not establish replacement.
+        for (const confirmed of [false, true]) {
+          const vanished = fault(
+            finalInspect,
+            `        require(restriction is True)
+        if ${confirmed ? 'True' : 'False'}:
+            globals()['inventory']=lambda name: {}
+        raise HttpError(404)`,
+          );
+          const result = await apply(
+            48 * mib,
+            postGuard((req) =>
+              vanished({
+                ...req,
+                args: req.args?.map((a) =>
+                  a.replace(
+                    controllerRead,
+                    "        if key=='memory.swap.max': raise FileNotFoundError()\\n" +
+                      controllerRead,
+                  ),
+                ),
+              }),
+            ),
+          );
+          if (confirmed) expect(result?.status).toBe('conflict');
+          else expect(result).toEqual(notApplied);
+        }
+        const info = "            info = exchange(client,stream,b'/v1.47/info')";
+        expect(
+          await apply(48 * mib, postGuard(fault(info, '            raise ConnectionResetError()'))),
+        ).toEqual(notApplied);
         // A stale Engine record alone cannot make a missing leaf control a restriction.
         const absentLeaf = '        if not parent: raise FileNotFoundError()';
         expect((await apply(48 * mib, controllerFault(absentLeaf)))?.status).toBe('unsupported');
@@ -376,7 +475,10 @@ ${namespaceCheck}`,
           (
             await apply(
               48 * mib,
-              fault('    if current!=prior:', '    current=(run,(0,0))\n    if current!=prior:'),
+              fault(
+                '    if current!=prior:',
+                '    current=(prior[0],(0,0))\n    if current!=prior:',
+              ),
             )
           )?.status,
         ).toBe('conflict');
@@ -462,9 +564,13 @@ ${send}`,
           status: 'failed',
           error: 'Docker memory update indeterminate despite matching stored limits',
         });
-        const read = '            live = live_pair(ident,observed[1])';
         expect(
-          (await apply(40 * mib, fault(read, '            raise OSError()\n' + read)))?.status,
+          (
+            await apply(
+              40 * mib,
+              fault(controllerRead, '        if dispatched: raise OSError()\n' + controllerRead),
+            )
+          )?.status,
         ).toBe('configured-only');
         const post = '        final = version(selected)';
         expect(
@@ -492,7 +598,7 @@ ${send}`,
           try {
             const line =
               phase === 'exit'
-                ? '    if current!=prior:'
+                ? '        current = version(selected)'
                 : phase === 'vanish' || phase === 'alias'
                   ? '        prior = version(selected)'
                   : phase === 'replace'
@@ -578,7 +684,7 @@ ${send}`,
             const receipt = await result;
             if (phase === 'alias') cli('rm', opt);
             if (phase === 'exit') {
-              expect(receipt?.status).toBe('unsupported');
+              expect(receipt?.status).toBe('conflict');
               expect(inspect().split(' ')[2]).toBe('0');
               await driver.start(name);
             } else expect(receipt?.status).toBe(phase === 'post' ? 'failed' : 'conflict');
