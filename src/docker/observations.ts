@@ -1,14 +1,14 @@
 /** Read-only Docker counters and static provider limits. */
-import { types } from 'node:util';
-import {
-  PodReplacedError,
-  type PodIdentityOptions,
-  type PodDriver,
-  type PodSample,
-} from '../pod-driver.js';
+import { type PodIdentityOptions, type PodDriver, type PodSample } from '../pod-driver.js';
 import { isPodName } from '../pod-name.js';
-import { bindScope, DockerUnsupportedError, type Scope } from './scope.js';
-import { dispatch, DockerTransportError, option } from './transport.js';
+import {
+  expected,
+  checkSelection,
+  bindScope,
+  DockerUnsupportedError,
+  type Scope,
+} from './scope.js';
+import { dispatch, DockerTransportError } from './transport.js';
 import { wrapMutation } from '../invocation-boundary.js';
 import { markLibraryError } from '../error-ownership.js';
 
@@ -58,31 +58,10 @@ export function dockerObservations(
   return {
     async samples(name, options) {
       if (!isPodName(name)) throw TypeError('Invalid Docker pod name');
-      if (options !== undefined && (typeof options !== 'object' || types.isProxy(options)))
-        throw TypeError('Invalid Docker identity options');
-      let expected: string | undefined;
-      if (options !== undefined && 'expectedInstanceId' in options) {
-        const id = option(options, 'expectedInstanceId');
-        if (typeof id !== 'string' || !/^[0-9a-f]{64}$/.test(id))
-          throw TypeError('Invalid Docker instance ID');
-        expected = id;
-      }
-      const result = await dispatch(connection, { ...base, action: 'samples', name, expected });
+      const id = expected(options);
+      const result = await dispatch(connection, { ...base, action: 'samples', name, expected: id });
       if (result === 'unsupported') throw new DockerUnsupportedError();
-      if (
-        expected &&
-        result &&
-        typeof result === 'object' &&
-        Object.keys(result).length === 1 &&
-        'replaced' in result
-      ) {
-        const actual = result.replaced;
-        if (
-          actual === null ||
-          (typeof actual === 'string' && /^[0-9a-f]{64}$/.test(actual) && actual !== expected)
-        )
-          throw new PodReplacedError(expected, actual ?? undefined);
-      }
+      checkSelection(result, id);
       return sample(result);
     },
     capabilities: () => ['pause', 'memory-cap'],

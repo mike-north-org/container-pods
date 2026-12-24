@@ -116,12 +116,12 @@ function snapshot(value: unknown): Map<string, unknown> | undefined {
   return map;
 }
 /** Build a detached frozen record using descriptors immune to inherited fields. */
-function frozen(entries: Map<string, unknown>): object {
+function frozen(entries: Map<string, unknown>, hiddenKey?: string): object {
   const copy: object = Object.create(null) as object;
   for (const [key, value] of entries) {
     const descriptor: PropertyDescriptor = Object.create(null) as PropertyDescriptor;
     descriptor.value = value;
-    descriptor.enumerable = true;
+    descriptor.enumerable = key !== hiddenKey;
     Object.defineProperty(copy, key, descriptor);
   }
   return Object.freeze(copy);
@@ -158,7 +158,7 @@ function requestEntry(value: unknown, check: (value: unknown) => boolean): objec
   return frozen(entry);
 }
 /** Validate and detach a single outcome. */
-function resultEntry(value: unknown): object | undefined {
+function resultEntry(value: unknown, privateDiagnostics: boolean): object | undefined {
   const entry = snapshot(value);
   if (!entry) return undefined;
   const status = entry.get('status');
@@ -182,7 +182,7 @@ function resultEntry(value: unknown): object | undefined {
     )
   )
     return undefined;
-  return frozen(entry);
+  return frozen(entry, privateDiagnostics ? 'providerDiagnostic' : undefined);
 }
 /**
  * Parse concrete settings; drivers must act on the returned copy.
@@ -202,7 +202,11 @@ export function parseSettings(value: unknown): ParseResult<Settings> {
   return { ok: true, value: result };
 }
 /** Parse the bounded request or result structure without recursively copying extensions. */
-function parseApply(value: unknown, result: boolean): ParseResult<object> {
+function parseApply(
+  value: unknown,
+  result: boolean,
+  privateDiagnostics = false,
+): ParseResult<object> {
   const entries = snapshot(value);
   if (!entries) return { ok: false, error: 'invalid apply record' };
   const output = new Map<string, unknown>();
@@ -212,14 +216,18 @@ function parseApply(value: unknown, result: boolean): ParseResult<object> {
       if (!extensions) return { ok: false, error: 'invalid extensions' };
       const copied = new Map<string, unknown>();
       for (const [name, extension] of extensions) {
-        const parsed = result ? resultEntry(extension) : requestEntry(extension, scalar);
+        const parsed = result
+          ? resultEntry(extension, privateDiagnostics)
+          : requestEntry(extension, scalar);
         if (!parsed) return { ok: false, error: `invalid extension ${name}` };
         copied.set(name, parsed);
       }
       output.set(key, frozen(copied));
     } else {
       if (!known(key)) return { ok: false, error: `unknown setting ${key}` };
-      const parsed = result ? resultEntry(item) : requestEntry(item, (v) => builtIn(key, v));
+      const parsed = result
+        ? resultEntry(item, privateDiagnostics)
+        : requestEntry(item, (v) => builtIn(key, v));
       if (!parsed) return { ok: false, error: `invalid setting ${key}` };
       output.set(key, parsed);
     }
@@ -234,7 +242,14 @@ export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyReques
 }
 /** Parse a frozen result under the same record rules as {@link parseSettings}. */
 export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult> {
-  const parsed = parseApply(value, true) as ParseResult<ParsedApplyResult>;
+  return parseDriverResult(value, false);
+}
+/** Preserve parser ownership while letting drivers keep diagnostics out of default logs. @internal */
+export function parseDriverResult(
+  value: unknown,
+  privateDiagnostics: boolean,
+): ParseResult<ParsedApplyResult> {
+  const parsed = parseApply(value, true, privateDiagnostics) as ParseResult<ParsedApplyResult>;
   if (parsed.ok) parsedResults.add(parsed.value);
   return parsed;
 }

@@ -1,4 +1,5 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
   PodReplacedError,
@@ -9,6 +10,8 @@ import {
 } from '../pod-driver.js';
 import { isPodName } from '../pod-name.js';
 import {
+  expected,
+  checkSelection,
   requireAuthority,
   DockerUnsupportedError,
   DockerIndeterminateError,
@@ -22,6 +25,10 @@ import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 
 interface Options extends Scope {
+  /** Bind a combined total at creation. Omission leaves the pod ineligible for memory updates. */
+  memorySwap?: MemorySwap;
+  /** Explicit systemd parent for verifiable stopped updates. Omit to inherit daemon placement. */
+  cgroupParent?: 'system.slice';
   /** Preserve image defaults or replace both command vectors. */
   command: 'image' | readonly string[];
   /** Graceful signal persisted with the container. */
@@ -39,17 +46,6 @@ function check(ok: unknown): asserts ok {
 function seconds(value: unknown) {
   check(typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
   return value;
-}
-function expected(options?: PodIdentityOptions) {
-  if (options === undefined) return undefined;
-  check(typeof options === 'object' && !types.isProxy(options));
-  if (!Object.hasOwn(options, 'expectedInstanceId')) {
-    check(!('expectedInstanceId' in options));
-    return undefined;
-  }
-  const id = option(options, 'expectedInstanceId');
-  check(typeof id === 'string');
-  return id;
 }
 /** Snapshot dense own argv without invoking caller methods. */
 function command(value: unknown) {
@@ -80,12 +76,15 @@ function forceOptions(o?: ForceOptions) {
   };
 }
 type Methods = {
+  [K in 'create' | 'launch']: (
+    image: string,
+    name: string,
+    o?: PodIdentityOptions,
+  ) => Promise<void>;
+} & {
   forceStop: (name: string, o?: ForceOptions) => Promise<void>;
   forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
-} & Pick<
-  PodDriver,
-  'create' | 'launch' | 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'
->;
+} & Pick<PodDriver, 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'>;
 function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
@@ -114,6 +113,11 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {
   const { connection, base, authorize: grant } = bindScope(input);
   const scope = dockerScope(input);
+  const cgroupParent = Object.hasOwn(input, 'cgroupParent')
+    ? option(input, 'cgroupParent')
+    : undefined;
+  check(cgroupParent === undefined || cgroupParent === 'system.slice');
+  const memorySwap = Object.hasOwn(input, 'memorySwap') ? swapOption(input) : undefined;
   const argv = command(option(input, 'command')),
     signal = option(input, 'stopSignal'),
     timeout = seconds(option(input, 'timeoutSeconds'));
@@ -181,7 +185,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     }
     throw new DockerTransportError();
   }
-  async function create(image: string, name: string) {
+  async function create(image: string, name: string, id?: string) {
     check(
       typeof image === 'string' &&
         image.length <= 255 &&
@@ -189,7 +193,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', undefined, { image, argv, signal });
+    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
@@ -197,7 +201,13 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await fence(name);
       return write(name, verb, id, { timeout });
     }
-    const observed = await dispatch(connection, { ...base, action: 'identity', name });
+    const observed = await dispatch(connection, {
+      ...base,
+      action: 'identity',
+      name,
+      expected: id,
+    });
+    checkSelection(observed, id);
     check(observed === null || canonical(observed));
     const actual = observed ?? undefined;
     if (id !== undefined && actual !== id) throw markLibraryError(new PodReplacedError(id, actual));
@@ -210,12 +220,13 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     await admit(name, 'start', id);
   }
   const methods: Methods = {
-    async create(image, name) {
-      await create(image, name);
+    async create(image, name, o) {
+      await create(image, name, expected(o));
     },
-    async launch(image, name) {
+    async launch(image, name, o) {
+      const target = expected(o);
       await fence(name);
-      const id = await create(image, name);
+      const id = await create(image, name, target);
       await finish(name, id);
     },
     async start(name, o) {

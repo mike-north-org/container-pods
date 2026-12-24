@@ -1,5 +1,5 @@
 /** Buffered guest commands tied to a specific run of a managed container. */
-import type { GuestExecOptions } from '../pod-driver.js';
+import type { GuestExecOptions, PodIdentityOptions } from '../pod-driver.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
@@ -10,7 +10,14 @@ import {
 } from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
-import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
+import {
+  expected as expectedId,
+  checkSelection,
+  bindScope,
+  DockerUnsupportedError,
+  requireAuthority,
+  type Scope,
+} from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
 
 function fullId(value: unknown): value is string {
@@ -59,11 +66,14 @@ function selection(value: unknown): Run {
     throw TypeError('Invalid Docker run');
   return { instanceId, initPid, startedAt };
 }
-/** Observe the caller's run selection under the name lock. @internal */
-export async function dockerRun(input: Scope, name: string) {
+/** Observe the run under the name lock, rejecting a missing or replaced expected publication. @internal */
+export async function dockerRun(input: Scope, name: string, o?: PodIdentityOptions) {
   if (!isPodName(name)) throw TypeError('Invalid Docker name');
   const { base, connection } = bindScope(input);
-  return selection(await dispatch(connection, { ...base, name, action: 'run' }));
+  const id = expectedId(o);
+  const result = await dispatch(connection, { ...base, name, action: 'run', expected: id });
+  checkSelection(result, id);
+  return selection(result);
 }
 
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */

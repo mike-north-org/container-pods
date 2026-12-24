@@ -10,6 +10,7 @@ import {
 import { BareLockError } from '../../src/bare/error.js';
 import { createBareMacosDriver } from '../../src/bare-driver.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { dockerApply } from '../../src/docker/memory.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerAdmission } from '../../src/docker/admission.js';
@@ -35,11 +36,13 @@ it('registers every public mutation when the drivers are constructed', () => {
     timeoutSeconds: 1,
     canStart: () => true,
   };
+  dockerApply({ ...dockerOptions, memorySwap: 'disabled' });
   dockerLifecycle(dockerOptions);
   dockerObservations(dockerOptions);
   dockerAdmission(dockerOptions);
   expect(mutationBoundaryRegistry.has('docker.admission')).toBe(true);
   for (const method of [
+    'apply',
     'create',
     'launch',
     'start',

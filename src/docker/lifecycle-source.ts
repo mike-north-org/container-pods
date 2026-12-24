@@ -54,10 +54,15 @@ def create():
     # Bind the publication to the opened directory in the create request itself.
     labels.update({label+'state':root_identity(),label+'schema':'1',label+'namespace':namespace,label+'name':name,
                    label+'generation':secrets.token_hex(16),label+'metadata':'{}'})
+    if 'memorySwap' in request:
+        labels[label+'memory-swap'] = str(request['memorySwap'])
     sig = 'SIG'+request['signal']
     require(sig in signals)
     body = dict(Image=digest, Labels=labels, StopSignal=sig,
                 HostConfig=dict(AutoRemove=False,RestartPolicy=dict(Name='no')))
+    if 'cgroupParent' in request:
+        require(engine['cgroupDriver']=='systemd' and request['cgroupParent']=='system.slice')
+        body['HostConfig']['CgroupParent'] = request['cgroupParent']
     argv = request['argv']
     if argv=='image':
         argv = (config.get('Entrypoint') or [])+(config.get('Cmd') or [])
@@ -79,9 +84,6 @@ def transition():
     if verb=='create':
         require(selected is None)
         return create()
-    actual = selected[0] if selected else None
-    if 'expected' in request and request['expected']!=actual:
-        return dict(phase='preflight',replaced=actual)
     ident, labels = selected
     item = inspect(ident,labels)
     status = item['State']['Status']

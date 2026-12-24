@@ -13,11 +13,16 @@ export function recordEngineMessage(message: string) {
   if (current) current.message = message;
 }
 
+/** Read the current invocation's Engine message for a returned setting failure. @internal */
+export function engineMessage() {
+  return diagnostics.getStore()?.message;
+}
+
 /** Classify once and exclude opaque causes and provider text from default printing. @internal */
 export function dockerMutation<A extends unknown[], T>(
   name: string,
   operation: (boundary: InvocationBoundary, ...args: A) => Promise<T>,
-  owned: (error: unknown) => error is Error,
+  owned?: (error: unknown) => error is Error,
 ) {
   const invoke = wrapMutation(name, operation, owned);
   return async (...args: A) => {

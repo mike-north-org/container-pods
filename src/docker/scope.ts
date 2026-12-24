@@ -1,7 +1,12 @@
 /** Narrow inventory and metadata operations bound to one trusted node and namespace. */
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
-import type { PodDriver, PodInfo } from '../pod-driver.js';
+import {
+  PodReplacedError,
+  type PodIdentityOptions,
+  type PodDriver,
+  type PodInfo,
+} from '../pod-driver.js';
 import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
 import { markLibraryError } from '../error-ownership.js';
 import { dockerMutation } from './mutation.js';
@@ -32,6 +37,40 @@ export interface Scope extends DockerConnection {
 function check(value: unknown): asserts value {
   if (!value) throw new TypeError('Invalid Docker scope data');
 }
+
+/** Snapshot one optional publication ID before calling any grant. @internal */
+export function expected(options?: PodIdentityOptions) {
+  if (options === undefined) return undefined;
+  check(typeof options === 'object' && !types.isProxy(options));
+  if (!('expectedInstanceId' in options)) return undefined;
+  const id = option(options, 'expectedInstanceId');
+  check(typeof id === 'string' && /^[a-f0-9]{64}$/.test(id));
+  return id;
+}
+
+/** Project the shared lock's verified mismatch without trusting extra fields. @internal */
+export function checkSelection(result: unknown, id?: string) {
+  if (
+    id &&
+    result &&
+    typeof result === 'object' &&
+    Object.keys(result).length === 1 &&
+    Object.hasOwn(result, 'replaced')
+  ) {
+    const actual = option(result, 'replaced');
+    if (
+      actual === null ||
+      (typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual) && actual !== id)
+    )
+      throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
+  }
+}
+
+type ScopedMethods = {
+  [K in 'get' | 'pendingOperations' | 'setMetadata']: (
+    ...args: [...Parameters<PodDriver[K]>, options?: PodIdentityOptions]
+  ) => ReturnType<PodDriver[K]>;
+} & Pick<PodDriver, 'list'>;
 
 /** Pairs preserve arbitrary metadata keys through the compact JSON receipt. */
 function pod(value: unknown, expected?: string): PodInfo {
@@ -80,8 +119,8 @@ export function requireAuthority(authorize: Scope['authorize'], name: string, do
   if (
     !dockerd ||
     !grant ||
-    !['local', 'exclusive', 'quiescent'].every(
-      (key) => Object.getOwnPropertyDescriptor(grant, key)?.value === true,
+    !['local', 'exclusive', 'quiescent'].every((key) =>
+      observeInput(() => Object.getOwnPropertyDescriptor(grant, key)?.value === true),
     )
   )
     throw markLibraryError(new DockerUnsupportedError());
@@ -122,17 +161,17 @@ export function bindScope(input: Scope) {
  * Negative pending evidence cannot clear an outstanding caller operation.
  * @internal
  */
-export function dockerScope(
-  input: Scope,
-): Pick<PodDriver, 'get' | 'list' | 'pendingOperations' | 'setMetadata'> {
+export function dockerScope(input: Scope): ScopedMethods {
   const { connection, base, authorize } = bindScope(input);
-  function run(action: string, name?: string, entries?: string[][]) {
+  function run(action: string, name?: string, entries?: string[][], id?: string) {
     check(action === 'list' || isPodName(name));
-    return dispatch(connection, { ...base, action, name, entries });
+    return dispatch(connection, { ...base, action, name, entries, expected: id });
   }
   return {
-    async get(name) {
-      const result = await run('get', name);
+    async get(name, o) {
+      const id = expected(o);
+      const result = await run('get', name, undefined, id);
+      checkSelection(result, id);
       return result === null ? undefined : pod(result, name);
     },
     /** Rows are observed separately under per-name locks. They need not coexist at one instant. */
@@ -146,15 +185,18 @@ export function dockerScope(
       );
       return rows;
     },
-    async pendingOperations(name) {
-      const result = await run('pending', name);
+    async pendingOperations(name, o) {
+      const id = expected(o);
+      const result = await run('pending', name, undefined, id);
+      checkSelection(result, id);
       check(typeof result === 'boolean');
       // The helper rejects inconclusive observations instead of skipping rows.
       return { pending: result, skipped: 0 };
     },
     setMetadata: dockerMutation(
       'docker.setMetadata',
-      async (_boundary, name: string, entries: unknown) => {
+      async (_boundary, name: string, entries: unknown, o?: PodIdentityOptions) => {
+        const id = expected(o);
         check(
           isPodName(name) &&
             typeof entries === 'object' &&
@@ -171,19 +213,22 @@ export function dockerScope(
           return [key, value];
         });
         requireAuthority(authorize, name, base.dockerd);
-        const result = await run('metadata', name, pairs).catch((error: unknown) => {
+        const result = await run('metadata', name, pairs, id).catch((error: unknown) => {
           if (isExecutorRejection(error)) throw error;
           if (error instanceof RangeError) throw error;
           throw markLibraryError(
             new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
           );
         });
+        checkSelection(result, id);
         if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
         if (result === 'failed') throw Error('Docker metadata preflight failed');
         if (result !== true) throw markLibraryError(new DockerIndeterminateError());
       },
       (error): error is Error =>
-        error instanceof DockerUnsupportedError || error instanceof DockerIndeterminateError,
+        error instanceof PodReplacedError ||
+        error instanceof DockerUnsupportedError ||
+        error instanceof DockerIndeterminateError,
     ),
   };
 }

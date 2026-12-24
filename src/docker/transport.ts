@@ -2,6 +2,7 @@
 import { recordEngineMessage } from './mutation.js';
 import { admissionSource } from './admission-source.js';
 import { sampleSource } from './sample-source.js';
+import { memorySource } from './memory-source.js';
 import { lifecycleSource } from './lifecycle-source.js';
 import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
@@ -119,6 +120,9 @@ export async function dispatch(
     readonly discardPendingExecs?: boolean;
     readonly verb?: string;
     readonly expected?: string | undefined;
+    readonly cgroupParent?: string;
+    readonly memory?: number;
+    readonly memorySwap?: number | string;
     readonly image?: string;
     readonly signal?: string;
     readonly argv?: string[] | 'image';
@@ -162,6 +166,9 @@ export async function dispatch(
     verb: request.verb,
     discardPendingExecs: request.discardPendingExecs,
     expected: request.expected,
+    cgroupParent: request.cgroupParent,
+    memory: request.memory,
+    memorySwap: request.memorySwap,
     image: request.image,
     signal: request.signal,
     argv: request.argv,
@@ -207,9 +214,11 @@ export async function dispatch(
                 ? admissionSource
                 : request.action === 'samples'
                   ? sampleSource
-                  : request.action === 'lifecycle'
-                    ? lifecycleSource
-                    : scopeSource,
+                  : request.action === 'memory'
+                    ? memorySource
+                    : request.action === 'lifecycle'
+                      ? lifecycleSource
+                      : scopeSource,
             String(timeoutMs),
           ],
           cwd: '/',
@@ -227,6 +236,7 @@ export async function dispatch(
     const result = await Promise.race([
       expired,
       request.action === 'lifecycle' ||
+      request.action === 'memory' ||
       request.action === 'metadata' ||
       request.action === 'admission'
         ? dispatchMutation(execute)
@@ -241,6 +251,7 @@ export async function dispatch(
     if (
       executorRejections.some((error) => Object.is(cause, error)) &&
       (request.action === 'lifecycle' ||
+        request.action === 'memory' ||
         request.action === 'metadata' ||
         request.action === 'admission')
     )
