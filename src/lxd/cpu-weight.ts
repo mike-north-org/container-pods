@@ -52,6 +52,16 @@ async function observeLive(
         ],
       }),
     );
+    if (
+      live.exitCode === 1 &&
+      live.signal === null &&
+      live.stdout === 'cpu-weight-preflight-refused\n'
+    )
+      return {
+        status: 'configured-only',
+        reason: 'Live CPU weight preflight refused',
+        providerDiagnostic: live.stderr,
+      };
     if (live.exitCode !== 0 || live.signal !== null)
       throw providerError(
         'Live CPU weight helper failed',

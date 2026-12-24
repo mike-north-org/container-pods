@@ -182,6 +182,9 @@ it.each([
     if (succeeds) expect(result.exitCode).toBe(0);
     else {
       expect(result.exitCode).not.toBe(0);
+      expect(result.stdout).toBe(
+        ['badread', 'mismatch', 'extra'].includes(mode) ? '' : 'cpu-weight-preflight-refused\n',
+      );
       expect(result.stderr.trim()).not.toBe('');
       if (mode === 'missing') expect(result.stderr).toContain('nsenter unavailable');
       if (mode === 'badpin') expect(result.stderr).toBe('Cannot pin init\n');

@@ -37,8 +37,8 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
-      outcome: 'indeterminate',
+    await expect(driver.apply('pod', request.value)).resolves.toMatchObject({
+      cpuWeight: { status: 'configured-only' },
     });
     expect(fake.cpuWeight).toBe('777');
   });
@@ -54,8 +54,8 @@ describe('LXD apply', () => {
     await driver.launch('image', 'pod');
     const request = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
     if (!request.ok) throw new Error(request.error);
-    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
-      outcome: 'indeterminate',
+    await expect(driver.apply('pod', request.value)).resolves.toMatchObject({
+      cpuWeight: { status: 'configured-only' },
     });
     expect(fake.cpuWeight).toBe('777');
   });

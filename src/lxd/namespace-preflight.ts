@@ -10,7 +10,8 @@ const quotedRead = `'${relativeRead.replaceAll("'", "'\\''")}'`;
 /** Reconfirm init, compare namespace views, and use a pinned host control file. A fresh shell exits after refusal because some shells cannot exit reliably after command exec. */
 export const namespacePreflightScript = `set -eu
 exec 9>&2
-fail() { printf '%s\n' "$1" >&9; exec /bin/sh -c 'exit 1'; }
+writing=no
+fail() { printf '%s\n' "$1" >&9; if test "$writing" = no; then printf 'cpu-weight-preflight-refused\n'; fi; exec /bin/sh -c 'exit 1'; }
 proc=$1; pid=$2; socket=$3; state_url=$4; fd_root=$5; weight=$6; expected=$7; mountinfo=$8; hierarchy=$9
 test -n "$proc" && test -n "$socket" && test -n "$state_url" && test -n "$fd_root" || fail 'Incomplete init evidence'
 case "$pid" in ''|0|1|0*|*[!0-9]*) fail 'Invalid init PID' ;; esac
@@ -35,6 +36,7 @@ if ! test "$weight" -ge 1 || ! test "$weight" -le 10000; then fail 'Invalid weig
   exec 2>&9
   command exec 2>/dev/null 5<> "$fd_root/4" || fail 'Cannot open cpu.weight for writing'
   exec 2>&9
+      writing=yes
       printf '%s\n' "$weight" >&5 || fail 'Cannot write cpu.weight'
       command exec 2>/dev/null 6< "$fd_root/5" || fail 'Cannot reopen cpu.weight for reading'
       exec 2>&9
