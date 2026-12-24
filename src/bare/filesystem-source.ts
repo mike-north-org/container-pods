@@ -73,7 +73,8 @@ def read_state(place):
     directory(os.path.join(place, 'workspace'))
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
-        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId'}
+        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId'}
+        or ('creationInstanceId' in data and (not isinstance(data['creationInstanceId'], str) or not data['creationInstanceId']))
         or ('instanceId' in data and (not isinstance(data['instanceId'], str) or not data['instanceId']))
         or data.get('status') not in ('stopped', 'running')
         or not isinstance(data.get('metadata'), dict)
@@ -550,7 +551,7 @@ def staged_operation():
                 raise ValueError('Image contains the bare root')
             payload = create_stage('create')
             copy_image(image, os.path.join(payload, 'workspace'))
-            write_state(payload, {'status': status, 'metadata': {}, 'instanceId': instance_id})
+            write_state(payload, {'status': status, 'metadata': json.load(sys.stdin), 'instanceId': instance_id, 'creationInstanceId': instance_id})
             publish_pod(payload)
         elif operation == 'export':
             read_state(pod)
@@ -637,6 +638,31 @@ def manage():
 
 def run_management():
     """The helper that mutates also releases, except at a fenced transaction boundary."""
+    if operation == 'creation-read':
+        # Publication renames a complete stage into this slot. Concurrent
+        # removal or replacement can make read_state fail; propagate that
+        # uncertainty instead of converting a partial read into absence.
+        before = entry(pod)
+        if before is not None and name in os.listdir(root):
+            pinned = None
+            try:
+                pinned = os.open(pod, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+                held = os.fstat(pinned)
+                if (before.st_dev, before.st_ino) != (held.st_dev, held.st_ino):
+                    print('undecidable')
+                    return
+                state = read_state(pod)
+                after = entry(pod)
+                if after is None or name not in os.listdir(root) or (held.st_dev, held.st_ino) != (after.st_dev, after.st_ino):
+                    print('undecidable')
+                else:
+                    print(json.dumps(state))
+            except (FileNotFoundError, ValueError, NotADirectoryError):
+                print('undecidable')
+            finally:
+                if pinned is not None:
+                    os.close(pinned)
+        return
     if operation == 'list':
         with os.scandir(root) as entries:
             print(json.dumps([item.name for item in entries if item.is_dir(follow_symlinks=False)]))

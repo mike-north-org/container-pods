@@ -95,10 +95,16 @@ export const bareMacosBackground = 'darwinBackground';
 export interface BareDriver extends PodDriver {
   /** Discriminates the host command and prioritization semantics. */
   readonly kind: 'bare-macos' | 'bare-linux';
-  /** Copy an image through a named sibling stage under root and publish stopped admission. */
-  create(image: string, name: string): Promise<void>;
-  /** Copy and publish as in create, with the fence authorizing running admission. */
-  launch(image: string, name: string): Promise<void>;
+  /** Observe only the committed slot for creation recovery, without recovering its journal. */
+  observeCreation(name: string): Promise<PodInfo | undefined | 'undecidable'>;
+  /**
+   * Publish a stopped pod with the supplied metadata. To resolve an uncertain
+   * outcome, choose a unique token before creation and use {@link resolveCreation}
+   * to compare it with the observed pod, then retain its instanceId for fencing.
+   */
+  create(image: string, name: string, options?: BareCreateOptions): Promise<void>;
+  /** Publish as in create with running admission after the fence authorizes it; use the same token recovery recipe. */
+  launch(image: string, name: string, options?: BareCreateOptions): Promise<void>;
   /** Open command admission for a stopped bare pod after the start fence allows it. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Bare pods cannot freeze host processes. Reject with {@link BareUnsupportedError} before dispatch. */
@@ -132,6 +138,12 @@ export interface BareDriver extends PodDriver {
   import(archive: string, name: string, storage: string): Promise<void>;
 }
 
+/** Metadata committed with a newly published bare pod. */
+export interface BareCreateOptions {
+  /** Caller-selected metadata entries stored in the initial pod state. */
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
 /** Create a macOS host-folder provider. A bare pod provides no isolation. */
 export function createBareMacosDriver(options: BareDriverOptions): BareDriver {
   return createBareDriver('macos', options);
@@ -145,6 +157,21 @@ export function createBareLinuxDriver(options: BareDriverOptions): BareDriver {
 /** A bare pod name must identify just one directory entry. */
 function validateInstanceName(name: string): void {
   if (!isPodName(name)) throw new TypeError('Invalid bare pod name');
+}
+
+/** Validate and snapshot caller metadata before dispatching a creation request. */
+function initialMetadata(options?: BareCreateOptions): string {
+  return observeInput(() => {
+    const pairs = Object.entries(options?.metadata ?? {});
+    if (
+      pairs.some(
+        ([key, value]) =>
+          !key || key.startsWith('-') || key.includes('=') || typeof value !== 'string',
+      )
+    )
+      throw new TypeError('Invalid metadata');
+    return JSON.stringify(Object.fromEntries(pairs));
+  });
 }
 
 /** Resolve syntax on the caller without changing which node owns the path. */
@@ -167,6 +194,9 @@ function info(name: string, state: BareState): PodInfo {
     rawStatus: state.status,
     metadata: state.metadata,
     ...(state.instanceId === undefined ? {} : { instanceId: state.instanceId }),
+    ...(state.creationInstanceId === undefined
+      ? {}
+      : { creationInstanceId: state.creationInstanceId }),
   };
 }
 
@@ -249,16 +279,28 @@ function createBareDriver(
 
   const driver: BareDriver = {
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
-    async create(image, name) {
+    async observeCreation(name) {
       validateInstanceName(name);
-      await fs('create', name, [nodePath(image), 'stopped', randomUUID()]);
+      const encoded = await fs('creation-read', name);
+      if (encoded.trim() === 'undecidable') return 'undecidable';
+      return encoded === '' ? undefined : info(name, parseBareState(encoded, platform));
     },
-    async launch(image, name) {
+    async create(image, name, options) {
+      validateInstanceName(name);
+      await fs(
+        'create',
+        name,
+        [nodePath(image), 'stopped', randomUUID()],
+        initialMetadata(options),
+      );
+    },
+    async launch(image, name, options) {
       validateInstanceName(name);
       const source = nodePath(image);
       const instanceId = randomUUID();
+      const metadata = initialMetadata(options);
       await fence(name, instanceId);
-      await fs('create', name, [source, 'running', instanceId]);
+      await fs('create', name, [source, 'running', instanceId], metadata);
     },
     async start(name, options) {
       validateInstanceName(name);
