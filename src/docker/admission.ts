@@ -125,7 +125,7 @@ class UncertainExec extends Error {
   readonly quiescent = false;
   constructor(
     readonly instanceId: string,
-    cause: DockerTransportError,
+    cause: unknown,
     readonly untrusted?: { stdout: Buffer; stderr: Buffer },
   ) {
     super('Docker exec outcome is uncertain', { cause });
@@ -188,11 +188,7 @@ export function dockerAdmission(input: Scope) {
           action: 'admission',
         });
       } catch (error) {
-        if (
-          publication &&
-          error instanceof DockerTransportError &&
-          mutationCheckpoint() !== checkpoint
-        )
+        if (publication && mutationCheckpoint() !== checkpoint)
           throw markLibraryError(new UncertainExec(publication, error));
         throw error;
       }

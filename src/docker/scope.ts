@@ -4,6 +4,7 @@ import { isPodName } from '../pod-name.js';
 import type { PodDriver, PodInfo } from '../pod-driver.js';
 import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
 import { markLibraryError } from '../error-ownership.js';
+import { mutationInProgress } from '../invocation-boundary.js';
 
 /** Explicit node authority. The caller serializes lifecycle and fences uncertain writes. @internal */
 export interface Scope extends DockerConnection {
@@ -166,7 +167,7 @@ export function dockerScope(
       });
       requireAuthority(authorize, name, base.dockerd);
       const result = await run('metadata', name, pairs).catch((error: unknown) => {
-        if (error instanceof RangeError) throw error;
+        if (error instanceof RangeError || mutationInProgress()) throw error;
         throw markLibraryError(
           new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
         );

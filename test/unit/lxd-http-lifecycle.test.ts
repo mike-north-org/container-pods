@@ -82,7 +82,7 @@ it.each(['refusal', 'wait'] as const)(
             exitCode: 22,
             signal: null,
             stderr: '',
-            stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${sentinel}`,
+            stdout: `HTTP/1.1 403 Forbidden\r\n\r\n${JSON.stringify({ type: 'error', error: sentinel })}`,
           });
         return fake.exec(request);
       },
@@ -129,6 +129,8 @@ it.each(['executor', 'malformed operation', 'failed operation'] as const)(
     expect((error as Error).message).not.toContain(sentinel);
     expect(error).toMatchObject({ outcome: 'indeterminate' });
     if (scenario === 'executor') expect((error as Error).cause).toBe(cause);
+    else if (scenario === 'malformed operation')
+      expect(error).not.toHaveProperty('providerDiagnostic');
     else expect(providerDiagnosticText(error)).toContain(sentinel);
   },
 );
@@ -184,11 +186,36 @@ it('retains the daemon diagnostic when an accepted operation wait fails', async 
   await expect(driver.forceStop('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
     message: 'LXD operation wait failed',
-    providerDiagnostic: {
-      status: 403,
-      body: expect.stringContaining('permission revoked while waiting') as string,
+    providerDiagnostic: 'permission revoked while waiting',
+  });
+});
+
+it('omits unrelated wait response metadata from diagnostics', async () => {
+  const fake = new FakeLxd('default');
+  const driver = createLxdDriver({
+    project: 'default',
+    canStart: () => true,
+    exec: (request) => {
+      if (request.command === 'curl' && request.args?.includes('PUT'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"async","operation":"/1.0/operations/abc"}',
+        });
+      if (request.command === 'curl' && request.args?.at(-1)?.includes('/operations/'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"config":"private sentinel"}}',
+        });
+      return fake.exec(request);
     },
   });
+  const error: unknown = await driver.forceStop('pod').catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate', message: 'LXD operation wait failed' });
+  expect(error).not.toHaveProperty('providerDiagnostic');
 });
 
 it('classifies a structured HTTP stop refusal and never sends a wait', async () => {

@@ -60,6 +60,7 @@ import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import {
   LxdCompletedOperationError,
   LxdRequestTimeoutError,
+  LxdWaitError,
   lxdRefusal,
   requestLxd,
   waitLxdOperation,
@@ -1910,6 +1911,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         error instanceof LxdConflictError ||
         error instanceof LxdCompletedOperationError ||
         error instanceof LxdRequestTimeoutError ||
+        error instanceof LxdWaitError ||
         error instanceof UnsupportedLxdVersionError ||
         error instanceof LxdVolumeObservationError ||
         error instanceof LxdOperationObservationError,

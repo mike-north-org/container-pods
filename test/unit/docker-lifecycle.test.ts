@@ -8,7 +8,6 @@ import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { podDriverConformance } from '../../src/conformance.js';
 import type { PodDriver } from '../../src/pod-driver.js';
-import { DockerTransportError } from '../../src/docker/transport.js';
 const id = 'a'.repeat(64);
 const config = {
   socket: '/socket',
@@ -44,9 +43,11 @@ it('classifies lifecycle dispatch from the current invocation', async () => {
     outcome: 'not-applied',
   });
   expect(exec).not.toHaveBeenCalled();
-  await expect(driver.stop('pod', { timeoutSeconds: 1 })).rejects.toMatchObject({
-    outcome: 'indeterminate',
-  });
+  const failure: unknown = await driver
+    .stop('pod', { timeoutSeconds: 1 })
+    .catch((error: unknown) => error);
+  expect(failure).toMatchObject({ outcome: 'indeterminate' });
+  expect((failure as Error).cause).toBe(rejection);
   expect(exec).toHaveBeenCalledTimes(1);
 });
 it('accepts an attributable pre-effect Engine refusal as failed', async () => {
@@ -130,7 +131,10 @@ it('C19 attributes a failed graceful request without force', async () => {
     },
     forceStopAttempts: () => forces,
     isInjectedStopFailure: (error) =>
-      injected && error instanceof Error && error.cause instanceof DockerTransportError,
+      injected &&
+      error instanceof Error &&
+      error.cause instanceof Error &&
+      error.cause.message === 'lost',
   });
 });
 it('validates grace before dispatch and sends legacy admission straight to the lock', async () => {
@@ -187,8 +191,11 @@ it('preserves the second fence denial after publication', async () => {
   expect(failure).toMatchObject({ outcome: 'indeterminate' });
 });
 it('classifies metadata evidence at the composed boundary', async () => {
-  const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
-  await expect(driver.setMetadata('pod', {})).rejects.toMatchObject({ outcome: 'indeterminate' });
+  const rejection = new Error('lost');
+  const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(rejection) });
+  const error: unknown = await driver.setMetadata('pod', {}).catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
+  expect((error as Error).cause).toBe(rejection);
 });
 it('does not let contradictory replacement fields prove a preflight refusal', async () => {
   const driver = dockerLifecycle({
@@ -205,7 +212,7 @@ it('classifies executor rejection after submitting DELETE as uncertain without r
   );
   await expect(dockerLifecycle({ ...config, exec }).remove('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    cause: expect.any(DockerTransportError) as unknown,
+    cause: { message: 'lost helper response' },
   });
   expect(exec).toHaveBeenCalledTimes(1);
   expect(

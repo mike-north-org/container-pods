@@ -22,6 +22,15 @@ export class LxdCompletedOperationError extends Error {
   }
 }
 
+/** The accepted operation could not be observed conclusively. */
+export class LxdWaitError extends Error {
+  constructor(diagnostic?: string) {
+    super('LXD operation wait failed');
+    if (diagnostic !== undefined)
+      Object.defineProperty(this, 'providerDiagnostic', { value: diagnostic, enumerable: true });
+  }
+}
+
 /** A complete HTTP response and its optional instance version. */
 export interface LxdHttpResponse {
   readonly status: number;
@@ -278,11 +287,25 @@ export async function waitLxdOperation(
     if (outcome.kind === 'success') return;
     if (outcome.kind === 'failed')
       throw markLibraryError(new LxdCompletedOperationError(outcome.message));
-    if (mutation && outcome.kind === 'unknown')
-      throw providerError('LXD operation wait failed', {
-        status: observed?.status,
-        body: observed?.body,
-      });
+    if (mutation && outcome.kind === 'unknown') {
+      let diagnostic: string | undefined;
+      try {
+        const envelope: unknown = JSON.parse(observed?.body ?? '');
+        if (
+          typeof envelope === 'object' &&
+          envelope !== null &&
+          'type' in envelope &&
+          envelope.type === 'error' &&
+          'error' in envelope &&
+          typeof envelope.error === 'string' &&
+          envelope.error
+        )
+          diagnostic = envelope.error;
+      } catch {
+        /* An unreadable response has no attributable diagnostic. */
+      }
+      throw markLibraryError(new LxdWaitError(diagnostic));
+    }
 
     path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
     await delay(backoff, undefined, { signal }).catch((error: unknown) => {

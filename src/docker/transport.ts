@@ -180,6 +180,7 @@ export async function dispatch(
   const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const { signal } = controller;
+  const executorRejections: unknown[] = [];
   let timer: ReturnType<typeof setTimeout> | undefined;
   const expired = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
@@ -216,7 +217,10 @@ export async function dispatch(
           killSignal: 'SIGKILL',
           killProcessGroup: true,
         }),
-      );
+      ).catch((error: unknown) => {
+        executorRejections.push(error);
+        throw error;
+      });
     const result = await Promise.race([
       expired,
       request.action === 'lifecycle' ||
@@ -231,6 +235,13 @@ export async function dispatch(
     if (performance.now() >= deadline) throw new DockerTransportError();
     return value;
   } catch (cause) {
+    if (
+      executorRejections.some((error) => Object.is(cause, error)) &&
+      (request.action === 'lifecycle' ||
+        request.action === 'metadata' ||
+        request.action === 'admission')
+    )
+      throw cause;
     throw new DockerTransportError(cause);
   } finally {
     clearTimeout(timer);

@@ -35,6 +35,17 @@ it('does not classify a helper preflight receipt as pre-dispatch', async () => {
   await expect(admit('pod', run, ['true'])).rejects.toMatchObject({ outcome: 'indeterminate' });
   expect(exec).toHaveBeenCalledTimes(1);
 });
+it('retains executor rejection identity with admission recovery fields', async () => {
+  const rejection = new Error('lost');
+  const admit = dockerAdmission({
+    ...config,
+    exec: () => Promise.reject(rejection),
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+  });
+  const error: unknown = await admit('pod', run, ['true']).catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate', instanceId: id, quiescent: false });
+  expect((error as Error).cause).toBe(rejection);
+});
 it('snapshots literal argv before fresh authorization and never replays lost evidence', async () => {
   const argv = ['/bin/tool', '--', '$(literal)', ''];
   const exec = vi.fn((request: ExecRequest) => {
