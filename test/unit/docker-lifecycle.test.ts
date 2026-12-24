@@ -303,3 +303,20 @@ it('preserves callback causes even when their type describes an uncertain write'
   }
   expect(exec).not.toHaveBeenCalled();
 });
+it('transmits explicit stopped-update placement only when selected', async () => {
+  const exec = vi.fn<(r: ExecRequest) => ReturnType<typeof receipt>>(() =>
+    receipt({ phase: 'verified', id }),
+  );
+  await dockerLifecycle({ ...config, exec, cgroupParent: 'system.slice' }).create(
+    'example:tag',
+    'pod',
+  );
+  await dockerLifecycle({ ...config, exec }).create('example:tag', 'other');
+  const frames = exec.mock.calls.map(([r]) =>
+    Buffer.from(r.stdin ?? '')
+      .subarray(4)
+      .toString(),
+  );
+  expect(frames[0]).toContain('"cgroupParent":"system.slice"');
+  expect(frames[1]).not.toContain('"cgroupParent"');
+});

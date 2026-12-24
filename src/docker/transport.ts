@@ -120,6 +120,7 @@ export async function dispatch(
     readonly discardPendingExecs?: boolean;
     readonly verb?: string;
     readonly expected?: string | undefined;
+    readonly cgroupParent?: string;
     readonly memory?: number;
     readonly memorySwap?: number | string;
     readonly image?: string;
@@ -165,6 +166,7 @@ export async function dispatch(
     verb: request.verb,
     discardPendingExecs: request.discardPendingExecs,
     expected: request.expected,
+    cgroupParent: request.cgroupParent,
     memory: request.memory,
     memorySwap: request.memorySwap,
     image: request.image,
