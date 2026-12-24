@@ -60,7 +60,17 @@ echo 'version = 3' | sudo tee "$prefix/containerd.toml"
 "${service[@]}" --unit=pod-containerd "$bin/containerd" --config "$prefix/containerd.toml" \
   --address /run/pod-containerd.sock --root /var/lib/pod-containerd --state /run/pod-containerd
 printf '{"features":{"containerd-snapshotter":%s}}\n' "$snapshotter" | sudo tee "$prefix/daemon.json"
-"${service[@]}" --unit=pod-engine "$bin/dockerd" --config-file "$prefix/daemon.json" \
+sudo install -d -m 700 /run/pod-private/state
+claim=$(sudo stat -c '%d:%i:%n' /run/pod-private/state)
+"${service[@]}" --unit=pod-engine "$bin/dockerd" --label "org.container-pods.state=$claim" --config-file "$prefix/daemon.json" \
   --host "unix://$DOCKER_TEST_SOCKET" --group docker --containerd /run/pod-containerd.sock \
   --default-runtime runc --data-root /var/lib/pod-engine --exec-root /run/pod-engine --pidfile /run/pod-engine.pid
 verify_engine
+
+# Build a local scratch filesystem and pass the immutable imported image ID.
+# No registry, mutable tag, shell or inherited host userland is involved.
+gcc -static -O2 "$GITHUB_WORKSPACE/.github/scripts/docker-fixture.c" -o fixture
+tar -cf fixture.tar fixture
+image=$(docker --host "unix://$DOCKER_TEST_SOCKET" import --change 'CMD ["/fixture","ignore"]' --change 'STOPSIGNAL SIGKILL' fixture.tar)
+[[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
+echo "DOCKER_TEST_IMAGE=$image" >> "$GITHUB_ENV"
