@@ -185,8 +185,12 @@ def preflight(selected,prior):
     except Exception:
         pass
     try:
-        if inventory(name).get(name)!=selected or not selected:
+        if inventory(name).get(name)!=selected:
             return 'conflict'
+        # Locked selection already checked any explicit expected ID. Two
+        # absent snapshots without one show no target and no observed drift.
+        if selected is None:
+            return 'preflight'
         current = version(selected)
         check_daemon()
     except Replacement:
