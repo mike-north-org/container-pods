@@ -1,6 +1,6 @@
 ## LXD driver
 
-`forceRemove` stops a running instance before deleting it. If a later deletion
+In scoped mode, `forceRemove` stops a running instance before deleting it. If a later deletion
 or observation fails, it throws `LxdForceRemovePartialError`, whose
 `instanceName` identifies the stopped instance and whose `cause` is the
 underlying error. The driver does not restart the instance.
@@ -83,7 +83,7 @@ path cannot end in a colon; rename such an archive before importing it.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
-`get(name)` returns undefined for an absent exact instance and throws
+In scoped mode, `get(name)` returns undefined for an absent exact instance and throws
 `LxdWrongInstanceTypeError` for another instance type; `requireInstance(name)`
 throws `LxdInstanceNotFoundError` on absence. Invalid or ambiguous inventory
 raises `LxdInventoryError`. Absence is a point-in-time observation subject to
@@ -252,6 +252,51 @@ the executor should use the same daemon and project as its ordinary `lxc`
 commands. Omit `project` and `canStartIdentity`. Trust the executor, the client
 binary, its configuration, aliases, and credentials. If you supply a streaming
 executor, it must use the same client environment.
+
+For ambient lookups, `get` returns undefined on absence and throws
+`LxdAmbientWrongInstanceTypeError` for an exact non-container match;
+`requireInstance` throws that same wrong-type error and
+`LxdAmbientInstanceNotFoundError` on absence. Both can throw
+`LxdInventoryError` for invalid or ambiguous inventory. `list` can throw
+`LxdInventoryError` for invalid inventory. Scoped `list` can additionally
+throw `LxdWrongInstanceTypeError` while observing listed instances.
+
+```ts
+import { LxdAmbientInstanceNotFoundError, LxdAmbientWrongInstanceTypeError } from 'container-pods';
+import type { LxdDriver } from 'container-pods';
+
+declare const driver: LxdDriver;
+try {
+  await driver.requireInstance('example');
+} catch (error) {
+  if (error instanceof LxdAmbientInstanceNotFoundError) {
+    // The instance was absent at observation time.
+  } else if (error instanceof LxdAmbientWrongInstanceTypeError) {
+    // The name belongs to another instance type.
+  } else {
+    throw error;
+  }
+}
+```
+
+For lifecycle calls in ambient mode, `launch`, `start`, and `restart` can
+throw `StartRefusedError`; `resume` always throws `LxdAmbientUnsupportedError`.
+`start`, `stop`, `forceStop`, `pause`, `restart`, `remove`, and `forceRemove`
+throw that unsupported error when given an expected identity. Other CLI failures
+surface as ordinary `Error` diagnostics, not ambient lookup errors. `create`
+and `createWithOptions` likewise report CLI failures as ordinary errors.
+Invalid inputs can throw `TypeError`, and executor and fence errors propagate.
+
+In scoped mode, `launch`, `start`, `restart`, and `resume` can throw
+`StartRefusedError`. `start` can throw `LxdInstanceNotFoundError`,
+`LxdWrongInstanceTypeError`, or `LxdInventoryError` during observation.
+Identity checks on `start`, `stop`, `forceStop`, `pause`, `resume`, `restart`,
+`remove`, and `forceRemove` can throw `PodReplacedError` or inventory errors;
+identity-aware fences can also trigger lookup errors. Scoped `forceRemove` can
+wrap a subsequent failure in `LxdForceRemovePartialError`. `create`,
+`createWithOptions`, and `launch` can throw `LxdImageNotFoundError` when
+resolving an image on an explicit connection. CLI failures, invalid inputs,
+executor errors and fence errors can also propagate.
 
 Construction and capability reporting do no I/O. A supported driver call runs
 at most one `lxc` invocation. The client may make multiple protocol requests
