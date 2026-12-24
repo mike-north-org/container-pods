@@ -60,6 +60,9 @@ def create():
     require(sig in signals)
     body = dict(Image=digest, Labels=labels, StopSignal=sig,
                 HostConfig=dict(AutoRemove=False,RestartPolicy=dict(Name='no')))
+    if 'cgroupParent' in request:
+        require(engine['cgroupDriver']=='systemd' and request['cgroupParent']=='system.slice')
+        body['HostConfig']['CgroupParent'] = request['cgroupParent']
     argv = request['argv']
     if argv=='image':
         argv = (config.get('Entrypoint') or [])+(config.get('Cmd') or [])

@@ -70,10 +70,8 @@ def live_pair(ident,pid):
         if pid is None:
             # Stopped tasks have no leaf. Inspect the current runtime parent
             # rather than relying on daemon startup capability flags.
-            parent = {'systemd':'system.slice','cgroupfs':'docker'}.get(engine['cgroupDriver'])
-            if not parent:
-                return None,None
-            parts = [parent]
+            # Only an explicitly selected system.slice reaches this branch.
+            parts = ['system.slice']
         else:
             proc = folder(str(pid),folder('/proc'))
             identity = member(proc)
@@ -104,20 +102,20 @@ def version(selected):
     require(checked(item)==(name,selected))
     state = item['State']
     status = state['Status']
-    require(status in ('created','exited','running','paused'))
-    require(state['Running'] is (status in ('running','paused')))
+    require(status in ('created','exited','running','paused','restarting'))
+    require(state['Running'] is (status in ('running','paused','restarting')))
     require(state['Paused'] is (status=='paused'))
-    require(state['Dead'] is False and state['Restarting'] is False)
+    require(state['Dead'] is False and state['Restarting'] is (status=='restarting'))
     pid,stamp = state['Pid'],state['StartedAt']
     require(type(pid) is int and valid(stamp))
-    if state['Running']:
+    if status in ('running','paused'):
         require(pid>0 and not stamp.startswith('0001-'))
     host = item['HostConfig']
-    if not dispatched and (host.get('CgroupParent') or host.get('Runtime') not in (None,'','runc')):
-        unsupported()
+    parent = host.get('CgroupParent')
+    runtime = host.get('Runtime')
     stored = host['Memory'],host['MemorySwap']
     require(all(type(v) is int and -1<=v<2**53 for v in stored))
-    return (status,pid,stamp),stored
+    return (status,pid,stamp,parent,runtime),stored
 
 def classify(ack,stored,live,stable,running):
     if stored!=wanted:
@@ -133,10 +131,21 @@ def classify(ack,stored,live,stable,running):
 def change(selected,prior):
     if inventory(name).get(name)!=selected or selected is None:
         return 'conflict'
+    if prior is None:
+        return 'preflight'
     ident,labels = selected
     if labels.get(label+'memory-swap')!=str(choice):
         return 'unsupported'
     run,old = prior
+    if run[0]=='restarting':
+        return 'conflict'
+    if run[4] not in (None,'','runc'):
+        return 'unsupported'
+    # Engine info cannot establish the effective daemon-wide cgroup-parent.
+    # Running tasks prove their placement via procfs. A stopped task must
+    # explicitly override daemon placement with a supported hierarchy.
+    if run[0] in ('created','exited') and (engine['cgroupDriver']!='systemd' or run[3]!='system.slice'):
+        return 'unsupported'
     if old!=(0,0) and old[1]!=total:
         return 'unsupported'
     restriction = False
@@ -205,8 +214,20 @@ def apply():
             memory<6*1024*1024 or memory%page or
             (total!=-1 and (total<memory or total%page))):
         return 'unsupported'
-    selected = inventory(name).get(name)
-    prior = version(selected) if selected else None
+    try:
+        selected = inventory(name).get(name)
+    except Exception:
+        # Name inspect and the label index may straddle replacement. A fresh
+        # locked lookup can establish conflict, never authorize a write.
+        with locked(name):
+            inventory(name)
+            return 'preflight'
+    try:
+        prior = version(selected) if selected else None
+    except Exception:
+        # A full-ID inspect can lose the race with removal. Let locked
+        # selection distinguish replacement from a failed snapshot.
+        prior = None
     with locked(name):
         return change(selected,prior)
 

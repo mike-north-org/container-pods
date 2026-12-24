@@ -65,6 +65,8 @@ function evidence(receipt: unknown): SettingResult {
  * can fall back to name lookup in the Engine, so exclusion of outside writers
  * is essential. Live enforcement describes one observed run only.
  * Supply expectedInstanceId when applying changes prepared for a prior selection.
+ * Stopped writes require explicit system.slice placement on systemd.
+ * An empty parent cannot prove placement under daemon-wide overrides.
  * A fixed combined total changes the swap allowance as memory changes.
  * @internal
  */

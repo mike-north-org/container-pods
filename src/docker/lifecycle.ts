@@ -27,6 +27,8 @@ import { markLibraryError } from '../error-ownership.js';
 interface Options extends Scope {
   /** Bind a combined total at creation. Omission leaves the pod ineligible for memory updates. */
   memorySwap?: MemorySwap;
+  /** Explicit systemd parent for verifiable stopped updates. Omit to inherit daemon placement. */
+  cgroupParent?: 'system.slice';
   /** Preserve image defaults or replace both command vectors. */
   command: 'image' | readonly string[];
   /** Graceful signal persisted with the container. */
@@ -111,6 +113,10 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {
   const { connection, base, authorize: grant } = bindScope(input);
   const scope = dockerScope(input);
+  const cgroupParent = Object.hasOwn(input, 'cgroupParent')
+    ? option(input, 'cgroupParent')
+    : undefined;
+  check(cgroupParent === undefined || cgroupParent === 'system.slice');
   const memorySwap = Object.hasOwn(input, 'memorySwap') ? swapOption(input) : undefined;
   const argv = command(option(input, 'command')),
     signal = option(input, 'stopSignal'),
@@ -187,7 +193,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', id, { image, argv, signal, memorySwap });
+    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);

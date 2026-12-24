@@ -150,6 +150,12 @@ jobs:
             sudo env PATH="$PATH" GITHUB_ACTIONS=true DOCKER_TEST_PYTHON="$DOCKER_TEST_PYTHON" \
               DOCKER_TEST_SOCKET="$DOCKER_TEST_SOCKET" DOCKER_TEST_ID="$DOCKER_TEST_ID" \
               DOCKER_TEST_IMAGE="$DOCKER_TEST_IMAGE" npm run test:docker
+            # Test inherited placement separately so the main suite keeps its standard hierarchy.
+            sudo sed -i 's/^{/{"cgroup-parent":"podtest.slice",/' /opt/pod-engine/daemon.json
+            sudo systemctl restart pod-engine.service
+            sudo env PATH="$PATH" GITHUB_ACTIONS=true DOCKER_PARENT_TEST=true DOCKER_TEST_PYTHON="$DOCKER_TEST_PYTHON" \
+              DOCKER_TEST_SOCKET="$DOCKER_TEST_SOCKET" DOCKER_TEST_ID="$DOCKER_TEST_ID" \
+              DOCKER_TEST_IMAGE="$DOCKER_TEST_IMAGE" npm run test:docker -- test/docker/memory.test.ts
           else
             npm run test:docker
           fi
