@@ -36,9 +36,10 @@ it('requires parser identity, a representable pair and fresh authority before di
   const authorize = vi.fn(() => ({ exclusive: true, local: true, quiescent: true }));
   const apply = dockerApply({ ...config, exec, authorize });
   await expect(apply('pod', { ...request(64 * mib) })).rejects.toThrow();
+  const expectedInstanceId = 'a'.repeat(64);
   for (const size of [0, 6 * mib - 1, 129 * mib]) {
     const r = request(size);
-    const result = await apply('pod', r);
+    const result = await apply('pod', r, { expectedInstanceId });
     expect(isApplyResultForRequest(result, r)).toBe(true);
     expect(result.memoryMax?.status).toBe('unsupported');
   }
@@ -49,7 +50,13 @@ it('requires parser identity, a representable pair and fresh authority before di
     );
   }
   expect(exec).not.toHaveBeenCalled();
-  const result = await apply('pod', r);
+  const invalid = dockerApply({ ...config, exec, authorize, timeoutMs: 0 });
+  expect((await invalid('pod', r)).memoryMax).toEqual({
+    status: 'failed',
+    error: 'Docker memory update not applied',
+  });
+  expect(exec).not.toHaveBeenCalled();
+  const result = await apply('pod', r, { expectedInstanceId });
   expect(result.memoryMax).toEqual({
     status: 'failed',
     error: 'Docker memory update indeterminate',
@@ -63,6 +70,7 @@ it('requires parser identity, a representable pair and fresh authority before di
     memory: 64 * mib,
     memorySwap: 128 * mib,
     action: 'memory',
+    expected: expectedInstanceId,
   });
   authorize.mockReturnValue({ exclusive: false, local: true, quiescent: true });
   expect((await apply('pod', r)).memoryMax?.status).toBe('unsupported');

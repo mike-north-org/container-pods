@@ -4,17 +4,20 @@
  * @see https://docs.docker.com/engine/containers/resource_constraints/
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
-import { readFile, mkdtemp, rm } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import { dockerApply } from '../../src/docker/memory.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
+import { PodReplacedError } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 
 const mib = 1024 ** 2;
 it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' as const])(
   'verifies memory with combined limit %s',
+  { timeout: 90_000 },
   async (memorySwap) => {
     const {
       DOCKER_TEST_SOCKET: socket,
@@ -88,6 +91,77 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
     try {
       await driver.create(image, name);
       const initial = inspect();
+      const postGuard =
+        (run: Exec): Exec =>
+        async (req) => {
+          // A write attempt must surface independently of the mapped outcome.
+          const result = await run({
+            ...req,
+            args: req.args?.map((a) =>
+              a.replace('        dispatched = True', '        os._exit(93)'),
+            ),
+          });
+          expect(result.exitCode).not.toBe(93);
+          return result;
+        };
+      const controllerRead = '        raw = read_at(leaf,key)';
+      const missingSwap = fault(
+        controllerRead,
+        "        if key=='memory.swap.max': raise FileNotFoundError()\n" + controllerRead,
+      );
+      expect((await apply(32 * mib, postGuard(missingSwap)))?.status).toBe('unsupported');
+      const arch = "    page = os.sysconf('SC_PAGE_SIZE')";
+      expect(
+        (
+          await apply(
+            32 * mib,
+            postGuard(
+              fault(arch, arch + "\n    os.uname = lambda: type('Host',(),{'machine':'i686'})()"),
+            ),
+          )
+        )?.status,
+      ).toBe('unsupported');
+      if (memorySwap === 128 * mib) {
+        const expectedInstanceId = (await driver.get(name))?.instanceId;
+        if (!expectedInstanceId) throw Error('Missing publication');
+        const opt = { expectedInstanceId };
+        const request = parseApplyRequest({ memoryMax: { action: 'set', value: 32 * mib } });
+        if (!request.ok) throw Error(request.error);
+        const guarded = { ...config, exec: postGuard(exec) };
+        const d = dockerLifecycle(guarded);
+        const set = dockerApply(guarded);
+        await driver.remove(name);
+        expect((await set(name, request.value, opt)).memoryMax?.status).toBe('conflict');
+        await driver.create(image, name);
+        const replacement = (await driver.get(name))?.instanceId;
+        expect(replacement).toBeTruthy();
+        expect(replacement).not.toBe(expectedInstanceId);
+        const calls = {
+          create: () => d.create(image, name, opt),
+          launch: () => d.launch(image, name, opt),
+          get: () => d.get(name, opt),
+          pendingOperations: () => d.pendingOperations(name, opt),
+          setMetadata: () => d.setMetadata(name, { key: 'stale' }, opt),
+          stop: () => d.stop(name, { ...opt, timeoutSeconds: 1 }),
+          start: () => d.start(name, opt),
+          restart: () => d.restart(name, opt),
+          pause: () => d.pause(name, opt),
+          resume: () => d.resume(name, opt),
+          forceStop: () => d.forceStop(name, opt),
+          remove: () => d.remove(name, opt),
+          forceRemove: () => d.forceRemove(name, opt),
+        };
+        expect(Object.keys(calls).sort()).toEqual(
+          Object.keys(d)
+            .filter((k) => k !== 'list')
+            .sort(),
+        );
+        for (const call of Object.values(calls)) {
+          await expect(call()).rejects.toBeInstanceOf(PodReplacedError);
+        }
+        expect((await set(name, request.value, opt)).memoryMax?.status).toBe('conflict');
+        expect((await driver.get(name))?.metadata).toEqual({});
+      }
       expect((await apply(32 * mib + 1))?.status).toBe('unsupported');
       expect((await apply(32 * mib, exec, 96 * mib))?.status).toBe('unsupported');
       expect(inspect()).toBe(initial);
@@ -100,6 +174,25 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
       await verify(64 * mib);
       if (memorySwap === 128 * mib) {
         const before = inspect();
+        const io = fault(
+          controllerRead,
+          "        raise OSError(5,'read error')\n" + controllerRead,
+        );
+        expect(await apply(48 * mib, postGuard(io))).toEqual({
+          status: 'failed',
+          error: 'Docker memory update not applied',
+        });
+        for (const file of ['memory.max', 'memory.swap.max']) {
+          const mismatch = fault(
+            controllerRead,
+            controllerRead + "\n        if dispatched and key=='" + file + "': raw=b'1\\n'",
+          );
+          expect(await apply(64 * mib, mismatch)).toEqual({
+            status: 'failed',
+            error: 'Docker memory pair stored but live limits disagree',
+          });
+          await verify(64 * mib);
+        }
         expect(
           (
             await apply(
@@ -170,7 +263,7 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           status: 'failed',
           error: 'Docker memory update indeterminate despite matching stored limits',
         });
-        const read = '            live = live_pair(ident,run[1])';
+        const read = '            live = live_pair(ident,observed[1])';
         expect(
           (await apply(40 * mib, fault(read, '            raise OSError()\n' + read)))?.status,
         ).toBe('configured-only');
@@ -183,6 +276,84 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
             )
           )?.status,
         ).toBe('failed');
+        // A final read that invalidates storage cannot support the matching
+        // diagnostic, even when the first inspect agreed.
+        const invalidated: Exec = (req) =>
+          lost({
+            ...req,
+            args: req.args?.map((a) => a.replace(post, post + '\n        final=(final[0],(0,0))')),
+          });
+        expect(await apply(48 * mib, invalidated)).toMatchObject({
+          status: 'failed',
+          error: 'Docker memory update indeterminate',
+        });
+        // Restart outside the cooperating lock at each observation boundary.
+        for (const phase of ['pre', 'post', 'replace']) {
+          const dir = await mkdtemp('/run/change-');
+          try {
+            const line =
+              phase === 'replace'
+                ? '    with locked(name):'
+                : phase === 'pre'
+                  ? '            existing = live_pair'
+                  : '        observed,stored = version(selected)';
+            const indent = line.slice(0, line.length - line.trimStart().length);
+            const barrier =
+              indent +
+              "open('" +
+              dir +
+              "/ready','w').close()\n" +
+              indent +
+              "while not os.path.exists('" +
+              dir +
+              "/go'): time.sleep(0.01)\n";
+            const delayed = fault(line, barrier + line);
+            const traced: Exec = (req) =>
+              delayed({
+                ...req,
+                args: req.args?.map((a) =>
+                  a
+                    .replace(
+                      'def live_pair(ident,pid):',
+                      "def live_pair(ident,pid):\n    if dispatched: open('" +
+                        dir +
+                        "/pid','w').write(str(pid))",
+                    )
+                    .replace(anchor, '        raise OSError()\n' + anchor),
+                ),
+              });
+            const result = apply(40 * mib, phase === 'post' ? traced : postGuard(delayed));
+            for (let i = 0; i < 500; i++) {
+              try {
+                await access(dir + '/ready');
+                break;
+              } catch {
+                await delay(10);
+              }
+            }
+            await access(dir + '/ready');
+            if (phase === 'replace') {
+              // A cooperating writer can replace the target between the initial
+              // snapshot and lock acquisition, even with the same swap choice.
+              await driver.forceRemove(name);
+              await driver.launch(image, name);
+            } else
+              execFileSync('docker', [
+                '--host',
+                'unix://' + socket,
+                'restart',
+                'cp.memory.workspace',
+              ]);
+            await writeFile(dir + '/go', '');
+            expect((await result)?.status).toBe(phase === 'post' ? 'failed' : 'conflict');
+            if (phase === 'post')
+              expect(await readFile(dir + '/pid', 'utf8')).toBe(inspect().split(' ')[2]);
+          } finally {
+            await rm(dir, { recursive: true, force: true });
+          }
+        }
+        expect(inspect().split(' ').slice(0, 2)).toEqual(['0', '0']);
+        expect((await apply(40 * mib))?.status).toBe('enforced');
         await driver.pause(name);
         expect((await apply(32 * mib))?.status).toBe('configured-only');
       }

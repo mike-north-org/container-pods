@@ -1,9 +1,9 @@
 /** Independent parser-owned outcomes for Docker resource changes. */
 import { isPodName } from '../pod-name.js';
-import type { PodDriver } from '../pod-driver.js';
+import type { PodDriver, PodIdentityOptions } from '../pod-driver.js';
 import { isApplyResultForRequest, parseApplyResult, type SettingResult } from '../settings.js';
-import { bindScope, requireAuthority, type Scope } from './scope.js';
-import { dispatch, option } from './transport.js';
+import { expected, bindScope, requireAuthority, type Scope } from './scope.js';
+import { DockerTransportError, dispatch, option } from './transport.js';
 
 /** Combined memory and swap bytes, unrestricted swap or no memory updates. @internal */
 export type MemorySwap = number | 'unlimited' | 'disabled';
@@ -61,13 +61,21 @@ function evidence(receipt: unknown): SettingResult {
 /**
  * Only memoryMax set can write. The caller owns all writers and must reconcile
  * uncertain effects before granting further writes. Lowering limits can trigger
- * OOM. A fixed combined total changes the swap allowance as memory changes.
+ * OOM. Maintain stable socket and state-directory authority. Even a full ID
+ * can fall back to name lookup in the Engine, so exclusion of outside writers
+ * is essential. Live enforcement describes one observed run only.
+ * Supply expectedInstanceId when applying changes prepared for a prior selection.
+ * A fixed combined total changes the swap allowance as memory changes.
  * @internal
  */
-export function dockerApply(input: Scope & { memorySwap: MemorySwap }): PodDriver['apply'] {
+export function dockerApply(
+  input: Scope & { memorySwap: MemorySwap },
+): (
+  ...args: [...Parameters<PodDriver['apply']>, options?: PodIdentityOptions]
+) => ReturnType<PodDriver['apply']> {
   const { connection, base, authorize } = bindScope(input);
   const memorySwap = swapOption(input);
-  async function update(name: string, memory: number): Promise<SettingResult> {
+  async function update(name: string, memory: number, id?: string): Promise<SettingResult> {
     if (
       memorySwap === 'disabled' ||
       memory < 6 * 1024 * 1024 ||
@@ -81,13 +89,21 @@ export function dockerApply(input: Scope & { memorySwap: MemorySwap }): PodDrive
     }
     try {
       return evidence(
-        await dispatch(connection, { ...base, name, action: 'memory', memory, memorySwap }),
+        await dispatch(connection, {
+          ...base,
+          name,
+          action: 'memory',
+          memory,
+          memorySwap,
+          expected: id,
+        }),
       );
-    } catch {
-      return evidence(null);
+    } catch (error) {
+      return evidence(error instanceof DockerTransportError ? null : 'preflight');
     }
   }
-  return async (name, request) => {
+  return async (name, request, o) => {
+    const id = expected(o);
     if (!isPodName(name)) throw TypeError('Invalid Docker name');
     // The shared matcher verifies parser ownership before reading either record.
     const empty = parseApplyResult({});
@@ -99,7 +115,7 @@ export function dockerApply(input: Scope & { memorySwap: MemorySwap }): PodDrive
       if (change && change.action !== 'leave')
         outcomes[key] =
           key === 'memoryMax' && change.action === 'set'
-            ? await update(name, change.value)
+            ? await update(name, change.value, id)
             : unsupported;
     }
     const extensions = Object.entries(request.extensions ?? {}).filter(

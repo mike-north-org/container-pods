@@ -48,7 +48,12 @@ def controller(leaf,key):
         raw = read_at(leaf,key)
         require(re.fullmatch(rb'(max|[0-9]+)\n',raw))
         return raw[:-1].decode('ascii')
+    except FileNotFoundError:
+        return None
     except (OSError,ValueError):
+        # A partial post-write read must not hide the other file's mismatch.
+        if not dispatched:
+            raise
         return None
 
 def live_pair(ident,pid):
@@ -62,10 +67,21 @@ def live_pair(ident,pid):
             fd = os.open(part,directory_flags,dir_fd=parent)
             stack.callback(os.close,fd)
             return fd
-        proc = folder(str(pid),folder('/proc'))
-        identity = member(proc)
-        candidates = [['docker',ident],['system.slice','docker-'+ident+'.scope']]
-        parts, = [p for p in candidates if identity[1]==('0::/'+'/'.join(p)+'\n').encode()]
+        if pid is None:
+            # Stopped tasks have no leaf. Inspect the current runtime parent
+            # rather than relying on daemon startup capability flags.
+            parent = {'systemd':'system.slice','cgroupfs':'docker'}.get(engine['cgroupDriver'])
+            if not parent:
+                return None,None
+            parts = [parent]
+        else:
+            proc = folder(str(pid),folder('/proc'))
+            identity = member(proc)
+            candidates = [['docker',ident],['system.slice','docker-'+ident+'.scope']]
+            matches = [p for p in candidates if identity[1]==('0::/'+'/'.join(p)+'\n').encode()]
+            if not matches:
+                return None,None
+            parts, = matches
         with open('/proc/self/mountinfo','rb') as info:
             row, = [line.split() for line in info if b' - cgroup2 ' in line]
         require(row[3:5]==[b'/',b'/sys/fs/cgroup'])
@@ -75,7 +91,11 @@ def live_pair(ident,pid):
             leaf = folder(part,leaf)
             require(mount(leaf)==row[0])
         pair = controller(leaf,'memory.max'),controller(leaf,'memory.swap.max')
-        require(member(proc)==identity)
+        if pid is None:
+            if b'memory' not in read_at(leaf,'cgroup.subtree_control').split():
+                return None,None
+        else:
+            require(member(proc)==identity)
         return pair
 
 def version(selected):
@@ -93,6 +113,8 @@ def version(selected):
     if state['Running']:
         require(pid>0 and not stamp.startswith('0001-'))
     host = item['HostConfig']
+    if not dispatched and (host.get('CgroupParent') or host.get('Runtime') not in (None,'','runc')):
+        unsupported()
     stored = host['Memory'],host['MemorySwap']
     require(all(type(v) is int and -1<=v<2**53 for v in stored))
     return (status,pid,stamp),stored
@@ -100,16 +122,16 @@ def version(selected):
 def classify(ack,stored,live,stable,running):
     if stored!=wanted:
         return 'persistence'
-    if not ack:
-        return 'uncertain-stored'
     if not stable:
         return 'uncertain'
+    if not ack:
+        return 'uncertain-stored'
     if any(actual is not None and actual!=target for actual,target in zip(live,limits)):
         return 'contradiction'
     return 'enforced' if running and live==limits else 'stored'
 
 def change(selected,prior):
-    if inventory(name).get(name)!=selected:
+    if inventory(name).get(name)!=selected or selected is None:
         return 'conflict'
     ident,labels = selected
     if labels.get(label+'memory-swap')!=str(choice):
@@ -117,18 +139,31 @@ def change(selected,prior):
     run,old = prior
     if old!=(0,0) and old[1]!=total:
         return 'unsupported'
-    if run[0] in ('running','paused'):
-        try:
+    restriction = False
+    failed = False
+    try:
+        if run[0] in ('running','paused'):
             existing = live_pair(ident,run[1])
-        except Exception:
-            return 'unsupported'
-        if None in existing or (total==-1 and existing[1]!='max'):
-            return 'unsupported'
+            restriction = total==-1 and existing[1]!='max'
+        else:
+            existing = live_pair(ident,None)
+        restriction = restriction or None in existing
+    except FileNotFoundError:
+        restriction = run[0] in ('created','exited')
+        failed = not restriction
+    except Exception:
+        failed = True
     # Engine has no conditional update. Exclusive ownership and the shared
     # lock exclude cooperating writers, with a final check for observed drift.
+    if inventory(name).get(name)!=selected:
+        return 'conflict'
     current = version(selected)
     if current!=prior:
         return 'conflict'
+    if failed:
+        return 'preflight'
+    if restriction:
+        return 'unsupported'
     ack = False
     try:
         body = json.dumps(dict(Memory=memory,MemorySwap=total)).encode()
@@ -139,6 +174,7 @@ def change(selected,prior):
             raise
     # A rejected or interrupted update can leave only one half changed.
     # Attempt independent readbacks even after errors. Never retry or undo.
+    observed = None
     stored = None
     live = (None,None)
     stable = False
@@ -147,9 +183,9 @@ def change(selected,prior):
         stable = observed==run
     except Exception:
         pass
-    if run[0] in ('running','paused'):
+    if observed is not None and observed[0] in ('running','paused'):
         try:
-            live = live_pair(ident,run[1])
+            live = live_pair(ident,observed[1])
         except Exception:
             pass
     try:
@@ -161,12 +197,16 @@ def change(selected,prior):
 
 def apply():
     page = os.sysconf('SC_PAGE_SIZE')
+    # On these 64-bit kernels every safe-integer byte count is below
+    # PAGE_COUNTER_MAX pages. Avoid unverified 32-bit max sentinels.
+    if os.uname().machine not in ('x86_64','aarch64'):
+        return 'unsupported'
     if (engine['memoryLimit'] is not True or engine['swapLimit'] is not True or
             memory<6*1024*1024 or memory%page or
             (total!=-1 and (total<memory or total%page))):
         return 'unsupported'
-    selected = inventory(name)[name]
-    prior = version(selected)
+    selected = inventory(name).get(name)
+    prior = version(selected) if selected else None
     with locked(name):
         return change(selected,prior)
 
