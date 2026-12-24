@@ -254,16 +254,16 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.requireInstance('example')).rejects.toMatchObject({
-      name: 'LxdAmbientInstanceNotFoundError',
-      instanceName: 'example',
-    });
     const error: unknown = await driver
       .requireInstance('example')
       .catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
+      name: 'LxdAmbientInstanceNotFoundError',
+      instanceName: 'example',
+    });
     expect(error).toBeInstanceOf(LxdAmbientInstanceNotFoundError);
     expect(error).not.toHaveProperty('project');
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it('rejects malformed inventory without a follow-up request', async () => {
@@ -297,15 +297,15 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await expect(driver.get('example')).rejects.toMatchObject({
+    const error: unknown = await driver.get('example').catch((reason: unknown) => reason);
+    expect(error).toMatchObject({
       name: 'LxdAmbientWrongInstanceTypeError',
       instanceName: 'example',
       actualType: 'virtual-machine',
     });
-    const error: unknown = await driver.get('example').catch((reason: unknown) => reason);
     expect(error).toBeInstanceOf(LxdAmbientWrongInstanceTypeError);
     expect(error).not.toHaveProperty('project');
-    expect(calls).toHaveLength(2);
+    expect(calls).toHaveLength(1);
   });
 
   it('returns inventory without inventing an instance identity', async () => {
