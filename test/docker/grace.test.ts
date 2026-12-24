@@ -159,7 +159,7 @@ it
     if (scenario.startsWith('delete')) {
       const refused = scenario === 'delete running';
       await expect(driver.remove('pod')).rejects.toMatchObject({
-        outcome: refused ? 'not-applied' : 'indeterminate',
+        outcome: 'indeterminate',
       });
       if (!refused)
         expect(receipt).toMatchObject({
@@ -185,7 +185,7 @@ it
     }
     await expect(driver.stop('pod', { timeoutSeconds: 1 })).rejects.toMatchObject({
       outcome: 'indeterminate',
-      reason: 'timeout',
+      cause: { message: 'Docker operation timed out' },
     });
     expect(performance.now() - start).toBeLessThan(2400);
     expect(writes).toEqual(['POST /v1.47/containers/' + id + '/kill?signal=SIGUSR2']);

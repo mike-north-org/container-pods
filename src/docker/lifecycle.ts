@@ -165,7 +165,11 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       if (phase === 'refused' && verb === 'start' && receipt.status === 304)
         throw structuredRefusal(Error('Engine reported already started'));
       if (phase === 'sent' || phase === 'acknowledged') {
-        throw Error('Docker mutation did not complete');
+        throw Error(
+          receipt.reason === 'timeout'
+            ? 'Docker operation timed out'
+            : 'Docker mutation did not complete',
+        );
       }
     }
     throw new DockerTransportError();

@@ -56,6 +56,16 @@ it('accepts an attributable pre-effect Engine refusal as failed', async () => {
   });
   expect(exec).toHaveBeenCalledTimes(1);
 });
+it('retains fixed timeout evidence after a dispatched stop', async () => {
+  const exec = vi.fn(() => receipt({ phase: 'sent', reason: 'timeout' }));
+  await expect(
+    dockerLifecycle({ ...config, exec }).stop('pod', { timeoutSeconds: 1 }),
+  ).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: { message: 'Docker operation timed out' },
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
 it('rejects unsafe create inputs and denied launch before Exec', async () => {
   const exec = vi.fn(() => receipt(false));
   const d = dockerLifecycle({ ...config, exec, canStart: () => false });

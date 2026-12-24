@@ -52,6 +52,7 @@ it('retains the exact executor rejection after a creation deadline', async () =>
       outcome: 'indeterminate',
       cause: { message: 'LXD operation timed out', cause: reason },
     });
+    expect(((error as Error).cause as Error).cause).toBe(reason);
   } finally {
     timeout.mockRestore();
   }
