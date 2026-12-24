@@ -46,9 +46,9 @@ function guarded<T extends ReturnType<typeof dockerLifecycle>>(
 }
 const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  const deferred = [21, 22, 27, 28];
-  // No pinned IPv4, TUN or archive failure injection.
-  const unsupported = [17, 18, 26];
+  const deferred = [27, 28];
+  // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
+  const unsupported = [17, 18, 21, 22, 26];
   const fabricated = [7, 14, 15, 19];
   expect(
     [...cases, ...unsupported, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort(),
@@ -85,7 +85,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
       namespace: 'case' + String(number),
       dockerd: '/opt/pod-engine/usr/bin/dockerd',
       authorize: () => ({ local: true, exclusive: true, quiescent: true }),
-      command: ['/fixture', 'exit'],
+      command: ['/fixture', number === -3 ? 'cache' : 'exit'],
       stopSignal: 'USR1' as const,
       timeoutSeconds: 5,
       canStart: () => true,
@@ -99,7 +99,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
       ...[pod, argv, settings]: Parameters<PodDriver['exec']>
     ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
-    const driver = guarded(Object.assign(dockerLifecycle(config), dockerObservations(config), { exec: guest }));
+    const driver = guarded(
+      Object.assign(dockerLifecycle(config), dockerObservations(config), { exec: guest }),
+    );
     let count = 0;
     const fenced = {
       driver: guarded(
@@ -145,11 +147,23 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
             (await readFile(path + '/cpu.stat', 'utf8')).match(/^usage_usec (\d+)$/m)?.[1] ??
               'invalid',
           ) * 1000n;
+        const memory = async () => Number(await readFile(path + '/memory.current', 'utf8'));
+        // Wait for dirty file pages to reach the inactive file list. A
+        // working-set calculation would subtract these charged bytes.
+        const inactive = async () =>
+          Number(
+            (await readFile(path + '/memory.stat', 'utf8')).match(/^inactive_file (\d+)$/m)?.[1],
+          );
+        for (let i = 0; i < 100 && (await inactive()) < 8 * 1024 ** 2; i++) await delay(20);
+        expect(await inactive()).toBeGreaterThanOrEqual(8 * 1024 ** 2);
+        const first = await memory();
         const before = await cpu();
         const sample = await driver.samples(name);
         expect(sample.cpuNanoseconds).toBeGreaterThanOrEqual(before);
         expect(sample.cpuNanoseconds).toBeLessThanOrEqual(await cpu());
-        expect(sample.memoryBytes).toBeGreaterThan(0);
+        const last = await memory();
+        expect(sample.memoryBytes).toBeGreaterThanOrEqual(Math.min(first, last));
+        expect(sample.memoryBytes).toBeLessThanOrEqual(Math.max(first, last));
         expect(Object.keys(sample).sort()).toEqual(['cpuNanoseconds', 'memoryBytes']);
         // Alter only the evidence in the actual helper, retaining the live
         // identity, lock and stats requests.
@@ -163,19 +177,15 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
               }),
           }).samples(name);
         const decode = '    return counters(stats,ident,name,token)';
-        // Compare the exact byte count from the same Engine response.
-        const recorded = '/run/pod-private/sample';
-        const measured = await fault(
-          decode,
-          "    open('" + recorded + "','w').write(str(stats['memory_stats']['usage']))\n",
-        );
-        expect(measured.memoryBytes).toBe(Number(await readFile(recorded, 'utf8')));
+        expect(
+          await fault('        handle = os.pidfd_open', '        raise ProcessLookupError()\n'),
+        ).toEqual({});
         expect(
           await fault(
             decode,
             "    stats.update(cpu_stats={'cpu_usage':{'total_usage':0}},memory_stats={'usage':0})\n",
           ),
-        ).toEqual({ memoryBytes: 0 });
+        ).toEqual({});
         expect(
           await fault(decode, "    stats.pop('cpu_stats'); stats.pop('memory_stats')\n"),
         ).toEqual({});
@@ -201,11 +211,52 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
             "    after['State']['StartedAt']='2000-01-01T00:00:00Z'\n",
           ),
         ).rejects.toThrow();
+        // Bypass the cooperating lock to change runs between the two reads.
+        const dir = await mkdtemp('/run/sample-');
+        try {
+          const result = expect(
+            fault(
+              '    after = read_engine',
+              `    open('${dir}/ready','w').close()
+    while not os.path.exists('${dir}/go'): time.sleep(0.01)
+`,
+            ),
+          ).rejects.toThrow();
+          for (let i = 0; i < 300; i++) {
+            try {
+              await access(dir + '/ready');
+              break;
+            } catch {
+              await delay(10);
+            }
+          }
+          await access(dir + '/ready');
+          cli('restart', physical);
+          await writeFile(dir + '/go', '');
+          await result;
+        } finally {
+          await rm(dir, { recursive: true, force: true });
+        }
         await driver.pause(name);
         expect(await driver.samples(name)).toEqual({});
         await driver.resume(name);
         await driver.stop(name, { timeoutSeconds: 5 });
         expect(await driver.samples(name)).toEqual({});
+        const expectedInstanceId = (await driver.get(name))?.instanceId;
+        if (!expectedInstanceId) throw Error('Missing original');
+        await driver.remove(name);
+        const observe = dockerObservations(config);
+        await expect(observe.samples(name, { expectedInstanceId })).rejects.toBeInstanceOf(
+          PodReplacedError,
+        );
+        await driver.launch(image, name);
+        const actualInstanceId = (await driver.get(name))?.instanceId;
+        expect(actualInstanceId).toBeTruthy();
+        await expect(observe.samples(name, { expectedInstanceId })).rejects.toMatchObject({
+          name: 'PodReplacedError',
+          expectedInstanceId,
+          actualInstanceId,
+        });
       } else if (number === -1) {
         // Pause inside the first creator's critical section. Engine name
         // uniqueness alone cannot make the second helper observe contention.
