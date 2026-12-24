@@ -1,6 +1,7 @@
 /**
  * Real lifecycle contract on each disposable Engine image store.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ * @see https://github.com/moby/moby/blob/v27.5.1/container/view.go#L328-L384
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
@@ -182,6 +183,47 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           outcome: 'not-applied',
           cause: expect.any(RangeError) as unknown,
         });
+        // The compact map fits inspect, but the unbound ports alone expand
+        // into enough summary rows to make a named lookup unreadable.
+        const token = 'x'.repeat(375000);
+        let mapBytes = 1,
+          summaryBytes = 1;
+        for (let port = 1; port <= 56000; port++) {
+          for (const protocol of ['tcp', 'udp']) {
+            mapBytes += JSON.stringify(String(port) + '/' + protocol).length + 4; // colon, {}, separator
+            summaryBytes += JSON.stringify({ PrivatePort: port, Type: protocol }).length + 1;
+          }
+        }
+        expect(mapBytes + token.length).toBeLessThan(2 * 1024 ** 2);
+        expect(summaryBytes + token.length).toBeGreaterThan(4 * 1024 ** 2);
+        let probes = 0;
+        const exposed = dockerLifecycle({
+          ...config,
+          exec: (req) => {
+            // Never attempt to instantiate this configuration, even on regression.
+            if (++probes !== 1) throw Error('Unexpected create dispatch');
+            return connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a
+                  .replace(
+                    "    config = image['Config']",
+                    `    config = image['Config']
+    config['ExposedPorts']={str(p)+'/'+proto:{} for p in range(1,56001) for proto in ('tcp','udp')}`,
+                  )
+                  .replace(
+                    '    summary_bytes =',
+                    '    require(inspect_bytes<=LIMIT//2)\n    summary_bytes =',
+                  ),
+              ),
+            });
+          },
+        });
+        await expect(exposed.create(image, name, { metadata: { token } })).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
+        });
+        expect(probes).toBe(1);
         const limited = dockerLifecycle({
           ...config,
           exec: (req) =>

@@ -39,6 +39,12 @@ def mutate(path,method,payload=b'',expected=204):
     acknowledged = True
     return result
 
+# Named inventory also reads a summary after start. With no published
+# bindings each exposed port contributes one private row. Budget the largest
+# port number, longest supported protocol and a separator for every row.
+# https://github.com/moby/moby/blob/v27.5.1/container/view.go#L328-L384
+port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
+
 def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
@@ -72,7 +78,12 @@ def create():
     require(argv and argv[0])
     # Include inherited labels and configuration, and argv repeated in Path/Args.
     # Leave room for daemon-generated fields and HTTP framing.
-    fits = fits_metadata(dict(request['entries'])) and inspect_size([dict(config,**body),argv])<=LIMIT//2
+    exposed = config.get('ExposedPorts') or {}
+    require(type(exposed) is dict)
+    inspect_bytes = inspect_size([dict(config,**body),argv])
+    summary_bytes = inspect_size(dict(Labels=labels,Command=' '.join(argv),Ports=[]))
+    summary_bytes += len(exposed)*port_row_bytes
+    fits = fits_metadata(dict(request['entries'])) and max(inspect_bytes,summary_bytes)<=LIMIT//2
     if action=='image-budget':
         return digest if fits else 'too-large'
     require(fits)
