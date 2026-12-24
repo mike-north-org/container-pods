@@ -5,7 +5,7 @@ import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
 import { DockerMutationError } from './mutation.js';
 import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
-import { dispatch, DockerTransportError, nodePath, option } from './transport.js';
+import { dispatch, DockerTransportError, option } from './transport.js';
 
 function fullId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -126,11 +126,12 @@ class UncertainExec extends DockerMutationError {
 }
 
 /**
- * The caller trusts the guest interpreter, libraries, loader environment
- * and guest processes to preserve the supervisor and its private descriptors.
- * The observed Engine PID belongs to the supervisor. It relays child bytes
- * and exits with the child status only after both outputs drain. A terminal
- * uses an inner PTY without a separate controlling session.
+ * Return the exit status and the bytes delivered by the Engine. If a
+ * background process keeps output open for more than two seconds after the
+ * command exits, the Engine can cut the stream. Bytes can be lost even when
+ * the exit status is normal. The Engine emits exec_die after its stream wait,
+ * so the interval between that event and EOF cannot identify a cutoff.
+ *
  * Trust the direct Engine to return this registration. Inspect cannot
  * distinguish substitutions with identical visible fields but different
  * environment, working directory or inherited user.
@@ -140,19 +141,10 @@ class UncertainExec extends DockerMutationError {
  * a queued launch. The helper watchdog starts inside Python and its termination
  * leaves the guest outcome indeterminate, proving neither signal nor cancellation.
  * Input and combined output each share a 4 MiB control frame with base64 overhead.
+ * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @internal
  */
-export function dockerAdmission(
-  input: Scope & {
-    /** Absolute trusted guest Python 3.10+ interpreter path. */
-    guestPython: string;
-    /** Maximum wait for inherited descriptors after observing child exit. */
-    drainTimeoutMs: number;
-  },
-) {
-  const guestPython = nodePath(input, 'guestPython'),
-    drainTimeoutMs = option(input, 'drainTimeoutMs');
-  if (!positive(drainTimeoutMs)) throw TypeError('Invalid guest drain deadline');
+export function dockerAdmission(input: Scope) {
   const { base, connection, authorize } = bindScope(input);
   return async (
     name: string,
@@ -175,8 +167,6 @@ export function dockerAdmission(
         initPid: run.initPid,
         startedAt: run.startedAt,
         ...io,
-        guestPython,
-        drainTimeoutMs,
         argv,
         action: 'admission',
       });
@@ -194,7 +184,7 @@ export function dockerAdmission(
       if (stdoutBytes && stderrBytes) {
         if (
           Object.keys(r).length === 9 &&
-          r.phase === 'completed' &&
+          r.phase === 'exited' &&
           r.instanceId === expected &&
           fullId(r.execId) &&
           positive(r.pid) &&

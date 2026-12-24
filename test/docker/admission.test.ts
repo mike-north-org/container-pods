@@ -1,6 +1,7 @@
 /**
  * Real ExecCreate and attached ExecStart against each hosted Linux store.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
 import { execFileSync } from 'node:child_process';
@@ -52,8 +53,6 @@ it
     'terminal registration',
     'binary',
     'descendant',
-    'missing trailer',
-    'drained descendant',
     'raw',
     'diagnostic',
     'late diagnostic',
@@ -77,8 +76,6 @@ it
     throw Error('Hosted Engine required');
   const dir = await mkdtemp('/run/admission-');
   const config = {
-    guestPython: '/usr/bin/python3.12',
-    drainTimeoutMs: 1000,
     socket,
     python,
     daemonId,
@@ -147,8 +144,8 @@ it
 def inspect_exec(`,
               )
               .replace(
-                '        guest_code = finish()',
-                `        guest_code = finish()
+                '        finish()',
+                `        finish()
         open('${dir}/eof','w').close()`,
               )
               .replace(
@@ -201,35 +198,12 @@ def inspect_exec(`,
       });
       return;
     }
-    if (scenario === 'drained descendant') {
-      const result = await dockerAdmission({ ...config, drainTimeoutMs: 8000 })(name, run, [
-        '/fixture',
-        'descendant',
-      ]);
-      expect(result).toMatchObject({ stdout: 'prefixsuffix', exitCode: 0 });
-      return;
-    }
-    if (scenario === 'missing trailer') {
-      // Remove exactly the supervisor trailer at a valid Engine boundary.
-      const exec = instrument(
-        '        code = decode_guest(',
-        '        del wire[0][-45:]\n        code = decode_guest(',
-      );
-      await expect(
-        dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'printf ok']),
-      ).rejects.toMatchObject({
-        outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.from('ok') },
-      });
-      return;
-    }
     if (scenario === 'descendant') {
       // The direct process exits while a child retains the output descriptor
       // beyond the pinned monitor's two-second stream wait.
-      await expect(invoke(name, run, ['/fixture', 'descendant'])).rejects.toMatchObject({
-        outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.from('prefix') },
-      });
+      const result = await invoke(name, run, ['/fixture', 'descendant']);
+      expect(result).toMatchObject({ exitCode: 0, signal: null, stdout: 'prefix', stderr: '' });
+      expect(result.stdoutBytes).toEqual(Buffer.from('prefix'));
       return;
     }
     if (scenario === 'binary') {
@@ -274,7 +248,7 @@ def inspect_exec(`,
         dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed']),
       ).rejects.toMatchObject({
         outcome: 'indeterminate',
-        untrusted: { stdout: Buffer.from('ok') },
+        untrusted: { stdout: Buffer.from('okexec attach failed: fault\r\n') },
       });
       return;
     }
@@ -330,12 +304,6 @@ def inspect_exec(`,
       const key = await marker(dir + '/pid');
       expect(inspect('exec/' + key)).toMatchObject({ Running: true, ContainerID: id });
       await failure;
-      // The helper can reject the missing trailer before the delayed write
-      // reaches the router and causes its independent failure status.
-      for (let i = 0; i < 200; i++) {
-        if (!(inspect('exec/' + key) as { Running: boolean }).Running) break;
-        await delay(20);
-      }
       expect(inspect('exec/' + key)).toMatchObject({ Running: false, ExitCode: 126 });
       return;
     }

@@ -1,10 +1,9 @@
 /** Attached Engine admission within the same lock domain as lifecycle transitions. */
-import { supervisorSource } from './supervisor-source.js';
 import { attachmentSource } from './attachment-source.js';
 import { scopePrelude } from './scope-source.js';
 
 /**
- * Hold the lock through live admission or confirmed fast completion. Only
+ * Hold the lock through live admission or verified fast exit. Only
  * independent terminal evidence and attributable output yield a guest result.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @internal
@@ -68,9 +67,7 @@ def register(stack,selected,ended):
     require(running(selected)==run)
     subscription,events = subscribe(stack,ident)
     require(running(selected)==run)
-    argv = [request['guestPython'],'-I','-S','-B','-c',${JSON.stringify(supervisorSource)},
-            'tty' if request['tty'] else 'pipes',str(request['drainTimeoutMs'])]+request['argv']
-    body = dict(Cmd=argv,AttachStdout=True,AttachStderr=True,
+    body = dict(Cmd=request['argv'],AttachStdout=True,AttachStderr=True,
                 AttachStdin='input' in request,Tty=request['tty'],Env=request['env'],
                 WorkingDir=request['cwd'],User=request['user'])
     try:
@@ -97,27 +94,27 @@ def register(stack,selected,ended):
     client, attachment = start_exec(stack,exec_id)
     finish = pump(client,attachment,body['Tty'],outputs,ended)
     live = None
-    def complete():
+    def collect_exit():
         # EOF alone can mean a failed start. Never extend the node deadline
         # when bounding the remaining event and terminal-inspection wait.
         ended.wait()
         remaining = signal.getitimer(signal.ITIMER_REAL)[0]
         require(remaining>0)
         signal.setitimer(signal.ITIMER_REAL,min(remaining,5))
-        guest_code = finish()
+        finish()
         subscription.settimeout(min(4,remaining))
         observed = witness(events,ident,exec_id,subscription)
         terminal = inspect_exec(exec_id,ident)
         code = terminal['ExitCode']
         require(not terminal['Running'] and type(code) is int and 0<=code<=255)
         require(terminal['Pid']>0 and (live is None or terminal['Pid']==live))
-        require(code==observed==guest_code)
+        require(code==observed)
         if live is None:
             require(running(selected)==run)
-        return dict(phase='completed',instanceId=ident,execId=exec_id,pid=terminal['Pid'],
+        return dict(phase='exited',instanceId=ident,execId=exec_id,pid=terminal['Pid'],
                     initPid=run[0],startedAt=run[1],exitCode=code,**captured())
 
-    # Positive PID evidence permits releasing the lock before completion.
+    # Positive PID evidence permits releasing the lock before exit.
     # Short commands instead prove their entire result under the lock.
     while True: # admission
         details = inspect_exec(exec_id,ident)
@@ -126,9 +123,9 @@ def register(stack,selected,ended):
             require(details['ExitCode'] is None)
             live = pid
             require(running(selected)==run)
-            return complete
+            return collect_exit
         if ended.is_set() or details['ExitCode'] is not None:
-            return complete()
+            return collect_exit()
         ended.wait(0.01)
 
 def admit():

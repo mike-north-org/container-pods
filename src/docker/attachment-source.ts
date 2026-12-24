@@ -4,15 +4,12 @@
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/server/router/container/exec.go
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  */
-import { decoderSource } from './supervisor-source.js';
 /** Python attachment and event decoders shared by fast and live exits. @internal */
-export const attachmentSource =
-  decoderSource +
-  String.raw`
+export const attachmentSource = String.raw`
 import base64
 from threading import Thread, Event
 
-def drain(stream,tty,outputs,encoded=False):
+def drain(stream,tty,outputs):
     # Leave room for base64, identities and the receipt in the control frame.
     remaining = 3*(LIMIT//4)-4096
     while True:
@@ -34,10 +31,6 @@ def drain(stream,tty,outputs,encoded=False):
         remaining -= len(data)
         require(remaining>=0)
         outputs[channel].extend(data)
-    if not encoded:
-        check_diagnostic(outputs)
-
-def check_diagnostic(outputs):
     # The pinned router uses a background context. After successful task
     # creation the only non-detach error is wrapped with this diagnostic.
     # Even a guest imitation or a truncated prefix makes attribution unsafe.
@@ -94,10 +87,9 @@ def pump(client,stream,tty,outputs,ended):
         except OSError:
             client.shutdown(socket.SHUT_RDWR)
     clean = Event()
-    wire = [bytearray(),bytearray()]
     def receive():
         try:
-            drain(stream,tty,wire,True)
+            drain(stream,tty,outputs)
             clean.set()
         except (OSError,ValueError):
             pass
@@ -107,14 +99,9 @@ def pump(client,stream,tty,outputs,ended):
     sender = Thread(target=feed,daemon=True)
     sender.start()
     def finish():
-        # A decoded prefix stays untrusted on every failure, including an
-        # incomplete trailer or a router write after the supervisor exited.
-        code = decode_guest(wire[0],outputs,tty)
-        require(clean.is_set() and not wire[1])
-        check_diagnostic(outputs)
+        require(clean.is_set())
         sender.join()
         require(sent.is_set())
-        return code
     return finish
 
 def captured():
