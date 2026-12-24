@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { parseAmbientExactInventory } from '../../src/lxd/inventory.js';
+import { LxdAmbientWrongInstanceTypeError } from '../../src/index.js';
 
 describe('ambient exact inventory', () => {
   it('selects the exact name and leaves identity absent', () => {
@@ -13,6 +14,17 @@ describe('ambient exact inventory', () => {
   });
 
   it('does not attach a reported project to an ambient wrong-type error', () => {
+    let caught: unknown;
+    try {
+      parseAmbientExactInventory(
+        JSON.stringify([{ name: 'example', type: 'virtual-machine', project: 'chosen' }]),
+        'example',
+      );
+    } catch (error) {
+      caught = error;
+    }
+    expect(caught).toBeInstanceOf(LxdAmbientWrongInstanceTypeError);
+    expect(caught).not.toHaveProperty('project');
     expect(() =>
       parseAmbientExactInventory(
         JSON.stringify([{ name: 'example', type: 'virtual-machine', project: 'chosen' }]),
