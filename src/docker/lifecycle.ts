@@ -10,6 +10,8 @@ import {
 } from '../pod-driver.js';
 import { isPodName } from '../pod-name.js';
 import {
+  expected,
+  checkSelection,
   requireAuthority,
   DockerUnsupportedError,
   DockerIndeterminateError,
@@ -43,17 +45,6 @@ function seconds(value: unknown) {
   check(typeof value === 'number' && Number.isSafeInteger(value) && value > 0);
   return value;
 }
-function expected(options?: PodIdentityOptions) {
-  if (options === undefined) return undefined;
-  check(typeof options === 'object' && !types.isProxy(options));
-  if (!Object.hasOwn(options, 'expectedInstanceId')) {
-    check(!('expectedInstanceId' in options));
-    return undefined;
-  }
-  const id = option(options, 'expectedInstanceId');
-  check(typeof id === 'string');
-  return id;
-}
 /** Snapshot dense own argv without invoking caller methods. */
 function command(value: unknown) {
   if (value === 'image') return value;
@@ -83,12 +74,15 @@ function forceOptions(o?: ForceOptions) {
   };
 }
 type Methods = {
+  [K in 'create' | 'launch']: (
+    image: string,
+    name: string,
+    o?: PodIdentityOptions,
+  ) => Promise<void>;
+} & {
   forceStop: (name: string, o?: ForceOptions) => Promise<void>;
   forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
-} & Pick<
-  PodDriver,
-  'create' | 'launch' | 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'
->;
+} & Pick<PodDriver, 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'>;
 function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
@@ -185,7 +179,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     }
     throw new DockerTransportError();
   }
-  async function create(image: string, name: string) {
+  async function create(image: string, name: string, id?: string) {
     check(
       typeof image === 'string' &&
         image.length <= 255 &&
@@ -193,7 +187,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', undefined, { image, argv, signal, memorySwap });
+    return write(name, 'create', id, { image, argv, signal, memorySwap });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
@@ -201,7 +195,13 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await fence(name);
       return write(name, verb, id, { timeout });
     }
-    const observed = await dispatch(connection, { ...base, action: 'identity', name });
+    const observed = await dispatch(connection, {
+      ...base,
+      action: 'identity',
+      name,
+      expected: id,
+    });
+    checkSelection(observed, id);
     check(observed === null || canonical(observed));
     const actual = observed ?? undefined;
     if (id !== undefined && actual !== id) throw markLibraryError(new PodReplacedError(id, actual));
@@ -214,12 +214,13 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     await admit(name, 'start', id);
   }
   const methods: Methods = {
-    async create(image, name) {
-      await create(image, name);
+    async create(image, name, o) {
+      await create(image, name, expected(o));
     },
-    async launch(image, name) {
+    async launch(image, name, o) {
+      const target = expected(o);
       await fence(name);
-      const id = await create(image, name);
+      const id = await create(image, name, target);
       await finish(name, id);
     },
     async start(name, o) {

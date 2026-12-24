@@ -81,9 +81,6 @@ def transition():
     if verb=='create':
         require(selected is None)
         return create()
-    actual = selected[0] if selected else None
-    if 'expected' in request and request['expected']!=actual:
-        return dict(phase='preflight',replaced=actual)
     ident, labels = selected
     item = inspect(ident,labels)
     status = item['State']['Status']

@@ -76,9 +76,39 @@ if engine['status']!='observed' or engine['id']!=request['daemonId']:
     unsupported()
 partition = hashlib.sha256(engine['id'].encode()).hexdigest()
 
-# Readers that started without a lock must exclude first-writer overlap.
+# A grant or an earlier lookup cannot select a publication on behalf of
+# the lock holder. Every identity-bound operation passes through this gate.
+locked_name = None
 @contextmanager
 def locked(name):
+    global locked_name
+    with name_lock(name) as acquired:
+        if 'expected' in request:
+            require(acquired)
+        locked_name = name if acquired else None
+        try:
+            yield acquired
+        finally:
+            locked_name = None
+
+# Compare the very selection the operation consumes. Pre-lock probes and
+# post-delete checks do not describe the target of a pending write.
+def selection(target,selected):
+    if target==locked_name and not dispatched and 'expected' in request:
+        actual = selected[0] if selected else None
+        if actual!=request['expected']:
+            if action=='memory':
+                reply('conflict')
+            elif action in ('lifecycle','admission'):
+                reply(dict(phase='preflight',replaced=actual))
+            else:
+                reply(dict(replaced=actual))
+            sys.exit(0)
+    return {} if selected is None else {target:selected}
+
+# Readers that started without a lock must exclude first-writer overlap.
+@contextmanager
+def name_lock(name):
     key = partition+'.'+namespace.encode().hex()+'.'+name.encode().hex()
     path = hashlib.sha256(key.encode()).hexdigest()+'.lock'
     flags = os.O_NOFOLLOW | os.O_NONBLOCK
@@ -97,7 +127,7 @@ def locked(name):
         private(fd)
         try:
             fcntl.flock(fd, fcntl.LOCK_EX if writing else
-                       fcntl.LOCK_SH | (fcntl.LOCK_NB if action=='pending' else 0))
+                       fcntl.LOCK_SH | (fcntl.LOCK_NB if action=='pending' and 'expected' not in request else 0))
         except BlockingIOError:
             require(action=='pending')
             yield False
@@ -185,10 +215,10 @@ def inventory(target=None):
         rows = summaries({'label':claims+[label+'name='+target]})
         if item is None:
             require(not rows)
-            return {}
+            return selection(target,None)
         name,selected = checked(item)
         require(name==target and [row['Id'] for row in rows]==[selected[0]])
-        return {name:selected}
+        return selection(target,selected)
     found = {}
     seen = set()
     for filters in ({'label':claims},{'name':['^'+re.escape(prefix)]}):
@@ -217,6 +247,8 @@ def observe(name, expected=None, preflight=False):
         selected = inventory(name).get(name)
         require(expected is None or selected==expected)
         if selected is None:
+            if preflight and 'expected' in request:
+                return None
             require(not writing)
             return False if action=='pending' else None
         ident, labels = selected
