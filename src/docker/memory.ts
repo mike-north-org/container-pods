@@ -84,6 +84,9 @@ function evidence(receipt: unknown): SettingResult {
  * Live evidence requires a pidfd proving init survived the controller reads.
  * An empty parent cannot prove placement under daemon-wide overrides.
  * Failed updates may include the Engine error message as a non-enumerable, untrusted providerDiagnostic. Authorization exceptions remain available as cause.
+ * After ambiguity, establish quiescence and renew authority before explicitly
+ * reapplying the same pair with expectedInstanceId. This is another write.
+ * Only enforced confirms both stored and live limits. get cannot verify them.
  * A fixed combined total changes the swap allowance as memory changes.
  * @internal
  */
@@ -125,7 +128,8 @@ export function dockerApply(
       const failure = evidence(receipt);
       return failure.status === 'failed' ? { ...failure, providerDiagnostic } : evidence(null);
     } catch (error) {
-      // Caller exceptions carry no evidence of whether the update landed.
+      // Preserve caller diagnostics privately through the invocation boundary.
+      if (isExecutorRejection(error)) throw error;
       return evidence(
         finalizeMutationFailure(error, checkpoint).outcome === 'not-applied' ? 'preflight' : null,
       );

@@ -31,9 +31,8 @@ function request(value: number) {
   return r.value;
 }
 it('requires parser identity, a representable pair and fresh authority before dispatch', async () => {
-  const exec = vi.fn<(r: ExecRequest) => Promise<never>>(() =>
-    Promise.reject(Error('sensitive executor detail')),
-  );
+  const cause = Error('sensitive executor detail');
+  const exec = vi.fn<(r: ExecRequest) => Promise<never>>(() => Promise.reject(cause));
   const authorize = vi.fn(() => ({ exclusive: true, local: true, quiescent: true }));
   const apply = dockerApply({ ...config, exec, authorize });
   await expect(apply('pod', { ...request(64 * mib) })).rejects.toMatchObject({
@@ -59,14 +58,12 @@ it('requires parser identity, a representable pair and fresh authority before di
     error: 'Docker memory update not applied',
   });
   expect(exec).not.toHaveBeenCalled();
-  const result = await apply('pod', r, { expectedInstanceId });
-  expect(result.memoryMax).toEqual({
-    status: 'failed',
-    error: 'Docker memory update indeterminate',
-  });
-  expect(result.extensions?.memoryMax?.status).toBe('unsupported');
-  expect(result.cpuWeight?.status).toBe('unsupported');
-  expect(isApplyResultForRequest(result, r)).toBe(true);
+  const error: unknown = await apply('pod', r, { expectedInstanceId }).catch((e: unknown) => e);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
+  expect((error as Error).cause).toBe(cause);
+  expect(
+    [inspect(error), JSON.stringify(error), String(error), (error as Error).stack].join(''),
+  ).not.toContain(cause.message);
   expect(exec).toHaveBeenCalledTimes(1);
   const frame = Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '');
   expect(JSON.parse(frame.subarray(4).toString())).toMatchObject({

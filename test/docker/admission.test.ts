@@ -259,16 +259,18 @@ def inspect_exec(`,
       expect(r).toMatchObject({ stdout: 'ab', stderr: '', exitCode: 127, signal: null });
       return;
     }
+    const attach = "    try:\n        response(stream,streaming='attach')";
     if (scenario === 'mode mismatch') {
       const exec = instrument(
-        "response(stream,streaming='attach')",
-        "request['tty']=True\n    response(stream,streaming='attach')",
+        attach,
+        `    request['tty']=True\n    open('${dir}/mode','w').write('changed')\n${attach}`,
       );
       // The router has upgraded in multiplexed mode. Empty output alone
       // would be valid in either mode.
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 0']),
       ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      expect(await readFile(dir + '/mode', 'utf8')).toBe('changed');
       return;
     }
     if (scenario === 'late diagnostic') {
@@ -465,7 +467,7 @@ def inspect_exec(`,
     const record = "open('" + dir + "/registered','w').write(exec_id)";
     const anchor =
       scenario === 'unresolved'
-        ? "    response(stream,streaming='attach')"
+        ? attach
         : scenario === 'upgrade'
           ? '    while True: # admission'
           : '    client, attachment = start_exec(';
