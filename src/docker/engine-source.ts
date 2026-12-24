@@ -60,7 +60,7 @@ require(request['protocol']==1 and request['operation'] in ('inspect','scope'))
 class HttpError(Exception):
     """Expose only the validated final status."""
 
-def response(stream, array=False, expected=200, reuse=False):
+def response(stream, array=False, expected=200, reuse=False, streaming=None):
     closing = False
     remaining = LIMIT
     def line():
@@ -91,15 +91,26 @@ def response(stream, array=False, expected=200, reuse=False):
             require(colon and re.fullmatch(rb"[!#$%&'*+.^_\x60|~a-zA-Z0-9-]+",key))
             require(re.fullmatch(rb'[\t\x20-\x7e\x80-\xff]*',value))
             key = key.lower()
-            if key in (b'content-length',b'transfer-encoding',b'content-type',b'connection'):
+            if key in (b'content-length',b'transfer-encoding',b'content-type',b'connection',b'upgrade'):
                 require(key not in headers)
                 headers[key] = value.strip(b' \t').lower()
         closing |= any(token.strip()==b'close' for token in headers.get(b'connection',b'').split(b','))
         length = headers.get(b'content-length')
         coding = headers.get(b'transfer-encoding')
+        if code==101 and streaming=='attach':
+            require(headers.get(b'upgrade')==b'tcp' and headers.get(b'connection')==b'upgrade')
+            require(length is None and coding is None)
+            return
         if code>=200:
             break
         require(code!=101 and length is None and coding is None)
+    # Events are a live JSON stream: admission needs the successful headers,
+    # never a replay from history or a wait for the end of this response.
+    if streaming is not None:
+        require(streaming=='events' and code==200 and not closing)
+        require(coding==b'chunked' and length is None)
+        require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
+        return
     # RFC 9112 section 6.3: a 304 length describes the selected representation.
     if code==304:
         raise HttpError(code)
