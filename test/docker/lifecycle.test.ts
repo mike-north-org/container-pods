@@ -4,7 +4,8 @@
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
 import { execFileSync } from 'node:child_process';
-import { mkdtemp, rm, readdir, stat } from 'node:fs/promises';
+import { setTimeout as delay } from 'node:timers/promises';
+import { mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
 import { DockerUnsupportedError } from '../../src/docker/scope.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -98,25 +99,54 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
           physical,
         );
       if (number === -1) {
-        // Both creators reach the executor before either helper can publish.
-        let arrived = 0,
-          release = () => {};
-        const gate = new Promise<void>((resolve) => {
-          release = resolve;
-        });
-        const racing = dockerLifecycle({
-          ...config,
-          exec: async (request) => {
-            if (++arrived === 2) release();
-            await gate;
-            return connection.exec(request);
-          },
-        });
-        const results = await Promise.allSettled([
-          racing.create(image, name),
-          racing.create(image, name),
-        ]);
-        expect(results.filter((r) => r.status === 'fulfilled')).toHaveLength(1);
+        // Pause inside the first creator's critical section. Engine name
+        // uniqueness alone cannot make the second helper observe contention.
+        const dir = await mkdtemp('/run/creators-');
+        const waitFor = async (path: string) => {
+          for (let i = 0; i < 400; i++) {
+            try {
+              await access(dir + path);
+              return;
+            } catch {
+              await delay(10);
+            }
+          }
+          throw Error('Creator barrier not reached');
+        };
+        const creator = (anchor: string, insert: string) =>
+          dockerLifecycle({
+            ...config,
+            exec: (req) =>
+              connection.exec({
+                ...req,
+                args: req.args?.map((a) => a.replace(anchor, insert + anchor)) ?? [],
+              }),
+          });
+        const holder = creator(
+          'result = transition()',
+          "open('" +
+            dir +
+            "/held','w').close()\n            while not os.path.exists('" +
+            dir +
+            "/go'): time.sleep(0.01)\n            ",
+        );
+        const contender = creator(
+          'fcntl.flock(fd',
+          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                open('" +
+            dir +
+            "/blocked','w').close()\n            else:\n                raise ValueError()\n            ",
+        );
+        const attempts = [holder.create(image, name)];
+        try {
+          await waitFor('/held');
+          attempts.push(contender.create(image, name));
+          await waitFor('/blocked');
+        } finally {
+          await writeFile(dir + '/go', '');
+          const results = await Promise.allSettled(attempts);
+          await rm(dir, { recursive: true, force: true });
+          expect(results.map((r) => r.status)).toEqual(['fulfilled', 'rejected']);
+        }
         const first = (await driver.get(name))?.instanceId;
         if (!first) throw Error('Missing winner');
         expect(inspect()).toBe([first, binding, 'created', 0].join(' '));
