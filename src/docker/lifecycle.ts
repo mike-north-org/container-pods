@@ -64,18 +64,25 @@ function command(value: unknown) {
     return arg;
   });
 }
-type Methods = Pick<
+interface ForceOptions extends PodIdentityOptions {
+  /** Explicitly discard pending execs for this force operation. This cannot cancel
+   * daemon work. Reconcile before reuse or remove the publication permanently. */
+  discardPendingExecs?: boolean;
+}
+function forceOptions(o?: ForceOptions) {
+  return {
+    discardPendingExecs:
+      o !== undefined &&
+      Object.hasOwn(o, 'discardPendingExecs') &&
+      option(o, 'discardPendingExecs') === true,
+  };
+}
+type Methods = {
+  forceStop: (name: string, o?: ForceOptions) => Promise<void>;
+  forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
+} & Pick<
   PodDriver,
-  | 'create'
-  | 'launch'
-  | 'start'
-  | 'restart'
-  | 'stop'
-  | 'forceStop'
-  | 'pause'
-  | 'resume'
-  | 'remove'
-  | 'forceRemove'
+  'create' | 'launch' | 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'
 >;
 function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -168,6 +175,12 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
             throw new PodReplacedError(id, actual ?? undefined);
         } else {
+          if (receipt.reason === 'pending-exec')
+            throw new DockerMutationError(
+              'not-applied',
+              Error('Pending Docker exec'),
+              'pending-exec',
+            );
           if (receipt.reason === 'unsupported') throw new DockerUnsupportedError();
           if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')
             throw new DockerMutationError('indeterminate', new DockerTransportError());
@@ -244,7 +257,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await write(name, 'stop', expected(o), { timeout: seconds(option(o, 'timeoutSeconds')) });
     },
     async forceStop(name, o) {
-      await write(name, 'forceStop', expected(o));
+      await write(name, 'forceStop', expected(o), forceOptions(o));
     },
     async pause(name, o) {
       await write(name, 'pause', expected(o));
@@ -253,7 +266,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await write(name, 'remove', expected(o));
     },
     async forceRemove(name, o) {
-      await write(name, 'forceRemove', expected(o));
+      await write(name, 'forceRemove', expected(o), forceOptions(o));
     },
   };
   return {

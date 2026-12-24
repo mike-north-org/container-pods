@@ -38,6 +38,7 @@ it
   .skipIf(process.platform !== 'linux')
   .each([
     'race',
+    'unresolved',
     'upgrade',
     'replacement',
     'restart',
@@ -50,6 +51,7 @@ it
     'user',
     'terminal registration',
     'binary',
+    'descendant',
     'raw',
     'diagnostic',
     'late diagnostic',
@@ -192,6 +194,15 @@ def inspect_exec(`,
       expect(inspect('exec/' + (await marker(dir + '/registration')))).toMatchObject({
         Pid: 0,
         Running: false,
+      });
+      return;
+    }
+    if (scenario === 'descendant') {
+      // The direct process exits while a child retains the output descriptor
+      // beyond the pinned monitor's two-second stream wait.
+      await expect(invoke(name, run, ['/fixture', 'descendant'])).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        untrusted: { stdout: Buffer.from('prefix') },
       });
       return;
     }
@@ -388,15 +399,18 @@ def inspect_exec(`,
     }
     const record = "open('" + dir + "/registered','w').write(exec_id)";
     const anchor =
-      scenario === 'upgrade'
-        ? '    while True: # admission'
-        : '    client, attachment = start_exec(';
+      scenario === 'unresolved'
+        ? "    response(stream,streaming='attach')"
+        : scenario === 'upgrade'
+          ? '    while True: # admission'
+          : '    client, attachment = start_exec(';
     const barrier =
-      scenario === 'race' || scenario === 'upgrade'
+      scenario === 'unresolved' || scenario === 'race' || scenario === 'upgrade'
         ? "\n    while not os.path.exists('" + dir + "/go'): time.sleep(0.01)"
         : scenario === 'loss'
           ? '\n    os.kill(os.getpid(),9)'
           : '';
+    const die = scenario === 'unresolved' ? '\n    os._exit(1)' : '';
     let exited: Promise<unknown> | undefined;
     const exec: Exec =
       scenario === 'final'
@@ -419,10 +433,15 @@ def inspect_exec(`,
                 "exec_id = created['Id']",
                 "exec_id = created['Id']\n    " + record + '\n    run = (run[0]+1,run[1])',
               )
-            : instrument(anchor, '    ' + record + barrier + '\n' + anchor);
+            : instrument(anchor, '    ' + record + barrier + die + '\n' + anchor);
+    // Stall the Engine's request body read until the helper dies holding the lock.
     const result = dockerAdmission({
       ...config,
-      exec,
+      exec:
+        scenario === 'unresolved'
+          ? (req) =>
+              exec({ ...req, args: req.args?.map((a) => a.replace('+body)', '+body[:-1])')) })
+          : exec,
       timeoutMs: scenario === 'missing process' ? 3500 : 15000,
     })(name, run, argv);
     if (scenario === 'missing process') {
@@ -468,7 +487,7 @@ def inspect_exec(`,
     const registered = await marker(dir + '/registered');
     const state = (inspect('containers/' + id) as { State: { Pid: number; StartedAt: string } })
       .State;
-    if (scenario === 'race' || scenario === 'upgrade') {
+    if (scenario === 'race' || scenario === 'upgrade' || scenario === 'unresolved') {
       if (scenario === 'race')
         expect(inspect('exec/' + registered)).toMatchObject({
           Running: false,
@@ -487,15 +506,37 @@ def inspect_exec(`,
       const stop = queued.stop(name, { timeoutSeconds: 5 });
       expect(await marker(dir + '/queued')).toBe('blocked');
       await writeFile(dir + '/go', '');
-      await stop;
-      await driver.start(name);
+      await expect(stop).rejects.toMatchObject({ outcome: 'not-applied', reason: 'pending-exec' });
+      if (scenario === 'unresolved') {
+        expect(await completion).toBeNull();
+        expect(inspect('exec/' + registered)).toMatchObject({
+          Pid: 0,
+          Running: false,
+          ExitCode: null,
+        });
+        for (const call of [
+          () => driver.restart(name),
+          () => driver.forceStop(name),
+          () => driver.forceRemove(name),
+          () => driver.remove(name),
+          () => driver.start(name),
+        ])
+          await expect(call()).rejects.toMatchObject({
+            outcome: 'not-applied',
+            reason: 'pending-exec',
+          });
+        return;
+      }
     } else {
       for (let i = 0; i < 200 && (await driver.pendingOperations(name)).pending; i++)
         await delay(10);
       expect((await driver.pendingOperations(name)).pending).toBe(false);
       expect(inspect('exec/' + registered)).toMatchObject({ Running: true, ContainerID: id });
-      await driver.stop(name, { timeoutSeconds: 5 });
+      await expect(driver.stop(name, { timeoutSeconds: 5 })).rejects.toMatchObject({
+        reason: 'pending-exec',
+      });
     }
+    await driver.forceStop(name, { discardPendingExecs: true, expectedInstanceId: id });
     const proof = await completion;
     if (!proof) return;
     expect(proof).toMatchObject({
@@ -507,7 +548,11 @@ def inspect_exec(`,
     expect(proof.pid).toBeGreaterThan(0);
   } finally {
     const row = await driver.get(name);
-    if (row?.instanceId) await driver.forceRemove(name, { expectedInstanceId: row.instanceId });
+    if (row?.instanceId)
+      await driver.forceRemove(name, {
+        expectedInstanceId: row.instanceId,
+        discardPendingExecs: true,
+      });
     await rm(dir, { recursive: true, force: true });
   }
 });

@@ -12,6 +12,17 @@ static void finish(int signal_number) {
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    /* Keep the output pipe alive past the monitor's forced close. */
+    if (!strcmp(argv[1], "descendant")) {
+        if (write(1, "prefix", 6) != 6) return 9;
+        pid_t child = fork();
+        if (child < 0) return 10;
+        if (child == 0) {
+            sleep(5);
+            return write(1, "suffix", 6) == 6 ? 0 : 11;
+        }
+        return 0;
+    }
     /* Block on both output pipes before consuming a socket-sized input. */
     if (!strcmp(argv[1], "duplex")) {
         char buf[4096];
