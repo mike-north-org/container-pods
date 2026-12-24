@@ -36,7 +36,7 @@ it('snapshots literal argv before fresh authorization and never replays lost evi
       user: '100:200',
       cwd: '/work',
     }),
-  ).rejects.toMatchObject({ outcome: 'indeterminate' });
+  ).rejects.toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
   expect(exec).toHaveBeenCalledTimes(1);
   const wire = Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '');
   expect(JSON.parse(wire.subarray(4).toString())).toMatchObject({
@@ -89,5 +89,9 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
     exec: () => new Promise(() => {}),
     authorize: () => ({ local: true, exclusive: true, quiescent: true }),
   });
-  await expect(admit('pod', run, ['run'])).rejects.toMatchObject({ outcome: 'indeterminate' });
+  await expect(admit('pod', run, ['run'])).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    quiescent: false,
+    instanceId: id,
+  });
 });

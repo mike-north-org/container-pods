@@ -120,8 +120,14 @@ function bytes(value: unknown) {
 
 /** Partial output can include daemon diagnostics and is never a guest result. */
 class UncertainExec extends DockerMutationError {
-  constructor(readonly untrusted: { stdout: Buffer; stderr: Buffer }) {
-    super('indeterminate', new DockerTransportError());
+  /** This publication requires reconciliation before any new run grant. */
+  readonly quiescent = false;
+  constructor(
+    readonly instanceId: string,
+    cause: DockerTransportError,
+    readonly untrusted?: { stdout: Buffer; stderr: Buffer },
+  ) {
+    super('indeterminate', cause);
   }
 }
 
@@ -137,6 +143,10 @@ class UncertainExec extends DockerMutationError {
  * environment, working directory or inherited user.
  * Execute once in the selected run. The caller maintains stable socket, root
  * and daemon ownership and reconciles uncertainty before granting further writes.
+ * An indeterminate exec marks the publication non-quiescent (quiescent=false).
+ * Serialize grants with exec results. A prior grant cannot cover this result.
+ * Do not grant start, restart or resume until reconciled, even if PID 1 exited
+ * and the Engine cleared ExecIDs. A delayed ExecStart can still select a task.
  * The caller timer covers dispatch. The executor must honor cancellation before
  * a queued launch. The helper watchdog starts inside Python and its termination
  * leaves the guest outcome indeterminate, proving neither signal nor cancellation.
@@ -153,9 +163,11 @@ export function dockerAdmission(input: Scope) {
     settings: Settings = {},
   ) => {
     let result: unknown, run: Run, tty: boolean;
+    let publication: string | undefined;
     try {
       if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
       run = selection(selected);
+      publication = run.instanceId;
       const argv = snapshot(command);
       const io = options(settings);
       tty = io.tty;
@@ -171,10 +183,9 @@ export function dockerAdmission(input: Scope) {
         action: 'admission',
       });
     } catch (error) {
-      throw new DockerMutationError(
-        error instanceof DockerTransportError ? 'indeterminate' : 'not-applied',
-        error,
-      );
+      if (publication && error instanceof DockerTransportError)
+        throw new UncertainExec(publication, error);
+      throw new DockerMutationError('not-applied', error);
     }
     if (result && typeof result === 'object') {
       const r = result as Record<string, unknown>;
@@ -208,7 +219,10 @@ export function dockerAdmission(input: Scope) {
             exitCode: r.exitCode,
           };
         }
-        throw new UncertainExec({ stdout: stdoutBytes, stderr: stderrBytes });
+        throw new UncertainExec(expected, new DockerTransportError(), {
+          stdout: stdoutBytes,
+          stderr: stderrBytes,
+        });
       }
       if (Object.keys(r).length === 2) {
         if (r.phase === 'preflight') {
@@ -226,6 +240,6 @@ export function dockerAdmission(input: Scope) {
           throw new DockerMutationError('failed', Error('Engine refused exec registration'));
       }
     }
-    throw new DockerMutationError('indeterminate', new DockerTransportError());
+    throw new UncertainExec(run.instanceId, new DockerTransportError());
   };
 }

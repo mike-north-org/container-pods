@@ -124,7 +124,10 @@ function mutation<A extends unknown[]>(perform: (...args: A) => Promise<void>) {
  * Full-ID addressing requires caller serialization and stable socket and state
  * directory authority. Each write needs a fresh grant confirming locality,
  * exclusivity and quiescence. Reconcile indeterminate effects before granting
- * another mutation. Fences run outside the lock and may refuse either step.
+ * another mutation. An indeterminate exec invalidates earlier grants for
+ * this publication. Withhold start, restart and resume until reconciled.
+ * Callers must serialize grants because an already dispatched operation
+ * cannot be revoked by a later result. Fences run outside the lock and may refuse either step.
  * @internal
  */
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {

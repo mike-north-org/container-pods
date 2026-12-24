@@ -68,6 +68,11 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
       timeoutSeconds: 5,
       canStart: () => true,
     };
+    /**
+     * Docker returns only the bytes the Engine delivers. A background writer
+     * keeping output open more than two seconds after exit can cause stream
+     * cutoff and lost bytes even when the exit status is normal.
+     */
     const guest: PodDriver['exec'] = async (pod, argv, settings) =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
     const driver = guarded(Object.assign(dockerLifecycle(config), { exec: guest }));
