@@ -10,8 +10,133 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
+import { readFileSync } from 'node:fs';
 
 describe('ambient LXD CLI selection', () => {
+  it('documents the exact ambient argv emitted for inventory and lifecycle calls', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout:
+            request.args?.[0] === 'config' && request.args[1] === 'show' ? 'config: {}' : '[]',
+          stderr: '',
+        });
+      },
+    });
+    await driver.list();
+    await driver.get('example');
+    await driver.start('example');
+    await driver.restart('example');
+    await driver.pause('example');
+    await driver.stop('example', { timeoutSeconds: 12 });
+    await driver.forceStop('example');
+    await driver.remove('example');
+    await driver.forceRemove('example');
+    await driver.launch('images:alpine', 'example');
+    await driver.create('images:alpine', 'example');
+    await driver.createWithOptions('images:alpine', 'example', {
+      config: { 'user.label': 'value' },
+    });
+    await driver.getConfiguredEnvironment('example');
+    await driver.setMetadata('example', { 'user.label': 'value' });
+    await driver.setEnvironment('example', { LABEL: 'value' });
+    await driver.listDevices('example');
+    await driver.getPinnedIPv4('example', 'eth0');
+    await driver.addTunDevice('example');
+    await driver.addDiskDevice('example', 'disk', { source: '/src', target: '/dst' });
+    await driver.addProxyDevice('example', 'proxy', 8080);
+    await driver.import('/tmp/example.tar', 'example', 'pool');
+    await driver.exec('example', ['true']);
+    await driver.execTerminal('example', ['sh']);
+    await driver.exec('example', ['true'], { cwd: '/work', env: { LABEL: 'value' } });
+    const guide = readFileSync('docs/lxd-driver.md', 'utf8');
+    // The guide's complete command block is the contract, including order and executable.
+    const block = guide
+      .split(
+        'These calls use `example` as the instance name and show a 12-second timeout:\n\n```text\n',
+      )[1]
+      ?.split('\n```')[0];
+    expect(block).toBeDefined();
+    const lines = block?.split('\n') ?? [];
+    expect(calls).toHaveLength(24);
+    expect(lines).toHaveLength(calls.length + 1);
+    expect(lines.slice(0, -1)).toEqual(
+      calls.map((call) => [call.command, ...(call.args ?? [])].join(' ')),
+    );
+    await driver.export('example', '/tmp/example.tar');
+    expect(calls.at(-1)?.args?.[1]).toContain('lxc export --instance-only "$1" "$stage/archive"');
+    expect(calls).toHaveLength(25);
+    expect(calls.at(-1)?.command).toBe('sh');
+    expect(lines.at(-1)).toBe('lxc export --instance-only NAME STAGING_PATH');
+  });
+  it('rejects option-shaped operands and regex lookup names before dispatch', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      },
+      canStart: () => true,
+    });
+    for (const attempt of [
+      () => driver.get('example.test'),
+      () => driver.requireInstance('example.*'),
+      () => driver.get('-example'),
+      () => driver.launch('-image', 'example'),
+      () => driver.create('image', 'example', { config: { '-key': 'value' } }),
+      () => driver.setMetadata('example', { '-key': 'value' }),
+      () => driver.setEnvironment('example', { '-key': 'value' }),
+      () => driver.getPinnedIPv4('example', '-nic'),
+      () => driver.addProxyDevice('example', '-proxy', 8080),
+      () => driver.addDiskDevice('example', '-disk', { source: '/src', target: '/dst' }),
+      () => driver.addDiskDevice('example', 'disk', { source: '-src', target: '/dst' }),
+      () => driver.addDiskDevice('example', 'disk', { source: '/src', target: '-dst' }),
+      () => driver.import('-archive', 'example', 'pool'),
+      () => driver.import('archive', 'example', '-pool'),
+      () => driver.export('example', '-archive'),
+      () => driver.exec('example', ['true'], { cwd: '-dir' }),
+      () => driver.exec('example', ['true'], { env: { '-key': 'value' } }),
+    ]) {
+      await expect(attempt()).rejects.toBeInstanceOf(TypeError);
+    }
+    expect(calls).toEqual([]);
+  });
+  it.each(['launch', 'start', 'restart'] as const)(
+    '%s dispatches in the fence turn or after an asynchronous decision',
+    async (operation) => {
+      for (const decision of ['allow', 'deny', 'async'] as const) {
+        const calls: ExecRequest[] = [];
+        let resolveDecision!: (allowed: boolean) => void;
+        const pending = new Promise<boolean>((resolve) => {
+          resolveDecision = resolve;
+        });
+        const driver = createLxdDriver({
+          connection: { kind: 'ambient-cli' },
+          exec: (request) => {
+            calls.push(request);
+            return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+          },
+          canStart: () => (decision === 'async' ? pending : decision === 'allow'),
+        });
+        const result =
+          operation === 'launch' ? driver.launch('image', 'example') : driver[operation]('example');
+        expect(calls).toHaveLength(decision === 'allow' ? 1 : 0);
+        if (decision === 'deny') await expect(result).rejects.toThrow();
+        else {
+          if (decision === 'async') resolveDecision(true);
+          await result;
+          expect(calls).toHaveLength(1);
+        }
+      }
+    },
+  );
   it('uses one unscoped client invocation for each lifecycle operation', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
@@ -26,8 +151,8 @@ describe('ambient LXD CLI selection', () => {
     await driver.start('example');
     await driver.stop('example', { timeoutSeconds: 12 });
     expect(calls).toEqual([
-      { command: 'lxc', args: ['start', '--', 'example'] },
-      { command: 'lxc', args: ['stop', '--timeout', '12', '--', 'example'] },
+      { command: 'lxc', args: ['start', 'example'] },
+      { command: 'lxc', args: ['stop', 'example', '--timeout', '12'] },
     ]);
   });
 
@@ -47,10 +172,10 @@ describe('ambient LXD CLI selection', () => {
     await driver.forceStop('example');
     await driver.remove('example');
     expect(calls).toEqual([
-      { command: 'lxc', args: ['restart', '--', 'example'] },
-      { command: 'lxc', args: ['pause', '--', 'example'] },
-      { command: 'lxc', args: ['stop', '--force', '--', 'example'] },
-      { command: 'lxc', args: ['delete', '--', 'example'] },
+      { command: 'lxc', args: ['restart', 'example'] },
+      { command: 'lxc', args: ['pause', 'example'] },
+      { command: 'lxc', args: ['stop', 'example', '--force'] },
+      { command: 'lxc', args: ['delete', 'example'] },
     ]);
   });
 
@@ -130,12 +255,14 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    await driver.setMetadata('example', { 'user.one': 'a b=c', 'user.two': 'second' });
+    await driver.setMetadata('example', { 'user.one': 'a b=c', 'user.two': '-second' });
     await driver.addTunDevice('example');
+    await driver.addDiskDevice('example', 'disk', { source: '/src', target: '/dst' });
+    await driver.addProxyDevice('example', 'proxy', 8080);
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['config', 'set', 'example', 'user.one=a b=c', 'user.two=second'],
+        args: ['config', 'set', 'example', 'user.one=a b=c', 'user.two=-second'],
       },
       {
         command: 'lxc',
@@ -148,6 +275,33 @@ describe('ambient LXD CLI selection', () => {
           'unix-char',
           'source=/dev/net/tun',
           'path=/dev/net/tun',
+        ],
+      },
+      {
+        command: 'lxc',
+        args: [
+          'config',
+          'device',
+          'add',
+          'example',
+          'disk',
+          'disk',
+          'source=/src',
+          'path=/dst',
+          'readonly=false',
+        ],
+      },
+      {
+        command: 'lxc',
+        args: [
+          'config',
+          'device',
+          'add',
+          'example',
+          'proxy',
+          'proxy',
+          'listen=tcp:127.0.0.1:8080',
+          'connect=tcp:127.0.0.1:8080',
         ],
       },
     ]);
@@ -206,9 +360,7 @@ describe('ambient LXD CLI selection', () => {
       canStart: () => true,
     });
     expect(await driver.getConfiguredEnvironment('example')).toEqual({ LABEL: 'hello' });
-    expect(calls).toEqual([
-      { command: 'lxc', args: ['config', 'show', '--expanded', '--', 'example'] },
-    ]);
+    expect(calls).toEqual([{ command: 'lxc', args: ['config', 'show', '--expanded', 'example'] }]);
   });
 
   it('rejects malformed effective configuration without another call', async () => {
@@ -226,7 +378,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('uses an escaped exact-name filter and treats an empty inventory as absent', async () => {
+  it('uses a bare name filter and treats an empty inventory as absent', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
       calls.push(request);
@@ -237,10 +389,8 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
-    expect(await driver.get('example.test')).toBeUndefined();
-    expect(calls).toEqual([
-      { command: 'lxc', args: ['list', '--format=json', '^example\\.test$'] },
-    ]);
+    expect(await driver.get('example')).toBeUndefined();
+    expect(calls).toEqual([{ command: 'lxc', args: ['list', 'example', '--format=json'] }]);
   });
 
   it('reports required-instance absence without guessing a project', async () => {
@@ -362,7 +512,7 @@ describe('ambient LXD CLI selection', () => {
         exitCode: 0,
         signal: null,
         stdout: JSON.stringify([
-          { name: 'other', type: 'container', status: 'Stopped', config: {} },
+          { name: 'example-extra', type: 'container', status: 'Stopped', config: {} },
         ]),
         stderr: '',
       });
@@ -428,8 +578,8 @@ describe('ambient LXD CLI selection', () => {
     selected = 'remote-b/project-b';
     expect((await driver.get('example'))?.metadata['user.namespace']).toBe(selected);
     expect(calls).toEqual([
-      { command: 'lxc', args: ['list', '--format=json', '^example$'] },
-      { command: 'lxc', args: ['list', '--format=json', '^example$'] },
+      { command: 'lxc', args: ['list', 'example', '--format=json'] },
+      { command: 'lxc', args: ['list', 'example', '--format=json'] },
     ]);
   });
 
@@ -448,7 +598,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['launch', '-c', 'user.label=a b=c', '--', 'images:alpine', 'example'],
+        args: ['launch', 'images:alpine', 'example', '-c', 'user.label=a b=c'],
       },
     ]);
   });
@@ -464,9 +614,11 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     });
+    await driver.create('images:alpine', 'example');
     await driver.createWithOptions('images:alpine', 'example', { config: { 'user.label': 'a b' } });
     expect(calls).toEqual([
-      { command: 'lxc', args: ['init', '-c', 'user.label=a b', '--', 'images:alpine', 'example'] },
+      { command: 'lxc', args: ['init', 'images:alpine', 'example'] },
+      { command: 'lxc', args: ['init', 'images:alpine', 'example', '-c', 'user.label=a b'] },
     ]);
   });
 
@@ -608,7 +760,7 @@ describe('ambient LXD CLI selection', () => {
       canStart: () => true,
     });
     await expect(driver.forceRemove('example')).rejects.toThrow('deletion denied');
-    expect(calls).toEqual([{ command: 'lxc', args: ['delete', '--force', '--', 'example'] }]);
+    expect(calls).toEqual([{ command: 'lxc', args: ['delete', '--force', 'example'] }]);
   });
 
   it('propagates executor rejection without retrying', async () => {
@@ -684,7 +836,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['import', '--storage', 'pool', '--', '/tmp/example.tar', 'example'],
+        args: ['import', '/tmp/example.tar', 'example', '--storage', 'pool'],
       },
       { command: 'lxc', args: ['config', 'device', 'list', 'example'] },
     ]);
@@ -720,7 +872,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['config', 'device', 'get', '--', 'example', 'eth0', 'ipv4.address'],
+        args: ['config', 'device', 'get', 'example', 'eth0', 'ipv4.address'],
       },
     ]);
   });
@@ -771,7 +923,7 @@ describe('ambient LXD CLI selection', () => {
       await writeFile(archive, 'original');
       await writeFile(
         join(directory, 'lxc'),
-        `#!/bin/sh\n[ "$1 $2 $3 $4" = 'export --instance-only -- example' ] || exit 2\nprintf exported > "$5"\nexit ${String(exitCode)}\n`,
+        `#!/bin/sh\n[ "$1 $2 $3" = 'export --instance-only example' ] || exit 2\nprintf exported > "$4"\nexit ${String(exitCode)}\n`,
         { mode: 0o755 },
       );
       if (process.platform === 'darwin') {

@@ -3,6 +3,12 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 
 describe('LXD guide error contracts', () => {
+  it('explains alias prefix matching and its whitespace and overlap limits', () => {
+    const guide = readFileSync('docs/lxd-driver.md', 'utf8');
+    expect(guide).toContain('splits alias keys on literal spaces');
+    expect(guide).toContain('before a whitespace-bearing token');
+    expect(guide).toContain('avoid overlapping keys');
+  });
   it('documents ambient lookup catches and lifecycle boundaries', () => {
     const guide = readFileSync('docs/lxd-driver.md', 'utf8');
     const ambient = guide.split('### Ambient CLI connection')[1] ?? '';
