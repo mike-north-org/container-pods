@@ -254,8 +254,13 @@ binary, its configuration, aliases, and credentials. If you supply a streaming
 executor, it must use the same client environment. Ambient commands take the
 form a user types at the prompt, so the host's configured `lxc` aliases apply
 to the same ordered arguments. Executors must pass argv literally. Any shell
-layer must quote each argument individually. Aliases should be keyed on the command
-word or on the following exact ambient forms (options in brackets are optional):
+layer must quote each argument individually. LXD splits alias keys on literal spaces
+and matches their tokens against an ordered argv prefix beginning at the command
+word. End a key before a whitespace-bearing token: for example, the assignment
+`user.label=a b` is one argv token and cannot be matched by a key containing it.
+Also avoid overlapping keys such as `start` and `start example`: LXD does not
+guarantee which matching key takes precedence. The following ambient forms show
+the argument order (options in brackets are optional):
 
 - `lxc list NAME --format=json` for `get` and `requireInstance`
 - `lxc launch IMAGE NAME [-c k=v ...]` and `lxc init IMAGE NAME [-c k=v ...]`
