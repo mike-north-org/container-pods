@@ -59,6 +59,8 @@ export interface PodInfo {
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
   readonly instanceId?: string;
+  /** Incarnation associated with initial metadata, when the provider records it. */
+  readonly creationInstanceId?: string;
   /** Global IPv4 addresses keyed by provider device key, when reported. */
   readonly ipv4ByDevice?: Readonly<Record<string, readonly string[]>>;
   /** IPv4 observations in source order by guest interface; absent without network state. */
@@ -168,6 +170,10 @@ export interface PodDriver {
   pendingOperations(name: string): Promise<PodPendingOperations>;
   /** Export to a node-local archive without replacing a destination on failure. */
   export(name: string, archive: string): Promise<void>;
-  /** Import a node-local archive into a caller-selected storage pool. */
+  /**
+   * Import a node-local archive into a caller-selected storage pool. LXD archives
+   * carry config tokens, so a match after import does not prove the original
+   * incarnation; a caller restoring an archive should stamp a fresh token.
+   */
   import(archive: string, name: string, storage: string): Promise<void>;
 }

@@ -11,13 +11,28 @@ describe('creation token observations', () => {
       instanceId: 'incarnation',
     };
     expect(
-      await resolveCreation({ get: () => Promise.resolve(undefined) }, 'work', 'token', 'mine'),
+      await resolveCreation(
+        { kind: 'lxd', get: () => Promise.resolve(undefined) },
+        'work',
+        'token',
+        'mine',
+      ),
     ).toEqual({ status: 'absent' });
     expect(
-      await resolveCreation({ get: () => Promise.resolve(pod) }, 'work', 'token', 'mine'),
+      await resolveCreation(
+        { kind: 'lxd', get: () => Promise.resolve(pod) },
+        'work',
+        'token',
+        'mine',
+      ),
     ).toEqual({ status: 'matching', instanceId: 'incarnation' });
     expect(
-      await resolveCreation({ get: () => Promise.resolve(pod) }, 'work', 'token', 'other'),
+      await resolveCreation(
+        { kind: 'lxd', get: () => Promise.resolve(pod) },
+        'work',
+        'token',
+        'other',
+      ),
     ).toEqual({ status: 'different', instanceId: 'incarnation' });
   });
 
@@ -29,11 +44,64 @@ describe('creation token observations', () => {
       metadata: {},
     };
     expect(
-      await resolveCreation({ get: () => Promise.resolve(pod) }, 'work', 'toString', 'x'),
+      await resolveCreation(
+        { kind: 'lxd', get: () => Promise.resolve(pod) },
+        'work',
+        'toString',
+        'x',
+      ),
     ).toEqual({ status: 'different' });
     const failure = new Error('unavailable');
     await expect(
-      resolveCreation({ get: () => Promise.reject(failure) }, 'work', 'token', 'x'),
+      resolveCreation({ kind: 'lxd', get: () => Promise.reject(failure) }, 'work', 'token', 'x'),
     ).rejects.toBe(failure);
+  });
+
+  it('requires bare creation provenance to match the observed incarnation', async () => {
+    const pod = {
+      name: 'work',
+      status: 'stopped' as const,
+      rawStatus: 'stopped',
+      metadata: { token: 'mine' },
+      instanceId: 'new',
+      creationInstanceId: 'old',
+    };
+    const driver = { kind: 'bare-linux', get: () => Promise.resolve(pod) };
+    expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({
+      status: 'different',
+      instanceId: 'new',
+    });
+    expect(
+      await resolveCreation(
+        { ...driver, get: () => Promise.resolve({ ...pod, creationInstanceId: 'new' }) },
+        'work',
+        'token',
+        'mine',
+      ),
+    ).toEqual({ status: 'matching', instanceId: 'new' });
+    expect(
+      await resolveCreation(
+        {
+          ...driver,
+          get: () =>
+            Promise.resolve({
+              name: pod.name,
+              status: pod.status,
+              rawStatus: pod.rawStatus,
+              metadata: pod.metadata,
+              instanceId: pod.instanceId,
+            }),
+        },
+        'work',
+        'token',
+        'mine',
+      ),
+    ).toEqual({ status: 'different', instanceId: 'new' });
+    expect(
+      await resolveCreation({ kind: 'lxd', get: driver.get }, 'work', 'token', 'mine'),
+    ).toEqual({
+      status: 'different',
+      instanceId: 'new',
+    });
   });
 });

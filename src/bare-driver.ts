@@ -192,6 +192,9 @@ function info(name: string, state: BareState): PodInfo {
     rawStatus: state.status,
     metadata: state.metadata,
     ...(state.instanceId === undefined ? {} : { instanceId: state.instanceId }),
+    ...(state.creationInstanceId === undefined
+      ? {}
+      : { creationInstanceId: state.creationInstanceId }),
   };
 }
 

@@ -6,6 +6,8 @@ import { parseProviderJson } from '../mutation-error.js';
 export interface BareState {
   /** Identity assigned at creation; absent for legacy state. */
   readonly instanceId?: string;
+  /** Incarnation that originally received the initial metadata. */
+  readonly creationInstanceId?: string;
   /** Admission for new commands; this does not describe existing processes. */
   readonly status: 'running' | 'stopped';
   /** Caller-supplied metadata. */
@@ -28,12 +30,17 @@ export function parseBareState(input: string, platform: 'macos' | 'linux'): Bare
     data.metadata === null ||
     Array.isArray(data.metadata) ||
     (data.instanceId !== undefined && (typeof data.instanceId !== 'string' || !data.instanceId)) ||
+    (data.creationInstanceId !== undefined &&
+      (typeof data.creationInstanceId !== 'string' || !data.creationInstanceId)) ||
     Object.values(data.metadata).some((entry) => typeof entry !== 'string') ||
     (data.nice !== undefined && !supportsBareSetting(platform, 'nice', data.nice)) ||
     (data.background !== undefined &&
       !supportsBareSetting(platform, 'background', data.background)) ||
     Object.keys(data).some(
-      (key) => !['status', 'metadata', 'nice', 'background', 'instanceId'].includes(key),
+      (key) =>
+        !['status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId'].includes(
+          key,
+        ),
     )
   )
     throw new TypeError('Invalid bare state');

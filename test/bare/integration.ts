@@ -106,8 +106,7 @@ export function runBareIntegration(
       });
       await expect(
         interrupted.create(image, 'work', { metadata: { 'user.token': 'mine' } }),
-      ).rejects.toThrow();
-      await rm(join(root, '.container-pods-work.lock'));
+      ).rejects.toMatchObject({ outcome: 'indeterminate' });
       const pod = await driver.get('work');
       expect(pod?.instanceId).toBeTruthy();
       expect(await resolveCreation(driver, 'work', 'user.token', 'mine')).toEqual({
@@ -118,6 +117,54 @@ export function runBareIntegration(
         status: 'different',
         instanceId: pod?.instanceId,
       });
+    });
+
+    it('resolves absence when creation dies before publication', async () => {
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  '            publish_pod(payload)',
+                  '            os.kill(os.getpid(), 9)\n            publish_pod(payload)',
+                )
+              : request,
+          ),
+      });
+      await expect(
+        interrupted.create(image, 'work', { metadata: { token: 'mine' } }),
+      ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({ status: 'absent' });
+    });
+
+    it('does not match a restored incarnation while preserving metadata', async () => {
+      await driver.create(image, 'work', { metadata: { token: 'mine' } });
+      const original = await driver.get('work');
+      expect(original?.instanceId).toBeTruthy();
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({
+        status: 'matching',
+        instanceId: original?.instanceId,
+      });
+      const archive = join(directory, 'pod.tar');
+      await driver.export('work', archive);
+      await driver.remove('work');
+      await driver.import(archive, 'work', root);
+      const pod = await driver.get('work');
+      expect(pod?.metadata).toEqual({ token: 'mine' });
+      expect(pod?.instanceId).not.toBe(original?.instanceId);
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toMatchObject({
+        status: 'different',
+        instanceId: pod?.instanceId,
+      });
+    });
+
+    it('does not observe a differently cased name as the created pod', async () => {
+      await driver.create(image, 'work');
+      expect(await driver.get('WORK')).toBeUndefined();
     });
 
     it('publishes initial metadata with both stopped and running pods', async () => {

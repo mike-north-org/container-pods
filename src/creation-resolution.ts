@@ -12,18 +12,27 @@ export type CreationResolution =
  * identity when fencing subsequent operations. Absence is only an observation:
  * a pending provider operation can publish later. Token reuse or subsequent
  * metadata changes can make a match ambiguous; the caller controls both.
+ * Bare observations require recorded creation provenance; older bare pods
+ * without it cannot establish a match. Adapters must preserve the provider kind.
+ * LXD archives carry config tokens: after an LXD import a match does not prove
+ * the original incarnation. A caller restoring an archive should stamp a fresh token.
  */
 export async function resolveCreation(
-  driver: Pick<PodDriver, 'get'>,
+  driver: Pick<PodDriver, 'get' | 'kind'>,
   name: string,
   key: string,
   value: string,
 ): Promise<CreationResolution> {
   const pod = await driver.get(name);
   if (!pod) return { status: 'absent' };
+  const bare = driver.kind === 'bare-linux' || driver.kind === 'bare-macos';
+  const provenanceMatches =
+    pod.creationInstanceId === undefined ? !bare : pod.creationInstanceId === pod.instanceId;
   return {
     status:
-      Object.hasOwn(pod.metadata, key) && pod.metadata[key] === value ? 'matching' : 'different',
+      Object.hasOwn(pod.metadata, key) && pod.metadata[key] === value && provenanceMatches
+        ? 'matching'
+        : 'different',
     ...(pod.instanceId === undefined ? {} : { instanceId: pod.instanceId }),
   };
 }
