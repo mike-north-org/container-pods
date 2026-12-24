@@ -10,6 +10,20 @@ import { PodReplacedError } from '../../src/pod-driver.js';
 import { LxdInstanceNotFoundError } from '../../src/lxd-driver.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
+// Route HTTP mutations through the fixture while retaining the selected CLI identity.
+function routedFixture(exec: Exec, project: string, remote: string, calls: ExecRequest[]): Exec {
+  const routed = lxdHttpFixture(exec, project);
+  return (request) => {
+    calls.push(request);
+    if (request.command === 'env' && request.args?.at(-1) === `${remote}:/1.0?project=${project}`)
+      return routed({
+        ...request,
+        args: [...request.args.slice(0, -1), `/1.0?project=${project}`],
+      });
+    return routed(request);
+  };
+}
+
 describe('LXD lifecycle boundaries', () => {
   it('treats a dash-prefixed explicit remote as an operand for operation listing', async () => {
     const calls: ExecRequest[] = [];
@@ -82,14 +96,20 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('observes and resumes on the explicit remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
+    const fake: Exec = () => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
         stdout: '{"status":"Frozen"}',
         stderr: '',
       });
+    };
+    const routed = lxdHttpFixture(fake, 'chosen');
+    const exec: Exec = (request) => {
+      calls.push(request);
+      if (request.command === 'env' && request.args?.at(-1) === 'node:/1.0?project=chosen')
+        return routed({ ...request, args: [...request.args.slice(0, -1), '/1.0?project=chosen'] });
+      return routed(request);
     };
     const driver = createLxdDriver({
       project: 'chosen',
@@ -98,28 +118,23 @@ describe('LXD lifecycle boundaries', () => {
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
     await driver.resume('ctr-1');
-    expect(calls.map((call) => call.args)).toEqual([
-      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/instances/ctr-1/state?project=chosen'],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PUT',
-        '--data',
-        '{"action":"unfreeze"}',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1/state?project=chosen',
-      ],
-    ]);
+    expect(calls[0]?.args).toContain('node:/1.0/instances/ctr-1/state?project=chosen');
+    const writes = calls.filter(
+      (request) => request.command === 'curl' && request.args?.includes('PUT'),
+    );
+    expect(writes).toHaveLength(1);
+    expect(writes[0]?.args).toContain('/run/lxd/socket');
+    expect(writes[0]?.args?.at(-1)).toBe('http://lxd/1.0/instances/ctr-1/state?project=chosen');
+    expect(writes[0]?.stdin).toBe('{"action":"unfreeze"}');
   });
   it('scopes operation observation and environment writes to the selected remote', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' });
-    };
+    const exec = routedFixture(
+      () => Promise.resolve({ exitCode: 0, signal: null, stdout: '[]', stderr: '' }),
+      'chosen',
+      'node',
+      calls,
+    );
     const driver = createLxdDriver({
       project: 'chosen',
       exec,
@@ -130,55 +145,19 @@ describe('LXD lifecycle boundaries', () => {
     await driver.setEnvironment('ctr-1', { TEST: 'value' });
     await driver.forceStop('ctr-1');
     await driver.stop('ctr-1', { timeoutSeconds: 5 });
-    expect(calls.map((call) => call.args)).toEqual([
+    expect(calls[0]?.args).toContain('node:');
+    const writes = calls.filter(
+      (call) => call.command === 'curl' && call.args?.includes('--request'),
+    );
+    expect(writes.map((call) => [call.args?.at(-1), call.stdin])).toEqual([
+      ['http://lxd/1.0/instances/ctr-1?project=chosen', '{"config":{"environment.TEST":"value"}}'],
+      ['http://lxd/1.0/instances/ctr-1/state?project=chosen', '{"action":"stop","force":true}'],
       [
-        'LXC_ALIASES=1',
-        'lxc',
-        '--project',
-        'chosen',
-        'operation',
-        'list',
-        '--format=json',
-        '--',
-        'node:',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PATCH',
-        '--data',
-        '{"config":{"environment.TEST":"value"}}',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1?project=chosen',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PUT',
-        '--data',
-        '{"action":"stop","force":true}',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1/state?project=chosen',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PUT',
-        '--data',
+        'http://lxd/1.0/instances/ctr-1/state?project=chosen',
         '{"action":"stop","timeout":5,"force":false}',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1/state?project=chosen',
       ],
     ]);
+    for (const write of writes) expect(write.args).toContain('/run/lxd/socket');
   });
   it('scopes device and metadata commands to the selected remote', async () => {
     const calls: ExecRequest[] = [];
@@ -284,10 +263,12 @@ describe('LXD lifecycle boundaries', () => {
   });
   it('passes explicit remote operands for creation and direct lifecycle commands', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
-    };
+    const exec = routedFixture(
+      () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+      'chosen',
+      'node',
+      calls,
+    );
     const driver = createLxdDriver({
       project: 'chosen',
       exec,
@@ -300,7 +281,9 @@ describe('LXD lifecycle boundaries', () => {
     await driver.pause('ctr-1');
     await driver.exec('ctr-1', ['true']);
     await driver.execTerminal('ctr-1', ['true']);
-    expect(calls.map((call) => call.args)).toEqual([
+    expect(
+      calls.filter((call) => call.args?.includes('--project')).map((call) => call.args),
+    ).toEqual([
       ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'init', '--', 'images:alpine', 'node:ctr-1'],
       [
         'LXC_ALIASES=1',
@@ -312,8 +295,6 @@ describe('LXD lifecycle boundaries', () => {
         'images:alpine',
         'node:ctr-1',
       ],
-      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'restart', '--', 'node:ctr-1'],
-      ['LXC_ALIASES=1', 'lxc', '--project', 'chosen', 'pause', '--', 'node:ctr-1'],
       [
         'LXC_ALIASES=1',
         'lxc',
@@ -337,6 +318,17 @@ describe('LXD lifecycle boundaries', () => {
         'true',
       ],
     ]);
+    const writes = calls.filter(
+      (call) => call.command === 'curl' && call.args?.includes('--request'),
+    );
+    expect(writes.map((call) => call.stdin)).toEqual([
+      '{"action":"restart"}',
+      '{"action":"freeze"}',
+    ]);
+    for (const write of writes) {
+      expect(write.args).toContain('/run/lxd/socket');
+      expect(write.args?.at(-1)).toBe('http://lxd/1.0/instances/ctr-1/state?project=chosen');
+    }
   });
   it('uses the selected remote for an unqualified image alias', async () => {
     const calls: ExecRequest[] = [];
@@ -415,8 +407,7 @@ describe('LXD lifecycle boundaries', () => {
       remote: 'first',
       endpoint: { kind: 'unix' as const, socketPath: '/run/lxd/socket' },
     };
-    const exec: Exec = async (request) => {
-      calls.push(request);
+    const fake: Exec = async () => {
       if (calls.length === 1) {
         await Promise.resolve();
         connection.remote = 'second';
@@ -428,38 +419,26 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       };
     };
+    const exec = routedFixture(fake, 'default', 'first', calls);
     const driver = createLxdDriver({ project: 'default', connection, exec, canStart: () => true });
     await driver.forceRemove('ctr-1');
-    expect(calls.map((call) => call.args)).toEqual([
-      ['LXC_ALIASES=1', 'lxc', 'query', '--', 'first:/1.0/instances/ctr-1?project=default'],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PUT',
-        '--data',
-        '{"action":"stop","force":true}',
-        '--wait',
-        '--',
-        'first:/1.0/instances/ctr-1/state?project=default',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'DELETE',
-        '--wait',
-        '--',
-        'first:/1.0/instances/ctr-1?project=default',
-      ],
+    expect(calls[0]?.args?.at(-1)).toBe('first:/1.0/instances/ctr-1?project=default');
+    const writes = calls.filter(
+      (call) => call.command === 'curl' && call.args?.includes('--request'),
+    );
+    expect(writes.map((call) => call.args?.at(-1))).toEqual([
+      'http://lxd/1.0/instances/ctr-1/state?project=default',
+      'http://lxd/1.0/instances/ctr-1?project=default',
     ]);
+    expect(
+      calls
+        .filter((call) => call.command === 'env' && call.args?.includes('query'))
+        .every((call) => !call.args?.at(-1)?.startsWith('second:')),
+    ).toBe(true);
   });
   it('pins explicit connections without transport discovery', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
+    const fake: Exec = (request) => {
       return Promise.resolve({
         exitCode: 0,
         signal: null,
@@ -469,6 +448,7 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
+    const exec = routedFixture(fake, 'chosen', 'node', calls);
     const driver = createLxdDriver({
       project: 'chosen',
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
@@ -477,50 +457,21 @@ describe('LXD lifecycle boundaries', () => {
     });
     await driver.start('ctr-1');
     await driver.remove('ctr-1');
-    expect(calls).toHaveLength(3);
-    expect(calls.map((call) => call.args)).toEqual([
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        '--project',
-        'chosen',
-        'list',
-        '--format',
-        'json',
-        '--',
-        'node:',
-        '^ctr-1$',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'PUT',
-        '--data',
-        '{"action":"start","stateful":false}',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1/state?project=chosen',
-      ],
-      [
-        'LXC_ALIASES=1',
-        'lxc',
-        'query',
-        '--request',
-        'DELETE',
-        '--wait',
-        '--',
-        'node:/1.0/instances/ctr-1?project=chosen',
-      ],
+    expect(calls[0]?.args).toContain('node:');
+    const writes = calls.filter(
+      (call) => call.command === 'curl' && call.args?.includes('--request'),
+    );
+    expect(writes.map((call) => call.args?.at(-1))).toEqual([
+      'http://lxd/1.0/instances/ctr-1/state?project=chosen',
+      'http://lxd/1.0/instances/ctr-1?project=chosen',
     ]);
+    expect(calls.some((call) => call.args?.includes('remote'))).toBe(false);
   });
   it.each(['123', 'trailing-'])(
     'manages an existing name %s while refusing creation',
     async (name) => {
       const calls: ExecRequest[] = [];
-      const exec: Exec = (request) => {
-        calls.push(request);
+      const fake: Exec = (request) => {
         return Promise.resolve({
           exitCode: 0,
           signal: null,
@@ -538,6 +489,11 @@ describe('LXD lifecycle boundaries', () => {
           stderr: '',
         });
       };
+      const routed = lxdHttpFixture(fake, 'default');
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return routed(request);
+      };
       const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
       expect((await driver.get(name))?.name).toBe(name);
       await driver.start(name);
@@ -545,7 +501,10 @@ describe('LXD lifecycle boundaries', () => {
       await driver.exec(name, ['true']);
       await driver.remove(name);
       await expect(driver.create('image', name)).rejects.toThrow();
-      expect(calls).toHaveLength(9);
+      expect(
+        calls.filter((call) => call.command === 'curl' && call.args?.includes('--request')),
+      ).toHaveLength(3);
+      expect(calls.some((call) => call.args?.includes('init'))).toBe(false);
     },
   );
   it('preserves transport exceptions and allows the noninteractive default to be disabled', async () => {
@@ -564,9 +523,8 @@ describe('LXD lifecycle boundaries', () => {
   it('reports a successful stop when deletion fails', async () => {
     const cause = new Error('transport failed');
     const calls: ExecRequest[] = [];
-    const exec: Exec = (request) => {
-      calls.push(request);
-      if (calls.length === 3) return Promise.reject(cause);
+    const fake: Exec = (request) => {
+      if (request.args?.includes('DELETE')) return Promise.reject(cause);
       return Promise.resolve({
         exitCode: 0,
         signal: null,
@@ -574,11 +532,20 @@ describe('LXD lifecycle boundaries', () => {
         stderr: '',
       });
     };
+    const routed = lxdHttpFixture(fake, 'default');
+    const exec: Exec = (request) => {
+      calls.push(request);
+      return routed(request);
+    };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
     const error: unknown = await driver.forceRemove('ctr-1').catch((value: unknown) => value);
     expect(error).toBeInstanceOf(LxdForceRemovePartialError);
     expect(error).toMatchObject({ instanceName: 'ctr-1', cause });
-    expect(calls).toHaveLength(3);
+    expect(
+      calls
+        .filter((call) => call.command === 'curl' && call.args?.includes('--request'))
+        .map((call) => call.args?.[call.args.indexOf('--request') + 1]),
+    ).toEqual(['PUT', 'DELETE']);
   });
   it.each(['legacy', 'identity'] as const)('preserves the receiver of a %s fence', async (kind) => {
     const host = new FakeLxd('default');

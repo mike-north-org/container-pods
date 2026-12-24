@@ -293,7 +293,8 @@ it('reports a delete refusal after a successful forced stop as indeterminate', a
   });
   await expect(driver.forceRemove('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
-    providerDiagnostic: expect.stringContaining('deletion denied') as string,
+    name: 'LxdForceRemovePartialError',
+    cause: { providerDiagnostic: expect.stringContaining('deletion denied') as string },
   });
   expect(stopped).toBe(true);
   expect(calls).toEqual(['observe', 'stop', 'delete']);

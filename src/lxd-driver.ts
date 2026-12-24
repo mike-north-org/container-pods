@@ -5,8 +5,10 @@ import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { markLibraryError } from './error-ownership.js';
 import {
   dispatchMutation,
+  finalizeMutationFailure,
   observeExecutor,
   observeInput,
+  mutationCheckpoint,
   structuredRefusal,
   wrapMutation,
 } from './invocation-boundary.js';
@@ -418,8 +420,8 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       const dataIndex = args.indexOf('--data');
       if (!path || !['PUT', 'POST', 'PATCH', 'DELETE'].includes(method ?? ''))
         throw new Error('Invalid LXD mutation request');
-      const remote = await resolveLxdRemote(transport);
-      await verifyLxdIdentity(transport, remote, project);
+      const remote = explicitRemote ?? (await resolveLxdRemote(transport));
+      await verifyLxdIdentity(transport, remote, project, connection?.remote);
       const scoped = path.includes('?') ? path : `${path}?project=${encodeURIComponent(project)}`;
       await writeLxd(
         transport,
@@ -464,7 +466,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     if (explicitRemote && !image.includes(':')) {
       // Read and create on the verified endpoint so no CLI alias lookup can change the source.
       const { supportsCreateStart } = await verifyLxdIdentity(
-        options.exec,
+        transport,
         explicitRemote,
         project,
         connection?.remote,
@@ -472,7 +474,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       signal?.throwIfAborted();
       const suffix = `?project=${encodeURIComponent(project)}`;
       const alias = await requestLxd(
-        options.exec,
+        transport,
         explicitRemote,
         `/1.0/images/aliases/${encodeURIComponent(image)}${suffix}`,
         undefined,
@@ -480,7 +482,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       );
       let fingerprint: unknown;
       if (alias.status === 200) {
-        const body: unknown = JSON.parse(alias.body);
+        const body: unknown = parseProviderJson(alias.body);
         if (
           typeof body === 'object' &&
           body !== null &&
@@ -493,17 +495,18 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       } else if (alias.status === 404) {
         // LXD rejects invalid fingerprint prefixes before looking for a matching image.
         // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/images.go#L127-L142
-        if (!/^[a-f0-9]{12,64}$/.test(image)) throw new LxdImageNotFoundError(image);
+        if (!/^[a-f0-9]{12,64}$/.test(image))
+          throw markLibraryError(new LxdImageNotFoundError(image));
         const result = await requestLxd(
-          options.exec,
+          transport,
           explicitRemote,
           `/1.0/images/${encodeURIComponent(image)}${suffix}`,
           undefined,
           signal,
         );
-        if (result.status === 404) throw new LxdImageNotFoundError(image);
+        if (result.status === 404) throw markLibraryError(new LxdImageNotFoundError(image));
         if (result.status !== 200) throw new Error(`LXD image read HTTP ${String(result.status)}`);
-        const body: unknown = JSON.parse(result.body);
+        const body: unknown = parseProviderJson(result.body);
         if (
           typeof body === 'object' &&
           body !== null &&
@@ -521,10 +524,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       // https://canonical.com/lxd/docs/v5.21/api-extensions/#instance-create-start
       const start = operation === 'launch';
       if (start && !supportsCreateStart)
-        throw new UnsupportedLxdVersionError('Unsupported LXD server version');
+        throw markLibraryError(new UnsupportedLxdVersionError('Unsupported LXD server version'));
+      const checkpoint = mutationCheckpoint();
       try {
         const result = await requestLxd(
-          options.exec,
+          transport,
           explicitRemote,
           `/1.0/instances${suffix}`,
           {
@@ -539,10 +543,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           signal,
         );
         if (result.status < 200 || result.status >= 300)
-          throw new Error(`LXD instance write HTTP ${String(result.status)}`);
-        await waitLxdOperation(options.exec, explicitRemote, project, result.body, signal);
-      } catch {
-        throw new LxdCreateIndeterminateError(operation, name, project);
+          throw providerError('LXD instance write failed', {
+            status: result.status,
+            body: result.body,
+          });
+        await waitLxdOperation(transport, explicitRemote, project, result.body, signal);
+      } catch (cause) {
+        if (mutationCheckpoint() === checkpoint) throw cause;
+        throw markLibraryError(new LxdCreateIndeterminateError(operation, name, project, cause));
       }
       return;
     }
@@ -1828,7 +1836,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         await checkIdentity(name, captured);
         await command(['query', instancePath(name), '--request', 'DELETE', '--wait']);
       } catch (error) {
-        if (stopped) throw markLibraryError(new LxdForceRemovePartialError(name, error));
+        if (stopped)
+          throw markLibraryError(
+            new LxdForceRemovePartialError(name, finalizeMutationFailure(error).cause),
+          );
         throw error;
       }
     },
@@ -1885,6 +1896,8 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         error instanceof StartRefusedError ||
         error instanceof PodReplacedError ||
         error instanceof LxdInstanceNotFoundError ||
+        error instanceof LxdImageNotFoundError ||
+        error instanceof LxdForceRemovePartialError ||
         error instanceof LxdWrongInstanceTypeError ||
         error instanceof LxdInventoryError ||
         error instanceof LxdCreateIndeterminateError ||

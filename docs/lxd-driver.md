@@ -379,6 +379,7 @@ They give up library ETag protection and read-back enforcement checks.
 `samples`, `pendingOperations`, `resume`, `pinIPv4`, `apply`, `prepare`,
 `updateGuest`, and calls conditioned on an expected instance identity throw
 `LxdAmbientUnsupportedError` before submitting an executor request.
+
 # Mutation failures
 
 See [failure outcomes](failure-outcomes.md) for dispatch classifications and recovery observations.

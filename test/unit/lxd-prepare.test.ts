@@ -8,14 +8,20 @@ import { FakeLxd } from '../support/fake-lxd.js';
 
 it('sends preparation reads and writes to the explicit remote', async () => {
   const calls: ExecRequest[] = [];
-  const exec: Exec = (request) => {
-    calls.push(request);
+  const fake: Exec = (request) => {
     const args = request.args ?? [];
     const path = args.at(-1) ?? '';
     const stdout = path.includes('/storage-pools/pool')
       ? '{"name":"pool","driver":"dir","config":{},"status":"Created"}'
       : '[]';
     return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+  };
+  const routed = lxdHttpFixture(fake, 'scope');
+  const exec: Exec = (request) => {
+    calls.push(request);
+    if (request.command === 'env' && request.args?.at(-1) === 'node:/1.0?project=scope')
+      return routed({ ...request, args: [...request.args.slice(0, -1), '/1.0?project=scope'] });
+    return routed(request);
   };
   const profile = parseNodeProfile({ storagePools: [{ name: 'pool', driver: 'dir', config: {} }] });
   if (!profile.ok) throw new Error(profile.error);
@@ -25,23 +31,20 @@ it('sends preparation reads and writes to the explicit remote', async () => {
     canStart: () => true,
     connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
-  expect((await driver.prepare(profile.value))[0]?.status).toBe('created');
-  expect(calls.map((call) => call.args)).toEqual([
-    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools?recursion=1'],
-    [
-      'LXC_ALIASES=1',
-      'lxc',
-      'query',
-      '--request',
-      'POST',
-      '--data',
-      '{"name":"pool","config":{},"driver":"dir"}',
-      '--wait',
-      '--',
-      'node:/1.0/storage-pools',
-    ],
-    ['LXC_ALIASES=1', 'lxc', 'query', '--', 'node:/1.0/storage-pools/pool'],
-  ]);
+  expect((await driver.prepare(profile.value))[0]).toEqual({
+    kind: 'storagePools',
+    name: 'pool',
+    status: 'created',
+  });
+  const write = calls.filter((call) => call.command === 'curl' && call.args?.includes('POST'));
+  expect(write).toHaveLength(1);
+  expect(write[0]?.args).toContain('/run/lxd/socket');
+  expect(write[0]?.args?.at(-1)).toBe('http://lxd/1.0/storage-pools?project=scope');
+  expect(JSON.parse(String(write[0]?.stdin))).toMatchObject({ name: 'pool', driver: 'dir' });
+  expect(calls.some((call) => call.args?.includes('node:/1.0/storage-pools?recursion=1'))).toBe(
+    true,
+  );
+  expect(calls.some((call) => call.args?.includes('node:/1.0/storage-pools/pool'))).toBe(true);
 });
 
 it.each(['preflight', 'write'] as const)(

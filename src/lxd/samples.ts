@@ -26,8 +26,7 @@ export function parseSample(output: string): PodSample {
   // The source supplied to the reviver retains integer digits lost by JSON numbers.
   let value: unknown;
   try {
-  value =
-    JSON.parse(output, (key, value: unknown, context?: { source?: string }) => {
+    value = JSON.parse(output, (key, value: unknown, context?: { source?: string }) => {
       if (
         key === 'usage' &&
         typeof value === 'number' &&

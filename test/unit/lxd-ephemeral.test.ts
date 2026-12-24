@@ -148,7 +148,11 @@ it('rejects not-found on DELETE after stopping a persistent instance', async () 
             stderr: '',
           },
     );
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
     outcome: 'indeterminate',
     cause: { providerDiagnostic: 'not found' },
@@ -203,7 +207,11 @@ it('does not suppress unrelated deletion failures after a forced stop', async ()
             stderr: '',
           },
     );
-  const driver = createLxdDriver({ exec, project: 'default', canStart: () => true });
+  const driver = createLxdDriver({
+    exec: lxdHttpFixture(exec, 'default'),
+    project: 'default',
+    canStart: () => true,
+  });
   await expect(driver.forceRemove('ctr-1')).rejects.toMatchObject({
     cause: { providerDiagnostic: 'permission denied' },
   });

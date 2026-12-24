@@ -4,7 +4,7 @@ import type { Exec } from '../exec.js';
 import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
 import { providerError, withProviderDiagnostic } from '../mutation-error.js';
-import { dispatchMutation, structuredRefusal } from '../invocation-boundary.js';
+import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
 
 /** A single HTTP request exhausted its time budget. */
 class LxdRequestTimeoutError extends Error {
@@ -163,17 +163,23 @@ export async function requestLxd(
     ],
     ...(write?.body === undefined ? {} : { stdin: write.body }),
   };
-  const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch((error: unknown) => {
-    signal?.throwIfAborted();
-    if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
-    throw error;
-  });
+  const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
+    (error: unknown) => {
+      // A rejected write has already crossed the dispatch boundary; retain its exact cause.
+      if (write) throw error;
+      signal?.throwIfAborted();
+      if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
+      throw error;
+    },
+  );
   signal?.throwIfAborted();
   // Curl reports exit 28 for either its connection or total request timeout.
   if (timeout.aborted || result.exitCode === 28) throw new LxdRequestTimeoutError();
-  if (result.signal !== null) throw providerError('curl interrupted', result.stderr || result.signal);
-  try { return parseLxdHttpResponse(result.stdout, result.exitCode); }
-  catch (error) {
+  if (result.signal !== null)
+    throw providerError('curl interrupted', result.stderr || result.signal);
+  try {
+    return parseLxdHttpResponse(result.stdout, result.exitCode);
+  } catch (error) {
     if (error instanceof Error) throw withProviderDiagnostic(error, result.stderr);
     throw providerError('Invalid curl response', { error, stderr: result.stderr });
   }
@@ -252,20 +258,36 @@ export async function waitLxdOperation(
     typeof response.operation !== 'string'
   )
     throw new Error('Invalid LXD operation');
-  const operation = /^\/(1\.0\/operations\/[A-Za-z0-9-]+)(?:\?project=([^&#]+))?$/.exec(response.operation);
+  const operation = /^\/(1\.0\/operations\/[A-Za-z0-9-]+)(?:\?project=([^&#]+))?$/.exec(
+    response.operation,
+  );
   if (!operation || (operation[2] !== undefined && operation[2] !== encodeURIComponent(project)))
     throw new Error('Invalid LXD operation');
   const waitPath = `/${operation[1] ?? ''}/wait?project=${encodeURIComponent(project)}&timeout=45`;
+  const statusPath = `/${operation[1] ?? ''}?project=${encodeURIComponent(project)}`;
+  const mutation = mutationInProgress();
+  let path = waitPath;
   // Bound retry traffic even when the daemon responds immediately or the connection fails fast.
   let backoff = 25;
+  let consecutiveNotFound = 0;
   for (;;) {
-    const observed = await requestLxd(exec, remote, waitPath, undefined, signal);
+    const observed = mutation
+      ? await requestLxd(exec, remote, path, undefined, signal)
+      : await requestLxd(exec, remote, path, undefined, signal).catch(() => undefined);
     signal?.throwIfAborted();
+    consecutiveNotFound = observed?.status === 404 ? consecutiveNotFound + 1 : 0;
+    if (consecutiveNotFound >= 35) throw new Error('Operation HTTP 404');
     const outcome = classifyObservation(observed);
     if (outcome.kind === 'success') return;
-    if (outcome.kind === 'failed') throw markLibraryError(new LxdCompletedOperationError(outcome.message));
-    if (outcome.kind === 'unknown') throw providerError('LXD operation wait failed', { status: observed.status, body: observed.body });
+    if (outcome.kind === 'failed')
+      throw markLibraryError(new LxdCompletedOperationError(outcome.message));
+    if (mutation && outcome.kind === 'unknown')
+      throw providerError('LXD operation wait failed', {
+        status: observed?.status,
+        body: observed?.body,
+      });
 
+    path = path === waitPath && outcome.kind === 'unknown' ? statusPath : waitPath;
     await delay(backoff, undefined, { signal }).catch((error: unknown) => {
       signal?.throwIfAborted();
       throw error;

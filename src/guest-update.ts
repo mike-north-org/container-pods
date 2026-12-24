@@ -3,6 +3,7 @@ import type { ExecResult } from './exec.js';
 import { providerError } from './mutation-error.js';
 import { dispatchMutation, wrapMutation } from './invocation-boundary.js';
 import type { LxdDriver } from './lxd-driver.js';
+import { LxdAmbientUnsupportedError } from './lxd/ambient-error.js';
 import type { PodInfo } from './pod-driver.js';
 import {
   checkGuestUpdateSupport,
@@ -841,4 +842,5 @@ export const updateGuest = wrapMutation(
     if (prerequisites) return { status: 'refused', blockers: [prerequisites] };
     return executeGuestUpdate(plan);
   },
+  (error): error is LxdAmbientUnsupportedError => error instanceof LxdAmbientUnsupportedError,
 );

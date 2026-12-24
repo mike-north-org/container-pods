@@ -16,6 +16,7 @@ it('registers every public mutation when the drivers are constructed', () => {
   const exec = () => Promise.reject(new Error('unexpected executor call'));
   createBareMacosDriver({ exec, python: '/python', root: '/pods', startFence: () => true });
   createLxdDriver({ exec, project: 'default', canStart: () => true });
+  createLxdDriver({ exec, connection: { kind: 'ambient-cli' }, canStart: () => true });
   const shared = [
     'create',
     'launch',
@@ -44,9 +45,16 @@ it('registers every public mutation when the drivers are constructed', () => {
   for (const method of shared) {
     expect(mutationBoundaryRegistry.has(`bare.${method}`), `bare.${method}`).toBe(true);
     expect(mutationBoundaryRegistry.has(`lxd.${method}`), `lxd.${method}`).toBe(true);
+    expect(mutationBoundaryRegistry.has(`lxd-ambient.${method}`), `lxd-ambient.${method}`).toBe(
+      true,
+    );
   }
   for (const method of lxdOnly)
     expect(mutationBoundaryRegistry.has(`lxd.${method}`), `lxd.${method}`).toBe(true);
+  for (const method of lxdOnly)
+    expect(mutationBoundaryRegistry.has(`lxd-ambient.${method}`), `lxd-ambient.${method}`).toBe(
+      true,
+    );
   expect(mutationBoundaryRegistry.has('guest.update')).toBe(true);
 });
 

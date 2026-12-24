@@ -94,7 +94,10 @@ it('refuses image resolution when the selected client and endpoint disagree', as
     canStart: () => true,
     connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
   });
-  await expect(driver.create('base', 'pod')).rejects.toThrow('LXD identity mismatch');
+  await expect(driver.create('base', 'pod')).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: 'LXD identity mismatch' },
+  });
   expect(calls.some((call) => call.args?.includes('init'))).toBe(false);
 });
 
@@ -249,14 +252,15 @@ function launchFixture(scenario: string) {
 }
 
 it.each(['deadline', 'deadline pending'])(
-  'continues observing the same operation after %s',
+  'reports uncertainty when operation observation fails after %s',
   async (scenario) => {
     const fixture = launchFixture(scenario);
-    await fixture.launch();
+    await expect(fixture.launch()).rejects.toMatchObject({
+      name: 'LxdCreateIndeterminateError',
+      outcome: 'indeterminate',
+    });
     expect(fixture.posts).toHaveLength(1);
     expect(fixture.waits).toEqual([
-      'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-      'http://lxd/1.0/operations/launch-pod?project=chosen',
       'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
     ]);
   },
@@ -268,16 +272,18 @@ it('starts only the instance created by the pinned POST when the name is reused'
   expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
 });
 
-it('observes the same launch through a pending status and a transport timeout', async () => {
+it('reports uncertainty after a pending status and a transport timeout', async () => {
   const fixture = launchFixture('slow');
-  await fixture.launch();
+  await expect(fixture.launch()).rejects.toMatchObject({
+    name: 'LxdCreateIndeterminateError',
+    outcome: 'indeterminate',
+  });
   expect(fixture.posts).toHaveLength(1);
   expect(fixture.waits).toEqual([
     'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
     'http://lxd/1.0/operations/launch-pod/wait?project=chosen&timeout=45',
-    'http://lxd/1.0/operations/launch-pod?project=chosen',
   ]);
-  expect(fixture.state).toEqual({ createdRunning: true, replacementRunning: false });
+  expect(fixture.state).toEqual({ createdRunning: false, replacementRunning: false });
 });
 
 it('refuses launch before dispatch when the daemon lacks create-and-start', async () => {
@@ -288,7 +294,10 @@ it('refuses launch before dispatch when the daemon lacks create-and-start', asyn
 
 it('preserves the caller abort reason before dispatch', async () => {
   const fixture = launchFixture('before dispatch');
-  await expect(fixture.launch()).rejects.toBe(fixture.abortReason);
+  await expect(fixture.launch()).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: fixture.abortReason,
+  });
   expect(fixture.posts).toEqual([]);
 });
 

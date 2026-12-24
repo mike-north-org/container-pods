@@ -90,9 +90,7 @@ it.each(['refusal', 'wait'] as const)(
     const error: unknown = await driver.forceStop('pod').catch((caught: unknown) => caught);
     expect(error).toBeInstanceOf(Error);
     expect((error as Error).message).not.toContain(sentinel);
-    expect(error).toMatchObject({
-      providerDiagnostic: expect.stringContaining(sentinel) as string,
-    });
+    expect(providerDiagnosticText(error)).toContain(sentinel);
   },
 );
 
@@ -186,9 +184,10 @@ it('retains the daemon diagnostic when an accepted operation wait fails', async 
   await expect(driver.forceStop('pod')).rejects.toMatchObject({
     outcome: 'indeterminate',
     message: 'LXD operation wait failed',
-    providerDiagnostic: expect.stringMatching(
-      /^HTTP 403: .*permission revoked while waiting/,
-    ) as string,
+    providerDiagnostic: {
+      status: 403,
+      body: expect.stringContaining('permission revoked while waiting') as string,
+    },
   });
 });
 

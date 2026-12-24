@@ -12,6 +12,42 @@ import { StartRefusedError } from '../../src/lxd-driver.js';
 import { LxdInventoryError } from '../../src/lxd/inventory.js';
 import { BareJournalError, BareLockError, BarePythonVersionError } from '../../src/bare/error.js';
 
+it('classifies ambient mutation dispatch and keeps caller errors as causes', async () => {
+  const cause = new Error('ambient provider sentinel');
+  const requests: string[] = [];
+  const driver = createLxdDriver({
+    connection: { kind: 'ambient-cli' },
+    canStart: () => true,
+    exec: (request) => {
+      requests.push(request.command);
+      return Promise.reject(cause);
+    },
+  });
+  await expect(driver.forceStop('pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    message: 'Mutation failed',
+    cause,
+  });
+  expect(requests).toEqual(['lxc']);
+});
+
+it('classifies an ambient start fence refusal before dispatch', async () => {
+  let calls = 0;
+  const driver = createLxdDriver({
+    connection: { kind: 'ambient-cli' },
+    canStart: () => false,
+    exec: () => {
+      calls++;
+      return Promise.reject(new Error('unexpected'));
+    },
+  });
+  await expect(driver.start('pod')).rejects.toMatchObject({
+    name: 'StartRefusedError',
+    outcome: 'not-applied',
+  });
+  expect(calls).toBe(0);
+});
+
 it('preserves a locally constructed inventory error on a pre-dispatch identity read', async () => {
   const driver = createLxdDriver({
     project: 'default',

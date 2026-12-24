@@ -31,16 +31,33 @@ it('reports an operation timeout using fixed wording and retains provider detail
 it('classifies a lost HTTP write reply at the public invocation boundary', async () => {
   const cause = new Error('provider-sentinel-42');
   const failure: unknown = await classifyInvocation('fixture.write', () =>
-    writeLxd(
+    requestLxd(
       () => Promise.reject(cause),
       { baseUrl: 'http://lxd', curlArgs: ['--unix-socket', '/tmp/lxd.socket'] },
-      'p',
       '/1.0/instances/x/state?project=p',
-      'PUT',
-      '{}',
+      { method: 'PUT', body: '{}' },
     ),
   ).catch((error: unknown) => error);
   expect(failure).toMatchObject({ outcome: 'indeterminate', message: 'Mutation failed', cause });
+});
+
+it('retains the executor rejection when a dispatched write is aborted', async () => {
+  const controller = new AbortController();
+  const rejection = new Error('client disconnected');
+  const reason = new Error('caller cancelled');
+  const failure: unknown = await classifyInvocation('fixture.write', () =>
+    requestLxd(
+      () => {
+        controller.abort(reason);
+        return Promise.reject(rejection);
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      '/1.0/instances/x/state?project=p',
+      { method: 'PUT', body: '{}' },
+      controller.signal,
+    ),
+  ).catch((error: unknown) => error);
+  expect(failure).toMatchObject({ outcome: 'indeterminate', cause: rejection });
 });
 
 it('uses this invocation’s structured refusal as evidence before any effect', async () => {
@@ -561,7 +578,10 @@ it.each(
 
   if (outcome.abort) await expect(result).rejects.toBe(abortReason);
   else if (outcome.stop && outcome.stop !== 'success')
-    await expect(result).rejects.toThrow(outcome.stop);
+    await expect(result).rejects.toMatchObject({
+      message: 'LXD operation failed',
+      providerDiagnostic: outcome.stop,
+    });
   else await expect(result).resolves.toBeUndefined();
 
   const next = outcome.kind === 'status' || outcome.name === 'pending' ? wait : status;

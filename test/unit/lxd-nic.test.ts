@@ -32,9 +32,12 @@ it('refuses a conditional write when the explicit endpoint has a different ident
     connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     canStart: () => true,
   });
-  await expect(driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' })).rejects.toThrow(
-    'identity mismatch',
-  );
+  await expect(
+    driver.pinIPv4('pod', { device: 'uplink', address: '203.0.113.7' }),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: expect.stringContaining('identity mismatch') as string },
+  });
   expect(calls).toHaveLength(2);
 });
 

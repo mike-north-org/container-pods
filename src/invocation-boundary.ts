@@ -7,6 +7,11 @@ export { markLibraryError } from './error-ownership.js';
 /** Associate nested write requests with their public invocation. */
 const activeBoundary = new AsyncLocalStorage<InvocationBoundary>();
 
+/** Whether a public mutation currently owns this asynchronous request. */
+export function mutationInProgress(): boolean {
+  return activeBoundary.getStore() !== undefined;
+}
+
 /** Operations registered at a public mutation boundary. */
 export const mutationBoundaryRegistry = new Set<string>();
 
