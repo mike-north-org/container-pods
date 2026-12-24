@@ -260,14 +260,53 @@ word. End a key before a whitespace-bearing token: for example, the assignment
 `user.label=a b` is one argv token and cannot be matched by a key containing it.
 Also avoid overlapping keys such as `start` and `start example`: LXD does not
 guarantee which matching key takes precedence. The following ambient forms show
-the argument order (options in brackets are optional):
+the argument order in these concrete examples.
 
-- `lxc list NAME --format=json` for `get` and `requireInstance`
-- `lxc launch IMAGE NAME [-c k=v ...]` and `lxc init IMAGE NAME [-c k=v ...]`
-- `lxc start NAME`, `lxc pause NAME`, and `lxc restart NAME`
-- `lxc stop NAME --timeout N` and `lxc stop NAME --force`
-- `lxc delete NAME` and `lxc delete --force NAME`
-- `lxc import ARCHIVE NAME --storage POOL`
+Each `-c` and `--env` is followed by one assignment token. Guest command and
+arguments after `--` are literal guest argv, including option-shaped arguments.
+
+These calls use `example` as the instance name and show a 12-second timeout:
+
+```text
+lxc list --format=json
+lxc list example --format=json
+lxc start example
+lxc restart example
+lxc pause example
+lxc stop example --timeout 12
+lxc stop example --force
+lxc delete example
+lxc delete --force example
+lxc launch images:alpine example
+lxc init images:alpine example
+lxc init images:alpine example -c user.label=value
+lxc config show --expanded example
+lxc config set example user.label=value
+lxc config set example environment.LABEL=value
+lxc config device list example
+lxc config device get example eth0 ipv4.address
+lxc config device add example tun unix-char source=/dev/net/tun path=/dev/net/tun
+lxc config device add example disk disk source=/src path=/dst readonly=false
+lxc config device add example proxy proxy listen=tcp:127.0.0.1:8080 connect=tcp:127.0.0.1:8080
+lxc import /tmp/example.tar example --storage pool
+lxc exec example --force-noninteractive -- true
+lxc exec example --force-interactive -- sh
+lxc exec example --force-noninteractive --cwd /work --env LABEL=value -- true
+lxc export --instance-only NAME STAGING_PATH
+```
+
+The export staging path is generated alongside the requested destination; a
+shell invokes the client and publishes the archive. The other examples use
+caller-supplied names, images, paths, settings and ports. Creation repeats `-c`
+for each setting; config writes put all assignments in one invocation and skip
+empty updates. Environment keys acquire the `environment.` prefix. Disk readonly
+reflects the requested boolean. Buffered and streamed exec default to the shown
+noninteractive flag, which can be omitted; terminal exec uses the interactive
+flag. Both optionally add cwd and repeated environment flags before `--`.
+
+When `canStart` synchronously approves launch, start, or restart, the driver
+dispatches the executor request in the same turn. A synchronous refusal does
+not dispatch; an asynchronous decision gates dispatch until it resolves.
 
 Caller-supplied operands beginning with `-` are refused.
 

@@ -10,8 +10,59 @@ import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
+import { readFileSync } from 'node:fs';
 
 describe('ambient LXD CLI selection', () => {
+  it('documents the exact ambient argv emitted for inventory and lifecycle calls', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout:
+            request.args?.[0] === 'config' && request.args[1] === 'show' ? 'config: {}' : '[]',
+          stderr: '',
+        });
+      },
+    });
+    await driver.list();
+    await driver.get('example');
+    await driver.start('example');
+    await driver.restart('example');
+    await driver.pause('example');
+    await driver.stop('example', { timeoutSeconds: 12 });
+    await driver.forceStop('example');
+    await driver.remove('example');
+    await driver.forceRemove('example');
+    await driver.launch('images:alpine', 'example');
+    await driver.create('images:alpine', 'example');
+    await driver.createWithOptions('images:alpine', 'example', {
+      config: { 'user.label': 'value' },
+    });
+    await driver.getConfiguredEnvironment('example');
+    await driver.setMetadata('example', { 'user.label': 'value' });
+    await driver.setEnvironment('example', { LABEL: 'value' });
+    await driver.listDevices('example');
+    await driver.getPinnedIPv4('example', 'eth0');
+    await driver.addTunDevice('example');
+    await driver.addDiskDevice('example', 'disk', { source: '/src', target: '/dst' });
+    await driver.addProxyDevice('example', 'proxy', 8080);
+    await driver.import('/tmp/example.tar', 'example', 'pool');
+    await driver.exec('example', ['true']);
+    await driver.execTerminal('example', ['sh']);
+    await driver.exec('example', ['true'], { cwd: '/work', env: { LABEL: 'value' } });
+    const guide = readFileSync('docs/lxd-driver.md', 'utf8');
+    for (const call of calls) {
+      expect(guide).toContain(`lxc ${(call.args ?? []).join(' ')}`);
+    }
+    await driver.export('example', '/tmp/example.tar');
+    expect(calls.at(-1)?.args?.[1]).toContain('lxc export --instance-only "$1" "$stage/archive"');
+    expect(guide).toContain('lxc export --instance-only NAME STAGING_PATH');
+  });
   it('rejects option-shaped operands and regex lookup names before dispatch', async () => {
     const calls: ExecRequest[] = [];
     const driver = createLxdDriver({
