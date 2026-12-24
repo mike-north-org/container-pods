@@ -9,9 +9,12 @@ import { createServer } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { it, expect } from 'vitest';
 import { createLocalExec } from '../../src/exec.js';
+import { DockerTransportError } from '../../src/docker/transport.js';
 import { dockerObservations } from '../../src/docker/observations.js';
 
-it.skipIf(process.platform !== 'linux').each(['running', 'exit', 'empty', 'contradiction'])(
+it
+  .skipIf(process.platform !== 'linux')
+  .each(['overlap', 'running', 'exit', 'empty', 'contradiction'])(
   'checks one full-ID stats request with %s evidence',
   async (scenario) => {
     const python = process.env.DOCKER_TEST_PYTHON;
@@ -101,11 +104,24 @@ it.skipIf(process.platform !== 'linux').each(['running', 'exit', 'empty', 'contr
             ...req,
             args: req.args?.map((a) =>
               a
+                .replace(
+                  '        require(not writing)\n        yield True',
+                  scenario === 'overlap'
+                    ? '        require(not writing)\n        os.close(os.open(path,os.O_CREAT|os.O_WRONLY,0o600,dir_fd=directory))\n        yield True'
+                    : '        require(not writing)\n        yield True',
+                )
                 .replace('            verify_peer(client)', '            pass')
                 .replace('def member(pid,ident):', 'def member(pid,ident):\n    return True'),
             ),
           }),
       });
+      if (scenario === 'overlap') {
+        await expect(
+          d.samples('pod', { expectedInstanceId: 'b'.repeat(64) }),
+        ).rejects.toBeInstanceOf(DockerTransportError);
+        expect(calls).toEqual([]);
+        return;
+      }
       const result = d.samples('pod', { expectedInstanceId: id });
       if (scenario === 'contradiction') await expect(result).rejects.toThrow();
       else

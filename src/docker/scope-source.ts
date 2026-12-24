@@ -79,17 +79,34 @@ partition = hashlib.sha256(engine['id'].encode()).hexdigest()
 # A grant or an earlier lookup cannot select a publication on behalf of
 # the lock holder. Every identity-bound operation passes through this gate.
 locked_name = None
+class Replacement(Exception):
+    pass
+
 @contextmanager
 def locked(name):
     global locked_name
+    mismatch = None
     with name_lock(name) as acquired:
         if 'expected' in request:
             require(acquired)
         locked_name = name if acquired else None
         try:
             yield acquired
+        except Replacement as error:
+            mismatch = error
         finally:
             locked_name = None
+    # A lockless reader must exclude first-writer overlap before reporting
+    # a mismatch, just as it must before reporting a successful observation.
+    if mismatch is not None:
+        actual, = mismatch.args
+        if action=='memory':
+            reply('conflict')
+        elif action in ('lifecycle','admission'):
+            reply(dict(phase='preflight',replaced=actual))
+        else:
+            reply(dict(replaced=actual))
+        sys.exit(0)
 
 # Compare the very selection the operation consumes. Pre-lock probes and
 # post-delete checks do not describe the target of a pending write.
@@ -97,13 +114,7 @@ def selection(target,selected):
     if target==locked_name and not dispatched and 'expected' in request:
         actual = selected[0] if selected else None
         if actual!=request['expected']:
-            if action=='memory':
-                reply('conflict')
-            elif action in ('lifecycle','admission'):
-                reply(dict(phase='preflight',replaced=actual))
-            else:
-                reply(dict(replaced=actual))
-            sys.exit(0)
+            raise Replacement(actual)
     return {} if selected is None else {target:selected}
 
 # Readers that started without a lock must exclude first-writer overlap.
