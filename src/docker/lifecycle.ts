@@ -1,4 +1,5 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { DockerMutationError } from './mutation.js';
 import { types } from 'node:util';
 import {
   PodReplacedError,
@@ -76,17 +77,6 @@ type Methods = Pick<
   | 'remove'
   | 'forceRemove'
 >;
-/** Evidence for one complete invocation, including both legs of launch or restart. */
-type Outcome = 'not-applied' | 'failed' | 'indeterminate';
-class DockerMutationError extends Error {
-  constructor(
-    readonly outcome: Outcome,
-    cause: unknown,
-    readonly reason = 'operation',
-  ) {
-    super('Docker lifecycle mutation ' + outcome, { cause });
-  }
-}
 function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
