@@ -4,6 +4,7 @@
  */
 import { expect, it, vi } from 'vitest';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
+import { DockerIndeterminateError } from '../../src/docker/scope.js';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -196,6 +197,30 @@ it('classifies metadata evidence at the composed boundary', async () => {
   const error: unknown = await driver.setMetadata('pod', {}).catch((value: unknown) => value);
   expect(error).toMatchObject({ outcome: 'indeterminate' });
   expect((error as Error).cause).toBe(rejection);
+});
+it('retains a revoked proxy executor rejection by identity for metadata', async () => {
+  const proxy = Proxy.revocable(new Error('executor rejection'), {});
+  proxy.revoke();
+  const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(proxy.proxy) });
+  const error: unknown = await driver.setMetadata('pod', {}).catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
+  expect((error as Error).cause).toBe(proxy.proxy);
+});
+it('preserves the metadata error class for malformed helper receipts', async () => {
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        stdoutBytes: Buffer.from('bad'),
+      }),
+  });
+  const error: unknown = await driver.setMetadata('pod', {}).catch((value: unknown) => value);
+  expect(error).toBeInstanceOf(DockerIndeterminateError);
+  expect(error).toMatchObject({ outcome: 'indeterminate' });
 });
 it('does not let contradictory replacement fields prove a preflight refusal', async () => {
   const driver = dockerLifecycle({

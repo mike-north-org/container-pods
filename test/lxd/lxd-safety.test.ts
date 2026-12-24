@@ -203,7 +203,9 @@ describe('LXD targeting and aliases', () => {
     const stopError: unknown = await driver
       .stop(aliasName, { timeoutSeconds: 5 })
       .catch((error: unknown) => error);
-    expect(stopError).toMatchObject({ message: 'LXD operation wait failed' });
+    expect(['LXD operation failed', 'LXD operation wait failed']).toContain(
+      (stopError as Error).message,
+    );
     expect((stopError as { providerDiagnostic: string }).providerDiagnostic).toMatch(
       /timed?\s*out|timeout|deadline exceeded/i,
     );

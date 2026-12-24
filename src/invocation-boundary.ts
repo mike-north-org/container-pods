@@ -12,6 +12,11 @@ export function mutationInProgress(): boolean {
   return activeBoundary.getStore() !== undefined;
 }
 
+/** Check rejection provenance without inspecting the rejected value. */
+export function isExecutorRejection(error: unknown): boolean {
+  return activeBoundary.getStore()?.rejected(error) ?? false;
+}
+
 /** Operations registered at a public mutation boundary. */
 export const mutationBoundaryRegistry = new Set<string>();
 
@@ -23,6 +28,8 @@ export interface InvocationBoundary {
   refusal(cause: unknown): unknown;
   /** Retain the provenance of an executor rejection. */
   reject(error: unknown): void;
+  /** Whether this invocation observed this exact executor rejection. */
+  rejected(error: unknown): boolean;
   /** Resolve a structured result using the same evidence as a thrown failure. */
   finalize(error: unknown, checkpoint?: number): { outcome: MutationOutcome; cause: unknown };
   /** Capture the current dispatch position for a separately reported resource. */
@@ -125,6 +132,7 @@ export async function classifyInvocation<T>(
     reject: (error) => {
       executorRejections.push(error);
     },
+    rejected: (error) => executorRejections.some((value) => Object.is(value, error)),
     checkpoint: () => dispatched,
     finalize: (error, checkpoint = 0) => {
       const evidence =
