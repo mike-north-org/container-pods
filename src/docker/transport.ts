@@ -214,9 +214,11 @@ export async function dispatch(
                 ? admissionSource
                 : request.action === 'samples'
                   ? sampleSource
-                  : request.action === 'memory' ? memorySource : request.action === 'lifecycle'
-                    ? lifecycleSource
-                    : scopeSource,
+                  : request.action === 'memory'
+                    ? memorySource
+                    : request.action === 'lifecycle'
+                      ? lifecycleSource
+                      : scopeSource,
             String(timeoutMs),
           ],
           cwd: '/',
@@ -234,7 +236,8 @@ export async function dispatch(
     const result = await Promise.race([
       expired,
       request.action === 'lifecycle' ||
-      request.action === 'memory' || request.action === 'metadata' ||
+      request.action === 'memory' ||
+      request.action === 'metadata' ||
       request.action === 'admission'
         ? dispatchMutation(execute)
         : execute(),
@@ -248,7 +251,8 @@ export async function dispatch(
     if (
       executorRejections.some((error) => Object.is(cause, error)) &&
       (request.action === 'lifecycle' ||
-        request.action === 'memory' || request.action === 'metadata' ||
+        request.action === 'memory' ||
+        request.action === 'metadata' ||
         request.action === 'admission')
     )
       throw cause;

@@ -50,9 +50,9 @@ it('accounts for every shared case exactly once', () => {
   // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
   const unsupported = [17, 18, 21, 22, 26];
   const fabricated = [7, 14, 15, 19, 31];
-  expect(
-    [...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort(),
-  ).toEqual(podDriverConformance.map((c) => c.id).sort());
+  expect([...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
+    podDriverConformance.map((c) => c.id).sort(),
+  );
   expect(
     podDriverConformance
       .filter((c) => c.fabricated)

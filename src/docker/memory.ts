@@ -3,7 +3,12 @@ import { isPodName } from '../pod-name.js';
 import type { PodDriver, PodIdentityOptions } from '../pod-driver.js';
 import { isApplyResultForRequest, parseApplyResult, type SettingResult } from '../settings.js';
 import { expected, bindScope, requireAuthority, type Scope } from './scope.js';
-import { DockerTransportError, dispatch, option } from './transport.js';
+import {
+  wrapMutation,
+  mutationCheckpoint,
+  finalizeMutationFailure,
+} from '../invocation-boundary.js';
+import { dispatch, option } from './transport.js';
 
 /** Combined memory and swap bytes, unrestricted swap or no memory updates. @internal */
 export type MemorySwap = number | 'unlimited' | 'disabled';
@@ -69,6 +74,7 @@ function evidence(receipt: unknown): SettingResult {
  * for the next start, since init may exit before the Engine applies the pair.
  * Live evidence requires a pidfd proving init survived the controller reads.
  * An empty parent cannot prove placement under daemon-wide overrides.
+ * Failed updates may include the Engine error message as untrusted providerDiagnostic.
  * A fixed combined total changes the swap allowance as memory changes.
  * @internal
  */
@@ -91,22 +97,41 @@ export function dockerApply(
     } catch {
       return unsupported;
     }
+    const checkpoint = mutationCheckpoint();
     try {
-      return evidence(
-        await dispatch(connection, {
-          ...base,
-          name,
-          action: 'memory',
-          memory,
-          memorySwap,
-          expected: id,
-        }),
-      );
+      const receipt = await dispatch(connection, {
+        ...base,
+        name,
+        action: 'memory',
+        memory,
+        memorySwap,
+        expected: id,
+      });
+      if (
+        receipt &&
+        typeof receipt === 'object' &&
+        Object.keys(receipt).length === 2 &&
+        Object.hasOwn(receipt, 'status') &&
+        Object.hasOwn(receipt, 'providerDiagnostic')
+      ) {
+        // A rejected POST cannot acknowledge a write or precede dispatch.
+        const status = option(receipt, 'status');
+        if (status !== 'uncertain' && status !== 'uncertain-stored' && status !== 'persistence')
+          return evidence(null);
+        const failure = evidence(status);
+        const providerDiagnostic = option(receipt, 'providerDiagnostic');
+        if (failure.status === 'failed' && typeof providerDiagnostic === 'string')
+          return { ...failure, providerDiagnostic };
+      }
+      return evidence(receipt);
     } catch (error) {
-      return evidence(error instanceof DockerTransportError ? null : 'preflight');
+      // Caller exceptions carry no evidence of whether the update landed.
+      return evidence(
+        finalizeMutationFailure(error, checkpoint).outcome === 'not-applied' ? 'preflight' : null,
+      );
     }
   }
-  return async (name, request, o) => {
+  return wrapMutation('docker.apply', async (_boundary, name, request, o) => {
     const id = expected(o);
     if (!isPodName(name)) throw TypeError('Invalid Docker name');
     // The shared matcher verifies parser ownership before reading either record.
@@ -131,5 +156,5 @@ export function dockerApply(
     if (!result.ok || !isApplyResultForRequest(result.value, request))
       throw Error('Invalid Docker setting outcomes');
     return result.value;
-  };
+  });
 }

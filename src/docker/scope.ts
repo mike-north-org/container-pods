@@ -62,7 +62,7 @@ export function checkSelection(result: unknown, id?: string) {
       actual === null ||
       (typeof actual === 'string' && /^[a-f0-9]{64}$/.test(actual) && actual !== id)
     )
-      throw new PodReplacedError(id, actual ?? undefined);
+      throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
   }
 }
 

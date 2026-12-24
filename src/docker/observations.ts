@@ -1,7 +1,13 @@
 /** Read-only Docker counters and static provider limits. */
 import { type PodIdentityOptions, type PodDriver, type PodSample } from '../pod-driver.js';
 import { isPodName } from '../pod-name.js';
-import { expected, checkSelection, bindScope, DockerUnsupportedError, type Scope } from './scope.js';
+import {
+  expected,
+  checkSelection,
+  bindScope,
+  DockerUnsupportedError,
+  type Scope,
+} from './scope.js';
 import { dispatch, DockerTransportError } from './transport.js';
 import { wrapMutation } from '../invocation-boundary.js';
 import { markLibraryError } from '../error-ownership.js';

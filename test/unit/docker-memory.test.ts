@@ -35,7 +35,9 @@ it('requires parser identity, a representable pair and fresh authority before di
   );
   const authorize = vi.fn(() => ({ exclusive: true, local: true, quiescent: true }));
   const apply = dockerApply({ ...config, exec, authorize });
-  await expect(apply('pod', { ...request(64 * mib) })).rejects.toThrow();
+  await expect(apply('pod', { ...request(64 * mib) })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
   const expectedInstanceId = 'a'.repeat(64);
   for (const size of [0, 6 * mib - 1, 129 * mib]) {
     const r = request(size);
@@ -75,4 +77,31 @@ it('requires parser identity, a representable pair and fresh authority before di
   authorize.mockReturnValue({ exclusive: false, local: true, quiescent: true });
   expect((await apply('pod', r)).memoryMax?.status).toBe('unsupported');
   expect(exec).toHaveBeenCalledTimes(1);
+});
+
+it('accepts a diagnostic only alongside a possible rejected update', async () => {
+  for (const status of ['uncertain', 'enforced', 'preflight', 'unknown']) {
+    const data = Buffer.from(
+      JSON.stringify({ protocol: 1, result: { status, providerDiagnostic: 'Engine detail' } }),
+    );
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(data.length);
+    const apply = dockerApply({
+      ...config,
+      authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+      exec: () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: '',
+          stderr: 'private',
+          stdoutBytes: Buffer.concat([header, data]),
+        }),
+    });
+    expect((await apply('pod', request(64 * mib))).memoryMax).toEqual({
+      status: 'failed',
+      error: 'Docker memory update indeterminate',
+      ...(status === 'uncertain' ? { providerDiagnostic: 'Engine detail' } : {}),
+    });
+  }
 });

@@ -227,8 +227,9 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           await expect(
             dockerAdmission(guarded)(name, originalRun, ['/bin/id']),
           ).rejects.toMatchObject({
-            outcome: 'not-applied',
-            cause: { expectedInstanceId, actualInstanceId: replacement },
+            outcome: 'indeterminate',
+            expectedInstanceId,
+            actualInstanceId: replacement,
           });
           expect((await readFile(checks + '/log', 'utf8')).trim().split('\n')).toEqual([
             'memory',
@@ -436,6 +437,22 @@ ${namespaceCheck}`,
           await rm(trace, { recursive: true, force: true });
         }
         await verify(40 * mib);
+        // Substitute only the update response, leaving the real POST and both readbacks intact.
+        const send = "    if path==b'/version':";
+        const body = JSON.stringify({ message: 'Engine detail', other: 'private detail' });
+        const wire = `HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
+        const rejected = fault(
+          send,
+          `    if method==b'POST':
+        import io
+        stream = io.BytesIO(b${JSON.stringify(wire)})
+${send}`,
+        );
+        expect(await apply(40 * mib, rejected)).toEqual({
+          status: 'failed',
+          error: 'Docker memory update indeterminate despite matching stored limits',
+          providerDiagnostic: 'Engine detail',
+        });
         const warning = fault(anchor, "        response['Warnings']=['private detail']\n" + anchor);
         expect(await apply(48 * mib, warning)).toEqual({
           status: 'failed',

@@ -10,7 +10,14 @@ import {
 } from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
-import { expected as expectedId, checkSelection, bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
+import {
+  expected as expectedId,
+  checkSelection,
+  bindScope,
+  DockerUnsupportedError,
+  requireAuthority,
+  type Scope,
+} from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
 
 function fullId(value: unknown): value is string {
