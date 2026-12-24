@@ -67,9 +67,17 @@ sudo install -d -m 700 /run/pod-private/state
 verify_engine
 
 # Build a local scratch filesystem and pass the immutable imported image ID.
-# No registry, mutable tag, shell or inherited host userland is involved.
+# The fixture uses local binaries from the hosted runner without a registry or mutable tag.
 gcc -static -O2 "$GITHUB_WORKSPACE/.github/scripts/docker-fixture.c" -o fixture
-tar -cf fixture.tar fixture
+# Keep the static init independent of the real guest utilities used by conformance.
+mkdir -p guest/bin
+cp fixture guest/
+cp /bin/dash guest/bin/sh
+cp /usr/bin/cat /usr/bin/id guest/bin/
+for program in guest/bin/*; do
+  ldd "$program" | awk '/=> \// {print $3} $1 ~ /^\// {print $1}' | xargs -r cp -L --parents -t guest/
+done
+tar -C guest -cf fixture.tar .
 image=$(docker --host "unix://$DOCKER_TEST_SOCKET" import --change 'CMD ["/fixture","ignore"]' --change 'STOPSIGNAL SIGKILL' fixture.tar)
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
 echo "DOCKER_TEST_IMAGE=$image" >> "$GITHUB_ENV"

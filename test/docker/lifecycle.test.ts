@@ -11,6 +11,7 @@ import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
 import { inspectDockerNode } from '../../src/docker/inspect.js';
+import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { PodReplacedError, StartRefusedError, type PodDriver } from '../../src/pod-driver.js';
 
@@ -23,11 +24,9 @@ function guarded(driver: ReturnType<typeof dockerLifecycle>): PodDriver {
     },
   }) as PodDriver;
 }
-const cases = [1, 2, 3, 4, 5, 6, 11, 12, 16, 20, 23, 24, 29, 30];
+const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 16, 20, 23, 24, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  // Admission alone cannot establish output attribution or a guest exit.
-  const guestResults = [8, 9, 10, 25];
-  const deferred = [...guestResults, 13, 17, 18, 21, 22, 26, 27, 28];
+  const deferred = [13, 17, 18, 21, 22, 26, 27, 28];
   const fabricated = [7, 14, 15, 19];
   expect([...cases, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
     podDriverConformance.map((c) => c.id).sort(),
@@ -69,7 +68,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
       timeoutSeconds: 5,
       canStart: () => true,
     };
-    const driver = guarded(dockerLifecycle(config));
+    const guest: PodDriver['exec'] = async (pod, argv, settings) =>
+      dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
+    const driver = guarded(Object.assign(dockerLifecycle(config), { exec: guest }));
     let count = 0;
     const fenced = {
       driver: guarded(
