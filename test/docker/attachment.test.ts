@@ -18,7 +18,7 @@ it('accepts only intact, attributable streams and agreeing event evidence', asyn
       '-B',
       '-c',
       String.raw`
-import io, re, json, struct
+import io, re, json, struct, hashlib
 LIMIT=4194304
 def require(value):
     if not value: raise ValueError()
@@ -45,6 +45,15 @@ for ch in (1,2):
     reject(observe,frame(ch,b'exec atta'))
 reject(observe,b'exec attach failed: broken',True)
 reject(observe,b'exec atta',True)
+def unpack(data):
+    result=[bytearray(),bytearray()]
+    code=decode_guest(data,result,False)
+    return result,code
+record=struct.pack('>BI',1,2)+b'ok'
+end=struct.pack('>BIII',0,126,2,0)+hashlib.sha256(record).digest()
+assert unpack(record+end)==([b'ok',b''],126)
+for data in (record,end,record+end[:-1],record+end+b'x',record[:-1]+b'x'+end):
+    reject(unpack,data)
 def chunk(data):
     return b'%x\r\n'%len(data)+data+b'\r\n'
 def event(code,action='exec_die',ident='container',key='exec'):

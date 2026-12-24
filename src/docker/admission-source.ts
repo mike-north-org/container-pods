@@ -1,4 +1,5 @@
 /** Attached Engine admission within the same lock domain as lifecycle transitions. */
+import { supervisorSource } from './supervisor-source.js';
 import { attachmentSource } from './attachment-source.js';
 import { scopePrelude } from './scope-source.js';
 
@@ -67,7 +68,9 @@ def register(stack,selected,ended):
     require(running(selected)==run)
     subscription,events = subscribe(stack,ident)
     require(running(selected)==run)
-    body = dict(Cmd=request['argv'],AttachStdout=True,AttachStderr=True,
+    argv = [request['guestPython'],'-I','-S','-B','-c',${JSON.stringify(supervisorSource)},
+            'tty' if request['tty'] else 'pipes',str(request['drainTimeoutMs'])]+request['argv']
+    body = dict(Cmd=argv,AttachStdout=True,AttachStderr=True,
                 AttachStdin='input' in request,Tty=request['tty'],Env=request['env'],
                 WorkingDir=request['cwd'],User=request['user'])
     try:
@@ -101,14 +104,14 @@ def register(stack,selected,ended):
         remaining = signal.getitimer(signal.ITIMER_REAL)[0]
         require(remaining>0)
         signal.setitimer(signal.ITIMER_REAL,min(remaining,5))
-        finish()
+        guest_code = finish()
         subscription.settimeout(min(4,remaining))
         observed = witness(events,ident,exec_id,subscription)
         terminal = inspect_exec(exec_id,ident)
         code = terminal['ExitCode']
         require(not terminal['Running'] and type(code) is int and 0<=code<=255)
         require(terminal['Pid']>0 and (live is None or terminal['Pid']==live))
-        require(code==observed)
+        require(code==observed==guest_code)
         if live is None:
             require(running(selected)==run)
         return dict(phase='completed',instanceId=ident,execId=exec_id,pid=terminal['Pid'],

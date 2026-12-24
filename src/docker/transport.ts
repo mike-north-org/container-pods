@@ -114,6 +114,8 @@ export async function dispatch(
     readonly image?: string;
     readonly signal?: string;
     readonly argv?: string[] | 'image';
+    readonly guestPython?: string;
+    readonly drainTimeoutMs?: number;
     readonly initPid?: number;
     readonly startedAt?: string;
     readonly tty?: boolean;
@@ -157,6 +159,8 @@ export async function dispatch(
     image: request.image,
     signal: request.signal,
     argv: request.argv,
+    guestPython: request.guestPython,
+    drainTimeoutMs: request.drainTimeoutMs,
     initPid: request.initPid,
     startedAt: request.startedAt,
     tty: request.tty,

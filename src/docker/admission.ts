@@ -5,7 +5,7 @@ import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
 import { DockerMutationError } from './mutation.js';
 import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
-import { dispatch, DockerTransportError, option } from './transport.js';
+import { dispatch, DockerTransportError, nodePath, option } from './transport.js';
 
 function fullId(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
@@ -126,6 +126,11 @@ class UncertainExec extends DockerMutationError {
 }
 
 /**
+ * The caller trusts the guest interpreter, libraries, loader environment
+ * and guest processes to preserve the supervisor and its private descriptors.
+ * The observed Engine PID belongs to the supervisor. It relays child bytes
+ * and exits with the child status only after both outputs drain. A terminal
+ * uses an inner PTY without a separate controlling session.
  * Trust the direct Engine to return this registration. Inspect cannot
  * distinguish substitutions with identical visible fields but different
  * environment, working directory or inherited user.
@@ -137,7 +142,17 @@ class UncertainExec extends DockerMutationError {
  * Input and combined output each share a 4 MiB control frame with base64 overhead.
  * @internal
  */
-export function dockerAdmission(input: Scope) {
+export function dockerAdmission(
+  input: Scope & {
+    /** Absolute trusted guest Python 3.10+ interpreter path. */
+    guestPython: string;
+    /** Maximum wait for inherited descriptors after observing child exit. */
+    drainTimeoutMs: number;
+  },
+) {
+  const guestPython = nodePath(input, 'guestPython'),
+    drainTimeoutMs = option(input, 'drainTimeoutMs');
+  if (!positive(drainTimeoutMs)) throw TypeError('Invalid guest drain deadline');
   const { base, connection, authorize } = bindScope(input);
   return async (
     name: string,
@@ -160,6 +175,8 @@ export function dockerAdmission(input: Scope) {
         initPid: run.initPid,
         startedAt: run.startedAt,
         ...io,
+        guestPython,
+        drainTimeoutMs,
         argv,
         action: 'admission',
       });

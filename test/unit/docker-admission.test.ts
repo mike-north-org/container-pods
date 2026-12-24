@@ -9,6 +9,8 @@ import type { ExecRequest } from '../../src/exec.js';
 const id = 'a'.repeat(64);
 const run = { instanceId: id, initPid: 42, startedAt: '2026-01-01T00:00:00Z' };
 const config = {
+  guestPython: '/usr/bin/python3.12',
+  drainTimeoutMs: 1000,
   namespace: 'test',
   daemonId: 'fixture',
   stateDirectory: '/state',
@@ -40,6 +42,8 @@ it('snapshots literal argv before fresh authorization and never replays lost evi
   expect(exec).toHaveBeenCalledTimes(1);
   const wire = Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '');
   expect(JSON.parse(wire.subarray(4).toString())).toMatchObject({
+    guestPython: config.guestPython,
+    drainTimeoutMs: 1000,
     expected: id,
     initPid: 42,
     startedAt: run.startedAt,
@@ -90,4 +94,11 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
     authorize: () => ({ local: true, exclusive: true, quiescent: true }),
   });
   await expect(admit('pod', run, ['run'])).rejects.toMatchObject({ outcome: 'indeterminate' });
+});
+it('requires explicit guest interpreter and drain authority before dispatch', () => {
+  const exec = vi.fn(() => Promise.reject(Error('unexpected')));
+  for (const invalid of [{ guestPython: 'python' }, { drainTimeoutMs: 0 }]) {
+    expect(() => dockerAdmission({ ...config, ...invalid, exec })).toThrow();
+  }
+  expect(exec).not.toHaveBeenCalled();
 });
