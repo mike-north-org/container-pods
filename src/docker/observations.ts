@@ -9,6 +9,8 @@ import {
 import { isPodName } from '../pod-name.js';
 import { bindScope, DockerUnsupportedError, type Scope } from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
+import { wrapMutation } from '../invocation-boundary.js';
+import { markLibraryError } from '../error-ownership.js';
 
 /** CPU travels as decimal text because JSON numbers can lose nanoseconds. */
 function sample(value: unknown): PodSample {
@@ -84,11 +86,23 @@ export function dockerObservations(
       return sample(result);
     },
     capabilities: () => ['pause', 'memory-cap'],
-    export: () =>
-      Promise.reject(
-        new DockerUnsupportedError('Docker export cannot verify archive completeness'),
-      ),
-    import: () =>
-      Promise.reject(new DockerUnsupportedError('Docker archive import is unsupported')),
+    export: wrapMutation(
+      'docker.export',
+      () =>
+        Promise.reject(
+          markLibraryError(
+            new DockerUnsupportedError('Docker export cannot verify archive completeness'),
+          ),
+        ),
+      (error): error is Error => error instanceof DockerUnsupportedError,
+    ),
+    import: wrapMutation(
+      'docker.import',
+      () =>
+        Promise.reject(
+          markLibraryError(new DockerUnsupportedError('Docker archive import is unsupported')),
+        ),
+      (error): error is Error => error instanceof DockerUnsupportedError,
+    ),
   };
 }

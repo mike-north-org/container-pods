@@ -3,7 +3,8 @@ import type { GuestExecOptions } from '../pod-driver.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
-import { DockerMutationError } from './mutation.js';
+import { mutationCheckpoint, structuredRefusal, wrapMutation } from '../invocation-boundary.js';
+import { markLibraryError } from '../error-ownership.js';
 import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
 import { dispatch, DockerTransportError, option } from './transport.js';
 
@@ -119,7 +120,7 @@ function bytes(value: unknown) {
 }
 
 /** Partial output can include daemon diagnostics and is never a guest result. */
-class UncertainExec extends DockerMutationError {
+class UncertainExec extends Error {
   /** This publication requires reconciliation before any new run grant. */
   readonly quiescent = false;
   constructor(
@@ -127,7 +128,7 @@ class UncertainExec extends DockerMutationError {
     cause: DockerTransportError,
     readonly untrusted?: { stdout: Buffer; stderr: Buffer },
   ) {
-    super('indeterminate', cause);
+    super('Docker exec outcome is uncertain', { cause });
   }
 }
 
@@ -156,90 +157,100 @@ class UncertainExec extends DockerMutationError {
  */
 export function dockerAdmission(input: Scope) {
   const { base, connection, authorize } = bindScope(input);
-  return async (
-    name: string,
-    selected: Run,
-    command: readonly string[],
-    settings: Settings = {},
-  ) => {
-    let result: unknown, run: Run, tty: boolean;
-    let publication: string | undefined;
-    try {
-      if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
-      run = selection(selected);
-      publication = run.instanceId;
-      const argv = snapshot(command);
-      const io = options(settings);
-      tty = io.tty;
-      requireAuthority(authorize, name, base.dockerd);
-      result = await dispatch(connection, {
-        ...base,
-        name,
-        expected: run.instanceId,
-        initPid: run.initPid,
-        startedAt: run.startedAt,
-        ...io,
-        argv,
-        action: 'admission',
-      });
-    } catch (error) {
-      if (publication && error instanceof DockerTransportError)
-        throw new UncertainExec(publication, error);
-      throw new DockerMutationError('not-applied', error);
-    }
-    if (result && typeof result === 'object') {
-      const r = result as Record<string, unknown>;
-      const expected = run.instanceId;
-      const stdoutBytes = bytes(r.stdout),
-        stderrBytes = bytes(r.stderr);
-      if (stdoutBytes && stderrBytes) {
-        if (
-          Object.keys(r).length === 9 &&
-          r.phase === 'exited' &&
-          r.instanceId === expected &&
-          fullId(r.execId) &&
-          positive(r.pid) &&
-          r.initPid === run.initPid &&
-          r.startedAt === run.startedAt &&
-          typeof r.exitCode === 'number' &&
-          Number.isInteger(r.exitCode) &&
-          r.exitCode >= 0 &&
-          r.exitCode <= 255 &&
-          (!tty || !stderrBytes.length)
-        ) {
-          return {
-            ...run,
-            execId: r.execId,
-            pid: r.pid,
-            stdoutBytes,
-            stderrBytes,
-            stdout: stdoutBytes.toString(),
-            stderr: stderrBytes.toString(),
-            signal: null,
-            exitCode: r.exitCode,
-          };
-        }
-        throw new UncertainExec(expected, new DockerTransportError(), {
-          stdout: stdoutBytes,
-          stderr: stderrBytes,
+  return wrapMutation(
+    'docker.admission',
+    async (
+      _boundary,
+      name: string,
+      selected: Run,
+      command: readonly string[],
+      settings: Settings = {},
+    ) => {
+      let result: unknown, run: Run, tty: boolean;
+      const checkpoint = mutationCheckpoint();
+      let publication: string | undefined;
+      try {
+        if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
+        run = selection(selected);
+        publication = run.instanceId;
+        const argv = snapshot(command);
+        const io = options(settings);
+        tty = io.tty;
+        requireAuthority(authorize, name, base.dockerd);
+        result = await dispatch(connection, {
+          ...base,
+          name,
+          expected: run.instanceId,
+          initPid: run.initPid,
+          startedAt: run.startedAt,
+          ...io,
+          argv,
+          action: 'admission',
         });
+      } catch (error) {
+        if (
+          publication &&
+          error instanceof DockerTransportError &&
+          mutationCheckpoint() !== checkpoint
+        )
+          throw markLibraryError(new UncertainExec(publication, error));
+        throw error;
       }
-      if (Object.keys(r).length === 2) {
-        if (r.phase === 'preflight') {
-          if (r.reason === 'unsupported')
-            throw new DockerMutationError('not-applied', new DockerUnsupportedError());
-          if (r.reason === 'unavailable')
-            throw new DockerMutationError('not-applied', Error('Docker exec unavailable'));
-          if (r.replaced === null || (fullId(r.replaced) && r.replaced !== expected))
-            throw new DockerMutationError(
-              'not-applied',
-              new PodReplacedError(expected, r.replaced ?? undefined),
-            );
+      if (result && typeof result === 'object') {
+        const r = result as Record<string, unknown>;
+        const expected = run.instanceId;
+        const stdoutBytes = bytes(r.stdout),
+          stderrBytes = bytes(r.stderr);
+        if (stdoutBytes && stderrBytes) {
+          if (
+            Object.keys(r).length === 9 &&
+            r.phase === 'exited' &&
+            r.instanceId === expected &&
+            fullId(r.execId) &&
+            positive(r.pid) &&
+            r.initPid === run.initPid &&
+            r.startedAt === run.startedAt &&
+            typeof r.exitCode === 'number' &&
+            Number.isInteger(r.exitCode) &&
+            r.exitCode >= 0 &&
+            r.exitCode <= 255 &&
+            (!tty || !stderrBytes.length)
+          ) {
+            return {
+              ...run,
+              execId: r.execId,
+              pid: r.pid,
+              stdoutBytes,
+              stderrBytes,
+              stdout: stdoutBytes.toString(),
+              stderr: stderrBytes.toString(),
+              signal: null,
+              exitCode: r.exitCode,
+            };
+          }
+          throw markLibraryError(
+            new UncertainExec(expected, new DockerTransportError(), {
+              stdout: stdoutBytes,
+              stderr: stderrBytes,
+            }),
+          );
         }
-        if (r.phase === 'refused' && r.status === 409)
-          throw new DockerMutationError('failed', Error('Engine refused exec registration'));
+        if (Object.keys(r).length === 2) {
+          if (r.phase === 'preflight') {
+            if (r.reason === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+            if (r.reason === 'unavailable') throw Error('Docker exec unavailable');
+            if (r.replaced === null || (fullId(r.replaced) && r.replaced !== expected))
+              throw markLibraryError(new PodReplacedError(expected, r.replaced ?? undefined));
+          }
+          if (r.phase === 'refused' && r.status === 409)
+            throw structuredRefusal(Error('Engine refused exec registration'));
+        }
       }
-    }
-    throw new UncertainExec(run.instanceId, new DockerTransportError());
-  };
+      throw markLibraryError(new UncertainExec(run.instanceId, new DockerTransportError()));
+    },
+    (error): error is Error =>
+      error instanceof UncertainExec ||
+      error instanceof DockerUnsupportedError ||
+      error instanceof PodReplacedError,
+  );
 }

@@ -121,7 +121,7 @@ it
       await driver.restart(name);
       expect(await dockerRun(config, name)).not.toEqual(run);
       const before = inspect('containers/' + id) as { ExecIDs: unknown };
-      await expect(invoke(name, run, argv)).rejects.toMatchObject({ outcome: 'not-applied' });
+      await expect(invoke(name, run, argv)).rejects.toMatchObject({ outcome: 'indeterminate' });
       expect(inspect('containers/' + id)).toMatchObject({ ExecIDs: before.ExecIDs });
       return;
     }
@@ -164,7 +164,7 @@ def inspect_exec(`,
     if (scenario === 'other build') {
       const exec = instrument("commit = version['GitCommit']", "commit = '0000000'");
       await expect(dockerAdmission({ ...config, exec })(name, run, argv)).rejects.toMatchObject({
-        outcome: 'not-applied',
+        outcome: 'indeterminate',
       });
       return;
     }
@@ -342,8 +342,10 @@ def inspect_exec(`,
       expect(actual).toBeTruthy();
       await writeFile(dir + '/go', '');
       await expect(result).rejects.toMatchObject({
-        outcome: 'not-applied',
-        cause: { name: 'PodReplacedError', expectedInstanceId: id, actualInstanceId: actual },
+        outcome: 'indeterminate',
+        name: 'PodReplacedError',
+        expectedInstanceId: id,
+        actualInstanceId: actual,
       });
       return;
     }
@@ -373,16 +375,16 @@ def inspect_exec(`,
       const before = inspect('containers/' + id) as { ExecIDs: unknown };
       await expect(
         dockerAdmission({ ...config, stateDirectory: dir })(name, run, argv),
-      ).rejects.toMatchObject({ outcome: 'not-applied' });
+      ).rejects.toMatchObject({ outcome: 'indeterminate' });
       expect(await readdir(dir)).toEqual([]);
       await expect(
         dockerAdmission(config)(name, { ...run, instanceId: 'a'.repeat(64) }, argv),
       ).rejects.toMatchObject({
-        outcome: 'not-applied',
+        outcome: 'indeterminate',
       });
       await driver.pause(name);
       await expect(dockerAdmission(config)(name, run, argv)).rejects.toMatchObject({
-        outcome: 'not-applied',
+        outcome: 'indeterminate',
       });
       await driver.resume(name);
       expect(inspect('containers/' + id)).toMatchObject({ ExecIDs: before.ExecIDs });
@@ -525,7 +527,10 @@ def inspect_exec(`,
       const stop = queued.stop(name, { timeoutSeconds: 5 });
       expect(await marker(dir + '/queued')).toBe('blocked');
       await writeFile(dir + '/go', '');
-      await expect(stop).rejects.toMatchObject({ outcome: 'not-applied', reason: 'pending-exec' });
+      await expect(stop).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        cause: { message: 'Pending Docker exec' },
+      });
       if (scenario === 'unresolved') {
         expect(await completion).toBeNull();
         expect(inspect('exec/' + registered)).toMatchObject({
@@ -541,8 +546,8 @@ def inspect_exec(`,
           () => driver.start(name),
         ])
           await expect(call()).rejects.toMatchObject({
-            outcome: 'not-applied',
-            reason: 'pending-exec',
+            outcome: 'indeterminate',
+            cause: { message: 'Pending Docker exec' },
           });
         return;
       }
@@ -552,7 +557,8 @@ def inspect_exec(`,
       expect((await driver.pendingOperations(name)).pending).toBe(false);
       expect(inspect('exec/' + registered)).toMatchObject({ Running: true, ContainerID: id });
       await expect(driver.stop(name, { timeoutSeconds: 5 })).rejects.toMatchObject({
-        reason: 'pending-exec',
+        outcome: 'indeterminate',
+        cause: { message: 'Pending Docker exec' },
       });
     }
     await driver.forceStop(name, { discardPendingExecs: true, expectedInstanceId: id });

@@ -219,7 +219,9 @@ export async function dispatch(
       );
     const result = await Promise.race([
       expired,
-      request.action === 'lifecycle' || request.action === 'metadata'
+      request.action === 'lifecycle' ||
+      request.action === 'metadata' ||
+      request.action === 'admission'
         ? dispatchMutation(execute)
         : execute(),
     ]);

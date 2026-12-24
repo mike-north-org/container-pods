@@ -1,5 +1,4 @@
 /** Admission callbacks run outside locks and never select a replacement. */
-import { DockerMutationError } from './mutation.js';
 import { types } from 'node:util';
 import {
   PodReplacedError,
@@ -153,8 +152,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
             throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
         } else {
-          if (receipt.reason === 'pending-exec')
-            throw Error('Pending Docker exec');
+          if (receipt.reason === 'pending-exec') throw Error('Pending Docker exec');
           if (receipt.reason === 'unsupported')
             throw markLibraryError(new DockerUnsupportedError());
           if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')

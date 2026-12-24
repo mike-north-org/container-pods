@@ -11,6 +11,8 @@ import { BareLockError } from '../../src/bare/error.js';
 import { createBareMacosDriver } from '../../src/bare-driver.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
+import { dockerObservations } from '../../src/docker/observations.js';
+import { dockerAdmission } from '../../src/docker/admission.js';
 import '../../src/guest-update.js';
 
 it('registers every public mutation when the drivers are constructed', () => {
@@ -18,7 +20,7 @@ it('registers every public mutation when the drivers are constructed', () => {
   createBareMacosDriver({ exec, python: '/python', root: '/pods', startFence: () => true });
   createLxdDriver({ exec, project: 'default', canStart: () => true });
   createLxdDriver({ exec, connection: { kind: 'ambient-cli' }, canStart: () => true });
-  dockerLifecycle({
+  const dockerOptions = {
     exec,
     socket: '/socket',
     python: '/python',
@@ -28,11 +30,15 @@ it('registers every public mutation when the drivers are constructed', () => {
     daemonId: 'fixture',
     dockerd: '/dockerd',
     authorize: () => ({ local: true, exclusive: true, quiescent: true }),
-    command: 'image',
-    stopSignal: 'TERM',
+    command: 'image' as const,
+    stopSignal: 'TERM' as const,
     timeoutSeconds: 1,
     canStart: () => true,
-  });
+  };
+  dockerLifecycle(dockerOptions);
+  dockerObservations(dockerOptions);
+  dockerAdmission(dockerOptions);
+  expect(mutationBoundaryRegistry.has('docker.admission')).toBe(true);
   for (const method of [
     'create',
     'launch',
@@ -46,6 +52,8 @@ it('registers every public mutation when the drivers are constructed', () => {
     'forceRemove',
     'setMetadata',
   ])
+    expect(mutationBoundaryRegistry.has(`docker.${method}`), `docker.${method}`).toBe(true);
+  for (const method of ['export', 'import'])
     expect(mutationBoundaryRegistry.has(`docker.${method}`), `docker.${method}`).toBe(true);
   const shared = [
     'create',

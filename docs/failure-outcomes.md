@@ -26,3 +26,5 @@ Drivers may restrict `providerDiagnostic`. The Docker driver permits only the En
 Observations can be incomplete or race another actor; callers must serialize changes and decide how to proceed. For bare lock errors, inspect the named lock artifact and confirm its holder is gone before considering recovery. A stale artifact alone does not establish whether the preceding operation changed state.
 
 For Docker lifecycle changes, compare `get` identity and state and check `pendingOperations` before granting further authority. These observations do not establish whether an uncertain restart completed; a guest incarnation marker captured before the call may provide additional evidence.
+
+For Docker guest admission, reconcile the selected publication and any command effects before granting another mutation; an uncertain command marks the publication non-quiescent. A pending-operation observation alone cannot establish the command's effects.

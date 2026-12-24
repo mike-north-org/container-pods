@@ -17,6 +17,24 @@ const config = {
   python: '/python',
   timeoutMs: 1000,
 };
+it('does not classify a helper preflight receipt as pre-dispatch', async () => {
+  const payload = Buffer.from(
+    JSON.stringify({ protocol: 1, result: { phase: 'preflight', reason: 'unavailable' } }),
+  );
+  const frame = Buffer.alloc(4 + payload.length);
+  frame.writeUInt32BE(payload.length);
+  payload.copy(frame, 4);
+  const exec = vi.fn(() =>
+    Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '', stdoutBytes: frame }),
+  );
+  const admit = dockerAdmission({
+    ...config,
+    exec,
+    authorize: () => ({ local: true, exclusive: true, quiescent: true }),
+  });
+  await expect(admit('pod', run, ['true'])).rejects.toMatchObject({ outcome: 'indeterminate' });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
 it('snapshots literal argv before fresh authorization and never replays lost evidence', async () => {
   const argv = ['/bin/tool', '--', '$(literal)', ''];
   const exec = vi.fn((request: ExecRequest) => {
