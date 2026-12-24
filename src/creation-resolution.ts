@@ -1,6 +1,16 @@
 /** Observations that let callers associate a named pod with their creation token. */
 import type { PodDriver } from './pod-driver.js';
 
+// Metadata added later can introduce a key that was absent at creation.
+// Keep provenance scoped to the observed record, never to a reusable name.
+type Metadata = Readonly<Record<string, string>>;
+const originals = new WeakMap<Metadata, Metadata>();
+
+/** Associate a merged observation with its immutable creation entries for get-only adapters. @internal */
+export function recordCreationMetadata(merged: Metadata, initial: Metadata) {
+  originals.set(merged, initial);
+}
+
 /** A point-in-time token comparison, absence, or an observation that could not be bound safely. */
 export type CreationResolution =
   | { readonly status: 'absent' }
@@ -13,6 +23,9 @@ export type CreationResolution =
  * identity when fencing subsequent operations. Absence is only an observation:
  * a pending provider operation can publish later. Token reuse or subsequent
  * metadata changes can make a match ambiguous; the caller controls both.
+ * Docker adapters returning merged metadata should retain the observed metadata
+ * object. Copying its entries loses the distinction between original keys and
+ * later additions. Creation keys themselves cannot be overwritten.
  * Bare observations require recorded creation provenance; older bare pods
  * without it cannot establish a match. Adapters must preserve the provider kind.
  * Bare committed-slot reads do not acquire or recover a writer's lock; concurrent
@@ -33,12 +46,13 @@ export async function resolveCreation(
   const pod = await (driver.observeCreation ? driver.observeCreation(name) : driver.get(name));
   if (pod === 'undecidable') return { status: 'undecidable' };
   if (!pod) return { status: 'absent' };
+  const metadata = originals.get(pod.metadata) ?? pod.metadata;
   const bare = driver.kind === 'bare-linux' || driver.kind === 'bare-macos';
   const provenanceMatches =
     pod.creationInstanceId === undefined ? !bare : pod.creationInstanceId === pod.instanceId;
   return {
     status:
-      Object.hasOwn(pod.metadata, key) && pod.metadata[key] === value && provenanceMatches
+      Object.hasOwn(metadata, key) && metadata[key] === value && provenanceMatches
         ? 'matching'
         : 'different',
     ...(pod.instanceId === undefined ? {} : { instanceId: pod.instanceId }),

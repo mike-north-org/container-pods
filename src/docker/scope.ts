@@ -1,4 +1,5 @@
 /** Narrow inventory and metadata operations bound to one trusted node and namespace. */
+import { recordCreationMetadata } from '../creation-resolution.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import {
@@ -100,6 +101,7 @@ function pod(value: unknown, expected?: string): PodInfo {
   const name = option(value, 'name'),
     instanceId = option(value, 'instanceId'),
     rawStatus = option(value, 'rawStatus'),
+    count = option(value, 'creationCount'),
     pairs = option(value, 'metadata');
   check(
     isPodName(name) &&
@@ -108,10 +110,15 @@ function pod(value: unknown, expected?: string): PodInfo {
       /^[a-f0-9]{64}$/.test(instanceId) &&
       typeof rawStatus === 'string' &&
       rawStatus.trim() &&
-      Array.isArray(pairs),
+      Array.isArray(pairs) &&
+      typeof count === 'number' &&
+      Number.isSafeInteger(count) &&
+      count >= 0 &&
+      count <= pairs.length,
   );
   const metadata: Record<string, string> = Object.create(null) as Record<string, string>;
-  for (const pair of pairs) {
+  const initial = Object.create(null) as Record<string, string>;
+  for (const [index, pair] of pairs.entries()) {
     check(
       Array.isArray(pair) &&
         pair.length === 2 &&
@@ -120,7 +127,9 @@ function pod(value: unknown, expected?: string): PodInfo {
         !Object.hasOwn(metadata, pair[0]),
     );
     metadata[pair[0]] = pair[1];
+    if (index < count) initial[pair[0]] = pair[1];
   }
+  recordCreationMetadata(metadata, initial);
   const status =
     rawStatus === 'running'
       ? 'running'
@@ -182,6 +191,7 @@ export function bindScope(input: Scope) {
 /**
  * Inventory establishes identity under the private root identified by each container.
  * Callers serialize lifecycle changes and protect that root and its stable locks.
+ * Metadata updates merge only mutable keys. Creation keys stay authoritative.
  * Negative pending evidence cannot clear an outstanding caller operation.
  * @internal
  */
@@ -227,14 +237,30 @@ export function dockerScope(input: Scope): ScopedMethods {
         check(isPodName(name));
         const pairs = metadataPairs(entries);
         requireAuthority(authorize, name, base.dockerd);
-        const result = await run('metadata', name, pairs, id).catch((error: unknown) => {
+        // Reject the entire patch before a mutating dispatch. Include the
+        // entries in the read frame so oversized patches fail before Exec.
+        let target = id;
+        if (pairs.length) {
+          const baseline = await run('creation', name, pairs, id);
+          checkSelection(baseline, id);
+          if (baseline === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+          const initial = pod(baseline, name);
+          target = initial.instanceId;
+          for (const pair of pairs) {
+            const key = pair[0];
+            check(typeof key === 'string');
+            if (Object.hasOwn(initial.metadata, key) && initial.metadata[key] !== pair[1])
+              throw Error('Docker creation metadata is immutable');
+          }
+        }
+        const result = await run('metadata', name, pairs, target).catch((error: unknown) => {
           if (isExecutorRejection(error)) throw error;
           if (error instanceof RangeError) throw error;
           throw markLibraryError(
             new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
           );
         });
-        checkSelection(result, id);
+        checkSelection(result, target);
         if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
         if (result === 'failed') throw Error('Docker metadata preflight failed');
         if (result !== true) throw markLibraryError(new DockerIndeterminateError());

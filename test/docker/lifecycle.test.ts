@@ -197,14 +197,34 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           ) as unknown;
         expect(label()).toEqual(metadata);
         expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
-        await driver.setMetadata(name, { token: 'edited', extra: 'added' });
+        const adapter = { kind: driver.kind, get: driver.get };
+        await expect(
+          driver.setMetadata(name, { token: 'edited', extra: 'discard' }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: { message: 'Docker creation metadata is immutable' },
+        });
+        expect((await driver.get(name))?.metadata).toEqual(metadata);
+        expect(await resolveCreation(adapter, name, 'token', 'first')).toEqual({
+          status: 'matching',
+          instanceId: id,
+        });
+        expect(await resolveCreation(adapter, name, 'token', 'edited')).toEqual({
+          status: 'different',
+          instanceId: id,
+        });
+        await driver.setMetadata(name, { extra: 'added' });
         const merged = {
           instanceId: id,
           creationInstanceId: id,
-          metadata: { ...metadata, token: 'edited', extra: 'added' },
+          metadata: { ...metadata, extra: 'added' },
         };
         expect(await driver.get(name)).toMatchObject(merged);
         expect(await driver.list()).toMatchObject([merged]);
+        expect(await resolveCreation(adapter, name, 'extra', 'added')).toEqual({
+          status: 'different',
+          instanceId: id,
+        });
         expect(label()).toEqual(metadata);
         expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
         await driver.remove(name, { expectedInstanceId: id });
@@ -214,7 +234,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         const replacement = cli('inspect', '--format', '{{.Id}}', physical);
         expect(replacement).not.toBe(id);
         expect(label()).toEqual({ token: 'other' });
-        await other.setMetadata(name, { token: 'first' });
+        await expect(other.setMetadata(name, { token: 'first' })).rejects.toMatchObject({
+          outcome: 'not-applied',
+        });
         expect(await resolve()).toEqual({ status: 'different', instanceId: replacement });
       } else if (number === -3) {
         await expect(driver.samples(name)).rejects.toThrow();

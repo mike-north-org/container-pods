@@ -275,7 +275,7 @@ ${fdinfo}`,
                     get: 'get',
                     observeCreation: 'creation',
                     pendingOperations: 'pending',
-                    setMetadata: 'metadata',
+                    setMetadata: 'creation',
                   }) as Record<string, string>
                 )[k] ?? 'lifecycle',
             ),

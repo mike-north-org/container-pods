@@ -21,6 +21,7 @@ const pod = {
   name: 'A',
   instanceId: 'a'.repeat(64),
   rawStatus: 'paused',
+  creationCount: 2,
   metadata: [
     ['1', 'one'],
     ['__proto__', 'literal'],
@@ -69,7 +70,7 @@ it('rejects mismatched, truncated and duplicate observations', async () => {
   await expect(dockerScope({ ...config, exec: fake([pod, pod]) }).list()).rejects.toThrow();
 });
 it('requires explicit authority and snapshots metadata before dispatch', async () => {
-  const exec = fake(true);
+  const exec = fake(true).mockImplementationOnce(fake(pod));
   await expect(
     dockerScope({ ...config, exec, authorize: () => false }).setMetadata('A', {}),
   ).rejects.toThrow();
@@ -87,13 +88,13 @@ it('requires explicit authority and snapshots metadata before dispatch', async (
   const write = scope.setMetadata('A', entries);
   entries.key = 'changed';
   await write;
-  const request = exec.mock.calls[0]?.[0];
+  const request = exec.mock.calls[1]?.[0];
   expect(
     Buffer.from(request?.stdin ?? '')
       .subarray(4)
       .toString(),
   ).toContain(JSON.stringify([['key', 'line\nnext']]));
-  expect(exec).toHaveBeenCalledTimes(1);
+  expect(exec).toHaveBeenCalledTimes(2);
 });
 
 it.each([true, false])('reports complete pending observations (%s)', async (pending) => {
@@ -156,4 +157,30 @@ it('resolves against the creation snapshot with the full ID, independent of over
   expect(
     await resolveCreation(dockerScope({ ...config, exec: fake(null) }), 'A', '1', 'one'),
   ).toEqual({ status: 'absent' });
+});
+it('refuses changes to creation keys before dispatching a writer', async () => {
+  const exec = fake(pod);
+  const scope = dockerScope({ ...config, exec });
+  await expect(scope.setMetadata('A', { '1': 'changed', other: 'new' })).rejects.toMatchObject({
+    outcome: 'not-applied',
+    cause: { message: 'Docker creation metadata is immutable' },
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+  expect(
+    Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '')
+      .subarray(4)
+      .toString(),
+  ).toContain('"action":"creation"');
+});
+it('does not let later additions impersonate creation keys through get alone', async () => {
+  const { kind, get } = dockerScope({ ...config, exec: fake({ ...pod, creationCount: 1 }) });
+  expect((await get('A'))?.metadata['__proto__']).toBe('literal');
+  expect(await resolveCreation({ kind, get }, 'A', '__proto__', 'literal')).toEqual({
+    status: 'different',
+    instanceId: pod.instanceId,
+  });
+  expect(await resolveCreation({ kind, get }, 'A', '1', 'one')).toEqual({
+    status: 'matching',
+    instanceId: pod.instanceId,
+  });
 });

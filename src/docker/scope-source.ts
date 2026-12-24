@@ -303,11 +303,15 @@ def observe(name, expected=None, preflight=False):
         if preflight:
             return selected
         if writing:
-            changes.update(dict(request['entries']))
+            # Recheck inside the writer lock even after caller-side admission.
+            patch = dict(request['entries'])
+            require(all(key not in initial or initial[key]==value for key,value in patch.items()))
+            changes.update({key:value for key,value in patch.items() if key not in initial})
             publish(path, changes)
             return True
-        initial.update(changes)
-        return dict(name=name, instanceId=ident, rawStatus=status, metadata=list(initial.items()))
+        # Creation pairs form an immutable prefix, even with stale override files.
+        pairs = list(initial.items()) + [(k,v) for k,v in changes.items() if k not in initial]
+        return dict(name=name, instanceId=ident, rawStatus=status, metadata=pairs, creationCount=len(initial))
 
 `;
 
