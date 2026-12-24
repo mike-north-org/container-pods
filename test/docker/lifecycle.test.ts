@@ -1,17 +1,19 @@
 /**
  * Real lifecycle contract on each disposable Engine image store.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
-import { mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
+import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
 import { DockerUnsupportedError } from '../../src/docker/scope.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
 import { inspectDockerNode } from '../../src/docker/inspect.js';
 import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
+import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { PodReplacedError, StartRefusedError, type PodDriver } from '../../src/pod-driver.js';
 
@@ -42,13 +44,15 @@ function guarded<T extends ReturnType<typeof dockerLifecycle>>(
     },
   }) as T & Omit<PodDriver, keyof T>;
 }
-const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 16, 20, 23, 24, 29, 30];
+const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  const deferred = [13, 17, 18, 21, 22, 26, 27, 28];
+  const deferred = [21, 22, 27, 28];
+  // No pinned IPv4, TUN or archive failure injection.
+  const unsupported = [17, 18, 26];
   const fabricated = [7, 14, 15, 19];
-  expect([...cases, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
-    podDriverConformance.map((c) => c.id).sort(),
-  );
+  expect(
+    [...cases, ...unsupported, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort(),
+  ).toEqual(podDriverConformance.map((c) => c.id).sort());
   expect(
     podDriverConformance
       .filter((c) => c.fabricated)
@@ -56,7 +60,7 @@ it('accounts for every shared case exactly once', () => {
       .sort(),
   ).toEqual(fabricated.map((n) => 'C' + String(n)).sort());
 });
-it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
+it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
   'lifecycle case %i',
   async (number) => {
     const socket = process.env.DOCKER_TEST_SOCKET,
@@ -95,7 +99,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
       ...[pod, argv, settings]: Parameters<PodDriver['exec']>
     ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
-    const driver = guarded(Object.assign(dockerLifecycle(config), { exec: guest }));
+    const driver = guarded(Object.assign(dockerLifecycle(config), dockerObservations(config), { exec: guest }));
     let count = 0;
     const fenced = {
       driver: guarded(
@@ -126,7 +130,83 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2])(
           '{{.Id}} {{index .Config.Labels "org.container-pods.state"}} {{.State.Status}} {{.State.ExitCode}}',
           physical,
         );
-      if (number === -1) {
+      if (number === -3) {
+        await expect(driver.samples(name)).rejects.toThrow();
+        await driver.create(image, name);
+        expect(await driver.samples(name)).toEqual({});
+        await driver.start(name);
+        const pid = cli('inspect', '--format', '{{.State.Pid}}', physical);
+        const group = (await readFile('/proc/' + pid + '/cgroup', 'utf8')).trim().split('0::')[1];
+        if (!group?.includes((await driver.get(name))?.instanceId ?? 'missing'))
+          throw Error('Missing guest cgroup');
+        const path = '/sys/fs/cgroup' + group;
+        const cpu = async () =>
+          BigInt(
+            (await readFile(path + '/cpu.stat', 'utf8')).match(/^usage_usec (\d+)$/m)?.[1] ??
+              'invalid',
+          ) * 1000n;
+        const before = await cpu();
+        const sample = await driver.samples(name);
+        expect(sample.cpuNanoseconds).toBeGreaterThanOrEqual(before);
+        expect(sample.cpuNanoseconds).toBeLessThanOrEqual(await cpu());
+        expect(sample.memoryBytes).toBeGreaterThan(0);
+        expect(Object.keys(sample).sort()).toEqual(['cpuNanoseconds', 'memoryBytes']);
+        // Alter only the evidence in the actual helper, retaining the live
+        // identity, lock and stats requests.
+        const fault = (anchor: string, insert: string) =>
+          dockerObservations({
+            ...config,
+            exec: (req) =>
+              connection.exec({
+                ...req,
+                args: req.args?.map((a) => a.replace(anchor, insert + anchor)),
+              }),
+          }).samples(name);
+        const decode = '    return counters(stats,ident,name,token)';
+        // Compare the exact byte count from the same Engine response.
+        const recorded = '/run/pod-private/sample';
+        const measured = await fault(
+          decode,
+          "    open('" + recorded + "','w').write(str(stats['memory_stats']['usage']))\n",
+        );
+        expect(measured.memoryBytes).toBe(Number(await readFile(recorded, 'utf8')));
+        expect(
+          await fault(
+            decode,
+            "    stats.update(cpu_stats={'cpu_usage':{'total_usage':0}},memory_stats={'usage':0})\n",
+          ),
+        ).toEqual({ memoryBytes: 0 });
+        expect(
+          await fault(decode, "    stats.pop('cpu_stats'); stats.pop('memory_stats')\n"),
+        ).toEqual({});
+        expect(
+          (await fault(decode, "    stats['cpu_stats']['cpu_usage']['total_usage']=2**64-1\n"))
+            .cpuNanoseconds,
+        ).toBe(2n ** 64n - 1n);
+        for (const change of [
+          "stats['name']='/different'",
+          "stats['read']='2000-01-01T00:00:00Z'",
+          "stats['id']='0'*64",
+          "stats['memory_stats']['usage']=1.5",
+          "stats['cpu_stats']['cpu_usage']['total_usage']=True",
+          "stats['read']='0001-01-01T00:00:00Z'",
+        ])
+          await expect(fault(decode, '    ' + change + '\n')).rejects.toThrow();
+        await expect(
+          fault('    require(run_token(after)', "    after['State']['Pid']+=1\n"),
+        ).rejects.toThrow();
+        await expect(
+          fault(
+            '    require(run_token(after)',
+            "    after['State']['StartedAt']='2000-01-01T00:00:00Z'\n",
+          ),
+        ).rejects.toThrow();
+        await driver.pause(name);
+        expect(await driver.samples(name)).toEqual({});
+        await driver.resume(name);
+        await driver.stop(name, { timeoutSeconds: 5 });
+        expect(await driver.samples(name)).toEqual({});
+      } else if (number === -1) {
         // Pause inside the first creator's critical section. Engine name
         // uniqueness alone cannot make the second helper observe contention.
         const dir = await mkdtemp('/run/creators-');
