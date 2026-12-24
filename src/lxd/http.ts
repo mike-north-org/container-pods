@@ -7,9 +7,9 @@ import { providerError, withProviderDiagnostic } from '../mutation-error.js';
 import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
 
 /** A single HTTP request exhausted its time budget. */
-class LxdRequestTimeoutError extends Error {
+export class LxdRequestTimeoutError extends Error {
   constructor() {
-    super('curl transport failed: request timed out');
+    super('LXD operation timed out');
   }
 }
 /** A completed asynchronous operation returned a failure from the daemon. */
@@ -17,12 +17,7 @@ export class LxdCompletedOperationError extends Error {
   /** Untrusted daemon operation detail, which may contain submitted configuration. */
   readonly providerDiagnostic: unknown;
   constructor(diagnostic: unknown) {
-    super(
-      typeof diagnostic === 'string' &&
-        /\b(?:timed?\s*out|timeout|deadline exceeded)\b/i.test(diagnostic)
-        ? 'LXD operation timed out'
-        : 'LXD operation failed',
-    );
+    super('LXD operation failed');
     this.providerDiagnostic = diagnostic;
   }
 }
@@ -165,16 +160,18 @@ export async function requestLxd(
   };
   const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
     (error: unknown) => {
+      if (timeout.aborted && error === timeout.reason)
+        throw markLibraryError(new LxdRequestTimeoutError());
       // A rejected write has already crossed the dispatch boundary; retain its exact cause.
       if (write) throw error;
       signal?.throwIfAborted();
-      if (timeout.aborted && error === timeout.reason) throw new LxdRequestTimeoutError();
       throw error;
     },
   );
   signal?.throwIfAborted();
   // Curl reports exit 28 for either its connection or total request timeout.
-  if (timeout.aborted || result.exitCode === 28) throw new LxdRequestTimeoutError();
+  if (timeout.aborted || result.exitCode === 28)
+    throw markLibraryError(new LxdRequestTimeoutError());
   if (result.signal !== null)
     throw providerError('curl interrupted', result.stderr || result.signal);
   try {

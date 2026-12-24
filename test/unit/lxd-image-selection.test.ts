@@ -19,6 +19,46 @@ function identityResponse(request: ExecRequest, extensions = identity.api_extens
   return undefined;
 }
 
+it.each([
+  { status: 403, outcome: 'failed' },
+  { status: 500, outcome: 'indeterminate' },
+] as const)(
+  'classifies explicit creation HTTP $status using its own response',
+  async ({ status, outcome }) => {
+    const writes: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      const observed = identityResponse(request);
+      if (observed !== undefined)
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: observed, stderr: '' });
+      if (request.args?.at(-1)?.includes('/images/aliases/'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { target: 'a'.repeat(64) } })}`,
+          stderr: '',
+        });
+      writes.push(request);
+      return Promise.resolve({
+        exitCode: 22,
+        signal: null,
+        stdout: `HTTP/1.1 ${String(status)} Error\r\n\r\n${JSON.stringify({ type: 'error', error_code: status, error: 'daemon refusal' })}`,
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    const error: unknown = await driver.create('base', 'pod').catch((value: unknown) => value);
+    expect(writes).toHaveLength(1);
+    expect(error).toMatchObject({ outcome });
+    if (status === 500) expect(error).toBeInstanceOf(LxdCreateIndeterminateError);
+    else expect(error).toMatchObject({ providerDiagnostic: 'daemon refusal' });
+  },
+);
+
 it('resolves a fingerprint prefix to the full fingerprint on the selected daemon', async () => {
   const calls: ExecRequest[] = [];
   const fingerprint = 'a'.repeat(64);

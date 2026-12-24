@@ -59,6 +59,7 @@ export { LxdAmbientInstanceNotFoundError } from './lxd/ambient-driver.js';
 import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import {
   LxdCompletedOperationError,
+  LxdRequestTimeoutError,
   lxdRefusal,
   requestLxd,
   waitLxdOperation,
@@ -542,14 +543,19 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           },
           signal,
         );
-        if (result.status < 200 || result.status >= 300)
+        if (result.status < 200 || result.status >= 300) {
+          const refusal = lxdRefusal(result);
+          if (refusal !== undefined)
+            throw structuredRefusal(providerError('LXD refused the request', refusal));
           throw providerError('LXD instance write failed', {
             status: result.status,
             body: result.body,
           });
+        }
         await waitLxdOperation(transport, explicitRemote, project, result.body, signal);
       } catch (cause) {
         if (mutationCheckpoint() === checkpoint) throw cause;
+        if (finalizeMutationFailure(cause, checkpoint).outcome === 'failed') throw cause;
         throw markLibraryError(new LxdCreateIndeterminateError(operation, name, project, cause));
       }
       return;
@@ -1903,6 +1909,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         error instanceof LxdCreateIndeterminateError ||
         error instanceof LxdConflictError ||
         error instanceof LxdCompletedOperationError ||
+        error instanceof LxdRequestTimeoutError ||
         error instanceof UnsupportedLxdVersionError ||
         error instanceof LxdVolumeObservationError ||
         error instanceof LxdOperationObservationError,

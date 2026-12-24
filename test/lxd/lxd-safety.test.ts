@@ -200,7 +200,11 @@ describe('LXD targeting and aliases', () => {
     const unguardedStop = await local({ command: 'lxc', args: stopArgs });
     expect(unguardedStop.exitCode).not.toBe(0);
     expect(unguardedStop.stderr).toMatch(/unknown flag.*request/i);
-    await expect(driver.stop(aliasName, { timeoutSeconds: 5 })).rejects.toThrow(
+    const stopError: unknown = await driver
+      .stop(aliasName, { timeoutSeconds: 5 })
+      .catch((error: unknown) => error);
+    expect(stopError).toMatchObject({ message: 'LXD operation failed' });
+    expect((stopError as { providerDiagnostic: unknown }).providerDiagnostic).toMatch(
       /timed?\s*out|timeout|deadline exceeded/i,
     );
     expect((await driver.get(aliasName))?.status).toBe('running');

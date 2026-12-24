@@ -2,6 +2,7 @@
 import { expect, it, vi } from 'vitest';
 import {
   parseLxdHttpResponse,
+  LxdRequestTimeoutError,
   requestLxd,
   waitLxdOperation,
   writeLxd,
@@ -10,7 +11,7 @@ import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 import { classifyInvocation } from '../../src/invocation-boundary.js';
 
-it('reports an operation timeout using fixed wording and retains provider detail', async () => {
+it('does not infer a timeout from daemon text', async () => {
   const diagnostic = 'context deadline exceeded: provider detail';
   await expect(
     waitLxdOperation(
@@ -25,7 +26,23 @@ it('reports an operation timeout using fixed wording and retains provider detail
       'p',
       '{"type":"async","operation":"/1.0/operations/abc"}',
     ),
-  ).rejects.toMatchObject({ message: 'LXD operation timed out', providerDiagnostic: diagnostic });
+  ).rejects.toMatchObject({ message: 'LXD operation failed', providerDiagnostic: diagnostic });
+});
+
+it('exposes the library timeout wording through the mutation boundary', async () => {
+  await expect(
+    classifyInvocation(
+      'fixture.timeout',
+      () =>
+        requestLxd(
+          () => Promise.resolve({ exitCode: 28, signal: null, stdout: '', stderr: 'curl detail' }),
+          { baseUrl: 'http://lxd', curlArgs: [] },
+          '/1.0/instances/x?project=p',
+          { method: 'PUT' },
+        ),
+      (error): error is Error => error instanceof LxdRequestTimeoutError,
+    ),
+  ).rejects.toMatchObject({ outcome: 'indeterminate', message: 'LXD operation timed out' });
 });
 
 it('classifies a lost HTTP write reply at the public invocation boundary', async () => {
@@ -198,7 +215,7 @@ it('reports a curl transfer timeout as a transport failure', async () => {
       { baseUrl: 'http://lxd', curlArgs: [] },
       '/1.0/instances/a?project=p',
     ),
-  ).rejects.toThrow('transport failed');
+  ).rejects.toThrow('LXD operation timed out');
 });
 
 it('bounds a response that stalls after its headers', async () => {
@@ -226,7 +243,7 @@ it('bounds a response that stalls after its headers', async () => {
         { baseUrl: `http://127.0.0.1:${String(address.port)}`, curlArgs: [] },
         '/1.0/instances/a?project=p',
       ),
-    ).rejects.toThrow('transport failed');
+    ).rejects.toThrow('LXD operation timed out');
   } finally {
     server.closeAllConnections();
     await new Promise<void>((resolve, reject) => {
