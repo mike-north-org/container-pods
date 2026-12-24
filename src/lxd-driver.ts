@@ -1,4 +1,6 @@
 /** LXD command execution and lifecycle safety boundaries. */
+import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
+import { captureCreationConfig, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { posix } from 'node:path';
 import { isIP } from 'node:net';
@@ -82,34 +84,6 @@ export class LxdCreateIndeterminateError extends Error {
   }
 }
 
-/** Detach configuration before any asynchronous fence can change the input. */
-function captureCreationConfig(options?: LxdCreateOptions): Record<string, string> | undefined {
-  if (options?.config === undefined) return undefined;
-  const config: Record<string, string> = Object.create(null) as Record<string, string>;
-  const input: unknown = options.config;
-  if (typeof input !== 'object' || input === null || Array.isArray(input))
-    throw new TypeError('Invalid LXD config');
-  const proto: unknown = Object.getPrototypeOf(input);
-  if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid LXD config');
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
-    if (
-      !('value' in descriptor) ||
-      typeof descriptor.value !== 'string' ||
-      descriptor.value === '' ||
-      descriptor.value.includes('\0') ||
-      key.includes('\0') ||
-      !key.startsWith('user.')
-    )
-      throw new TypeError('Invalid LXD config');
-    // Unpaired surrogates cannot be represented as Unicode in YAML.
-    const unpaired = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-    if (unpaired.test(descriptor.value) || unpaired.test(key))
-      throw new TypeError('Invalid LXD config');
-    config[key] = descriptor.value;
-  }
-  return config;
-}
-
 /** Encode the configuration for the CLI's YAML stdin without changing its values. */
 function creationInput(config: Record<string, string> | undefined): string | undefined {
   if (config === undefined) return undefined;
@@ -124,7 +98,8 @@ function creationInput(config: Record<string, string> | undefined): string | und
 export class LxdInstanceNotFoundError extends Error {
   constructor(
     readonly instanceName: string,
-    readonly project: string,
+    /** Known project, or undefined when the ambient client did not report it. */
+    readonly project: string | undefined,
   ) {
     super(`LXD instance ${instanceName} not found`);
     this.name = 'LxdInstanceNotFoundError';
@@ -202,16 +177,10 @@ function memoryOutcome(
 }
 
 /** Image references must remain a single positional operand. */
-function validateImage(image: string): void {
-  if (!image || image.startsWith('-') || /\p{Cc}/u.test(image)) {
-    throw new TypeError('Invalid LXD image');
-  }
-}
-
 /** An HTTP rejection confirms the instance update was not accepted. */
 
 /** Dependencies required to run LXD commands. */
-export interface LxdDriverOptions {
+export interface ScopedLxdDriverOptions {
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
   /**
@@ -224,6 +193,7 @@ export interface LxdDriverOptions {
   readonly project: string;
   /** Explicit client alias and authenticated HTTP endpoint on the exec node. */
   readonly connection?: {
+    readonly kind?: never;
     readonly remote: string;
     readonly endpoint:
       | { readonly kind: 'unix'; readonly socketPath: string }
@@ -241,13 +211,45 @@ export interface LxdDriverOptions {
   readonly canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
+/** Options selecting the destination from the client's configuration per call. */
+export type AmbientLxdDriverOptions = Pick<
+  ScopedLxdDriverOptions,
+  'exec' | 'streamingExec' | 'canStart'
+> & {
+  readonly connection: import('./lxd/ambient-connection.js').AmbientLxdConnection;
+  readonly project?: never;
+  readonly canStartIdentity?: never;
+};
+
+/** Dependencies and mutually exclusive destination selection for the LXD driver. */
+export type LxdDriverOptions = ScopedLxdDriverOptions | AmbientLxdDriverOptions;
+
 /**
  * Construct an LXD driver using the caller's node executor and start fence.
- * Replacement can occur between the final identity observation and the LXD request, so callers must serialize lifecycle operations.
+ * Ambient CLI selection delegates the destination to each invocation of the trusted client.
+ * In scoped modes, replacement can occur between the final identity observation and the LXD request, so callers must serialize lifecycle operations.
  * Each request uses the daemon resolved by the caller's client configuration; identity guarantees assume it remains stable while operations are pending.
  * Explicit denial of root volume visibility omits the identity; an identity-conditional operation then refuses.
  */
-export function createLxdDriver(options: LxdDriverOptions) {
+export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
+  if (options.connection?.kind === 'ambient-cli') {
+    if (
+      options.project !== undefined ||
+      'canStartIdentity' in options ||
+      'remote' in options.connection ||
+      'endpoint' in options.connection
+    ) {
+      throw new TypeError(
+        'Ambient LXD options cannot include project, endpoint, remote, or identity overrides',
+      );
+    }
+    return createAmbientLxdDriver(options);
+  }
+  return createScopedLxdDriver(options as ScopedLxdDriverOptions);
+}
+
+/** Construct the project-scoped driver with its existing validation and safety checks. */
+function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   const project = options.project;
   // Retain the selected alias even if the caller later mutates its options.
   const connection = options.connection && { ...options.connection };
@@ -666,6 +668,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
      */
     async apply(
       name: string,
@@ -1093,7 +1096,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
     },
   };
   const driver = {
-    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project. */
+    /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project.
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+     */
     prepare(profile: ParsedNodeProfile) {
       return prepareLxd(run, project, profile);
     },
@@ -1164,7 +1169,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (!instance) throw new LxdInstanceNotFoundError(name, project);
       return instance;
     },
-    /** Read counters as reported by the node, omitting unavailable values. */
+    /** Read counters as reported by the node, omitting unavailable values.
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+     */
     async samples(name: string): Promise<PodSample> {
       validateInstanceName(name);
       const result = await run({
@@ -1177,7 +1184,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       if (result.exitCode !== 0) throw new Error(`lxc failed: ${result.stderr}`);
       return parseSample(result.stdout);
     },
-    /** Observe unfinished LXD operations referring to this instance. */
+    /** Observe unfinished LXD operations referring to this instance.
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+     */
     async pendingOperations(
       name: string,
       options?: LxdPendingOperationOptions,
@@ -1214,6 +1223,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
      * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
      */
     async pinIPv4(name: string, settings: { device: string; address: string }): Promise<void> {
       validateInstanceName(name);
@@ -1528,7 +1538,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
     ): Promise<void> {
       await createStopped(image, name, createOptions);
     },
-    /** Start a stopped instance or unfreeze a frozen one after consulting the fence. */
+    /** Start a stopped instance or unfreeze a frozen one after consulting the fence.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async start(name: string, options?: PodIdentityOptions): Promise<void> {
       const selectedFence = selectFence();
       const expected = options?.expectedInstanceId;
@@ -1567,7 +1579,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         '--wait',
       ]);
     },
-    /** Restart an instance only if the caller permits it to run. */
+    /** Restart an instance only if the caller permits it to run.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async restart(name: string, options?: PodIdentityOptions): Promise<void> {
       const selectedFence = selectFence();
       const expected = options?.expectedInstanceId;
@@ -1584,7 +1598,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
       );
       await command(['restart', '--', name]);
     },
-    /** Freeze a running instance. */
+    /** Freeze a running instance.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async pause(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
       await checkIdentity(name, options);
@@ -1593,6 +1609,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
     /**
      * Unfreeze a frozen instance. Callers must serialize lifecycle operations
      * for the instance while the state is checked and the request is made.
+     * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
      */
     async resume(name: string, options?: PodIdentityOptions): Promise<void> {
       const selectedFence = selectFence();
@@ -1630,7 +1647,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         '--wait',
       ]);
     },
-    /** Remove an instance without forcing it to stop. */
+    /** Remove an instance without forcing it to stop.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async remove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
       await checkIdentity(name, options);
@@ -1646,6 +1665,7 @@ export function createLxdDriver(options: LxdDriverOptions) {
      * was removed.
      * @throws LxdForceRemovePartialError if removal or its observation fails
      * after this call stopped the instance; its cause contains the failure.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
      */
     async forceRemove(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
@@ -1688,7 +1708,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         throw error;
       }
     },
-    /** Force an instance to stop. */
+    /** Force an instance to stop.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async forceStop(name: string, options?: PodIdentityOptions): Promise<void> {
       validateInstanceName(name);
       await checkIdentity(name, options);
@@ -1702,7 +1724,9 @@ export function createLxdDriver(options: LxdDriverOptions) {
         '--wait',
       ]);
     },
-    /** Request a graceful stop with a caller-chosen timeout, without forcing. */
+    /** Request a graceful stop with a caller-chosen timeout, without forcing.
+     * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+     */
     async stop(
       name: string,
       settings: { timeoutSeconds: number } & PodIdentityOptions,
@@ -1765,4 +1789,4 @@ export function createLxdDriver(options: LxdDriverOptions) {
 }
 
 /** The concrete LXD driver, including exact inventory and noninteractive exec. @public */
-export type LxdDriver = ReturnType<typeof createLxdDriver>;
+export type LxdDriver = ReturnType<typeof createScopedLxdDriver>;

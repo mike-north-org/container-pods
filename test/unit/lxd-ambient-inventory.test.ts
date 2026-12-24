@@ -4,20 +4,26 @@ import { parseAmbientExactInventory } from '../../src/lxd/inventory.js';
 describe('ambient exact inventory', () => {
   it('selects the exact name and leaves identity absent', () => {
     const row = { name: 'example', type: 'container', status: 'Stopped', config: {} };
-    const result = parseAmbientExactInventory(JSON.stringify([{ ...row, name: 'other' }, row]), 'example');
+    const result = parseAmbientExactInventory(
+      JSON.stringify([{ ...row, name: 'other' }, row]),
+      'example',
+    );
     expect(result).toMatchObject({ name: 'example', status: 'stopped' });
     expect(result?.instanceId).toBeUndefined();
   });
 
   it('retains a reported project on a wrong-type error', () => {
-    expect(() => parseAmbientExactInventory(JSON.stringify([{ name: 'example', type: 'virtual-machine', project: 'chosen' }]), 'example')).toThrowError(
-      expect.objectContaining({ project: 'chosen', actualType: 'virtual-machine' }),
-    );
+    expect(() =>
+      parseAmbientExactInventory(
+        JSON.stringify([{ name: 'example', type: 'virtual-machine', project: 'chosen' }]),
+        'example',
+      ),
+    ).toThrow(expect.objectContaining({ project: 'chosen', actualType: 'virtual-machine' }));
   });
 
   it('rejects a row without a valid name before selecting an exact match', () => {
-    expect(() => parseAmbientExactInventory(JSON.stringify([{ type: 'container' }]), 'example')).toThrowError(
-      expect.objectContaining({ reason: 'invalid-response' }),
-    );
+    expect(() =>
+      parseAmbientExactInventory(JSON.stringify([{ type: 'container' }]), 'example'),
+    ).toThrow(expect.objectContaining({ reason: 'invalid-response' }));
   });
 });

@@ -1,0 +1,307 @@
+/** Execute native client operations within a single ambient namespace selection. */
+import { posix } from 'node:path';
+import { parse } from 'yaml';
+import { StartRefusedError, type PodIdentityOptions } from '../pod-driver.js';
+import { captureCreationConfig, validateImage } from './creation-input.js';
+import {
+  LxdInstanceNotFoundError,
+  type AmbientLxdDriverOptions,
+  type LxdCreateOptions,
+  type LxdDriver,
+} from '../lxd-driver.js';
+import type { ExecRequest } from '../exec.js';
+import { ambientCommand } from './ambient-command.js';
+import {
+  LxdAmbientUnsupportedError,
+  type LxdAmbientOperation,
+  type LxdAmbientUnsupportedReason,
+} from './ambient-error.js';
+import { ambientExactNamePattern } from './ambient-name.js';
+import { parseAmbientExactInventory, parseInventory } from './inventory.js';
+import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './name.js';
+import { configuredEnvironment, diskDefinition, proxyDefinition } from './template-config.js';
+import { registerGuestUpdateRefusal } from './guest-update-driver.js';
+
+/** Stage privately alongside the destination so publication is an atomic rename. */
+const exportScript = `set -eu
+umask 077
+stage=$(mktemp -d -- "$3/.container-pods-export.XXXXXXXXXX")
+trap 'rm -rf -- "$stage"' EXIT
+lxc export --instance-only -- "$1" "$stage/archive"
+mv -fT -- "$stage/archive" "$2"`;
+
+/** Format literal CLI assignments without shell evaluation. */
+function assignments(entries: Readonly<Record<string, string>>): string[] {
+  return Object.entries(entries).map(([key, value]) => `${key}=${value}`);
+}
+
+/** Refuse a guarantee that cannot be provided within one native invocation. */
+function refuse(operation: LxdAmbientOperation, reason: LxdAmbientUnsupportedReason): never {
+  throw new LxdAmbientUnsupportedError(operation, reason);
+}
+
+/** Keep asynchronous method refusals in the driver's promise-based contract. */
+function rejected(
+  operation: LxdAmbientOperation,
+  reason: LxdAmbientUnsupportedReason,
+): Promise<never> {
+  return Promise.reject(new LxdAmbientUnsupportedError(operation, reason));
+}
+
+/** Build the complete ambient facade without resolving a remote or project. */
+export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDriver {
+  const { exec, streamingExec, canStart } = options;
+
+  /** Preserve command diagnostics and use the executor's ordinary client environment. */
+  async function command(args: readonly string[], signal?: AbortSignal): Promise<void> {
+    await ambientCommand(exec, args, signal);
+  }
+
+  /** Use only name-based authorization, before submitting a start-capable command. */
+  async function fence(name: string): Promise<void> {
+    if (!(await canStart.call(options, name))) throw new StartRefusedError(name);
+  }
+
+  /** Reject identity conditions before admitting a lifecycle command. */
+  function lifecycle(
+    operation: LxdAmbientOperation,
+    args: string[],
+    starts = false,
+  ): (name: string, settings?: PodIdentityOptions) => Promise<void> {
+    return async (name, settings) => {
+      if (settings?.expectedInstanceId !== undefined) refuse(operation, 'identity-required');
+      validateInstanceName(name);
+      if (starts) await fence(name);
+      await command([...args, '--', name]);
+    };
+  }
+
+  /** Have the native client resolve the image and apply initial config during creation. */
+  async function create(
+    operation: 'init' | 'launch',
+    image: string,
+    name: string,
+    settings?: LxdCreateOptions,
+  ) {
+    validateNewInstanceName(name);
+    validateImage(image);
+    const config = captureCreationConfig(settings);
+    if (config && Object.keys(config).some((key) => key.includes('='))) {
+      throw new TypeError('Invalid LXD config key');
+    }
+    const signal = settings?.signal;
+    signal?.throwIfAborted();
+    if (operation === 'launch') await fence(name);
+    await command(
+      [operation, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair]), '--', image, name],
+      signal,
+    );
+  }
+
+  /** Filter on the server and independently require an exact local match. */
+  async function get(name: string) {
+    validateInstanceName(name);
+    const result = await ambientCommand(exec, [
+      'list',
+      '--format=json',
+      ambientExactNamePattern(name),
+    ]);
+    return parseAmbientExactInventory(result.stdout, name);
+  }
+
+  /** Share guest argv boundaries across buffered, streamed and terminal execution. */
+  function guestRequest(
+    name: string,
+    argv: readonly string[],
+    settings: NonNullable<Parameters<LxdDriver['exec']>[2]>,
+    terminal = false,
+  ): ExecRequest {
+    validateInstanceName(name);
+    if (argv.length === 0) throw new TypeError('Guest command is empty');
+    const { cwd, env, signal, stdin, forceNoninteractive } = settings;
+    return {
+      command: 'lxc',
+      args: [
+        'exec',
+        name,
+        ...(terminal
+          ? ['--force-interactive']
+          : forceNoninteractive === false
+            ? []
+            : ['--force-noninteractive']),
+        ...(cwd === undefined ? [] : ['--cwd', cwd]),
+        ...assignments(env ?? {}).flatMap((pair) => ['--env', pair]),
+        '--',
+        ...argv,
+      ],
+      ...(signal === undefined ? {} : { signal }),
+      ...(stdin === undefined ? {} : { stdin }),
+    };
+  }
+
+  /** Submit all validated settings together so the namespace is selected once. */
+  async function set(name: string, entries: Readonly<Record<string, string>>) {
+    const pairs = assignments(entries);
+    if (pairs.length) await command(['config', 'set', name, ...pairs]);
+  }
+
+  /** Attach a device using the same provider definitions as scoped mode. */
+  async function addDevice(
+    name: string,
+    device: string,
+    definition: Record<string, string> & { type: string },
+  ) {
+    const { type, ...fields } = definition;
+    await command(['config', 'device', 'add', name, device, type, ...assignments(fields)]);
+  }
+
+  const driver: LxdDriver = {
+    kind: 'lxd',
+    capabilities: () => ['pause'],
+    async list() {
+      return parseInventory((await ambientCommand(exec, ['list', '--format=json'])).stdout);
+    },
+    get,
+    async requireInstance(name) {
+      const instance = await get(name);
+      if (!instance) throw new LxdInstanceNotFoundError(name, undefined);
+      return instance;
+    },
+    // These operations need project context, conditional writes, or multiple commands.
+    samples: () => rejected('samples', 'project-unsafe-query'),
+    pendingOperations: () => rejected('pendingOperations', 'project-context-required'),
+    resume: (_name, settings) =>
+      rejected(
+        'resume',
+        settings?.expectedInstanceId === undefined ? 'project-unsafe-query' : 'identity-required',
+      ),
+    pinIPv4: () => rejected('pinIPv4', 'conditional-write-required'),
+    apply: () => rejected('apply', 'conditional-write-required'),
+    prepare: () => rejected('prepare', 'multi-command-required'),
+    launch: (image, name, settings) => create('launch', image, name, settings),
+    create: (image, name, settings) => create('init', image, name, settings),
+    createWithOptions: (image, name, settings) => create('init', image, name, settings),
+    start: lifecycle('start', ['start'], true),
+    restart: lifecycle('restart', ['restart'], true),
+    pause: lifecycle('pause', ['pause']),
+    forceStop: lifecycle('forceStop', ['stop', '--force']),
+    remove: lifecycle('remove', ['delete']),
+    forceRemove: lifecycle('forceRemove', ['delete', '--force']),
+    async stop(name, settings) {
+      if (settings.expectedInstanceId !== undefined) refuse('stop', 'identity-required');
+      const { timeoutSeconds } = settings;
+      if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0)
+        throw new TypeError('Invalid stop timeout');
+      await lifecycle('stop', ['stop', '--timeout', String(timeoutSeconds)])(name);
+    },
+    async exec(name, argv, settings = {}) {
+      return exec(guestRequest(name, argv, settings));
+    },
+    async execStream(name, argv, settings, sink) {
+      const request = guestRequest(name, argv, settings);
+      if (!streamingExec || typeof sink !== 'function')
+        throw new TypeError('Streaming transport and sink are required');
+      return streamingExec(request, sink);
+    },
+    async execTerminal(name, argv, settings = {}) {
+      return exec(guestRequest(name, argv, settings, true));
+    },
+    async setMetadata(name, entries) {
+      validateInstanceName(name);
+      if (
+        Object.entries(entries).some(
+          ([key, value]) =>
+            !key ||
+            key.startsWith('-') ||
+            /[=\0]/.test(key) ||
+            typeof value !== 'string' ||
+            value.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid metadata');
+      await set(name, entries);
+    },
+    async setEnvironment(name, entries) {
+      validateInstanceName(name);
+      const pairs = Object.entries(entries);
+      if (
+        pairs.some(
+          ([key, value]) =>
+            !/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) ||
+            typeof value !== 'string' ||
+            !value ||
+            value.includes('\0'),
+        )
+      )
+        throw new TypeError('Invalid environment');
+      await set(
+        name,
+        Object.fromEntries(pairs.map(([key, value]) => [`environment.${key}`, value])),
+      );
+    },
+    async getConfiguredEnvironment(name) {
+      validateInstanceName(name);
+      const { stdout } = await ambientCommand(exec, ['config', 'show', '--expanded', '--', name]);
+      const document: unknown = parse(stdout, { schema: 'failsafe', maxAliasCount: 0 });
+      if (typeof document !== 'object' || document === null || !('config' in document))
+        throw new TypeError('Invalid instance configuration');
+      return configuredEnvironment(document.config);
+    },
+    async getPinnedIPv4(name, device) {
+      validateInstanceName(name);
+      if (!device || device.startsWith('-') || /[\s\p{Cc}]/u.test(device))
+        throw new TypeError('Invalid NIC');
+      return (
+        await ambientCommand(exec, ['config', 'device', 'get', '--', name, device, 'ipv4.address'])
+      ).stdout.trim();
+    },
+    async listDevices(name) {
+      validateInstanceName(name);
+      const { stdout } = await ambientCommand(exec, ['config', 'device', 'list', name]);
+      return stdout.split('\n').filter(Boolean);
+    },
+    async addDiskDevice(name, device, mount) {
+      validateInstanceName(name);
+      validateDeviceName(device);
+      if (
+        !mount.source.startsWith('/') ||
+        !mount.target.startsWith('/') ||
+        /\p{Cc}/u.test(mount.source + mount.target)
+      )
+        throw new TypeError('Invalid disk path');
+      await addDevice(name, device, diskDefinition(mount));
+    },
+    async addProxyDevice(name, device, port) {
+      validateInstanceName(name);
+      validateDeviceName(device);
+      if (!Number.isInteger(port) || port < 1 || port > 65535)
+        throw new TypeError('Invalid proxy port');
+      await addDevice(name, device, proxyDefinition(port));
+    },
+    async addTunDevice(name) {
+      validateInstanceName(name);
+      await addDevice(name, 'tun', {
+        type: 'unix-char',
+        source: '/dev/net/tun',
+        path: '/dev/net/tun',
+      });
+    },
+    async export(name, archive) {
+      validateInstanceName(name);
+      if (!archive) throw new TypeError('Invalid archive path');
+      const result = await exec({
+        command: 'sh',
+        args: ['-c', exportScript, 'container-pods-export', name, archive, posix.dirname(archive)],
+      });
+      if (result.exitCode !== 0) throw new Error(`lxc export failed: ${result.stderr}`);
+    },
+    async import(archive, name, storage) {
+      validateInstanceName(name);
+      if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-'))
+        throw new TypeError('Invalid archive path or storage pool');
+      await command(['import', '--storage', storage, '--', archive, name]);
+    },
+  };
+  registerGuestUpdateRefusal(driver, () => refuse('updateGuest', 'multi-command-required'));
+  return driver;
+}

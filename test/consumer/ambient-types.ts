@@ -10,7 +10,7 @@ createLxdDriver({ connection: ambient, exec, canStart: () => true });
 // A project would override the client configuration the caller opted to trust.
 // @ts-expect-error ambient mode cannot specify a project
 createLxdDriver({
-  connection: { kind: 'ambient-cli' },
+  connection: ambient,
   project: 'chosen',
   exec,
   canStart: () => true,
@@ -28,3 +28,7 @@ createLxdDriver({
 // Omitting both an ambient opt-in and the project remains invalid.
 // @ts-expect-error legacy mode requires a project
 createLxdDriver({ exec, canStart: () => true });
+
+const mixed = { ...ambient, remote: 'local' };
+// @ts-expect-error ambient mode cannot specify an explicit client alias
+createLxdDriver({ connection: mixed, exec, canStart: () => true });

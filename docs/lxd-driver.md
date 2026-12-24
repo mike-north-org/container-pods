@@ -243,3 +243,32 @@ membership append. That group can grant root-equivalent control over the host.
 If a fresh session executor for that account is supplied, bootstrap checks its
 effective credentials and access to the local daemon. Otherwise access
 verification is reported as skipped and the caller controls the new login.
+
+### Ambient CLI connection
+
+Use `createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart })` when
+the executor should use the same daemon and project as its ordinary `lxc`
+commands. Omit `project` and `canStartIdentity`. Trust the executor, the client
+binary, its configuration, aliases, and credentials. If you supply a streaming
+executor, it must use the same client environment.
+
+Construction and capability reporting do no I/O. A supported driver call runs
+at most one `lxc` invocation. The client may make multiple protocol requests
+within that invocation. Every invocation resolves its destination independently,
+so changes to client configuration can send successive calls to different
+daemons or projects. Inventory reflects what the client is permitted to see.
+
+Ambient inventory omits `instanceId`. Name-based operations act on the instance
+the client resolves at invocation time, and launch, start, and restart still
+require the caller's name-based start fence. The client resolves images,
+including `remote:image`, and applies initial configuration during creation.
+Launch creates and starts in separate server phases. A failed start can leave
+the created instance behind. Failed or interrupted commands can leave side
+effects and report ordinary CLI diagnostics. Reconcile those outcomes against
+a destination you trust.
+
+Ambient config and device writes use ordinary CLI concurrency semantics.
+They give up library ETag protection and read-back enforcement checks.
+`samples`, `pendingOperations`, `resume`, `pinIPv4`, `apply`, `prepare`,
+`updateGuest`, and calls conditioned on an expected instance identity throw
+`LxdAmbientUnsupportedError` before submitting an executor request.

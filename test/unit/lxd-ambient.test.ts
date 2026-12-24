@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
+import { updateGuest } from '../../src/guest-update.js';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createLocalExec } from '../../src/exec.js';
 
 describe('ambient LXD CLI selection', () => {
   it('uses one unscoped client invocation for each lifecycle operation', async () => {
@@ -70,6 +75,18 @@ describe('ambient LXD CLI selection', () => {
       name: 'LxdAmbientUnsupportedError',
       operation: 'resume',
       reason: 'project-unsafe-query',
+    });
+    for (const operation of ['apply', 'prepare'] as const) {
+      await expect(
+        Reflect.apply(driver[operation].bind(driver), undefined, []),
+      ).rejects.toMatchObject({
+        name: 'LxdAmbientUnsupportedError',
+        operation,
+      });
+    }
+    await expect(Reflect.apply(updateGuest, undefined, [driver, 'example'])).rejects.toMatchObject({
+      name: 'LxdAmbientUnsupportedError',
+      operation: 'updateGuest',
     });
     await expect(
       driver.pinIPv4('example', { device: 'eth0', address: '192.0.2.1' }),
@@ -196,7 +213,11 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: 'config: [', stderr: '' });
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     await expect(driver.getConfiguredEnvironment('example')).rejects.toThrow();
     expect(calls).toHaveLength(1);
   });
@@ -463,14 +484,20 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     await expect(driver.execStream('example', ['true'], {}, () => {})).rejects.toThrow();
     expect(calls).toEqual([]);
   });
 
   it('streams through one unscoped client invocation', async () => {
     const calls: ExecRequest[] = [];
-    const exec: Exec = () => { throw new Error('buffered transport used'); };
+    const exec: Exec = () => {
+      throw new Error('buffered transport used');
+    };
     const driver = createLxdDriver({
       connection: { kind: 'ambient-cli' },
       exec,
@@ -486,7 +513,9 @@ describe('ambient LXD CLI selection', () => {
       chunks.push(new TextDecoder().decode(chunk));
     });
     expect(chunks).toEqual(['output']);
-    expect(calls).toEqual([{ command: 'lxc', args: ['exec', 'example', '--force-noninteractive', '--', 'true'] }]);
+    expect(calls).toEqual([
+      { command: 'lxc', args: ['exec', 'example', '--force-noninteractive', '--', 'true'] },
+    ]);
   });
 
   it('uses a single interactive client invocation for terminal execution', async () => {
@@ -495,10 +524,17 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     await driver.execTerminal('example', ['sh'], { cwd: '/work' });
     expect(calls).toEqual([
-      { command: 'lxc', args: ['exec', 'example', '--force-interactive', '--cwd', '/work', '--', 'sh'] },
+      {
+        command: 'lxc',
+        args: ['exec', 'example', '--force-interactive', '--cwd', '/work', '--', 'sh'],
+      },
     ]);
   });
 
@@ -558,7 +594,11 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.reject(failure);
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     await expect(driver.start('example')).rejects.toBe(failure);
     expect(calls).toHaveLength(1);
   });
@@ -586,7 +626,9 @@ describe('ambient LXD CLI selection', () => {
       exec,
       canStart: () => true,
     };
-    expect(() => createLxdDriver(options)).toThrow(TypeError);
+    expect(() => {
+      Reflect.apply(createLxdDriver, undefined, [options]);
+    }).toThrow(TypeError);
   });
 
   it('rejects an identity-aware start fence at construction', () => {
@@ -597,7 +639,9 @@ describe('ambient LXD CLI selection', () => {
       canStart: () => true,
       canStartIdentity: () => true,
     };
-    expect(() => createLxdDriver(options)).toThrow(TypeError);
+    expect(() => {
+      Reflect.apply(createLxdDriver, undefined, [options]);
+    }).toThrow(TypeError);
   });
 
   it('imports into the selected pool and lists devices using one call each', async () => {
@@ -628,10 +672,17 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '192.0.2.1\n', stderr: '' });
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     expect(await driver.getPinnedIPv4('example', 'eth0')).toBe('192.0.2.1');
     expect(calls).toEqual([
-      { command: 'lxc', args: ['config', 'device', 'get', '--', 'example', 'eth0', 'ipv4.address'] },
+      {
+        command: 'lxc',
+        args: ['config', 'device', 'get', '--', 'example', 'eth0', 'ipv4.address'],
+      },
     ]);
   });
 
@@ -641,7 +692,11 @@ describe('ambient LXD CLI selection', () => {
       calls.push(request);
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
-    const driver = createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart: () => true });
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      exec,
+      canStart: () => true,
+    });
     await driver.export('example', '/tmp/example.tar');
     expect(calls).toHaveLength(1);
     expect(calls[0]?.command).toBe('sh');
@@ -668,5 +723,43 @@ describe('ambient LXD CLI selection', () => {
       driver.launch('images:alpine', 'example', { signal: controller.signal }),
     ).rejects.toBe(controller.signal.reason);
     expect(calls).toEqual([]);
+  });
+
+  it.each([0, 1])('publishes only successful exports (client exit %i)', async (exitCode) => {
+    const directory = await mkdtemp(join(tmpdir(), 'container-pods-ambient-'));
+    try {
+      const archive = join(directory, 'archive');
+      await writeFile(archive, 'original');
+      await writeFile(
+        join(directory, 'lxc'),
+        `#!/bin/sh\n[ "$1 $2 $3 $4" = 'export --instance-only -- example' ] || exit 2\nprintf exported > "$5"\nexit ${String(exitCode)}\n`,
+        { mode: 0o755 },
+      );
+      if (process.platform === 'darwin') {
+        await writeFile(join(directory, 'mv'), '#!/bin/sh\nexec gmv "$@"\n', { mode: 0o755 });
+      }
+      const local = createLocalExec();
+      const calls: ExecRequest[] = [];
+      const driver = createLxdDriver({
+        connection: { kind: 'ambient-cli' },
+        canStart: () => true,
+        exec: (request) => {
+          calls.push(request);
+          return local({
+            ...request,
+            env: { PATH: `${directory}:${process.env.PATH ?? '/usr/bin:/bin'}` },
+          });
+        },
+      });
+      if (exitCode === 0) await driver.export('example', archive);
+      else await expect(driver.export('example', archive)).rejects.toThrow('lxc export failed');
+      expect(await readFile(archive, 'utf8')).toBe(exitCode === 0 ? 'exported' : 'original');
+      expect(
+        (await readdir(directory)).filter((name) => name.startsWith('.container-pods-export.')),
+      ).toEqual([]);
+      expect(calls).toHaveLength(1);
+    } finally {
+      await rm(directory, { recursive: true, force: true });
+    }
   });
 });
