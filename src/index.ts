@@ -1,4 +1,7 @@
 export type { Exec, ExecRequest, ExecResult, StreamingExec } from './exec.js';
+export { LxdAmbientUnsupportedError } from './lxd/ambient-error.js';
+export type { LxdAmbientOperation, LxdAmbientUnsupportedReason } from './lxd/ambient-error.js';
+export type { AmbientLxdConnection } from './lxd/ambient-connection.js';
 export { createLocalExec } from './exec.js';
 export type {
   CpuCounter,
@@ -41,6 +44,8 @@ export {
   StartRefusedError,
   LxdInventoryError,
   LxdWrongInstanceTypeError,
+  LxdAmbientWrongInstanceTypeError,
+  LxdAmbientInstanceNotFoundError,
   LxdInstanceNotFoundError,
   LxdImageNotFoundError,
 } from './lxd-driver.js';

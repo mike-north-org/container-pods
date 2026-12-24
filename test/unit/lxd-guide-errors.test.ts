@@ -1,0 +1,23 @@
+/** The guide must identify the public errors a lookup caller can catch. */
+import { readFileSync } from 'node:fs';
+import { describe, expect, it } from 'vitest';
+
+describe('LXD guide error contracts', () => {
+  it('documents ambient lookup catches and lifecycle boundaries', () => {
+    const guide = readFileSync('docs/lxd-driver.md', 'utf8');
+    const ambient = guide.split('### Ambient CLI connection')[1] ?? '';
+    const lookup = guide.split('In scoped mode, `get(name)`')[1]?.split('\n\n')[0] ?? '';
+    expect(lookup).toContain('`LxdWrongInstanceTypeError`');
+    expect(lookup).toContain('`LxdInstanceNotFoundError`');
+    expect(ambient).toContain('LxdAmbientInstanceNotFoundError');
+    expect(ambient).toContain('LxdAmbientWrongInstanceTypeError');
+    expect(ambient).toContain('instanceof LxdAmbientInstanceNotFoundError');
+    expect(ambient).toContain(
+      '`start`, `stop`, `forceStop`, `pause`, `restart`, `remove`, and `forceRemove`\n' +
+        'throw that unsupported error when given an expected identity.',
+    );
+    expect(ambient).toContain(
+      'Other CLI failures\nsurface as ordinary `Error` diagnostics, not ambient lookup errors.',
+    );
+  });
+});

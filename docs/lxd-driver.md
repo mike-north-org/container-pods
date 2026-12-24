@@ -1,6 +1,6 @@
 ## LXD driver
 
-`forceRemove` stops a running instance before deleting it. If a later deletion
+In scoped mode, `forceRemove` stops a running instance before deleting it. If a later deletion
 or observation fails, it throws `LxdForceRemovePartialError`, whose
 `instanceName` identifies the stopped instance and whose `cause` is the
 underlying error. The driver does not restart the instance.
@@ -78,11 +78,12 @@ incomplete, and even a complete result is a point-in-time observation,
 not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
-import takes a caller-selected storage pool.
+import takes a caller-selected storage pool. In ambient CLI mode, an import archive
+path cannot end in a colon; rename such an archive before importing it.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
-`get(name)` returns undefined for an absent exact instance and throws
+In scoped mode, `get(name)` returns undefined for an absent exact instance and throws
 `LxdWrongInstanceTypeError` for another instance type; `requireInstance(name)`
 throws `LxdInstanceNotFoundError` on absence. Invalid or ambiguous inventory
 raises `LxdInventoryError`. Absence is a point-in-time observation subject to
@@ -243,3 +244,77 @@ membership append. That group can grant root-equivalent control over the host.
 If a fresh session executor for that account is supplied, bootstrap checks its
 effective credentials and access to the local daemon. Otherwise access
 verification is reported as skipped and the caller controls the new login.
+
+### Ambient CLI connection
+
+Use `createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart })` when
+the executor should use the same daemon and project as its ordinary `lxc`
+commands. Omit `project` and `canStartIdentity`. Trust the executor, the client
+binary, its configuration, aliases, and credentials. If you supply a streaming
+executor, it must use the same client environment.
+
+For ambient lookups, `get` returns undefined on absence and throws
+`LxdAmbientWrongInstanceTypeError` for an exact non-container match;
+`requireInstance` throws that same wrong-type error and
+`LxdAmbientInstanceNotFoundError` on absence. Both can throw
+`LxdInventoryError` for invalid or ambiguous inventory. `list` can throw
+`LxdInventoryError` for invalid inventory. Scoped `list` can additionally
+throw `LxdWrongInstanceTypeError` while observing listed instances.
+
+```ts
+import { LxdAmbientInstanceNotFoundError, LxdAmbientWrongInstanceTypeError } from 'container-pods';
+import type { LxdDriver } from 'container-pods';
+
+declare const driver: LxdDriver;
+try {
+  await driver.requireInstance('example');
+} catch (error) {
+  if (error instanceof LxdAmbientInstanceNotFoundError) {
+    // The instance was absent at observation time.
+  } else if (error instanceof LxdAmbientWrongInstanceTypeError) {
+    // The name belongs to another instance type.
+  } else {
+    throw error;
+  }
+}
+```
+
+For lifecycle calls in ambient mode, `launch`, `start`, and `restart` can
+throw `StartRefusedError`; `resume` always throws `LxdAmbientUnsupportedError`.
+`start`, `stop`, `forceStop`, `pause`, `restart`, `remove`, and `forceRemove`
+throw that unsupported error when given an expected identity. Other CLI failures
+surface as ordinary `Error` diagnostics, not ambient lookup errors. `create`
+and `createWithOptions` likewise report CLI failures as ordinary errors.
+Invalid inputs can throw `TypeError`, and executor and fence errors propagate.
+
+In scoped mode, `launch`, `start`, `restart`, and `resume` can throw
+`StartRefusedError`. `start` can throw `LxdInstanceNotFoundError`,
+`LxdWrongInstanceTypeError`, or `LxdInventoryError` during observation.
+Identity checks on `start`, `stop`, `forceStop`, `pause`, `resume`, `restart`,
+`remove`, and `forceRemove` can throw `PodReplacedError` or inventory errors;
+identity-aware fences can also trigger lookup errors. Scoped `forceRemove` can
+wrap a subsequent failure in `LxdForceRemovePartialError`. `create`,
+`createWithOptions`, and `launch` can throw `LxdImageNotFoundError` when
+resolving an image on an explicit connection. CLI failures, invalid inputs,
+executor errors and fence errors can also propagate.
+
+Construction and capability reporting do no I/O. A supported driver call runs
+at most one `lxc` invocation. The client may make multiple protocol requests
+within that invocation. Every invocation resolves its destination independently,
+so changes to client configuration can send successive calls to different
+daemons or projects. Inventory reflects what the client is permitted to see.
+
+Ambient inventory omits `instanceId`. Name-based operations act on the instance
+the client resolves at invocation time, and launch, start, and restart still
+require the caller's name-based start fence. The client resolves images,
+including `remote:image`, and applies initial configuration during creation.
+Launch creates and starts in separate server phases. A failed start can leave
+the created instance behind. Failed or interrupted commands can leave side
+effects and report ordinary CLI diagnostics. Reconcile those outcomes against
+a destination you trust.
+
+Ambient config and device writes use ordinary CLI concurrency semantics.
+They give up library ETag protection and read-back enforcement checks.
+`samples`, `pendingOperations`, `resume`, `pinIPv4`, `apply`, `prepare`,
+`updateGuest`, and calls conditioned on an expected instance identity throw
+`LxdAmbientUnsupportedError` before submitting an executor request.

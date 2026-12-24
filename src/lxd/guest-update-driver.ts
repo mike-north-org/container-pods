@@ -33,6 +33,17 @@ interface GuestUpdateDriver {
 // This capability stays out of the public driver shape. The association does
 // not extend the lifetime of drivers created by applications.
 const drivers = new WeakMap<object, GuestUpdateDriver>();
+const refusals = new WeakMap<object, () => never>();
+
+/** Record an adapter refusal that must surface before planning or opening a scope. */
+export function registerGuestUpdateRefusal(driver: object, refuse: () => never): void {
+  refusals.set(driver, refuse);
+}
+
+/** Surface a typed driver refusal without entering the scoped update workflow. */
+export function checkGuestUpdateSupport(driver: object): void {
+  refusals.get(driver)?.();
+}
 
 /** Associate the scoped observations with the driveable facade. @internal */
 export function registerGuestUpdateDriver(driver: object, capability: GuestUpdateDriver): void {

@@ -9,5 +9,5 @@
     "noEmit": true,
     "noUncheckedIndexedAccess": false
   },
-  "files": ["consumer.ts"]
+  "files": ["consumer.ts", "ambient-types.ts"]
 }

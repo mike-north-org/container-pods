@@ -2,7 +2,11 @@
 import type { ExecResult } from './exec.js';
 import type { LxdDriver } from './lxd-driver.js';
 import type { PodInfo } from './pod-driver.js';
-import { guestUpdateDriver, type GuestUpdateScope } from './lxd/guest-update-driver.js';
+import {
+  checkGuestUpdateSupport,
+  guestUpdateDriver,
+  type GuestUpdateScope,
+} from './lxd/guest-update-driver.js';
 import { GuestUpdateFrames } from './lxd/guest-update-protocol.js';
 import { guestUpdateSource } from './lxd/guest-update-source.js';
 import { LxdWrongInstanceTypeError } from './lxd/inventory.js';
@@ -576,6 +580,7 @@ export function planGuestUpdate(
   options: GuestUpdateOptions<GuestRunIdentity | 'template-user'>,
   allowTemplateUser = false,
 ): PlannedGuestUpdate | GuestUpdateBlocker {
+  checkGuestUpdateSupport(driver);
   validateInstanceName(name);
   const { expectedInstanceId: id, onOutput, signal } = options;
   if (!literal(id) || !id.trim()) throw new TypeError('Invalid expected guest instance ID');
@@ -724,7 +729,11 @@ export async function executeGuestUpdate(
   return { status, steps };
 }
 
-/** Apply ordered live updates, stopping at the first refusal, failure or uncertainty. @public */
+/**
+ * Apply ordered live updates, stopping at the first refusal, failure or uncertainty.
+ * @throws LxdAmbientUnsupportedError In ambient CLI mode.
+ * @public
+ */
 export async function updateGuest(
   driver: LxdDriver,
   name: string,

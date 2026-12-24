@@ -58,6 +58,38 @@ export function parseExactInventory(
   return validatedInventory(output, { name, project })[0];
 }
 
+/** Select an exact ambient result without inferring the client's current project. */
+export function parseAmbientExactInventory(output: string, name: string): PodInfo | undefined {
+  let entries: unknown;
+  try {
+    entries = JSON.parse(output);
+  } catch {
+    throw new LxdInventoryError('invalid-response');
+  }
+  if (!Array.isArray(entries)) throw new LxdInventoryError('invalid-response');
+  if (
+    entries.some(
+      (entry: unknown) =>
+        typeof entry !== 'object' ||
+        entry === null ||
+        Array.isArray(entry) ||
+        !('name' in entry) ||
+        typeof entry.name !== 'string',
+    )
+  )
+    throw new LxdInventoryError('invalid-response');
+  const matching = (entries as Record<string, unknown>[]).filter((entry) => entry['name'] === name);
+  if (matching.length > 1) throw new LxdInventoryError('ambiguous');
+  const entry = matching[0];
+  if (!entry) return undefined;
+  if (entry['type'] !== 'container') {
+    if (typeof entry['type'] !== 'string' || !/^[a-z][a-z0-9-]*$/.test(entry['type']))
+      throw new LxdInventoryError('invalid-response');
+    throw new LxdAmbientWrongInstanceTypeError(name, entry['type']);
+  }
+  return parseInventory(JSON.stringify([entry]))[0];
+}
+
 /** The inventory did not establish a trustworthy observation. */
 export class LxdInventoryError extends Error {
   constructor(readonly reason: 'invalid-response' | 'ambiguous') {
@@ -70,11 +102,23 @@ export class LxdInventoryError extends Error {
 export class LxdWrongInstanceTypeError extends Error {
   constructor(
     readonly instanceName: string,
+    /** Project reported by the server, if known. */
     readonly project: string,
     readonly actualType: string,
   ) {
     super(`LXD instance ${instanceName} is ${actualType}`);
     this.name = 'LxdWrongInstanceTypeError';
+  }
+}
+
+/** An ambient observation found a non-container without establishing project context. */
+export class LxdAmbientWrongInstanceTypeError extends Error {
+  constructor(
+    readonly instanceName: string,
+    readonly actualType: string,
+  ) {
+    super(`LXD instance ${instanceName} is ${actualType}`);
+    this.name = 'LxdAmbientWrongInstanceTypeError';
   }
 }
 
