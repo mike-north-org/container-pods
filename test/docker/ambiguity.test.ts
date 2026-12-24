@@ -5,6 +5,7 @@
  * @see https://man7.org/linux/man-pages/man2/rename.2.html
  */
 import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { resolveCreation } from '../../src/creation-resolution.js';
@@ -35,7 +36,8 @@ function fixture() {
     python,
     daemonId,
     exec: local,
-    namespace: 'ambiguity',
+    // A late Engine publication must never become another row's target.
+    namespace: 'ambiguity-' + randomUUID(),
     stateDirectory: '/run/pod-private/state',
     dockerd: '/opt/pod-engine/usr/bin/dockerd',
     timeoutMs: 15000,
@@ -52,7 +54,13 @@ function fixture() {
     execFileSync('docker', ['--host', 'unix://' + socket, ...args], { encoding: 'utf8' }).trim();
   // Snapshot independently, including orphan overrides left by an interrupted deletion.
   function snapshot() {
-    const id = cli('ps', '-aq', '--no-trunc', '--filter', 'name=^/cp[.]ambiguity[.]workspace$');
+    const id = cli(
+      'ps',
+      '-aq',
+      '--no-trunc',
+      '--filter',
+      `name=^/cp[.]${config.namespace}[.]workspace$`,
+    );
     const files = readdirSync(config.stateDirectory)
       .sort()
       .map((file) => [file, readFileSync(config.stateDirectory + '/' + file, 'hex')]);
@@ -175,14 +183,19 @@ function delayed(source: string, dir: string) {
     (_, wire: string) => `    wire = ${wire}
     if method!=b'GET':
         client.sendall(wire[:-1])
-        if os.fork():
+        sender = os.fork()
+        if sender:
+            with open('${dir}/sender','w') as pid:
+                pid.write(str(sender))
             os.write(2,b'fault')
             os._exit(93)
         os.dup2(client.fileno(),3)
         os.closerange(4,1048576)
         os.closerange(0,3)
         signal.alarm(15)
-        while not os.path.exists('${dir}/release'): time.sleep(0.01)
+        while not os.path.exists('${dir}/release'):
+            if os.path.exists('${dir}/cancel'): os._exit(0)
+            time.sleep(0.01)
         os.write(3,wire[-1:])
         # Consume the framed reply to signal completion without waiting for keep-alive.
         import http.client
@@ -193,6 +206,32 @@ function delayed(source: string, dir: string) {
         os._exit(0)
     client.sendall(wire)`,
   );
+}
+
+/** The response marker precedes process exit. Wait independently even when the
+ * marker timed out. A sender that never got permission must discard its byte. */
+function settleSender(python: string, dir: string) {
+  const released = existsSync(dir + '/release');
+  if (!released) writeFileSync(dir + '/cancel', '');
+  if (released) expect(existsSync(dir + '/sender')).toBe(true);
+  if (!existsSync(dir + '/sender')) return;
+  execFileSync(python, [
+    '-I',
+    '-S',
+    '-c',
+    `
+import os, select, sys
+try:
+    fd = os.pidfd_open(int(sys.argv[1]))
+except ProcessLookupError:
+    sys.exit(0)
+poll = select.poll()
+poll.register(fd, select.POLLIN)
+if not poll.poll(17000):
+    raise TimeoutError('Detached sender still running')
+`,
+    readFileSync(dir + '/sender', 'utf8'),
+  ]);
 }
 
 const cases = [
@@ -218,8 +257,10 @@ const matrix = cases.flatMap(([operation, target, status]) => {
 });
 it.skipIf(process.platform !== 'linux').each(matrix)(
   '$operation / $target / $point',
+  { timeout: 60000 },
   async ({ operation, target, status, point }) => {
     const dir = mkdtempSync('/run/ambiguity-');
+    let settled = false;
     const pending = operation === 'stop' && point === 'lost';
     const { cli, driver, config, image, observe, cleanup, snapshot } = fixture();
     const fault = interrupt(
@@ -318,6 +359,9 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
         if (point === 'before') return;
         writeFileSync(dir + '/release', '');
         await expect.poll(() => existsSync(dir + '/done'), { timeout: 10000 }).toBe(true);
+        // A deletion row may reuse its own name for a replacement below.
+        settleSender(config.python, dir);
+        settled = true;
       }
       if (pending) {
         await expect.poll(() => cli('logs', prior.id)).toBe('ready\npending');
@@ -345,6 +389,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
         expect(snapshot()).toEqual(replacement);
       }
     } finally {
+      if (point === 'delayed' && !settled) settleSender(config.python, dir);
       rmSync(dir, { recursive: true, force: true });
       await cleanup();
     }
