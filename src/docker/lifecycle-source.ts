@@ -130,7 +130,8 @@ def expire(*_):
 
 def graceful(endpoint,ident,labels):
     duration = request['timeout']
-    deadline = time.monotonic()+duration
+    began = time.monotonic()
+    deadline = began+duration
     remaining = signal.getitimer(signal.ITIMER_REAL)[0]
     if duration < remaining:
         signal.signal(signal.SIGALRM,expire)
@@ -141,6 +142,12 @@ def graceful(endpoint,ident,labels):
         if time.monotonic()>=deadline:
             break
         if status=='exited':
+            # Grace bounds exit evidence only. Preserve the original management
+            # budget for lock release and receipt delivery.
+            if duration < remaining:
+                signal.setitimer(signal.ITIMER_REAL,0)
+                signal.signal(signal.SIGALRM,signal.SIG_DFL)
+                signal.setitimer(signal.ITIMER_REAL,max(0.000001,began+remaining-time.monotonic()))
             return ident
         time.sleep(min(0.05,max(0,deadline-time.monotonic())))
     raise GraceExpired()

@@ -97,14 +97,27 @@ function mutation<A extends unknown[]>(perform: (...args: A) => Promise<void>) {
       await perform(...args);
     } catch (error) {
       if (error instanceof DockerIndeterminateError)
-        throw Object.assign(error, { outcome: 'indeterminate' as const });
+        throw Object.assign(new DockerIndeterminateError(error.message, { cause: error }), {
+          outcome: 'indeterminate' as const,
+        });
       if (error instanceof DockerMutationError) throw error;
       if (
         error instanceof PodReplacedError ||
         error instanceof StartRefusedError ||
         error instanceof DockerUnsupportedError
       ) {
-        throw Object.assign(error, { outcome: 'not-applied' as const });
+        // Fences may throw frozen or shared errors. Only classify a fresh wrapper.
+        const wrapper =
+          error instanceof PodReplacedError
+            ? new PodReplacedError(error.expectedInstanceId, error.actualInstanceId)
+            : error instanceof StartRefusedError
+              ? new StartRefusedError('')
+              : new DockerUnsupportedError(error.message);
+        throw Object.assign(wrapper, {
+          message: error.message,
+          cause: error,
+          outcome: 'not-applied' as const,
+        });
       }
       throw new DockerMutationError('not-applied', error);
     }

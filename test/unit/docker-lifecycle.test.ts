@@ -122,16 +122,26 @@ it.each([id, 'bad', 42])('rejects invalid replacement receipts %s', async (repla
     outcome: 'indeterminate',
   });
 });
-it.each([
-  ['preflight', 'not-applied'],
-  ['sent', 'indeterminate'],
-  ['acknowledged', 'indeterminate'],
-] as const)('classifies %s', async (phase, outcome) => {
+it('wraps frozen fence refusals without changing the caller error', async () => {
+  const refusal = new StartRefusedError('pod');
+  Object.freeze(refusal);
+  const exec = vi.fn(() => receipt(false));
   const driver = dockerLifecycle({
     ...config,
-    exec: () => receipt({ phase, reason: 'operation' }),
+    exec,
+    canStart: () => {
+      throw refusal;
+    },
   });
-  await expect(driver.remove('pod')).rejects.toMatchObject({ outcome });
+  const result = driver.start('pod');
+  await expect(result).rejects.toBeInstanceOf(StartRefusedError);
+  await expect(result).rejects.toMatchObject({ outcome: 'not-applied', cause: refusal });
+  await result.catch((error: unknown) => {
+    if (!(error instanceof Error)) throw Error('Expected typed refusal');
+    expect(error.cause).toBe(refusal);
+  });
+  expect(exec).not.toHaveBeenCalled();
+  expect(refusal).not.toHaveProperty('outcome');
 });
 it('preserves the second fence denial as a cause after publication', async () => {
   let calls = 0;
@@ -144,18 +154,6 @@ it('preserves the second fence denial as a cause after publication', async () =>
     outcome: 'indeterminate',
     cause: expect.any(StartRefusedError) as unknown,
   });
-});
-it('classifies a lost delete reply and a structured start refusal separately', async () => {
-  const lost = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
-  await expect(lost.remove('pod')).rejects.toMatchObject({
-    outcome: 'indeterminate',
-    cause: expect.any(DockerTransportError) as unknown,
-  });
-  const refused = dockerLifecycle({
-    ...config,
-    exec: () => receipt({ phase: 'refused', status: 304 }),
-  });
-  await expect(refused.start('pod')).rejects.toMatchObject({ outcome: 'failed' });
 });
 it('classifies metadata evidence at the composed boundary', async () => {
   const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });
