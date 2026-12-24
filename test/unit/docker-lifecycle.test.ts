@@ -114,6 +114,7 @@ it('C19 attributes a failed graceful request without force', async () => {
       const frame = Buffer.from(request.stdin ?? '')
         .subarray(4)
         .toString();
+      if (frame.includes('"action":"image-budget"')) return receipt('sha256:' + id);
       if (frame.includes('"action":"get"'))
         return receipt({
           name: 'pod',
@@ -225,7 +226,9 @@ it('preserves the second fence denial after publication', async () => {
   const driver = dockerLifecycle({
     ...config,
     canStart: () => ++calls === 1,
-    exec: () => receipt({ phase: 'verified', id }),
+    exec: vi
+      .fn(() => receipt({ phase: 'verified', id }))
+      .mockImplementationOnce(() => receipt('sha256:' + id)),
   });
   const failure: unknown = await driver
     .launch('example:tag', 'pod')
@@ -311,8 +314,15 @@ it('preserves callback causes even when their type describes an uncertain write'
   expect(exec).not.toHaveBeenCalled();
 });
 it('transmits explicit stopped-update placement only when selected', async () => {
-  const exec = vi.fn<(r: ExecRequest) => ReturnType<typeof receipt>>(() =>
-    receipt({ phase: 'verified', id }),
+  const exec = vi.fn((r: ExecRequest) =>
+    receipt(
+      Buffer.from(r.stdin ?? '')
+        .subarray(4)
+        .toString()
+        .includes('"action":"image-budget"')
+        ? 'sha256:' + id
+        : { phase: 'verified', id },
+    ),
   );
   await dockerLifecycle({ ...config, exec, cgroupParent: 'system.slice' }).create(
     'example:tag',
@@ -324,15 +334,18 @@ it('transmits explicit stopped-update placement only when selected', async () =>
       .subarray(4)
       .toString(),
   );
-  expect(frames[0]).toContain('"cgroupParent":"system.slice"');
-  expect(frames[1]).not.toContain('"cgroupParent"');
+  expect(frames).toHaveLength(4);
+  expect(frames[1]).toContain('"cgroupParent":"system.slice"');
+  expect(frames[3]).not.toContain('"cgroupParent"');
 });
 
 it.each(['create', 'launch'] as const)(
   '%s snapshots literal creation metadata before callbacks',
   async (method) => {
     const metadata = { token: 'original', ['__proto__']: '雪\n"\\' };
-    const exec = vi.fn<(req: ExecRequest) => Promise<never>>(() => Promise.reject(Error('lost')));
+    const exec = vi
+      .fn<(req: ExecRequest) => ReturnType<typeof receipt>>(() => Promise.reject(Error('lost')))
+      .mockImplementationOnce(() => receipt('sha256:' + id));
     const mutate = () => {
       metadata.token = 'changed';
       return true;
@@ -349,8 +362,8 @@ it.each(['create', 'launch'] as const)(
     await expect(driver[method]('example:tag', 'pod', { metadata })).rejects.toMatchObject({
       outcome: 'indeterminate',
     });
-    expect(exec).toHaveBeenCalledTimes(1);
-    const req = exec.mock.calls[0]?.[0];
+    expect(exec).toHaveBeenCalledTimes(2);
+    const req = exec.mock.calls[1]?.[0];
     expect(req?.args?.join(' ')).not.toContain('雪');
     expect(
       JSON.parse(
@@ -386,7 +399,9 @@ it('rejects unsafe initial metadata before the launch fence or dispatch', async 
 });
 
 it('reserves half of inspect for other fields after JSON encodes the label twice', async () => {
-  const exec = vi.fn(() => receipt({ phase: 'verified', id }));
+  const exec = vi
+    .fn(() => receipt({ phase: 'verified', id }))
+    .mockImplementationOnce(() => receipt('sha256:' + id));
   const d = dockerLifecycle({ ...config, exec });
   const empty = JSON.stringify(JSON.stringify({ token: 't', value: '' })).length;
   // Each quote becomes four bytes in the outer JSON string.
@@ -397,7 +412,7 @@ it('reserves half of inspect for other fields after JSON encodes the label twice
       d.create('example:tag', 'pod', { metadata: { token: 't', value } }),
     ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   }
-  expect(exec).toHaveBeenCalledTimes(1);
+  expect(exec).toHaveBeenCalledTimes(2);
 });
 
 it.each(['executor', 'parser', 'receipt'])(
@@ -409,7 +424,8 @@ it.each(['executor', 'parser', 'receipt'])(
       ...config,
       canStartIdentity: () => true,
       exec: async () => {
-        if (++calls === 1) return receipt({ phase: 'verified', id });
+        if (++calls === 1) return receipt('sha256:' + id);
+        if (calls === 2) return receipt({ phase: 'verified', id });
         if (mode === 'executor') throw sentinel;
         if (mode === 'receipt') return receipt({ unexpected: 'private text' });
         const result = await receipt('private text');
@@ -420,7 +436,7 @@ it.each(['executor', 'parser', 'receipt'])(
     const failure: unknown = await driver
       .launch('example:tag', 'pod')
       .catch((error: unknown) => error);
-    expect(calls).toBe(2);
+    expect(calls).toBe(3);
     expect(failure).toMatchObject({ outcome: 'indeterminate' });
     expect(inspect(failure)).not.toContain('private text');
     if (mode === 'executor') expect((failure as Error).cause).toBe(sentinel);
@@ -428,3 +444,10 @@ it.each(['executor', 'parser', 'receipt'])(
     if (mode === 'parser') expect((failure as Error).cause).toBeInstanceOf(DockerTransportError);
   },
 );
+it('refuses inherited configuration overflow without a create dispatch', async () => {
+  const exec = vi.fn(() => receipt('too-large'));
+  await expect(
+    dockerLifecycle({ ...config, exec }).create('example:tag', 'pod'),
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
+  expect(exec).toHaveBeenCalledTimes(1);
+});

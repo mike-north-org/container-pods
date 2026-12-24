@@ -6,7 +6,7 @@ export const lifecycleSource =
   scopePrelude +
   String.raw`
 import time, secrets
-require(action=='lifecycle')
+require(action in ('lifecycle','image-budget'))
 name, verb = request['name'], request['verb']
 signals = {'SIGTERM','SIGINT','SIGHUP','SIGQUIT','SIGUSR1','SIGUSR2'}
 containers = b'/v1.47/containers/'
@@ -70,6 +70,12 @@ def create():
         # Nonempty Cmd prevents image command inheritance.
         body.update(Entrypoint=[''], Cmd=argv)
     require(argv and argv[0])
+    # Include inherited labels and configuration, and argv repeated in Path/Args.
+    # Leave room for daemon-generated fields and HTTP framing.
+    fits = fits_metadata(dict(request['entries'])) and inspect_size([dict(config,**body),argv])<=LIMIT//2
+    if action=='image-budget':
+        return digest if fits else 'too-large'
+    require(fits)
     result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)
     ident = result['Id']
@@ -180,5 +186,5 @@ def outcome():
         phase = 'acknowledged' if acknowledged else 'sent' if dispatched else 'preflight'
         return dict(phase=phase,reason='timeout' if isinstance(error,GraceExpired) else 'operation')
 
-reply(outcome())
+reply(create() if action=='image-budget' else outcome())
 `;

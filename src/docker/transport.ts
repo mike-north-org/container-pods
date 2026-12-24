@@ -217,7 +217,7 @@ export async function dispatch(
                   ? sampleSource
                   : request.action === 'memory'
                     ? memorySource
-                    : request.action === 'lifecycle'
+                    : request.action === 'lifecycle' || request.action === 'image-budget'
                       ? lifecycleSource
                       : scopeSource,
             String(timeoutMs),
@@ -251,7 +251,10 @@ export async function dispatch(
   } catch (cause) {
     if (
       executorRejections.some((error) => Object.is(cause, error)) &&
-      (((request.action === 'identity' || request.action === 'creation') && mutationInProgress()) ||
+      (((request.action === 'identity' ||
+        request.action === 'image-budget' ||
+        request.action === 'creation') &&
+        mutationInProgress()) ||
         request.action === 'lifecycle' ||
         request.action === 'memory' ||
         request.action === 'metadata' ||

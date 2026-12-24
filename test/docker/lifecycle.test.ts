@@ -8,7 +8,7 @@ import { resolveCreation } from '../../src/creation-resolution.js';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
-import { DockerUnsupportedError } from '../../src/docker/scope.js';
+import { DockerInventoryLimitError, DockerUnsupportedError } from '../../src/docker/scope.js';
 import { parseApplyRequest, isApplyResultForRequest } from '../../src/settings.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -163,6 +163,35 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           physical,
         );
       if (number === -4) {
+        const oversized = dockerLifecycle({
+          ...config,
+          exec: (req) =>
+            connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a.replace(
+                  "    config = image['Config']",
+                  "    config = image['Config']\n    config['Labels']={'large':'x'*2800000}",
+                ),
+              ),
+            }),
+        });
+        await expect(
+          oversized.create(image, name, { metadata: { key: 'x'.repeat(1500000) } }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
+        });
+        const limited = dockerLifecycle({
+          ...config,
+          exec: (req) =>
+            connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a.replace('    remaining = LIMIT', '    remaining = 8 if array else LIMIT'),
+              ),
+            }),
+        });
         const metadata = { token: 'first', keep: '雪\n"\\' };
         const resolve = () => resolveCreation(driver, name, 'token', metadata.token);
         expect(await resolve()).toEqual({ status: 'absent' });
@@ -196,6 +225,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
             ),
           ) as unknown;
         expect(label()).toEqual(metadata);
+        await expect(limited.list()).rejects.toBeInstanceOf(DockerInventoryLimitError);
         expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
         const adapter = { kind: driver.kind, get: driver.get };
         await expect(
@@ -221,10 +251,13 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         };
         expect(await driver.get(name)).toMatchObject(merged);
         expect(await driver.list()).toMatchObject([merged]);
-        expect(await resolveCreation(adapter, name, 'extra', 'added')).toEqual({
-          status: 'different',
-          instanceId: id,
+        await expect(
+          driver.setMetadata(name, { extra: 'x'.repeat(2 * 1024 ** 2) }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
         });
+        expect(await driver.get(name)).toMatchObject(merged);
         expect(label()).toEqual(metadata);
         expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
         await driver.remove(name, { expectedInstanceId: id });

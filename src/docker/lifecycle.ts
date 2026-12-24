@@ -12,6 +12,7 @@ import { isPodName } from '../pod-name.js';
 import {
   expected,
   metadataPairs,
+  checkMetadataSize,
   checkSelection,
   requireAuthority,
   DockerUnsupportedError,
@@ -20,7 +21,7 @@ import {
   dockerScope,
   type Scope,
 } from './scope.js';
-import { dockerFrameLimit, dispatch, option, DockerTransportError } from './transport.js';
+import { dispatch, option, DockerTransportError } from './transport.js';
 import { structuredRefusal, observeExecutor } from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
@@ -87,17 +88,12 @@ function creation(options?: CreationOptions) {
   const id = expected(options);
   const entries =
     options && 'metadata' in options ? metadataPairs(option(options, 'metadata')) : [];
-  // The compact inner object is a string in Engine JSON. Budget for
-  // Go's HTML and line-separator escaping and reserve half for other fields.
-  const label = JSON.stringify(Object.fromEntries(entries));
-  const encoded = JSON.stringify(label).replace(/[<>&\u2028\u2029]/gu, '\\u0000');
-  if (Buffer.byteLength(encoded) > dockerFrameLimit / 2)
-    throw new RangeError('Docker creation metadata exceeds the inspect budget');
+  checkMetadataSize(entries);
   return { id, entries };
 }
 
 type Methods = {
-  /** Publish initial metadata atomically. Launch starts only the resulting full ID. */
+  /** Publish initial metadata atomically. Launch starts only the resulting full ID. Never write the creation token key with setMetadata. */
   [K in 'create' | 'launch']: (image: string, name: string, o?: CreationOptions) => Promise<void>;
 } & {
   forceStop: (name: string, o?: ForceOptions) => Promise<void>;
@@ -215,7 +211,35 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent, entries });
+    // Pin the exact image inspected for inherited configuration before
+    // dispatching a mutation. The writer repeats the check before POST.
+    authorize(name);
+    requireAuthority(grant, name, base.dockerd);
+    check(typeof signal === 'string');
+    const digest = await dispatch(connection, {
+      ...base,
+      action: 'image-budget',
+      verb: 'create',
+      name,
+      image,
+      argv,
+      signal,
+      ...(cgroupParent === 'system.slice' ? { cgroupParent } : {}),
+      ...(memorySwap === undefined ? {} : { memorySwap }),
+      entries,
+    });
+    if (digest === 'too-large')
+      throw new RangeError('Docker configuration exceeds the inspect budget');
+    check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
+    if (image.startsWith('sha256:')) check(image === digest);
+    return write(name, 'create', id, {
+      image: digest,
+      argv,
+      signal,
+      memorySwap,
+      cgroupParent,
+      entries,
+    });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
