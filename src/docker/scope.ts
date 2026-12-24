@@ -106,7 +106,8 @@ export function dockerScope(
     async pendingOperations(name) {
       const result = await run('pending', name);
       check(typeof result === 'boolean');
-      return result;
+      // The helper rejects inconclusive observations instead of skipping rows.
+      return { pending: result, skipped: 0 };
     },
     async setMetadata(name, entries: unknown) {
       check(

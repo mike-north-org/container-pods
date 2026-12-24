@@ -112,8 +112,8 @@ it('isolates overrides across replacement, serializes writers and observes exact
       await Promise.race([waiting, write]);
       const second = scope.setMetadata('A', { b: '2' });
       try {
-        expect(await scope.pendingOperations('A')).toBe(true);
-        expect(await scope.pendingOperations('B')).toBe(false);
+        expect(await scope.pendingOperations('A')).toEqual({ pending: true, skipped: 0 });
+        expect(await scope.pendingOperations('B')).toEqual({ pending: false, skipped: 0 });
       } finally {
         release();
         hold = false;
@@ -135,7 +135,7 @@ it('isolates overrides across replacement, serializes writers and observes exact
     expect((await scope.get('A'))?.status).toBe('other');
     await expect(scope.pendingOperations('A')).rejects.toThrow();
     status = 'restarting';
-    expect(await scope.pendingOperations('A')).toBe(true);
+    expect(await scope.pendingOperations('A')).toEqual({ pending: true, skipped: 0 });
     labels['org.container-pods.name'] = 'B';
     await expect(scope.list()).rejects.toThrow();
   } finally {

@@ -78,7 +78,7 @@ it.skipIf(process.platform !== 'linux')(
     });
     expect(await scope.list()).toEqual([]);
     expect(await scope.get('absent')).toBeUndefined();
-    expect(await scope.pendingOperations('absent')).toBe(false);
+    expect(await scope.pendingOperations('absent')).toEqual({ pending: false, skipped: 0 });
     expect(await readdir(root)).toEqual(['state']);
     expect(await readdir(join(root, 'state'))).toEqual([]);
   },

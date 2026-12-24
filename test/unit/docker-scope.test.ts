@@ -93,3 +93,13 @@ it('requires explicit authority and snapshots metadata before dispatch', async (
   ).toContain(JSON.stringify([['key', 'line\nnext']]));
   expect(exec).toHaveBeenCalledTimes(1);
 });
+
+it.each([true, false])('reports complete pending observations (%s)', async (pending) => {
+  const scope = dockerScope({ ...config, exec: fake(pending) });
+  expect(await scope.pendingOperations('A')).toEqual({ pending, skipped: 0 });
+});
+
+it('rejects ambiguous pending receipts', async () => {
+  const scope = dockerScope({ ...config, exec: fake(null) });
+  await expect(scope.pendingOperations('A')).rejects.toThrow();
+});
