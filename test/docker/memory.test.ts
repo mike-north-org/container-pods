@@ -137,6 +137,22 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
         await driver.create(image, name);
       }
       const controllerRead = '        raw = read_at(leaf,key)';
+      // Identify the actual open directory so the leaf fault cannot fire on
+      // the parent, regardless of how many controls each probe reads.
+      function controllerFault(code: string) {
+        return postGuard(
+          fault(
+            controllerRead,
+            "        parent = os.path.samestat(os.fstat(leaf),os.stat('/sys/fs/cgroup/system.slice'))\n" +
+              code +
+              '\n' +
+              controllerRead,
+          ),
+        );
+      }
+      const parentIO = controllerFault("        if parent: raise OSError(5,'parent read')");
+      const notApplied = { status: 'failed', error: 'Docker memory update not applied' };
+      expect(await apply(32 * mib, parentIO)).toEqual(notApplied);
       const missingSwap = fault(
         controllerRead,
         "        if key=='memory.swap.max': raise FileNotFoundError()\n" + controllerRead,
@@ -280,6 +296,15 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
             )
           )?.status,
         ).toBe('unsupported');
+        // An unavailable final inspect cannot undo a proven restriction.
+        const lateFailure: Exec = (req) =>
+          missingSwap({
+            ...req,
+            args: req.args?.map((a) =>
+              a.replace('    current = version(selected)', "    raise OSError(5,'final inspect')"),
+            ),
+          });
+        expect((await apply(48 * mib, postGuard(lateFailure)))?.status).toBe('unsupported');
         const state = "\n    status = state['Status']";
         for (const after of [false, true]) {
           const restarting = fault(
@@ -297,14 +322,19 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
             });
           else expect(result?.status).toBe('conflict');
         }
-        const io = fault(
-          controllerRead,
-          "        raise OSError(5,'read error')\n" + controllerRead,
-        );
-        expect(await apply(48 * mib, postGuard(io))).toEqual({
-          status: 'failed',
-          error: 'Docker memory update not applied',
-        });
+        expect(await apply(48 * mib, parentIO)).toEqual(notApplied);
+        const leafIO = controllerFault("        if not parent: raise OSError(5,'leaf read')");
+        expect(await apply(48 * mib, leafIO)).toEqual(notApplied);
+        // A known missing control settles support even when the next read would fail.
+        for (const missing of ['memory.max', 'memory.swap.max']) {
+          const restricted = controllerFault(
+            "        if parent and key=='" +
+              missing +
+              "': raise FileNotFoundError()\n" +
+              "        if not parent or key=='memory.swap.max': raise OSError(5,'later read')",
+          );
+          expect((await apply(48 * mib, restricted))?.status).toBe('unsupported');
+        }
         for (const file of ['memory.max', 'memory.swap.max']) {
           const mismatch = fault(
             controllerRead,

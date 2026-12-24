@@ -45,12 +45,19 @@ def proc_snapshot(proc):
     require(start.isdigit())
     return start,read_at(proc,'cgroup')
 
+# Before dispatch, absence settles support immediately. After dispatch,
+# continue checking the other control for contradictory evidence.
+class MissingControl(Exception):
+    pass
+
 def controller(leaf,key):
     try:
         raw = read_at(leaf,key)
         require(re.fullmatch(rb'(max|[0-9]+)\n',raw))
         return raw[:-1].decode('ascii')
     except FileNotFoundError:
+        if not dispatched:
+            raise MissingControl()
         return None
     except (OSError,ValueError):
         # A partial post-write read must not hide the other file's mismatch.
@@ -162,9 +169,11 @@ def change(selected,prior):
         parent_probe = True
         restriction = None in live_pair(ident,None)
         parent_probe = False
-        if run[0] in ('running','paused'):
+        if not restriction and run[0] in ('running','paused'):
             existing = live_pair(ident,run[1])
-            restriction = restriction or None in existing or (total==-1 and existing[1]!='max')
+            restriction = None in existing or (total==-1 and existing[1]!='max')
+    except MissingControl:
+        restriction = True
     except FileNotFoundError:
         restriction = parent_probe
         failed = not restriction
@@ -172,9 +181,16 @@ def change(selected,prior):
         failed = True
     # Engine has no conditional update. Exclusive ownership and the shared
     # lock exclude cooperating writers, with a final check for observed drift.
-    if inventory(name).get(name)!=selected:
-        return 'conflict'
-    current = version(selected)
+    # Confirmed drift takes precedence. Failed observation cannot erase
+    # a restriction already established by a controller or placement check.
+    try:
+        if inventory(name).get(name)!=selected:
+            return 'conflict'
+        current = version(selected)
+    except Replacement:
+        raise
+    except Exception:
+        return 'unsupported' if restriction else 'preflight'
     if current!=prior:
         return 'conflict'
     if failed:
