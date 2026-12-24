@@ -1,13 +1,15 @@
 /**
  * Real lifecycle contract on each disposable Engine image store.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
+ * @see https://github.com/moby/moby/blob/v27.5.1/container/view.go#L328-L384
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
+import { resolveCreation } from '../../src/creation-resolution.js';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
-import { DockerUnsupportedError } from '../../src/docker/scope.js';
+import { DockerInventoryLimitError, DockerUnsupportedError } from '../../src/docker/scope.js';
 import { parseApplyRequest, isApplyResultForRequest } from '../../src/settings.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
@@ -61,7 +63,7 @@ it('accounts for every shared case exactly once', () => {
       .sort(),
   ).toEqual(fabricated.map((n) => 'C' + String(n)).sort());
 });
-it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
+it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
   'lifecycle case %i',
   async (number) => {
     const socket = process.env.DOCKER_TEST_SOCKET,
@@ -161,7 +163,157 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
           '{{.Id}} {{index .Config.Labels "org.container-pods.state"}} {{.State.Status}} {{.State.ExitCode}}',
           physical,
         );
-      if (number === -3) {
+      if (number === -4) {
+        const oversized = dockerLifecycle({
+          ...config,
+          exec: (req) =>
+            connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a.replace(
+                  "    config = image['Config']",
+                  "    config = image['Config']\n    config['Labels']={'large':'x'*2800000}",
+                ),
+              ),
+            }),
+        });
+        await expect(
+          oversized.create(image, name, { metadata: { key: 'x'.repeat(1500000) } }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
+        });
+        // The compact map fits inspect, but the unbound ports alone expand
+        // into enough summary rows to make a named lookup unreadable.
+        const token = 'x'.repeat(375000);
+        let mapBytes = 1,
+          summaryBytes = 1;
+        for (let port = 1; port <= 56000; port++) {
+          for (const protocol of ['tcp', 'udp']) {
+            mapBytes += JSON.stringify(String(port) + '/' + protocol).length + 4; // colon, {}, separator
+            summaryBytes += JSON.stringify({ PrivatePort: port, Type: protocol }).length + 1;
+          }
+        }
+        expect(mapBytes + token.length).toBeLessThan(2 * 1024 ** 2);
+        expect(summaryBytes + token.length).toBeGreaterThan(4 * 1024 ** 2);
+        let probes = 0;
+        const exposed = dockerLifecycle({
+          ...config,
+          exec: (req) => {
+            // Never attempt to instantiate this configuration, even on regression.
+            if (++probes !== 1) throw Error('Unexpected create dispatch');
+            return connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a
+                  .replace(
+                    "    config = image['Config']",
+                    `    config = image['Config']
+    config['ExposedPorts']={str(p)+'/'+proto:{} for p in range(1,56001) for proto in ('tcp','udp')}`,
+                  )
+                  .replace(
+                    '    summary_bytes =',
+                    '    require(inspect_bytes<=LIMIT//2)\n    summary_bytes =',
+                  ),
+              ),
+            });
+          },
+        });
+        await expect(exposed.create(image, name, { metadata: { token } })).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
+        });
+        expect(probes).toBe(1);
+        const limited = dockerLifecycle({
+          ...config,
+          exec: (req) =>
+            connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a.replace('    remaining = LIMIT', '    remaining = 8 if array else LIMIT'),
+              ),
+            }),
+        });
+        const metadata = { token: 'first', keep: '雪\n"\\' };
+        const resolve = () => resolveCreation(driver, name, 'token', metadata.token);
+        expect(await resolve()).toEqual({ status: 'absent' });
+        // Lose the helper immediately after the Engine accepts create, before
+        // any inspect, start, or possible follow-up metadata operation.
+        let lost = false;
+        const interrupted = dockerLifecycle({
+          ...config,
+          exec: async (req) => {
+            const result = await connection.exec({
+              ...req,
+              args: req.args?.map((a) => a.replace("    ident = result['Id']", '    os._exit(94)')),
+            });
+            lost = result.exitCode === 94;
+            return result;
+          },
+        });
+        await expect(interrupted.create(image, name, { metadata })).rejects.toMatchObject({
+          outcome: 'indeterminate',
+        });
+        expect(lost).toBe(true);
+        const id = cli('inspect', '--format', '{{.Id}}', physical);
+        expect(id).toMatch(/^[a-f0-9]{64}$/);
+        const label = () =>
+          JSON.parse(
+            cli(
+              'inspect',
+              '--format',
+              '{{index .Config.Labels "org.container-pods.metadata"}}',
+              physical,
+            ),
+          ) as unknown;
+        expect(label()).toEqual(metadata);
+        await expect(limited.list()).rejects.toBeInstanceOf(DockerInventoryLimitError);
+        expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
+        const adapter = { kind: driver.kind, get: driver.get };
+        await expect(
+          driver.setMetadata(name, { token: 'edited', extra: 'discard' }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: { message: 'Docker creation metadata is immutable' },
+        });
+        expect((await driver.get(name))?.metadata).toEqual(metadata);
+        expect(await resolveCreation(adapter, name, 'token', 'first')).toEqual({
+          status: 'matching',
+          instanceId: id,
+        });
+        expect(await resolveCreation(adapter, name, 'token', 'edited')).toEqual({
+          status: 'different',
+          instanceId: id,
+        });
+        await driver.setMetadata(name, { extra: 'added' });
+        const merged = {
+          instanceId: id,
+          creationInstanceId: id,
+          metadata: { ...metadata, extra: 'added' },
+        };
+        expect(await driver.get(name)).toMatchObject(merged);
+        expect(await driver.list()).toMatchObject([merged]);
+        await expect(
+          driver.setMetadata(name, { extra: 'x'.repeat(2 * 1024 ** 2) }),
+        ).rejects.toMatchObject({
+          outcome: 'not-applied',
+          cause: expect.any(RangeError) as unknown,
+        });
+        expect(await driver.get(name)).toMatchObject(merged);
+        expect(label()).toEqual(metadata);
+        expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
+        await driver.remove(name, { expectedInstanceId: id });
+        expect(await resolve()).toEqual({ status: 'absent' });
+        const other = dockerLifecycle(config);
+        await other.launch(image, name, { metadata: { token: 'other' } });
+        const replacement = cli('inspect', '--format', '{{.Id}}', physical);
+        expect(replacement).not.toBe(id);
+        expect(label()).toEqual({ token: 'other' });
+        await expect(other.setMetadata(name, { token: 'first' })).rejects.toMatchObject({
+          outcome: 'not-applied',
+        });
+        expect(await resolve()).toEqual({ status: 'different', instanceId: replacement });
+      } else if (number === -3) {
         await expect(driver.samples(name)).rejects.toThrow();
         await driver.create(image, name);
         expect(await driver.samples(name)).toEqual({});

@@ -11,6 +11,8 @@ import {
 import { isPodName } from '../pod-name.js';
 import {
   expected,
+  metadataPairs,
+  checkMetadataSize,
   checkSelection,
   requireAuthority,
   DockerUnsupportedError,
@@ -75,12 +77,24 @@ function forceOptions(o?: ForceOptions) {
       option(o, 'discardPendingExecs') === true,
   };
 }
+interface CreationOptions extends PodIdentityOptions {
+  /** Immutable creation keys. Labels are visible to Engine clients.
+   * The encoded label shares a 2 MiB budget with configuration in inspect and with expanded exposed ports in the named summary. */
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** Freeze the caller's selection and token before any asynchronous fence. */
+function creation(options?: CreationOptions) {
+  const id = expected(options);
+  const entries =
+    options && 'metadata' in options ? metadataPairs(option(options, 'metadata')) : [];
+  checkMetadataSize(entries);
+  return { id, entries };
+}
+
 type Methods = {
-  [K in 'create' | 'launch']: (
-    image: string,
-    name: string,
-    o?: PodIdentityOptions,
-  ) => Promise<void>;
+  /** Publish initial metadata atomically. Launch starts only the resulting full ID. Never write the creation token key with setMetadata. */
+  [K in 'create' | 'launch']: (image: string, name: string, o?: CreationOptions) => Promise<void>;
 } & {
   forceStop: (name: string, o?: ForceOptions) => Promise<void>;
   forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
@@ -101,6 +115,10 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
   );
 }
 /**
+ * Pass a unique, non-secret token in create or launch metadata. After failure,
+ * resolveCreation reads the original label. Later metadata may add keys but
+ * cannot change a key published with the container. Fence later calls with the
+ * observed instanceId. Absence cannot exclude a pending Engine create.
  * Full-ID addressing requires caller serialization and stable socket and state
  * directory authority. Each write needs a fresh grant confirming locality,
  * exclusivity and quiescence. Reconcile indeterminate effects before granting
@@ -185,7 +203,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     }
     throw new DockerTransportError();
   }
-  async function create(image: string, name: string, id?: string) {
+  async function create(image: string, name: string, { id, entries }: ReturnType<typeof creation>) {
     check(
       typeof image === 'string' &&
         image.length <= 255 &&
@@ -193,7 +211,36 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent });
+    // Pin the exact image inspected for inherited configuration before
+    // dispatching a mutation. The writer repeats the check before POST.
+    authorize(name);
+    requireAuthority(grant, name, base.dockerd);
+    check(typeof signal === 'string');
+    const digest = await dispatch(connection, {
+      ...base,
+      action: 'image-budget',
+      verb: 'create',
+      name,
+      image,
+      argv,
+      signal,
+      ...(cgroupParent === 'system.slice' ? { cgroupParent } : {}),
+      ...(memorySwap === undefined ? {} : { memorySwap }),
+      entries,
+    });
+    if (digest === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+    if (digest === 'too-large')
+      throw new RangeError('Docker configuration exceeds the response budget');
+    check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
+    if (image.startsWith('sha256:')) check(image === digest);
+    return write(name, 'create', id, {
+      image: digest,
+      argv,
+      signal,
+      memorySwap,
+      cgroupParent,
+      entries,
+    });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
@@ -221,10 +268,10 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   }
   const methods: Methods = {
     async create(image, name, o) {
-      await create(image, name, expected(o));
+      await create(image, name, creation(o));
     },
     async launch(image, name, o) {
-      const target = expected(o);
+      const target = creation(o);
       await fence(name);
       const id = await create(image, name, target);
       await finish(name, id);

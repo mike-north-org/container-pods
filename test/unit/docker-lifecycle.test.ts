@@ -3,8 +3,13 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
-import { dockerScope, DockerIndeterminateError } from '../../src/docker/scope.js';
+import {
+  dockerScope,
+  DockerIndeterminateError,
+  DockerUnsupportedError,
+} from '../../src/docker/scope.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
+import { DockerTransportError } from '../../src/docker/transport.js';
 import { inspect } from 'node:util';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
@@ -113,8 +118,15 @@ it('C19 attributes a failed graceful request without force', async () => {
       const frame = Buffer.from(request.stdin ?? '')
         .subarray(4)
         .toString();
+      if (frame.includes('"action":"image-budget"')) return receipt('sha256:' + id);
       if (frame.includes('"action":"get"'))
-        return receipt({ name: 'pod', instanceId: id, metadata: [], rawStatus: 'running' });
+        return receipt({
+          name: 'pod',
+          instanceId: id,
+          creationCount: 0,
+          metadata: [],
+          rawStatus: 'running',
+        });
       if (frame.includes('"verb":"forceStop"')) forces++;
       if (prepared && frame.includes('"verb":"stop"')) {
         injected = true;
@@ -124,7 +136,7 @@ it('C19 attributes a failed graceful request without force', async () => {
     },
   });
   await contract.run({
-    driver: driver as PodDriver,
+    driver: driver as typeof driver & PodDriver,
     name: 'pod',
     image: 'example:tag',
     timeoutSeconds: 1,
@@ -218,7 +230,9 @@ it('preserves the second fence denial after publication', async () => {
   const driver = dockerLifecycle({
     ...config,
     canStart: () => ++calls === 1,
-    exec: () => receipt({ phase: 'verified', id }),
+    exec: vi
+      .fn(() => receipt({ phase: 'verified', id }))
+      .mockImplementationOnce(() => receipt('sha256:' + id)),
   });
   const failure: unknown = await driver
     .launch('example:tag', 'pod')
@@ -304,8 +318,15 @@ it('preserves callback causes even when their type describes an uncertain write'
   expect(exec).not.toHaveBeenCalled();
 });
 it('transmits explicit stopped-update placement only when selected', async () => {
-  const exec = vi.fn<(r: ExecRequest) => ReturnType<typeof receipt>>(() =>
-    receipt({ phase: 'verified', id }),
+  const exec = vi.fn((r: ExecRequest) =>
+    receipt(
+      Buffer.from(r.stdin ?? '')
+        .subarray(4)
+        .toString()
+        .includes('"action":"image-budget"')
+        ? 'sha256:' + id
+        : { phase: 'verified', id },
+    ),
   );
   await dockerLifecycle({ ...config, exec, cgroupParent: 'system.slice' }).create(
     'example:tag',
@@ -317,6 +338,134 @@ it('transmits explicit stopped-update placement only when selected', async () =>
       .subarray(4)
       .toString(),
   );
-  expect(frames[0]).toContain('"cgroupParent":"system.slice"');
-  expect(frames[1]).not.toContain('"cgroupParent"');
+  expect(frames).toHaveLength(4);
+  expect(frames[1]).toContain('"cgroupParent":"system.slice"');
+  expect(frames[3]).not.toContain('"cgroupParent"');
 });
+
+it.each(['create', 'launch'] as const)(
+  '%s snapshots literal creation metadata before callbacks',
+  async (method) => {
+    const metadata = { token: 'original', ['__proto__']: '雪\n"\\' };
+    const exec = vi
+      .fn<(req: ExecRequest) => ReturnType<typeof receipt>>(() => Promise.reject(Error('lost')))
+      .mockImplementationOnce(() => receipt('sha256:' + id));
+    const mutate = () => {
+      metadata.token = 'changed';
+      return true;
+    };
+    const driver = dockerLifecycle({
+      ...config,
+      exec,
+      canStart: mutate,
+      authorize: () => {
+        mutate();
+        return config.authorize();
+      },
+    });
+    await expect(driver[method]('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(exec).toHaveBeenCalledTimes(2);
+    const req = exec.mock.calls[1]?.[0];
+    expect(req?.args?.join(' ')).not.toContain('雪');
+    expect(
+      JSON.parse(
+        Buffer.from(req?.stdin ?? '')
+          .subarray(4)
+          .toString(),
+      ),
+    ).toMatchObject({
+      verb: 'create',
+      entries: [
+        ['token', 'original'],
+        ['__proto__', '雪\n"\\'],
+      ],
+    });
+  },
+);
+it('rejects unsafe initial metadata before the launch fence or dispatch', async () => {
+  const exec = vi.fn(() => Promise.reject(Error()));
+  const canStart = vi.fn(() => true);
+  const driver = dockerLifecycle({ ...config, exec, canStart });
+  const getter = vi.fn(() => 'secret');
+  for (const metadata of [
+    { token: '\ud800' },
+    Object.defineProperty({}, 'token', { get: getter, enumerable: true }) as Record<string, string>,
+  ]) {
+    await expect(driver.launch('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+      outcome: 'not-applied',
+    });
+  }
+  expect(getter).not.toHaveBeenCalled();
+  expect(canStart).not.toHaveBeenCalled();
+  expect(exec).not.toHaveBeenCalled();
+});
+
+it('reserves half of inspect for other fields after JSON encodes the label twice', async () => {
+  const exec = vi
+    .fn(() => receipt({ phase: 'verified', id }))
+    .mockImplementationOnce(() => receipt('sha256:' + id));
+  const d = dockerLifecycle({ ...config, exec });
+  const empty = JSON.stringify(JSON.stringify({ token: 't', value: '' })).length;
+  // Each quote becomes four bytes in the outer JSON string.
+  const quotes = '"'.repeat(Math.floor((2 * 1024 ** 2 - empty) / 4));
+  await d.create('example:tag', 'pod', { metadata: { token: 't', value: quotes } });
+  for (const value of [quotes + '"', '<'.repeat(360000), '"'.repeat(1100000)]) {
+    await expect(
+      d.create('example:tag', 'pod', { metadata: { token: 't', value } }),
+    ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
+  }
+  expect(exec).toHaveBeenCalledTimes(2);
+});
+
+it.each(['executor', 'parser', 'receipt'])(
+  'keeps only caller rejection identity on launch identity read (%s)',
+  async (mode) => {
+    const sentinel = Error('private text');
+    let calls = 0;
+    const driver = dockerLifecycle({
+      ...config,
+      canStartIdentity: () => true,
+      exec: async () => {
+        if (++calls === 1) return receipt('sha256:' + id);
+        if (calls === 2) return receipt({ phase: 'verified', id });
+        if (mode === 'executor') throw sentinel;
+        if (mode === 'receipt') return receipt({ unexpected: 'private text' });
+        const result = await receipt('private text');
+        result.stdoutBytes[4] = 33;
+        return result;
+      },
+    });
+    const failure: unknown = await driver
+      .launch('example:tag', 'pod')
+      .catch((error: unknown) => error);
+    expect(calls).toBe(3);
+    expect(failure).toMatchObject({ outcome: 'indeterminate' });
+    expect(inspect(failure)).not.toContain('private text');
+    if (mode === 'executor') expect((failure as Error).cause).toBe(sentinel);
+    else expect(inspect((failure as Error).cause)).not.toContain('private text');
+    if (mode === 'parser') expect((failure as Error).cause).toBeInstanceOf(DockerTransportError);
+  },
+);
+it('refuses inherited configuration overflow without a create dispatch', async () => {
+  const exec = vi.fn(() => receipt('too-large'));
+  await expect(
+    dockerLifecycle({ ...config, exec }).create('example:tag', 'pod'),
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
+it.each(['create', 'launch'] as const)(
+  '%s preserves the typed unsupported image preflight refusal',
+  async (method) => {
+    const exec = vi.fn(() => receipt('unsupported'));
+    const driver = dockerLifecycle({ ...config, exec });
+    const failure: unknown = await driver[method]('example:tag', 'pod').catch(
+      (error: unknown) => error,
+    );
+    expect(failure).toBeInstanceOf(DockerUnsupportedError);
+    expect(failure).toMatchObject({ outcome: 'not-applied' });
+    expect(exec).toHaveBeenCalledTimes(1);
+  },
+);

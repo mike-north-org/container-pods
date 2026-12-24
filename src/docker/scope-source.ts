@@ -34,7 +34,7 @@ def verify_peer(client):
     # A pinned proc directory ceases to resolve exe on process death, even on PID reuse.
     global peer
     pinned = peer is not None
-    if not writing and not (action=='samples' and request.get('dockerd')):
+    if not writing and action!='image-budget' and not (action=='samples' and request.get('dockerd')):
         return
     try:
         require(sys.platform=='linux')
@@ -168,6 +168,17 @@ def strings(data):
     require(type(data) is dict and all(type(v) is str for v in data.values()))
     return data
 
+def compact(value):
+    return json.dumps(value,ensure_ascii=False,separators=(',',':'))
+
+def inspect_size(value):
+    # Go's JSON encoder may escape HTML characters and line separators.
+    return len(re.sub('[<>&\u2028\u2029]',lambda _: 'x'*6,compact(value)).encode())
+
+def fits_metadata(data):
+    # Same bound as the caller, repeated under lock after merging any newer overrides.
+    return max(inspect_size(compact(data)),len(compact(list(data.items())).encode()))<=LIMIT//2
+
 def overrides(path):
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
@@ -298,15 +309,22 @@ def observe(name, expected=None, preflight=False):
         initial = strings(decode(labels[label+'metadata'].encode()))
         path = partition+'.'+ident+'.json'
         # Legacy containers expose only their immutable baseline, never arbitrary local files.
-        changes = overrides(path) if label+'state' in labels else {}
+        # Token resolution cannot be forged or obscured by a later override.
+        merged = action!='creation' or 'entries' in request
+        changes = overrides(path) if merged and label+'state' in labels else {}
         if preflight:
             return selected
         if writing:
-            changes.update(dict(request['entries']))
+            # Recheck inside the writer lock even after caller-side admission.
+            patch = dict(request['entries'])
+            require(all(key not in initial or initial[key]==value for key,value in patch.items()))
+            changes.update({key:value for key,value in patch.items() if key not in initial})
+            require(fits_metadata({**changes,**initial}))
             publish(path, changes)
             return True
-        initial.update(changes)
-        return dict(name=name, instanceId=ident, rawStatus=status, metadata=list(initial.items()))
+        # Creation pairs form an immutable prefix, even with stale override files.
+        pairs = list(initial.items()) + [(k,v) for k,v in changes.items() if k not in initial]
+        return dict(name=name, instanceId=ident, rawStatus=status, metadata=pairs, creationCount=len(initial))
 
 `;
 
@@ -315,9 +333,12 @@ export const scopeSource =
   scopePrelude +
   String.raw`
 if action=='list':
-    reply([observe(name, row) for name,row in inventory().items()])
+    try:
+        reply([observe(name, row) for name,row in inventory().items()])
+    except ResponseLimit:
+        reply('inventory-limit')
 else:
-    require(action in ('get','pending','identity','metadata'))
+    require(action in ('get','creation','pending','identity','metadata'))
     expected = None
     if writing:
         try:

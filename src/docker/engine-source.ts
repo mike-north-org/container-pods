@@ -23,6 +23,9 @@ python = '.'.join(map(str, sys.version_info[:3]))
 
 diagnostic = None
 
+class ResponseLimit(ValueError):
+    """A complete response cannot fit the transport envelope."""
+
 def reply(result):
     # The receiver checks compact UTF-8 encoding to reject duplicate keys.
     envelope = dict(protocol=1,result=result)
@@ -30,7 +33,7 @@ def reply(result):
         envelope['providerDiagnostic'] = diagnostic
     data = json.dumps(envelope, ensure_ascii=False,
                       separators=(',', ':'), allow_nan=False).encode()
-    if len(data)>LIMIT: raise ValueError()
+    if len(data)>LIMIT: raise ResponseLimit()
     sys.stdout.buffer.write(len(data).to_bytes(4, 'big') + data)
 
 # Strict realpath must propagate errors instead of returning a partial path.
@@ -71,13 +74,15 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
     remaining = LIMIT
     def line():
         nonlocal remaining
+        if not remaining: raise ResponseLimit()
         data = stream.readline(min(remaining,65536))
+        if len(data)==remaining and not data.endswith(b'\r\n'): raise ResponseLimit()
         remaining -= len(data)
         require(data.endswith(b'\r\n'))
         return data[:-2]
     def take(count):
         nonlocal remaining
-        require(count<=remaining)
+        if count>remaining: raise ResponseLimit()
         remaining -= count
         data = stream.read(count)
         require(len(data)==count)

@@ -7,7 +7,13 @@ import {
   type PodDriver,
   type PodInfo,
 } from '../pod-driver.js';
-import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
+import {
+  dockerFrameLimit,
+  dispatch,
+  nodePath,
+  option,
+  type DockerConnection,
+} from './transport.js';
 import { markLibraryError } from '../error-ownership.js';
 import { dockerMutation } from './mutation.js';
 import { isExecutorRejection, observeInput } from '../invocation-boundary.js';
@@ -66,7 +72,49 @@ export function checkSelection(result: unknown, id?: string) {
   }
 }
 
+/** Snapshot literal string entries before admission without invoking getters. @internal */
+export function metadataPairs(entries: unknown): [string, string][] {
+  check(
+    typeof entries === 'object' &&
+      entries !== null &&
+      !types.isProxy(entries) &&
+      !Array.isArray(entries) &&
+      (Object.getPrototypeOf(entries) === Object.prototype ||
+        Object.getPrototypeOf(entries) === null),
+  );
+  return Reflect.ownKeys(entries).map((key) => {
+    check(typeof key === 'string');
+    const value = option(entries, key);
+    check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
+    return [key, value];
+  });
+}
+
+/** The complete namespace cannot fit in one bounded Engine or helper response. @internal */
+export class DockerInventoryLimitError extends Error {
+  constructor() {
+    super('Docker inventory exceeds the response limit');
+    this.name = 'DockerInventoryLimitError';
+  }
+}
+
+/** Reserve half of the response cap for fields outside the metadata. @internal */
+export function checkMetadataSize(entries: string[][]) {
+  const label = JSON.stringify(Object.fromEntries(entries));
+  const encoded = JSON.stringify(label).replace(/[<>&\u2028\u2029]/gu, '\\u0000');
+  if (
+    Math.max(Buffer.byteLength(encoded), Buffer.byteLength(JSON.stringify(entries))) >
+    dockerFrameLimit / 2
+  )
+    throw new RangeError('Docker metadata exceeds the response budget');
+}
+
 type ScopedMethods = {
+  /** Docker labels belong to a single Engine-assigned container ID. */
+  readonly kind: 'docker';
+  /** Read only immutable creation labels, independent of subsequent metadata writes. */
+  observeCreation(name: string, options?: PodIdentityOptions): Promise<PodInfo | undefined>;
+} & {
   [K in 'get' | 'pendingOperations' | 'setMetadata']: (
     ...args: [...Parameters<PodDriver[K]>, options?: PodIdentityOptions]
   ) => ReturnType<PodDriver[K]>;
@@ -106,7 +154,8 @@ function pod(value: unknown, expected?: string): PodInfo {
         : rawStatus === 'created' || rawStatus === 'exited'
           ? 'stopped'
           : 'other';
-  return { name, instanceId, rawStatus, status, metadata };
+  // The immutable label and the full ID come from the same verified inspect.
+  return { name, instanceId, creationInstanceId: instanceId, rawStatus, status, metadata };
 }
 
 /** No current authority or node proof permits this operation. @internal */
@@ -158,6 +207,7 @@ export function bindScope(input: Scope) {
 /**
  * Inventory establishes identity under the private root identified by each container.
  * Callers serialize lifecycle changes and protect that root and its stable locks.
+ * Metadata updates merge only mutable keys. Creation keys stay authoritative.
  * Negative pending evidence cannot clear an outstanding caller operation.
  * @internal
  */
@@ -167,16 +217,21 @@ export function dockerScope(input: Scope): ScopedMethods {
     check(action === 'list' || isPodName(name));
     return dispatch(connection, { ...base, action, name, entries, expected: id });
   }
+  async function read(action: 'get' | 'creation', name: string, o?: PodIdentityOptions) {
+    const id = expected(o);
+    const result = await run(action, name, undefined, id);
+    checkSelection(result, id);
+    return result === null ? undefined : pod(result, name);
+  }
   return {
-    async get(name, o) {
-      const id = expected(o);
-      const result = await run('get', name, undefined, id);
-      checkSelection(result, id);
-      return result === null ? undefined : pod(result, name);
-    },
-    /** Rows are observed separately under per-name locks. They need not coexist at one instant. */
+    kind: 'docker',
+    get: (name, o) => read('get', name, o),
+    observeCreation: (name, o) => read('creation', name, o),
+    /** Rows are observed separately under per-name locks. If an Engine summary or
+     * the complete reply exceeds 4 MiB, throw DockerInventoryLimitError without partial rows. */
     async list() {
       const result = await run('list');
+      if (result === 'inventory-limit') throw new DockerInventoryLimitError();
       check(Array.isArray(result));
       const rows = result.map((value) => pod(value));
       check(
@@ -197,30 +252,47 @@ export function dockerScope(input: Scope): ScopedMethods {
       'docker.setMetadata',
       async (_boundary, name: string, entries: unknown, o?: PodIdentityOptions) => {
         const id = expected(o);
-        check(
-          isPodName(name) &&
-            typeof entries === 'object' &&
-            entries !== null &&
-            !types.isProxy(entries) &&
-            !Array.isArray(entries) &&
-            (Object.getPrototypeOf(entries) === Object.prototype ||
-              Object.getPrototypeOf(entries) === null),
-        );
-        const pairs = Reflect.ownKeys(entries).map((key) => {
-          check(typeof key === 'string');
-          const value = option(entries, key);
-          check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
-          return [key, value];
-        });
+        check(isPodName(name));
+        const pairs = metadataPairs(entries);
         requireAuthority(authorize, name, base.dockerd);
-        const result = await run('metadata', name, pairs, id).catch((error: unknown) => {
+        // Reject the entire patch before a mutating dispatch. Include the
+        // entries in the read frame so oversized patches fail before Exec.
+        let target = id;
+        if (pairs.length) {
+          const baseline = await run('creation', name, pairs, id);
+          checkSelection(baseline, id);
+          if (baseline === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+          const initial = pod(baseline, name);
+          if (id !== undefined && id !== initial.instanceId)
+            throw markLibraryError(new PodReplacedError(id, initial.instanceId));
+          target = id ?? initial.instanceId;
+          const count = option(baseline, 'creationCount');
+          const raw = option(baseline, 'metadata');
+          check(
+            typeof count === 'number' &&
+              Number.isSafeInteger(count) &&
+              count >= 0 &&
+              Array.isArray(raw) &&
+              count <= raw.length,
+          );
+          const immutable = new Set((raw as string[][]).slice(0, count).map((pair) => pair[0]));
+          for (const pair of pairs) {
+            const key = pair[0];
+            check(typeof key === 'string');
+            if (immutable.has(key) && initial.metadata[key] !== pair[1])
+              throw Error('Docker creation metadata is immutable');
+          }
+          checkMetadataSize(Object.entries({ ...initial.metadata, ...Object.fromEntries(pairs) }));
+          requireAuthority(authorize, name, base.dockerd);
+        }
+        const result = await run('metadata', name, pairs, target).catch((error: unknown) => {
           if (isExecutorRejection(error)) throw error;
           if (error instanceof RangeError) throw error;
           throw markLibraryError(
             new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
           );
         });
-        checkSelection(result, id);
+        checkSelection(result, target);
         if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
         if (result === 'failed') throw Error('Docker metadata preflight failed');
         if (result !== true) throw markLibraryError(new DockerIndeterminateError());

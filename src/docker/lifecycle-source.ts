@@ -6,7 +6,7 @@ export const lifecycleSource =
   scopePrelude +
   String.raw`
 import time, secrets
-require(action=='lifecycle')
+require(action in ('lifecycle','image-budget'))
 name, verb = request['name'], request['verb']
 signals = {'SIGTERM','SIGINT','SIGHUP','SIGQUIT','SIGUSR1','SIGUSR2'}
 containers = b'/v1.47/containers/'
@@ -39,6 +39,12 @@ def mutate(path,method,payload=b'',expected=204):
     acknowledged = True
     return result
 
+# Named inventory also reads a summary after start. With no published
+# bindings each exposed port contributes one private row. Budget the largest
+# port number, longest supported protocol and a separator for every row.
+# https://github.com/moby/moby/blob/v27.5.1/container/view.go#L328-L384
+port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
+
 def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
@@ -53,7 +59,7 @@ def create():
     require(not any(key.startswith(label) for key in labels))
     # Bind the publication to the opened directory in the create request itself.
     labels.update({label+'state':root_identity(),label+'schema':'1',label+'namespace':namespace,label+'name':name,
-                   label+'generation':secrets.token_hex(16),label+'metadata':'{}'})
+                   label+'generation':secrets.token_hex(16),label+'metadata':json.dumps(strings(dict(request['entries'])),ensure_ascii=False,separators=(',',':'))})
     if 'memorySwap' in request:
         labels[label+'memory-swap'] = str(request['memorySwap'])
     sig = 'SIG'+request['signal']
@@ -70,6 +76,17 @@ def create():
         # Nonempty Cmd prevents image command inheritance.
         body.update(Entrypoint=[''], Cmd=argv)
     require(argv and argv[0])
+    # Include inherited labels and configuration, and argv repeated in Path/Args.
+    # Leave room for daemon-generated fields and HTTP framing.
+    exposed = config.get('ExposedPorts') or {}
+    require(type(exposed) is dict)
+    inspect_bytes = inspect_size([dict(config,**body),argv])
+    summary_bytes = inspect_size(dict(Labels=labels,Command=' '.join(argv),Ports=[]))
+    summary_bytes += len(exposed)*port_row_bytes
+    fits = fits_metadata(dict(request['entries'])) and max(inspect_bytes,summary_bytes)<=LIMIT//2
+    if action=='image-budget':
+        return digest if fits else 'too-large'
+    require(fits)
     result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)
     ident = result['Id']
@@ -180,5 +197,5 @@ def outcome():
         phase = 'acknowledged' if acknowledged else 'sent' if dispatched else 'preflight'
         return dict(phase=phase,reason='timeout' if isinstance(error,GraceExpired) else 'operation')
 
-reply(outcome())
+reply(create() if action=='image-budget' else outcome())
 `;

@@ -6,11 +6,12 @@ import { memorySource } from './memory-source.js';
 import { lifecycleSource } from './lifecycle-source.js';
 import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
-const limit = 4 * 1024 * 1024;
+/** Maximum control frame size, matching the node helper's Engine response cap. @internal */
+export const dockerFrameLimit = 4 * 1024 * 1024;
 import { types } from 'node:util';
 
 import type { Exec, ExecResult } from '../exec.js';
-import { dispatchMutation, observeExecutor } from '../invocation-boundary.js';
+import { dispatchMutation, mutationInProgress, observeExecutor } from '../invocation-boundary.js';
 
 /** Trusted node dependencies shared by Docker operations. @internal */
 export interface DockerConnection {
@@ -64,7 +65,7 @@ export function nodePath(input: object, key: string): string {
 /** Length counts UTF-8 bytes. The protocol version is independent of the Engine API. */
 function frame(body: object): Buffer {
   const payload = Buffer.from(JSON.stringify(body));
-  if (payload.length > limit)
+  if (payload.length > dockerFrameLimit)
     throw new RangeError('Docker request exceeds the control frame limit');
   const prefix = Buffer.alloc(4);
   prefix.writeUInt32BE(payload.length);
@@ -78,7 +79,7 @@ function receipt({ exitCode, signal, stdoutBytes }: ExecResult): unknown {
     signal !== null ||
     !stdoutBytes ||
     stdoutBytes.length < 4 ||
-    stdoutBytes.length > limit + 4
+    stdoutBytes.length > dockerFrameLimit + 4
   ) {
     throw new DockerTransportError();
   }
@@ -216,7 +217,7 @@ export async function dispatch(
                   ? sampleSource
                   : request.action === 'memory'
                     ? memorySource
-                    : request.action === 'lifecycle'
+                    : request.action === 'lifecycle' || request.action === 'image-budget'
                       ? lifecycleSource
                       : scopeSource,
             String(timeoutMs),
@@ -250,7 +251,11 @@ export async function dispatch(
   } catch (cause) {
     if (
       executorRejections.some((error) => Object.is(cause, error)) &&
-      (request.action === 'lifecycle' ||
+      (((request.action === 'identity' ||
+        request.action === 'image-budget' ||
+        request.action === 'creation') &&
+        mutationInProgress()) ||
+        request.action === 'lifecycle' ||
         request.action === 'memory' ||
         request.action === 'metadata' ||
         request.action === 'admission')

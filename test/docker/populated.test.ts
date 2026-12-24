@@ -192,7 +192,7 @@ it.skipIf(process.platform !== 'linux')(
           'fcntl.flock(fd',
           "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                open('" +
             other +
-            "/second','w').close()\n            else:\n                raise ValueError()\n            fcntl.flock(fd",
+            "/second','w').close()\n            else:\n                require(writing)\n            fcntl.flock(fd",
         ),
       }).setMetadata(name, { two: '2' });
       await wait(other + '/second');
