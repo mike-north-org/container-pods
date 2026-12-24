@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/engine/containers/resource_constraints/
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { inspect } from 'node:util';
 import { it, expect, vi } from 'vitest';
 import { dockerApply } from '../../src/docker/memory.js';
 import { parseApplyRequest, isApplyResultForRequest } from '../../src/settings.js';
@@ -82,7 +83,7 @@ it('requires parser identity, a representable pair and fresh authority before di
 it('accepts a diagnostic only alongside a possible rejected update', async () => {
   for (const status of ['uncertain', 'enforced', 'preflight', 'unknown']) {
     const data = Buffer.from(
-      JSON.stringify({ protocol: 1, result: { status, providerDiagnostic: 'Engine detail' } }),
+      JSON.stringify({ protocol: 1, result: status, providerDiagnostic: 'Engine detail' }),
     );
     const header = Buffer.alloc(4);
     header.writeUInt32BE(data.length);
@@ -98,10 +99,34 @@ it('accepts a diagnostic only alongside a possible rejected update', async () =>
           stdoutBytes: Buffer.concat([header, data]),
         }),
     });
-    expect((await apply('pod', request(64 * mib))).memoryMax).toEqual({
+    const result = await apply('pod', request(64 * mib));
+    expect(inspect(result)).not.toContain('Engine detail');
+    expect(JSON.stringify(result)).not.toContain('Engine detail');
+    expect(Object.getOwnPropertyDescriptor(result.memoryMax, 'providerDiagnostic')?.value).toBe(
+      status === 'uncertain' ? 'Engine detail' : undefined,
+    );
+    expect(result.memoryMax).toEqual({
       status: 'failed',
       error: 'Docker memory update indeterminate',
-      ...(status === 'uncertain' ? { providerDiagnostic: 'Engine detail' } : {}),
     });
   }
+});
+
+it('preserves authorization errors privately before dispatch', async () => {
+  const cause = new Error('caller detail');
+  const exec = vi.fn(() => Promise.reject(cause));
+  const apply = dockerApply({
+    ...config,
+    exec,
+    authorize: () => {
+      throw cause;
+    },
+  });
+  const error: unknown = await apply('pod', request(64 * mib)).catch((reason: unknown) => reason);
+  expect(error).toMatchObject({ outcome: 'not-applied' });
+  expect((error as Error).cause).toBe(cause);
+  expect(
+    [inspect(error), JSON.stringify(error), String(error), (error as Error).stack].join(''),
+  ).not.toContain('caller detail');
+  expect(exec).not.toHaveBeenCalled();
 });

@@ -1,10 +1,16 @@
 /** Independent parser-owned outcomes for Docker resource changes. */
 import { isPodName } from '../pod-name.js';
 import type { PodDriver, PodIdentityOptions } from '../pod-driver.js';
-import { isApplyResultForRequest, parseApplyResult, type SettingResult } from '../settings.js';
+import { dockerMutation, engineMessage } from './mutation.js';
+import {
+  parseDriverResult,
+  isApplyResultForRequest,
+  parseApplyResult,
+  type SettingResult,
+} from '../settings.js';
 import { expected, bindScope, requireAuthority, type Scope } from './scope.js';
 import {
-  wrapMutation,
+  isExecutorRejection,
   mutationCheckpoint,
   finalizeMutationFailure,
 } from '../invocation-boundary.js';
@@ -74,7 +80,7 @@ function evidence(receipt: unknown): SettingResult {
  * for the next start, since init may exit before the Engine applies the pair.
  * Live evidence requires a pidfd proving init survived the controller reads.
  * An empty parent cannot prove placement under daemon-wide overrides.
- * Failed updates may include the Engine error message as untrusted providerDiagnostic.
+ * Failed updates may include the Engine error message as a non-enumerable, untrusted providerDiagnostic. Authorization exceptions remain available as cause.
  * A fixed combined total changes the swap allowance as memory changes.
  * @internal
  */
@@ -94,7 +100,8 @@ export function dockerApply(
       return unsupported;
     try {
       requireAuthority(authorize, name, base.dockerd);
-    } catch {
+    } catch (error) {
+      if (isExecutorRejection(error)) throw error;
       return unsupported;
     }
     const checkpoint = mutationCheckpoint();
@@ -107,23 +114,13 @@ export function dockerApply(
         memorySwap,
         expected: id,
       });
-      if (
-        receipt &&
-        typeof receipt === 'object' &&
-        Object.keys(receipt).length === 2 &&
-        Object.hasOwn(receipt, 'status') &&
-        Object.hasOwn(receipt, 'providerDiagnostic')
-      ) {
-        // A rejected POST cannot acknowledge a write or precede dispatch.
-        const status = option(receipt, 'status');
-        if (status !== 'uncertain' && status !== 'uncertain-stored' && status !== 'persistence')
-          return evidence(null);
-        const failure = evidence(status);
-        const providerDiagnostic = option(receipt, 'providerDiagnostic');
-        if (failure.status === 'failed' && typeof providerDiagnostic === 'string')
-          return { ...failure, providerDiagnostic };
-      }
-      return evidence(receipt);
+      const providerDiagnostic = engineMessage();
+      if (providerDiagnostic === undefined) return evidence(receipt);
+      // Only an unacknowledged POST can carry an Engine error.
+      if (receipt !== 'uncertain' && receipt !== 'uncertain-stored' && receipt !== 'persistence')
+        return evidence(null);
+      const failure = evidence(receipt);
+      return failure.status === 'failed' ? { ...failure, providerDiagnostic } : evidence(null);
     } catch (error) {
       // Caller exceptions carry no evidence of whether the update landed.
       return evidence(
@@ -131,7 +128,7 @@ export function dockerApply(
       );
     }
   }
-  return wrapMutation('docker.apply', async (_boundary, name, request, o) => {
+  return dockerMutation('docker.apply', async (_boundary, name, request, o) => {
     const id = expected(o);
     if (!isPodName(name)) throw TypeError('Invalid Docker name');
     // The shared matcher verifies parser ownership before reading either record.
@@ -152,7 +149,7 @@ export function dockerApply(
     );
     if (extensions.length)
       outcomes.extensions = Object.fromEntries(extensions.map(([key]) => [key, unsupported]));
-    const result = parseApplyResult(outcomes);
+    const result = parseDriverResult(outcomes, true);
     if (!result.ok || !isApplyResultForRequest(result.value, request))
       throw Error('Invalid Docker setting outcomes');
     return result.value;

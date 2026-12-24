@@ -448,10 +448,14 @@ ${namespaceCheck}`,
         stream = io.BytesIO(b${JSON.stringify(wire)})
 ${send}`,
         );
-        expect(await apply(40 * mib, rejected)).toEqual({
+        const failure = await apply(40 * mib, rejected);
+        expect(Object.getOwnPropertyDescriptor(failure, 'providerDiagnostic')).toMatchObject({
+          value: 'Engine detail',
+          enumerable: false,
+        });
+        expect(failure).toEqual({
           status: 'failed',
           error: 'Docker memory update indeterminate despite matching stored limits',
-          providerDiagnostic: 'Engine detail',
         });
         const warning = fault(anchor, "        response['Warnings']=['private detail']\n" + anchor);
         expect(await apply(48 * mib, warning)).toEqual({

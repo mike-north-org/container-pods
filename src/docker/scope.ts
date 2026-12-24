@@ -213,20 +213,22 @@ export function dockerScope(input: Scope): ScopedMethods {
           return [key, value];
         });
         requireAuthority(authorize, name, base.dockerd);
-        const result = await run('metadata', name, pairs,id).catch((error: unknown) => {
+        const result = await run('metadata', name, pairs, id).catch((error: unknown) => {
           if (isExecutorRejection(error)) throw error;
           if (error instanceof RangeError) throw error;
           throw markLibraryError(
             new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
           );
         });
-        checkSelection(result,id);
+        checkSelection(result, id);
         if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
         if (result === 'failed') throw Error('Docker metadata preflight failed');
         if (result !== true) throw markLibraryError(new DockerIndeterminateError());
       },
       (error): error is Error =>
-        error instanceof PodReplacedError || error instanceof DockerUnsupportedError || error instanceof DockerIndeterminateError,
+        error instanceof PodReplacedError ||
+        error instanceof DockerUnsupportedError ||
+        error instanceof DockerIndeterminateError,
     ),
   };
 }

@@ -152,8 +152,6 @@ def classify(ack,stored,live,stable,running):
         return 'contradiction'
     return 'enforced' if running and live==limits else 'stored'
 
-diagnostic = None
-
 def change(selected,prior):
     if inventory(name).get(name)!=selected or selected is None:
         return 'conflict'
@@ -209,10 +207,6 @@ def change(selected,prior):
         body = json.dumps(dict(Memory=memory,MemorySwap=total)).encode()
         response = read_engine(b'/v1.47/containers/'+ident.encode()+b'/update',b'POST',body)
         ack = response['Warnings'] in (None,[])
-    except HttpError as error:
-        # Only the mutation's own response may supply a diagnostic.
-        global diagnostic
-        diagnostic = error.message
     except Exception:
         if not dispatched:
             raise
@@ -270,5 +264,5 @@ try:
     result = apply()
 except Exception:
     result = 'uncertain' if dispatched else 'preflight'
-reply(result if diagnostic is None else dict(status=result,providerDiagnostic=diagnostic))
+reply(result)
 `;
