@@ -250,6 +250,10 @@ jobs:
       - name: Show LXD version
         run: lxc version
       - run: npm run test:lxd
+      - name: Test ambient current project
+        env:
+          CONTAINER_PODS_TEST_AMBIENT: '1'
+        run: npx vitest run --project lxd test/lxd/lxd-ambient.test.ts
       - name: Test CPU weight with host cgroup access
         env:
           CONTAINER_PODS_LXD_PRIVILEGED: '1'
