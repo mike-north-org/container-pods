@@ -129,10 +129,17 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   }
   async function fence(name: string, id?: string) {
     authorize(name);
-    const allowed: unknown = identity
-      ? await identity(id === undefined ? { name } : { name, instanceId: id })
-      : await legacy(name);
-    if (allowed !== true) throw markLibraryError(new StartRefusedError(name));
+    let allowed:unknown;
+    try{
+      allowed=identity?await identity(id===undefined?{name}:{name,instanceId:id}):await legacy(name);
+    } catch(cause){
+      if(!(cause instanceof StartRefusedError)) throw cause;
+      // A caller's message can contain secrets or invoke a throwing getter.
+      const refusal=new StartRefusedError('Docker pod');
+      Object.defineProperty(refusal,'cause',{value:cause,configurable:true,writable:true});
+      throw markLibraryError(refusal);
+    }
+    if(allowed!==true) throw markLibraryError(new StartRefusedError('Docker pod'));
   }
   async function write(name: string, verb: string, id?: string, extra: object = {}) {
     authorize(name);

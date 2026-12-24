@@ -179,6 +179,34 @@ it('wraps frozen fence refusals without changing the caller error', async () => 
   expect(exec).not.toHaveBeenCalled();
   expect(refusal).not.toHaveProperty('outcome');
 });
+it.each(['private', 'throwing'])('isolates a %s fence message on typed refusal', async (mode) => {
+  const refusal = new StartRefusedError('guest-secret');
+  const read = vi.fn(() => {
+    throw Error('message getter invoked');
+  });
+  if (mode === 'throwing') Object.defineProperty(refusal, 'message', { get: read });
+  const exec = vi.fn(() => receipt(false));
+  const driver = dockerLifecycle({
+    ...config,
+    exec,
+    canStart: () => {
+      throw refusal;
+    },
+  });
+  const error: unknown = await driver.start('pod').catch((cause: unknown) => cause);
+  expect(read).not.toHaveBeenCalled();
+  if (!(error instanceof StartRefusedError)) throw Error('Expected typed refusal');
+  expect(error.message).toBe('Start refused for Docker pod');
+  expect(error.stack).not.toContain('guest-secret');
+  expect(error.cause).toBe(refusal);
+  expect(Object.keys(error)).not.toContain('cause');
+  expect(error).toHaveProperty('outcome', 'not-applied');
+  expect(exec).not.toHaveBeenCalled();
+});
+it('uses fixed text on boolean fence denial',async()=>{
+const driver=dockerLifecycle({...config,exec:()=>receipt(false),canStart:()=>false});
+await expect(driver.start('sensitive-pod')).rejects.toMatchObject({message:'Start refused for Docker pod',outcome:'not-applied'});
+});
 it('preserves the second fence denial after publication', async () => {
   let calls = 0;
   const driver = dockerLifecycle({
