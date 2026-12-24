@@ -2,6 +2,18 @@ import { describe, expect, it } from 'vitest';
 import { parseBareState } from '../../src/bare/state.js';
 
 describe('bare admission state', () => {
+  it('retains valid creation provenance and rejects malformed provenance', () => {
+    expect(
+      parseBareState('{"status":"stopped","metadata":{},"creationInstanceId":"origin"}', 'linux')
+        .creationInstanceId,
+    ).toBe('origin');
+    expect(() =>
+      parseBareState('{"status":"stopped","metadata":{},"creationInstanceId":42}', 'linux'),
+    ).toThrow();
+    expect(() =>
+      parseBareState('{"status":"stopped","metadata":{},"creationInstanceId":""}', 'linux'),
+    ).toThrow();
+  });
   it('preserves an incarnation identity and leaves legacy states without one', () => {
     const id = 'e143a1e1-b69b-4a80-a575-70f62de318a1';
     expect(

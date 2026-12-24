@@ -237,6 +237,39 @@ describe.each([createBareLinuxDriver, createBareMacosDriver])(
       expect(calls).toEqual([]);
     });
 
+    it('rejects invalid initial metadata before dispatch', async () => {
+      const calls: ExecRequest[] = [];
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver = create({ exec, python, root: '/tmp/pods', startFence: () => true });
+      await expect(
+        driver.create('/tmp/image', 'pod', { metadata: { 'bad=key': 'value' } }),
+      ).rejects.toThrow();
+      expect(calls).toEqual([]);
+    });
+
+    it('captures launch metadata before calling the fence', async () => {
+      const calls: ExecRequest[] = [];
+      const metadata = { token: 'original' };
+      const exec: Exec = (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver = create({
+        exec,
+        python,
+        root: '/tmp/pods',
+        startFence: () => {
+          metadata.token = 'changed';
+          return true;
+        },
+      });
+      await driver.launch('/tmp/image', 'pod', { metadata });
+      expect(calls[0]?.stdin).toBe('{"token":"original"}');
+    });
+
     it('refuses import into a different root before issuing any command', async () => {
       const calls: ExecRequest[] = [];
       const exec: Exec = (request) => {

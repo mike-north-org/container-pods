@@ -18,10 +18,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { BareDriverOptions } from '../../src/bare-driver.js';
+import type { BareDriver, BareDriverOptions } from '../../src/bare-driver.js';
 import { BareLockError, BareSettingError } from '../../src/bare/error.js';
 import { createLocalExec } from '../../src/exec.js';
-import { PodReplacedError, type PodDriver } from '../../src/pod-driver.js';
+import { resolveCreation } from '../../src/creation-resolution.js';
+import { PodReplacedError } from '../../src/pod-driver.js';
 import { parseApplyRequest } from '../../src/settings.js';
 import { bareTestPython } from '../support/bare-python.js';
 import { injectBareSource } from '../support/bare-injection.js';
@@ -63,7 +64,7 @@ function tarEntry(
 /** Run host-specific integration cases with the same image and root layout. */
 export function runBareIntegration(
   platform: 'darwin' | 'linux',
-  create: (options: BareDriverOptions) => PodDriver,
+  create: (options: BareDriverOptions) => BareDriver,
 ): void {
   describe.skipIf(process.platform !== platform)('bare host behavior', () => {
     const exec = createLocalExec();
@@ -71,7 +72,7 @@ export function runBareIntegration(
     let directory: string;
     let root: string;
     let image: string;
-    let driver: PodDriver;
+    let driver: BareDriver;
 
     beforeEach(async () => {
       python = bareTestPython();
@@ -85,6 +86,121 @@ export function runBareIntegration(
 
     afterEach(async () => {
       await rm(directory, { recursive: true, force: true });
+    });
+
+    it('resolves a creation interrupted after publication', async () => {
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  '            publish_pod(payload)',
+                  '            publish_pod(payload)\n            os.kill(os.getpid(), 9)',
+                )
+              : request,
+          ),
+      });
+      await expect(
+        interrupted.create(image, 'work', { metadata: { 'user.token': 'mine' } }),
+      ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      const resolved = await resolveCreation(driver, 'work', 'user.token', 'mine');
+      expect(resolved.status).toBe('matching');
+      if (resolved.status !== 'matching') throw new Error('Missing matching pod');
+      expect(resolved.instanceId).toBeTruthy();
+      expect(await resolveCreation(driver, 'work', 'user.token', 'other')).toEqual({
+        status: 'different',
+        instanceId: resolved.instanceId,
+      });
+    });
+
+    it('resolves absence when creation dies before publication', async () => {
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'create'
+              ? injectBareSource(
+                  request,
+                  '            publish_pod(payload)',
+                  '            os.kill(os.getpid(), 9)\n            publish_pod(payload)',
+                )
+              : request,
+          ),
+      });
+      await expect(
+        interrupted.create(image, 'work', { metadata: { token: 'mine' } }),
+      ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({ status: 'absent' });
+    });
+
+    it('does not match a restored incarnation while preserving metadata', async () => {
+      await driver.create(image, 'work', { metadata: { token: 'mine' } });
+      const original = await driver.get('work');
+      expect(original?.instanceId).toBeTruthy();
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toEqual({
+        status: 'matching',
+        instanceId: original?.instanceId,
+      });
+      const archive = join(directory, 'pod.tar');
+      await driver.export('work', archive);
+      await driver.remove('work');
+      await driver.import(archive, 'work', root);
+      const pod = await driver.get('work');
+      expect(pod?.metadata).toEqual({ token: 'mine' });
+      expect(pod?.instanceId).not.toBe(original?.instanceId);
+      expect(await resolveCreation(driver, 'work', 'token', 'mine')).toMatchObject({
+        status: 'different',
+        instanceId: pod?.instanceId,
+      });
+    });
+
+    it('does not observe a differently cased name as the created pod', async () => {
+      await driver.create(image, 'work');
+      expect(await driver.get('WORK')).toBeUndefined();
+    });
+
+    it('does not attribute a differently cased replacement to a creation observation', async () => {
+      await driver.create(image, 'work', { metadata: { token: 'same' } });
+      const ready = join(directory, 'observing');
+      const proceed = join(directory, 'continue');
+      const observing = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'creation-read'
+              ? injectBareSource(
+                  request,
+                  '    directory(place)',
+                  `    if operation == 'creation-read':\n        write_exclusive(${JSON.stringify(ready)}, b'')\n        while entry(${JSON.stringify(proceed)}) is None:\n            time.sleep(.01)\n    directory(place)`,
+                )
+              : request,
+          ),
+      });
+      const observation = resolveCreation(observing, 'work', 'token', 'same');
+      try {
+        await vi.waitFor(() => lstat(ready), { timeout: 2000 });
+        await driver.remove('work');
+        await driver.create(image, 'WORK', { metadata: { token: 'same' } });
+      } finally {
+        await writeFile(proceed, '');
+      }
+      expect((await observation).status).toBe('undecidable');
+    });
+
+    it('publishes initial metadata with both stopped and running pods', async () => {
+      await driver.create(image, 'work', { metadata: { 'user.token': 'first' } });
+      expect((await driver.get('work'))?.metadata).toEqual({ 'user.token': 'first' });
+      await driver.remove('work');
+      await driver.launch(image, 'work', { metadata: { 'user.token': 'second' } });
+      expect((await driver.get('work'))?.metadata).toEqual({ 'user.token': 'second' });
     });
 
     it('refuses stale lifecycle expectations before changing a replacement', async () => {
@@ -344,6 +460,42 @@ export function runBareIntegration(
         proceed: () => writeFile(next, ''),
       };
     }
+
+    it('presents the published identity to a start fence after staged creation', async () => {
+      const pair = interleave('create', '            publish_pod(payload)');
+      const creating = pair.first.create(image, 'work');
+      await pair.entered;
+      let presented: string | undefined;
+      const contention = join(directory, 'contention');
+      const fenced = create({
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
+          presented = pod.instanceId;
+          return true;
+        },
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'read'
+              ? injectBareSource(
+                  request,
+                  '        except FileExistsError:',
+                  `        except FileExistsError:\n            if operation == 'read' and entry(${JSON.stringify(contention)}) is None:\n                write_exclusive(${JSON.stringify(contention)}, b'')`,
+                )
+              : request,
+          ),
+      });
+      const starting = fenced.start('work');
+      try {
+        await vi.waitFor(() => lstat(contention), { timeout: 2000 });
+      } finally {
+        await pair.proceed();
+      }
+      await Promise.all([starting, creating]);
+      expect(presented).toBe((await driver.get('work'))?.instanceId);
+      expect(presented).toBeTruthy();
+    });
 
     it('rechecks running state before removal across driver instances', async () => {
       await driver.create(image, 'work');

@@ -59,6 +59,8 @@ export interface PodInfo {
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
   readonly instanceId?: string;
+  /** Incarnation associated with initial metadata, when the provider records it. */
+  readonly creationInstanceId?: string;
   /** Global IPv4 addresses keyed by provider device key, when reported. */
   readonly ipv4ByDevice?: Readonly<Record<string, readonly string[]>>;
   /** IPv4 observations in source order by guest interface; absent without network state. */
@@ -127,9 +129,14 @@ export interface PodDriver {
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
   /** Provider kind implemented by this driver. */
   readonly kind: string;
-  /** Create and start a pod's place from an image. */
+  /**
+   * Create and start a pod's place from an image. Where supported, supply a
+   * unique creation token in provider-specific initial metadata and compare it
+   * with a later observation after an uncertain failure. Keep the observed
+   * instanceId for subsequent identity-fenced operations.
+   */
   launch(image: string, name: string): Promise<void>;
-  /** Create without starting. */
+  /** Create without starting; the same creation-token recovery recipe applies. */
   create(image: string, name: string): Promise<void>;
   /** Start a stopped place; a frozen place is resumed. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
@@ -163,6 +170,10 @@ export interface PodDriver {
   pendingOperations(name: string): Promise<PodPendingOperations>;
   /** Export to a node-local archive without replacing a destination on failure. */
   export(name: string, archive: string): Promise<void>;
-  /** Import a node-local archive into a caller-selected storage pool. */
+  /**
+   * Import a node-local archive into a caller-selected storage pool. LXD archives
+   * carry config tokens, so a match after import does not prove the original
+   * incarnation; a caller restoring an archive should stamp a fresh token.
+   */
   import(archive: string, name: string, storage: string): Promise<void>;
 }

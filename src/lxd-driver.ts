@@ -115,7 +115,11 @@ export interface LxdCreateOptions {
   readonly signal?: AbortSignal;
 }
 
-/** A dispatched create may have succeeded despite the missing successful reply. */
+/**
+ * A dispatched create may have succeeded despite the missing successful reply.
+ * Choose a unique user configuration token before creation and use resolveCreation
+ * to compare it with the observed pod; retain the observed instanceId for fencing.
+ */
 export class LxdCreateIndeterminateError extends Error {
   /** Dispatch evidence assigned by the public mutation boundary. */
   declare readonly outcome: 'indeterminate';
@@ -1263,7 +1267,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       if (result.exitCode !== 0 || result.signal !== null)
         throw providerError('lxc export failed', result.stderr);
     },
-    /** Import a node-local archive into the caller-selected storage pool. */
+    /**
+     * Import a node-local archive into the caller-selected storage pool. LXD
+     * archives carry config tokens, so a match after import does not prove the
+     * original incarnation. A caller restoring an archive should stamp a fresh token.
+     */
     async import(archive: string, name: string, storage: string): Promise<void> {
       validateInstanceName(name);
       if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-')) {
@@ -1639,7 +1647,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         ],
       });
     },
-    /** Launch an instance only if the caller permits it to run. */
+    /**
+     * Launch after the caller permits it. Supply a unique user.* config token
+     * and use resolveCreation after an uncertain result; retain the observed
+     * instanceId for later identity-fenced operations.
+     */
     async launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       validateImage(image);
       validateNewInstanceName(name);
@@ -1649,7 +1661,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       await fence(name);
       await createInstance('launch', image, name, config, signal);
     },
-    /** Create an instance without starting it. */
+    /**
+     * Create without starting. Supply a unique user.* config token and use
+     * resolveCreation after an uncertain result; retain the observed instanceId
+     * for later identity-fenced operations.
+     */
     async create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void> {
       await createStopped(image, name, createOptions);
     },
