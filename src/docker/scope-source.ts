@@ -26,7 +26,7 @@ def unsupported():
 def verify_peer(client):
     # A pinned proc directory ceases to resolve exe on process death, even on PID reuse.
     global peer
-    if not writing:
+    if not writing and not (action=='samples' and request.get('dockerd')):
         return
     try:
         require(sys.platform=='linux')

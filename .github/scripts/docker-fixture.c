@@ -1,6 +1,7 @@
 /* Shell-free PID 1. Only explicit command replacement enables graceful exit.
  * @see https://man7.org/linux/man-pages/man2/sigaction.2.html
  */
+#include <fcntl.h>
 #include <signal.h>
 #include <string.h>
 #include <unistd.h>
@@ -45,7 +46,16 @@ int main(int argc, char **argv) {
         }
         return 126;
     }
-    if (signal(SIGUSR1, strcmp(argv[1], "exit") == 0 ? finish : SIG_IGN) == SIG_ERR)
+    if (signal(SIGUSR1, (!strcmp(argv[1], "exit") || !strcmp(argv[1], "cache")) ? finish : SIG_IGN) == SIG_ERR)
         return 3;
+    /* Charge file cache to this cgroup independently of anonymous memory. */
+    if (strcmp(argv[1], "cache") == 0) {
+        int fd = open("/charged", O_CREAT | O_WRONLY | O_TRUNC, 0600);
+        static const char page[4096];
+        if (fd < 0) return 4;
+        for (int i = 0; i < 4096; i++)
+            if (write(fd, page, sizeof page) != sizeof page) return 5;
+        if (fsync(fd) || close(fd)) return 6;
+    }
     for (;;) pause();
 }
