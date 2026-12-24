@@ -1,7 +1,7 @@
 /** Node-local critical sections for Docker inventory and private metadata. */
 import { engineSource } from './engine-source.js';
 
-/** Shared Engine preflight and stable locks for metadata and lifecycle writes. @internal */
+/** Shared Engine preflight and stable locks for metadata, lifecycle and exec writes. @internal */
 export const scopePrelude =
   engineSource +
   String.raw`
@@ -12,7 +12,7 @@ from contextlib import contextmanager
 require(request['operation']=='scope')
 action = request['action']
 namespace = request['namespace']
-writing = action in ('metadata','lifecycle')
+writing = action in ('metadata','lifecycle','admission')
 dispatched = False
 root = request['stateDirectory']
 peer = None
@@ -20,7 +20,7 @@ directory = None
 
 def unsupported():
     require(not dispatched)
-    reply(dict(phase='preflight',reason='unsupported') if action=='lifecycle' else 'unsupported')
+    reply(dict(phase='preflight',reason='unsupported') if action in ('lifecycle','admission') else 'unsupported')
     sys.exit(0)
 
 def verify_peer(client):

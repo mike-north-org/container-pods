@@ -71,6 +71,7 @@ it
             'org.container-pods.metadata': '{}',
           },
         },
+        ExecIDs: null,
         State: {
           Status: exited ? 'exited' : stopped ? 'created' : 'running',
           Running: !exited && !stopped,

@@ -14,7 +14,13 @@ export interface Scope extends DockerConnection {
   daemonId: string;
   /** Trusted node executable for direct peer comparison. */
   dockerd?: string;
-  /** Reassert local exclusive control and absence of unresolved writes for each dispatch. */
+  /**
+   * Reassert local exclusive control and quiescence for each dispatch.
+   * Serialize grants with outstanding execs. An indeterminate exec makes its
+   * publication non-quiescent even after PID 1 exits and ExecIDs clears.
+   * A grant issued earlier cannot cover it. Withhold start, restart and
+   * resume until reconciled, then issue a fresh grant.
+   */
   authorize?: (name: string) => false | { local: boolean; exclusive: boolean; quiescent: boolean };
 }
 

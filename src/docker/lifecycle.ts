@@ -1,4 +1,5 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { DockerMutationError } from './mutation.js';
 import { types } from 'node:util';
 import {
   PodReplacedError,
@@ -63,30 +64,26 @@ function command(value: unknown) {
     return arg;
   });
 }
-type Methods = Pick<
-  PodDriver,
-  | 'create'
-  | 'launch'
-  | 'start'
-  | 'restart'
-  | 'stop'
-  | 'forceStop'
-  | 'pause'
-  | 'resume'
-  | 'remove'
-  | 'forceRemove'
->;
-/** Evidence for one complete invocation, including both legs of launch or restart. */
-type Outcome = 'not-applied' | 'failed' | 'indeterminate';
-class DockerMutationError extends Error {
-  constructor(
-    readonly outcome: Outcome,
-    cause: unknown,
-    readonly reason = 'operation',
-  ) {
-    super('Docker lifecycle mutation ' + outcome, { cause });
-  }
+interface ForceOptions extends PodIdentityOptions {
+  /** Explicitly discard pending execs for this force operation. This cannot cancel
+   * daemon work. Reconcile before reuse or remove the publication permanently. */
+  discardPendingExecs?: boolean;
 }
+function forceOptions(o?: ForceOptions) {
+  return {
+    discardPendingExecs:
+      o !== undefined &&
+      Object.hasOwn(o, 'discardPendingExecs') &&
+      option(o, 'discardPendingExecs') === true,
+  };
+}
+type Methods = {
+  forceStop: (name: string, o?: ForceOptions) => Promise<void>;
+  forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
+} & Pick<
+  PodDriver,
+  'create' | 'launch' | 'start' | 'restart' | 'stop' | 'pause' | 'resume' | 'remove'
+>;
 function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
@@ -127,7 +124,10 @@ function mutation<A extends unknown[]>(perform: (...args: A) => Promise<void>) {
  * Full-ID addressing requires caller serialization and stable socket and state
  * directory authority. Each write needs a fresh grant confirming locality,
  * exclusivity and quiescence. Reconcile indeterminate effects before granting
- * another mutation. Fences run outside the lock and may refuse either step.
+ * another mutation. An indeterminate exec invalidates earlier grants for
+ * this publication. Withhold start, restart and resume until reconciled.
+ * Callers must serialize grants because an already dispatched operation
+ * cannot be revoked by a later result. Fences run outside the lock and may refuse either step.
  * @internal
  */
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {
@@ -178,6 +178,12 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
             throw new PodReplacedError(id, actual ?? undefined);
         } else {
+          if (receipt.reason === 'pending-exec')
+            throw new DockerMutationError(
+              'not-applied',
+              Error('Pending Docker exec'),
+              'pending-exec',
+            );
           if (receipt.reason === 'unsupported') throw new DockerUnsupportedError();
           if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')
             throw new DockerMutationError('indeterminate', new DockerTransportError());
@@ -254,7 +260,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await write(name, 'stop', expected(o), { timeout: seconds(option(o, 'timeoutSeconds')) });
     },
     async forceStop(name, o) {
-      await write(name, 'forceStop', expected(o));
+      await write(name, 'forceStop', expected(o), forceOptions(o));
     },
     async pause(name, o) {
       await write(name, 'pause', expected(o));
@@ -263,7 +269,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       await write(name, 'remove', expected(o));
     },
     async forceRemove(name, o) {
-      await write(name, 'forceRemove', expected(o));
+      await write(name, 'forceRemove', expected(o), forceOptions(o));
     },
   };
   return {

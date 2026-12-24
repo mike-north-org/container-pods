@@ -85,6 +85,11 @@ def transition():
     ident, labels = selected
     item = inspect(ident,labels)
     status = item['State']['Status']
+    # The pinned Engine removes terminal registrations from the container's
+    # ExecIDs. A helper's death releases flock without cancelling ExecStart.
+    discard = verb in ('forceStop','forceRemove') and request.get('discardPendingExecs') is True
+    if verb not in ('pause','resume') and not discard and item['ExecIDs'] not in (None,[]):
+        return dict(phase='preflight',reason='pending-exec')
     path = containers+ident.encode()
     if verb in ('remove','forceRemove'):
         force = verb=='forceRemove'

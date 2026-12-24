@@ -255,3 +255,19 @@ it('keeps connection authority out of wider dispatch requests', async () => {
     request,
   );
 });
+it('rejects a settled success after the monotonic budget before timers run', async () => {
+  const result = receipt(observation);
+  await expect(
+    dispatch(
+      {
+        ...options,
+        timeoutMs: 10,
+        exec: () => {
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30);
+          return Promise.resolve(result);
+        },
+      },
+      { operation: 'inspect', stateDirectory: options.stateDirectory },
+    ),
+  ).rejects.toThrow('Docker node transport');
+});

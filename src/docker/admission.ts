@@ -1,0 +1,245 @@
+/** Buffered guest commands tied to a specific run of a managed container. */
+import type { GuestExecOptions } from '../pod-driver.js';
+import { types } from 'node:util';
+import { isPodName } from '../pod-name.js';
+import { PodReplacedError } from '../pod-driver.js';
+import { DockerMutationError } from './mutation.js';
+import { bindScope, DockerUnsupportedError, requireAuthority, type Scope } from './scope.js';
+import { dispatch, DockerTransportError, option } from './transport.js';
+
+function fullId(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
+}
+function positive(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value > 0;
+}
+/** Copy only literal own arguments before calling the authority callback. */
+function snapshot(argv: readonly string[]) {
+  if (!Array.isArray(argv) || types.isProxy(argv) || !argv.length || argv.length > 4194304)
+    throw TypeError('Invalid Docker exec command');
+  return Array.from({ length: argv.length }, (_, i) => {
+    const arg = option(argv, String(i));
+    if (typeof arg !== 'string' || (!i && !arg) || arg.includes('\0') || /\p{Cs}/u.test(arg))
+      throw TypeError('Invalid Docker exec argument');
+    return arg;
+  });
+}
+/** A publication can restart without changing its immutable ID. */
+interface Run {
+  instanceId: string;
+  initPid: number;
+  startedAt: string;
+}
+interface Settings extends GuestExecOptions {
+  /** Raw merged terminal output for hooks without piped input. */
+  tty?: boolean;
+  /** Linux user or UID with optional group or GID. */
+  user?: string;
+  /** Absolute guest path, resolved only by the Engine. */
+  cwd?: string;
+}
+
+function selection(value: unknown): Run {
+  const instanceId = option(value, 'instanceId'),
+    initPid = option(value, 'initPid'),
+    startedAt = option(value, 'startedAt');
+  if (
+    !fullId(instanceId) ||
+    !positive(initPid) ||
+    typeof startedAt !== 'string' ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(startedAt) ||
+    !Number.isFinite(Date.parse(startedAt))
+  )
+    throw TypeError('Invalid Docker run');
+  return { instanceId, initPid, startedAt };
+}
+/** Observe the caller's run selection under the name lock. @internal */
+export async function dockerRun(input: Scope, name: string) {
+  if (!isPodName(name)) throw TypeError('Invalid Docker name');
+  const { base, connection } = bindScope(input);
+  return selection(await dispatch(connection, { ...base, name, action: 'run' }));
+}
+
+/** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
+function options(value: Settings) {
+  const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);
+  const stdin = get('stdin'),
+    raw = get('env'),
+    tty = get('tty') ?? false,
+    user = get('user') ?? '',
+    cwd = get('cwd') ?? '';
+  const account = /^(?:[a-z_][a-z0-9_-]*|[0-9]+)$/;
+  if (
+    typeof tty !== 'boolean' ||
+    typeof user !== 'string' ||
+    typeof cwd !== 'string' ||
+    (cwd && (!cwd.startsWith('/') || /[\p{Cc}\p{Cs}]/u.test(cwd))) ||
+    (user &&
+      (user.split(':').length > 2 ||
+        user
+          .split(':')
+          .some(
+            (part) => !account.test(part) || (/^\d/.test(part) && Number(part) > 2147483647),
+          ))) ||
+    (stdin !== undefined && (tty || !(typeof stdin === 'string' || types.isUint8Array(stdin))))
+  )
+    throw TypeError('Invalid Docker guest options');
+  const env: string[] = [];
+  if (raw !== undefined) {
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      types.isProxy(raw) ||
+      Array.isArray(raw) ||
+      (Object.getPrototypeOf(raw) !== null && Object.getPrototypeOf(raw) !== Object.prototype)
+    )
+      throw TypeError('Invalid Docker environment');
+    for (const key of Reflect.ownKeys(raw)) {
+      if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(key))
+        throw TypeError('Invalid Docker variable');
+      const v = option(raw, key);
+      if (typeof v !== 'string' || /[\0\p{Cs}]/u.test(v)) throw TypeError('Invalid Docker value');
+      env.push(key + '=' + v);
+    }
+  }
+  return {
+    tty,
+    user,
+    cwd,
+    env,
+    input: stdin === undefined ? undefined : Buffer.from(stdin).toString('base64'),
+  };
+}
+
+/** Only canonical base64 can carry guest bytes through a compact JSON receipt. */
+function bytes(value: unknown) {
+  if (typeof value !== 'string') return;
+  const data = Buffer.from(value, 'base64');
+  return data.toString('base64') === value ? data : undefined;
+}
+
+/** Partial output can include daemon diagnostics and is never a guest result. */
+class UncertainExec extends DockerMutationError {
+  /** This publication requires reconciliation before any new run grant. */
+  readonly quiescent = false;
+  constructor(
+    readonly instanceId: string,
+    cause: DockerTransportError,
+    readonly untrusted?: { stdout: Buffer; stderr: Buffer },
+  ) {
+    super('indeterminate', cause);
+  }
+}
+
+/**
+ * Return the exit status and the bytes delivered by the Engine. If a
+ * background process keeps output open for more than two seconds after the
+ * command exits, the Engine can cut the stream. Bytes can be lost even when
+ * the exit status is normal. The Engine emits exec_die after its stream wait,
+ * so the interval between that event and EOF cannot identify a cutoff.
+ *
+ * Trust the direct Engine to return this registration. Inspect cannot
+ * distinguish substitutions with identical visible fields but different
+ * environment, working directory or inherited user.
+ * Execute once in the selected run. The caller maintains stable socket, root
+ * and daemon ownership and reconciles uncertainty before granting further writes.
+ * An indeterminate exec marks the publication non-quiescent (quiescent=false).
+ * Serialize grants with exec results. A prior grant cannot cover this result.
+ * Do not grant start, restart or resume until reconciled, even if PID 1 exited
+ * and the Engine cleared ExecIDs. A delayed ExecStart can still select a task.
+ * The caller timer covers dispatch. The executor must honor cancellation before
+ * a queued launch. The helper watchdog starts inside Python and its termination
+ * leaves the guest outcome indeterminate, proving neither signal nor cancellation.
+ * Input and combined output each share a 4 MiB control frame with base64 overhead.
+ * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
+ * @internal
+ */
+export function dockerAdmission(input: Scope) {
+  const { base, connection, authorize } = bindScope(input);
+  return async (
+    name: string,
+    selected: Run,
+    command: readonly string[],
+    settings: Settings = {},
+  ) => {
+    let result: unknown, run: Run, tty: boolean;
+    let publication: string | undefined;
+    try {
+      if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
+      run = selection(selected);
+      publication = run.instanceId;
+      const argv = snapshot(command);
+      const io = options(settings);
+      tty = io.tty;
+      requireAuthority(authorize, name, base.dockerd);
+      result = await dispatch(connection, {
+        ...base,
+        name,
+        expected: run.instanceId,
+        initPid: run.initPid,
+        startedAt: run.startedAt,
+        ...io,
+        argv,
+        action: 'admission',
+      });
+    } catch (error) {
+      if (publication && error instanceof DockerTransportError)
+        throw new UncertainExec(publication, error);
+      throw new DockerMutationError('not-applied', error);
+    }
+    if (result && typeof result === 'object') {
+      const r = result as Record<string, unknown>;
+      const expected = run.instanceId;
+      const stdoutBytes = bytes(r.stdout),
+        stderrBytes = bytes(r.stderr);
+      if (stdoutBytes && stderrBytes) {
+        if (
+          Object.keys(r).length === 9 &&
+          r.phase === 'exited' &&
+          r.instanceId === expected &&
+          fullId(r.execId) &&
+          positive(r.pid) &&
+          r.initPid === run.initPid &&
+          r.startedAt === run.startedAt &&
+          typeof r.exitCode === 'number' &&
+          Number.isInteger(r.exitCode) &&
+          r.exitCode >= 0 &&
+          r.exitCode <= 255 &&
+          (!tty || !stderrBytes.length)
+        ) {
+          return {
+            ...run,
+            execId: r.execId,
+            pid: r.pid,
+            stdoutBytes,
+            stderrBytes,
+            stdout: stdoutBytes.toString(),
+            stderr: stderrBytes.toString(),
+            signal: null,
+            exitCode: r.exitCode,
+          };
+        }
+        throw new UncertainExec(expected, new DockerTransportError(), {
+          stdout: stdoutBytes,
+          stderr: stderrBytes,
+        });
+      }
+      if (Object.keys(r).length === 2) {
+        if (r.phase === 'preflight') {
+          if (r.reason === 'unsupported')
+            throw new DockerMutationError('not-applied', new DockerUnsupportedError());
+          if (r.reason === 'unavailable')
+            throw new DockerMutationError('not-applied', Error('Docker exec unavailable'));
+          if (r.replaced === null || (fullId(r.replaced) && r.replaced !== expected))
+            throw new DockerMutationError(
+              'not-applied',
+              new PodReplacedError(expected, r.replaced ?? undefined),
+            );
+        }
+        if (r.phase === 'refused' && r.status === 409)
+          throw new DockerMutationError('failed', Error('Engine refused exec registration'));
+      }
+    }
+    throw new UncertainExec(run.instanceId, new DockerTransportError());
+  };
+}

@@ -1,4 +1,5 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
+import { admissionSource } from './admission-source.js';
 import { lifecycleSource } from './lifecycle-source.js';
 import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
@@ -107,11 +108,19 @@ export async function dispatch(
   input: DockerConnection,
   request: {
     readonly action?: string;
+    readonly discardPendingExecs?: boolean;
     readonly verb?: string;
     readonly expected?: string | undefined;
     readonly image?: string;
     readonly signal?: string;
     readonly argv?: string[] | 'image';
+    readonly initPid?: number;
+    readonly startedAt?: string;
+    readonly tty?: boolean;
+    readonly env?: string[];
+    readonly input?: string | undefined;
+    readonly user?: string;
+    readonly cwd?: string;
     readonly timeout?: number;
     readonly namespace?: string;
     readonly daemonId?: string;
@@ -143,10 +152,18 @@ export async function dispatch(
     operation: request.operation,
     action: request.action,
     verb: request.verb,
+    discardPendingExecs: request.discardPendingExecs,
     expected: request.expected,
     image: request.image,
     signal: request.signal,
     argv: request.argv,
+    initPid: request.initPid,
+    startedAt: request.startedAt,
+    tty: request.tty,
+    env: request.env,
+    input: request.input,
+    user: request.user,
+    cwd: request.cwd,
     timeout: request.timeout,
     namespace: request.namespace,
     daemonId: request.daemonId,
@@ -155,6 +172,7 @@ export async function dispatch(
     entries: request.entries,
     stateDirectory: nodePath(request, 'stateDirectory'),
   });
+  const deadline = performance.now() + timeoutMs;
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -176,9 +194,11 @@ export async function dispatch(
           '-c',
           request.operation === 'inspect'
             ? inspectSource
-            : request.action === 'lifecycle'
-              ? lifecycleSource
-              : scopeSource,
+            : request.action === 'admission' || request.action === 'run'
+              ? admissionSource
+              : request.action === 'lifecycle'
+                ? lifecycleSource
+                : scopeSource,
           String(timeoutMs),
         ],
         cwd: '/',
@@ -191,7 +211,10 @@ export async function dispatch(
       }),
     ]);
     signal.throwIfAborted();
-    return receipt(result);
+    const value = receipt(result);
+    // A synchronous executor can prevent timer delivery until after resolution.
+    if (performance.now() >= deadline) throw new DockerTransportError();
+    return value;
   } catch {
     throw new DockerTransportError();
   } finally {
