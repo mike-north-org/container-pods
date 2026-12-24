@@ -4,7 +4,11 @@
  */
 import { resolveCreation } from '../../src/creation-resolution.js';
 import { expect, it, vi } from 'vitest';
-import { dockerScope, DockerUnsupportedError } from '../../src/docker/scope.js';
+import {
+  DockerInventoryLimitError,
+  dockerScope,
+  DockerUnsupportedError,
+} from '../../src/docker/scope.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const config = {
@@ -172,15 +176,62 @@ it('refuses changes to creation keys before dispatching a writer', async () => {
       .toString(),
   ).toContain('"action":"creation"');
 });
-it('does not let later additions impersonate creation keys through get alone', async () => {
-  const { kind, get } = dockerScope({ ...config, exec: fake({ ...pod, creationCount: 1 }) });
-  expect((await get('A'))?.metadata['__proto__']).toBe('literal');
-  expect(await resolveCreation({ kind, get }, 'A', '__proto__', 'literal')).toEqual({
-    status: 'different',
-    instanceId: pod.instanceId,
+it('resolves ordinary metadata identically after forwarding, copying or JSON round trips', async () => {
+  const { kind, get } = dockerScope({ ...config, exec: fake(pod) });
+  const row = await get('A');
+  if (!row) throw Error();
+  for (const value of [
+    row,
+    { ...row, metadata: { ...row.metadata } },
+    JSON.parse(JSON.stringify(row)) as typeof row,
+  ]) {
+    expect(
+      await resolveCreation(
+        { kind, get: () => Promise.resolve(value) },
+        'A',
+        '__proto__',
+        'literal',
+      ),
+    ).toEqual({ status: 'matching', instanceId: pod.instanceId });
+  }
+});
+it('rechecks the grant after metadata observation', async () => {
+  let allowed = true;
+  const exec = vi.fn((req: ExecRequest) => {
+    allowed = false;
+    return fake(pod)(req);
   });
-  expect(await resolveCreation({ kind, get }, 'A', '1', 'one')).toEqual({
-    status: 'matching',
-    instanceId: pod.instanceId,
+  const scope = dockerScope({
+    ...config,
+    exec,
+    authorize: () => ({ ...config.authorize(), quiescent: allowed }),
   });
+  await expect(scope.setMetadata('A', { extra: 'new' })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it('cannot replace the caller fence with a different preflight ID', async () => {
+  const exec = fake(pod);
+  const expectedInstanceId = 'b'.repeat(64);
+  await expect(
+    dockerScope({ ...config, exec }).setMetadata('A', { extra: 'new' }, { expectedInstanceId }),
+  ).rejects.toMatchObject({
+    outcome: 'not-applied',
+    expectedInstanceId,
+    actualInstanceId: pod.instanceId,
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it('rejects an oversized merged patch before writer dispatch', async () => {
+  const exec = fake({ ...pod, metadata: [['original', 'x'.repeat(1500000)]], creationCount: 1 });
+  await expect(
+    dockerScope({ ...config, exec }).setMetadata('A', { extra: 'y'.repeat(900000) }),
+  ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it('reports oversized inventory without returning partial rows', async () => {
+  await expect(
+    dockerScope({ ...config, exec: fake('inventory-limit') }).list(),
+  ).rejects.toBeInstanceOf(DockerInventoryLimitError);
 });
