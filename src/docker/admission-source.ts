@@ -151,16 +151,10 @@ def admit():
             not '54cd494d0b39abfc7a958fcc876f706271f8b909'.startswith(commit)):
         unsupported()
     selected = inventory(name).get(name)
-    actual = selected[0] if selected else None
-    if actual!=request['expected']:
-        return dict(phase='preflight',replaced=actual)
     with ExitStack() as stack:
         ended = Event()
         with locked(name):
             current = inventory(name).get(name)
-            actual = current[0] if current else None
-            if actual!=request['expected']:
-                return dict(phase='preflight',replaced=actual)
             require(current==selected)
             proof = register(stack,selected,ended)
         return proof() if callable(proof) else proof
