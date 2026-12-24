@@ -48,6 +48,7 @@ async function marker(path: string) {
 it
   .skipIf(process.platform !== 'linux')
   .each([
+    'attach http error',
     'race',
     'unresolved',
     'upgrade',
@@ -127,6 +128,29 @@ it
       );
     const run = await dockerRun(config, name);
     const invoke = dockerAdmission(config);
+    if (scenario === 'attach http error') {
+      // Keep the real registration and substitute a non-upgrade response before sending Start.
+      const body = JSON.stringify({ message: 'engine detail', other: 'unrelated' });
+      const wire = `HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
+      const anchor = "    body = json.dumps(dict(Detach=False,Tty=request['tty'])).encode()";
+      const exec = instrument(
+        anchor,
+        `${anchor}
+    import io
+    stream = io.BytesIO(b${JSON.stringify(wire)})
+    client = type('Sink',(),{'sendall':lambda self,data:None})()`,
+      );
+      const error = await dockerAdmission({ ...config, exec })(name, run, argv).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(UncertainExec);
+      expect(error).toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
+      expect(Object.getOwnPropertyDescriptor(error, 'providerDiagnostic')).toMatchObject({
+        value: 'engine detail',
+        enumerable: false,
+      });
+      return;
+    }
     if (scenario === 'restart') {
       await driver.restart(name);
       expect(await dockerRun(config, name)).not.toEqual(run);
@@ -235,16 +259,18 @@ def inspect_exec(`,
       expect(r).toMatchObject({ stdout: 'ab', stderr: '', exitCode: 127, signal: null });
       return;
     }
+    const attach = "    try:\n        response(stream,streaming='attach')";
     if (scenario === 'mode mismatch') {
       const exec = instrument(
-        "response(stream,streaming='attach')",
-        "request['tty']=True\n    response(stream,streaming='attach')",
+        attach,
+        `    request['tty']=True\n    open('${dir}/mode','w').write('changed')\n${attach}`,
       );
       // The router has upgraded in multiplexed mode. Empty output alone
       // would be valid in either mode.
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 0']),
       ).rejects.toMatchObject({ outcome: 'indeterminate' });
+      expect(await readFile(dir + '/mode', 'utf8')).toBe('changed');
       return;
     }
     if (scenario === 'late diagnostic') {
@@ -441,7 +467,7 @@ def inspect_exec(`,
     const record = "open('" + dir + "/registered','w').write(exec_id)";
     const anchor =
       scenario === 'unresolved'
-        ? "    response(stream,streaming='attach')"
+        ? attach
         : scenario === 'upgrade'
           ? '    while True: # admission'
           : '    client, attachment = start_exec(';

@@ -58,7 +58,12 @@ def start_exec(stack,exec_id):
     client.sendall(b'POST /v1.47/exec/'+exec_id.encode()+b'/start HTTP/1.1\r\n'
                    b'Host: localhost\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n'
                    b'Content-Type: application/json\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
-    response(stream,streaming='attach')
+    try:
+        response(stream,streaming='attach')
+    except HttpError as error:
+        global diagnostic
+        diagnostic = error.message
+        raise
     # Interrupt a blocked drain before closing its buffered reader if inspect fails.
     def interrupt():
         try:

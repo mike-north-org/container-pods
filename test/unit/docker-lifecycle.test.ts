@@ -469,3 +469,36 @@ it.each(['create', 'launch'] as const)(
     expect(exec).toHaveBeenCalledTimes(1);
   },
 );
+it('preserves pre-start lookup rejection before dispatch', async () => {
+  const cause = Error('identity unavailable');
+  const exec = vi.fn(() => Promise.reject(cause));
+  const driver = dockerLifecycle({ ...config, exec, canStartIdentity: () => true });
+  const error = await driver.start('pod').catch((e: unknown) => e);
+  expect(error).toMatchObject({ outcome: 'not-applied' });
+  expect((error as Error).cause).toBe(cause);
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it('preserves a fence rejection even when its prototype chain throws', async () => {
+  const cause: unknown = Object.create(
+    new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw Error('trap');
+        },
+      },
+    ),
+  );
+  const exec = vi.fn(() => receipt(false));
+  const driver = dockerLifecycle({
+    ...config,
+    exec,
+    canStart: () => {
+      throw cause;
+    },
+  });
+  const error = await driver.start('pod').catch((e: unknown) => e);
+  expect((error as { outcome: string }).outcome).toBe('not-applied');
+  expect((error as Error).cause === cause).toBe(true);
+  expect(exec).not.toHaveBeenCalled();
+});
