@@ -13,6 +13,22 @@ static void finish(int signal_number) {
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
+    /* Hold a delivered stop signal until the observer explicitly releases exit.
+     * Block both signals before announcing readiness to avoid lost wakeups. */
+    if (!strcmp(argv[1], "barrier")) {
+        sigset_t signals;
+        int received;
+        sigemptyset(&signals);
+        sigaddset(&signals, SIGUSR1);
+        sigaddset(&signals, SIGUSR2);
+        if (sigprocmask(SIG_BLOCK, &signals, NULL)) return 7;
+        /* Namespace init needs explicit dispositions even for blocked signals. */
+        if (signal(SIGUSR1, finish) == SIG_ERR || signal(SIGUSR2, finish) == SIG_ERR) return 7;
+        if (write(1, "ready\n", 6) != 6) return 8;
+        if (sigwait(&signals, &received) || received != SIGUSR1) return 9;
+        if (write(1, "pending\n", 8) != 8) return 10;
+        return sigwait(&signals, &received) || received != SIGUSR2;
+    }
     /* Keep the output pipe alive past the monitor's forced close. */
     if (!strcmp(argv[1], "descendant")) {
         if (write(1, "prefix", 6) != 6) return 9;

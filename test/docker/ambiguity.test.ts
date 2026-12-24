@@ -5,7 +5,7 @@
  * @see https://man7.org/linux/man-pages/man2/rename.2.html
  */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, readdirSync } from 'node:fs';
+import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import { resolveCreation } from '../../src/creation-resolution.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
@@ -68,8 +68,35 @@ function fixture() {
   }
   async function observe(status: string, prior?: string) {
     const before = snapshot();
+    // Audit even same-value writes and compensating changes. Trace each
+    // helper independently so missing instrumentation cannot pass silently.
+    const trace: Exec = async (request) => {
+      const args = request.args?.map((source) =>
+        source
+          .replace(
+            'def exchange(',
+            `def audit(event,args):
+    if event=='open':
+        os.write(2,b'W' if args[2] & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC) else b'R')
+    if event in ('os.rename','os.remove','os.mkdir','os.rmdir','os.chmod','os.truncate','os.link','os.symlink'):
+        os.write(2,b'W')
+sys.addaudithook(audit)
+def exchange(`,
+          )
+          .replace(
+            "    headers = b''",
+            "    os.write(2,b'G' if method==b'GET' else b'W')\n    headers = b''",
+          ),
+      );
+      const result = await local({ ...request, args });
+      expect(result.stderr).toMatch(/^[RG]+$/);
+      expect(result.stderr).toContain('G');
+      expect(result.stderr).toContain('R');
+      return result;
+    };
     const fresh = dockerLifecycle({
       ...config,
+      exec: trace,
       authorize: () => {
         throw Error('Read requested a grant');
       },
@@ -100,7 +127,7 @@ function fixture() {
     const id = (await driver.get(name))?.instanceId;
     if (id) await driver.forceRemove(name, { expectedInstanceId: id, discardPendingExecs: true });
   }
-  return { driver, config, image, observe, cleanup, snapshot };
+  return { cli, driver, config, image, observe, cleanup, snapshot };
 }
 
 /** Verify fault delivery outside the call, since the driver can absorb executor errors. */
@@ -140,7 +167,35 @@ function lose(source: string) {
   );
 }
 
-it.skipIf(process.platform !== 'linux').each([
+// Keep the final request byte in a separate transport process. It owns
+// only the connected socket, so helper death releases every library lock.
+function delayed(source: string, dir: string) {
+  return source.replace(
+    / {4}client\.sendall\((method\+[^\n]+)\)/,
+    (_, wire: string) => `    wire = ${wire}
+    if method!=b'GET':
+        client.sendall(wire[:-1])
+        if os.fork():
+            os.write(2,b'fault')
+            os._exit(93)
+        os.dup2(client.fileno(),3)
+        os.closerange(4,1048576)
+        os.closerange(0,3)
+        signal.alarm(15)
+        while not os.path.exists('${dir}/release'): time.sleep(0.01)
+        os.write(3,wire[-1:])
+        # Consume the framed reply to signal completion without waiting for keep-alive.
+        import http.client
+        reply = http.client.HTTPResponse(socket.socket(fileno=3))
+        reply.begin()
+        reply.read()
+        open('${dir}/done','w').close()
+        os._exit(0)
+    client.sendall(wire)`,
+  );
+}
+
+const cases = [
   ['create', 'create', 'created'],
   ['launch', 'create', 'created'],
   ['launch', 'start', 'running'],
@@ -155,76 +210,146 @@ it.skipIf(process.platform !== 'linux').each([
   ['forceRemove', 'forceRemove', 'absent'],
   ['setMetadata', 'metadata', 'running'],
   ['exec', 'admission', 'running'],
-] as const)('reobserves %s after losing %s', async (operation, target, status) => {
-  const { driver, config, image, observe, cleanup, snapshot } = fixture();
-  const fault = interrupt(
-    target,
-    target === 'metadata'
-      ? (source) =>
-          source.replace(
-            '        temp = None',
-            "        os.write(2,b'fault')\n        os._exit(93)",
-          )
-      : lose,
-  );
-  const broken = { ...config, exec: fault.exec };
-  const d = dockerLifecycle(broken);
-  try {
-    if (operation !== 'create' && operation !== 'launch') {
-      if (operation === 'start' || operation === 'remove')
-        await driver.create(image, name, initial);
-      else await driver.launch(image, name, initial);
-      if (operation === 'resume') await driver.pause(name);
-      if (status === 'absent') await driver.setMetadata(name, { old: 'override' });
-    }
-    const prior = snapshot();
-    const options = { expectedInstanceId: prior.id };
-    async function invoke() {
-      switch (operation) {
-        case 'create':
-        case 'launch':
-          return d[operation](image, name, initial);
-        case 'stop':
-          return d.stop(name, { ...options, timeoutSeconds: 5 });
-        case 'setMetadata':
-          return d.setMetadata(name, { changed: 'yes' }, options);
-        case 'exec':
-          return dockerAdmission(broken)(name, await dockerRun(config, name), [
-            '/fixture',
-            'ignore',
-          ]);
-        default:
-          return d[operation](name, options);
-      }
-    }
-    await expect(invoke()).rejects.toMatchObject({
-      outcome: 'indeterminate',
-      ...(operation === 'exec' ? { quiescent: false, instanceId: prior.id } : {}),
-    });
-    fault.verify();
-    // A signal acknowledgement can precede process exit.
-    if (status === 'exited')
-      await expect.poll(() => snapshot().engine.split(' ')[1], { timeout: 5000 }).toBe('exited');
-    const after = await observe(status, prior.id);
-    if (operation === 'setMetadata') expect(after.row?.metadata.changed).toBe('yes');
-    if (operation === 'exec') expect(after.engine).toMatch(/\["[a-f0-9]{64}"\]/);
-    if (operation === 'restart' && target === 'start') expect(after.engine).not.toBe(prior.engine);
-    if (status === 'absent') {
-      await driver.create(image, name, { metadata: { token: 'other' } });
-      const replacement = snapshot();
-      expect(replacement.id).not.toBe(prior.id);
-      await expect(driver.start(name, options)).rejects.toBeInstanceOf(PodReplacedError);
-      expect(await resolveCreation(driver, name, 'token', 'original')).toEqual({
-        status: 'different',
-        instanceId: replacement.id,
-      });
-      expect((await driver.get(name))?.metadata).toEqual({ token: 'other' });
-      expect(snapshot()).toEqual(replacement);
-    }
-  } finally {
-    await cleanup();
-  }
+] as const;
+const matrix = cases.flatMap(([operation, target, status]) => {
+  const points =
+    target === 'metadata' ? ['lost', 'before'] : ['lost', 'before', 'delayed', 'verification'];
+  return points.map((point) => ({ operation, target, status, point }));
 });
+it.skipIf(process.platform !== 'linux').each(matrix)(
+  '$operation / $target / $point',
+  async ({ operation, target, status, point }) => {
+    const dir = mkdtempSync('/run/ambiguity-');
+    const pending = operation === 'stop' && point === 'lost';
+    const { cli, driver, config, image, observe, cleanup, snapshot } = fixture();
+    const fault = interrupt(
+      target,
+      point === 'before'
+        ? (source) => {
+            const anchor =
+              target === 'metadata' ? '        os.replace(temp,path' : '        dispatched = True';
+            return source.replace(
+              anchor,
+              "        os.write(2,b'fault')\n        os._exit(93)\n" + anchor,
+            );
+          }
+        : point === 'delayed'
+          ? (source) => delayed(source, dir)
+          : point === 'verification'
+            ? (source) => {
+                // Break the first verification GET after a successful POST or DELETE.
+                const anchor = '    global dispatched';
+                return source.replace(
+                  anchor,
+                  `${anchor}
+    if dispatched and method==b'GET':
+        os.write(2,b'fault')
+        raise OSError()`,
+                );
+              }
+            : target === 'metadata'
+              ? (source) =>
+                  source.replace(
+                    '        temp = None',
+                    "        os.write(2,b'fault')\n        os._exit(93)",
+                  )
+              : lose,
+    );
+    const broken = { ...config, exec: fault.exec };
+    const d = dockerLifecycle(broken);
+    try {
+      if (operation !== 'create' && operation !== 'launch') {
+        if (operation === 'start' || operation === 'remove')
+          await driver.create(image, name, initial);
+        else if (pending)
+          await dockerLifecycle({ ...config, command: ['/fixture', 'barrier'] }).launch(
+            image,
+            name,
+            initial,
+          );
+        else await driver.launch(image, name, initial);
+        if (operation === 'resume') await driver.pause(name);
+        if (status === 'absent') await driver.setMetadata(name, { old: 'override' });
+      }
+      const prior = snapshot();
+      if (pending) await expect.poll(() => cli('logs', prior.id)).toBe('ready');
+      const options = { expectedInstanceId: prior.id };
+      async function invoke() {
+        switch (operation) {
+          case 'create':
+          case 'launch':
+            return d[operation](image, name, initial);
+          case 'stop':
+            return d.stop(name, { ...options, timeoutSeconds: 5 });
+          case 'setMetadata':
+            return d.setMetadata(name, { changed: 'yes' }, options);
+          case 'exec':
+            return dockerAdmission(broken)(name, await dockerRun(config, name), [
+              '/fixture',
+              'ignore',
+            ]);
+          default:
+            return d[operation](name, options);
+        }
+      }
+      await expect(invoke()).rejects.toMatchObject({
+        outcome: 'indeterminate',
+        ...(operation === 'exec' ? { quiescent: false, instanceId: prior.id } : {}),
+      });
+      fault.verify();
+      if (point === 'before' || point === 'delayed') {
+        const previous =
+          target === 'create'
+            ? 'absent'
+            : target === 'start' && operation === 'restart'
+              ? 'exited'
+              : target === 'start' || target === 'remove'
+                ? 'created'
+                : target === 'resume'
+                  ? 'paused'
+                  : 'running';
+        if (previous === 'exited')
+          await expect
+            .poll(() => snapshot().engine.split(' ')[1], { timeout: 5000 })
+            .toBe('exited');
+        const first = await observe(previous, prior.id);
+        if (target === 'metadata') expect(first.row?.metadata.changed).toBeUndefined();
+        if (target === 'admission') expect(first.engine).toBe(prior.engine);
+        if (point === 'before') return;
+        writeFileSync(dir + '/release', '');
+        await expect.poll(() => existsSync(dir + '/done'), { timeout: 10000 }).toBe(true);
+      }
+      if (pending) {
+        await expect.poll(() => cli('logs', prior.id)).toBe('ready\npending');
+        await observe('running', prior.id);
+        cli('kill', '--signal', 'USR2', prior.id);
+      }
+      // A signal acknowledgement can precede process exit.
+      if (status === 'exited')
+        await expect.poll(() => snapshot().engine.split(' ')[1], { timeout: 5000 }).toBe('exited');
+      const after = await observe(status, prior.id);
+      if (operation === 'setMetadata') expect(after.row?.metadata.changed).toBe('yes');
+      if (operation === 'exec') expect(after.engine).toMatch(/\["[a-f0-9]{64}"\]/);
+      if (operation === 'restart' && target === 'start')
+        expect(after.engine).not.toBe(prior.engine);
+      if (status === 'absent') {
+        await driver.create(image, name, { metadata: { token: 'other' } });
+        const replacement = snapshot();
+        expect(replacement.id).not.toBe(prior.id);
+        await expect(driver.start(name, options)).rejects.toBeInstanceOf(PodReplacedError);
+        expect(await resolveCreation(driver, name, 'token', 'original')).toEqual({
+          status: 'different',
+          instanceId: replacement.id,
+        });
+        expect((await driver.get(name))?.metadata).toEqual({ token: 'other' });
+        expect(snapshot()).toEqual(replacement);
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+      await cleanup();
+    }
+  },
+);
 
 /** Interrupt a framed POST or reproduce partial runtime state on the disposable leaf.
  * The rollback case restores only memory.max after a real paired update. */
@@ -308,6 +433,11 @@ ${send}`,
         128 * mib,
       ]);
       expect(pair()).toEqual(live);
+      if (!stored) {
+        // The caller reconciles after quiescence by authorizing the same pair again.
+        expect(await apply(48, local)).toEqual({ status: 'enforced' });
+        expect(pair()).toEqual([48 * mib, 80 * mib]);
+      }
     } finally {
       await cleanup();
     }
