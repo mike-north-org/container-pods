@@ -1,0 +1,115 @@
+/** Independent parser-owned outcomes for Docker resource changes. */
+import { isPodName } from '../pod-name.js';
+import type { PodDriver } from '../pod-driver.js';
+import { isApplyResultForRequest, parseApplyResult, type SettingResult } from '../settings.js';
+import { bindScope, requireAuthority, type Scope } from './scope.js';
+import { dispatch, option } from './transport.js';
+
+/** Combined memory and swap bytes, unrestricted swap or no memory updates. @internal */
+export type MemorySwap = number | 'unlimited' | 'disabled';
+
+/** Snapshot before any grant callback. No implicit doubling of a memory limit. @internal */
+export function swapOption(input: object): MemorySwap {
+  const value = option(input, 'memorySwap');
+  if (
+    value === 'unlimited' ||
+    value === 'disabled' ||
+    (typeof value === 'number' && Number.isSafeInteger(value) && value > 0)
+  )
+    return value;
+  throw TypeError('Invalid Docker memory and swap total');
+}
+
+const unsupported: SettingResult = {
+  status: 'unsupported',
+  reason: 'Unsupported Docker setting or memory arrangement',
+};
+
+/** Fixed diagnostics never interpolate helper output or unrelated Engine response data. */
+function evidence(receipt: unknown): SettingResult {
+  switch (receipt) {
+    case 'unsupported':
+      return unsupported;
+    case 'conflict':
+      return { status: 'conflict', reason: 'Docker memory target changed before update' };
+    case 'enforced':
+      return { status: 'enforced' };
+    case 'stored':
+      return {
+        status: 'configured-only',
+        reason: 'Docker memory pair stored without live verification',
+      };
+    case 'preflight':
+      return { status: 'failed', error: 'Docker memory update not applied' };
+    case 'contradiction':
+      return { status: 'failed', error: 'Docker memory pair stored but live limits disagree' };
+    case 'persistence':
+      return {
+        status: 'failed',
+        error: 'Docker memory pair not verified after update. Changes may remain',
+      };
+    case 'uncertain-stored':
+      return {
+        status: 'failed',
+        error: 'Docker memory update indeterminate despite matching stored limits',
+      };
+    default:
+      return { status: 'failed', error: 'Docker memory update indeterminate' };
+  }
+}
+
+/**
+ * Only memoryMax set can write. The caller owns all writers and must reconcile
+ * uncertain effects before granting further writes. Lowering limits can trigger
+ * OOM. A fixed combined total changes the swap allowance as memory changes.
+ * @internal
+ */
+export function dockerApply(input: Scope & { memorySwap: MemorySwap }): PodDriver['apply'] {
+  const { connection, base, authorize } = bindScope(input);
+  const memorySwap = swapOption(input);
+  async function update(name: string, memory: number): Promise<SettingResult> {
+    if (
+      memorySwap === 'disabled' ||
+      memory < 6 * 1024 * 1024 ||
+      (typeof memorySwap === 'number' && memorySwap < memory)
+    )
+      return unsupported;
+    try {
+      requireAuthority(authorize, name, base.dockerd);
+    } catch {
+      return unsupported;
+    }
+    try {
+      return evidence(
+        await dispatch(connection, { ...base, name, action: 'memory', memory, memorySwap }),
+      );
+    } catch {
+      return evidence(null);
+    }
+  }
+  return async (name, request) => {
+    if (!isPodName(name)) throw TypeError('Invalid Docker name');
+    // The shared matcher verifies parser ownership before reading either record.
+    const empty = parseApplyResult({});
+    if (!empty.ok) throw Error(empty.error);
+    if (isApplyResultForRequest(empty.value, request)) return empty.value;
+    const outcomes: Record<string, unknown> = {};
+    for (const key of ['cpuWeight', 'nice', 'memoryMax'] as const) {
+      const change = request[key];
+      if (change && change.action !== 'leave')
+        outcomes[key] =
+          key === 'memoryMax' && change.action === 'set'
+            ? await update(name, change.value)
+            : unsupported;
+    }
+    const extensions = Object.entries(request.extensions ?? {}).filter(
+      ([, v]) => v?.action !== 'leave',
+    );
+    if (extensions.length)
+      outcomes.extensions = Object.fromEntries(extensions.map(([key]) => [key, unsupported]));
+    const result = parseApplyResult(outcomes);
+    if (!result.ok || !isApplyResultForRequest(result.value, request))
+      throw Error('Invalid Docker setting outcomes');
+    return result.value;
+  };
+}

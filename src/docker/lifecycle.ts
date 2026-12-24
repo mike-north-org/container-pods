@@ -1,4 +1,5 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
   PodReplacedError,
@@ -22,6 +23,8 @@ import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 
 interface Options extends Scope {
+  /** Bind a combined total at creation. Omission leaves the pod ineligible for memory updates. */
+  memorySwap?: MemorySwap;
   /** Preserve image defaults or replace both command vectors. */
   command: 'image' | readonly string[];
   /** Graceful signal persisted with the container. */
@@ -114,6 +117,7 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
 export function dockerLifecycle(input: Options): Methods & ReturnType<typeof dockerScope> {
   const { connection, base, authorize: grant } = bindScope(input);
   const scope = dockerScope(input);
+  const memorySwap = Object.hasOwn(input, 'memorySwap') ? swapOption(input) : undefined;
   const argv = command(option(input, 'command')),
     signal = option(input, 'stopSignal'),
     timeout = seconds(option(input, 'timeoutSeconds'));
@@ -189,7 +193,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', undefined, { image, argv, signal });
+    return write(name, 'create', undefined, { image, argv, signal, memorySwap });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
