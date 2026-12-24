@@ -117,6 +117,7 @@ it
   await new Promise<void>((resolve) => server.listen(socket, resolve));
   try {
     const local = createLocalExec();
+    let receipt: unknown;
     const driver = dockerLifecycle({
       python,
       socket,
@@ -131,27 +132,38 @@ it
       timeoutSeconds: 1,
       canStart: () => true,
       // Substitute the peer check and optionally delay delivery after verification.
-      exec: (req) =>
-        local({
+      exec: async (req) => {
+        const result = await local({
           ...req,
           args:
             req.args?.map((a) =>
               a
                 .replace('            verify_peer(client)', '            pass')
                 .replace(
-                  "return dict(phase='verified'",
+                  'signal.setitimer(signal.ITIMER_REAL,0)',
                   scenario === 'verified before pause'
-                    ? "time.sleep(1.5); return dict(phase='verified'"
-                    : "return dict(phase='verified'",
+                    ? 'time.sleep(1.5); signal.setitimer(signal.ITIMER_REAL,0)'
+                    : 'signal.setitimer(signal.ITIMER_REAL,0)',
                 ),
             ) ?? [],
-        }),
+        });
+        receipt = JSON.parse(
+          Buffer.from(result.stdoutBytes ?? [])
+            .subarray(4)
+            .toString(),
+        );
+        return result;
+      },
     });
     if (scenario.startsWith('delete')) {
       const refused = scenario === 'delete running';
       await expect(driver.remove('pod')).rejects.toMatchObject({
         outcome: refused ? 'not-applied' : 'indeterminate',
       });
+      if (!refused)
+        expect(receipt).toMatchObject({
+          result: { phase: scenario === 'delete lost' ? 'sent' : 'acknowledged' },
+        });
       expect(verifiedDelete).toBe(scenario === 'delete unverified');
       expect(writes).toEqual(
         refused ? [] : ['DELETE /v1.47/containers/' + id + '?force=false&v=false'],

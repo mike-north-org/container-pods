@@ -168,3 +168,20 @@ it('does not let contradictory replacement fields prove a preflight refusal', as
     outcome: 'indeterminate',
   });
 });
+it('classifies executor rejection after submitting DELETE as uncertain without retry', async () => {
+  const exec = vi.fn<(request: ExecRequest) => Promise<never>>(() =>
+    Promise.reject(Error('lost helper response')),
+  );
+  await expect(dockerLifecycle({ ...config, exec }).remove('pod')).rejects.toMatchObject({
+    outcome: 'indeterminate',
+    cause: expect.any(DockerTransportError) as unknown,
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+  expect(
+    JSON.parse(
+      Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '')
+        .subarray(4)
+        .toString(),
+    ),
+  ).toMatchObject({ action: 'lifecycle', verb: 'remove' });
+});

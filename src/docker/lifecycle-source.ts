@@ -139,15 +139,21 @@ def graceful(endpoint,ident,labels):
     mutate(endpoint,b'POST')
     while time.monotonic()<deadline:
         status = inspect(ident,labels)['State']['Status']
-        if time.monotonic()>=deadline:
-            break
         if status=='exited':
-            # Grace bounds exit evidence only. Preserve the original management
-            # budget for lock release and receipt delivery.
-            if duration < remaining:
-                signal.setitimer(signal.ITIMER_REAL,0)
-                signal.signal(signal.SIGALRM,signal.SIG_DFL)
-                signal.setitimer(signal.ITIMER_REAL,max(0.000001,began+remaining-time.monotonic()))
+            # Accept timely evidence and retire the grace alarm atomically.
+            # Disarming alone leaves a signal queued during this window.
+            previous = signal.pthread_sigmask(signal.SIG_BLOCK,{signal.SIGALRM})
+            try:
+                if time.monotonic()>=deadline:
+                    raise GraceExpired()
+                if duration < remaining:
+                    signal.setitimer(signal.ITIMER_REAL,0)
+                    if signal.SIGALRM in signal.sigpending():
+                        signal.sigwait({signal.SIGALRM})
+                    signal.signal(signal.SIGALRM,signal.SIG_DFL)
+                    signal.setitimer(signal.ITIMER_REAL,max(0.000001,began+remaining-time.monotonic()))
+            finally:
+                signal.pthread_sigmask(signal.SIG_SETMASK,previous)
             return ident
         time.sleep(min(0.05,max(0,deadline-time.monotonic())))
     raise GraceExpired()
