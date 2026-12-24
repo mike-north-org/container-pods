@@ -1,7 +1,22 @@
-import { createLxdDriver } from 'container-pods';
+import {
+  createLxdDriver,
+  LxdInstanceNotFoundError,
+  LxdWrongInstanceTypeError,
+} from 'container-pods';
 import type { AmbientLxdConnection, Exec } from 'container-pods';
 
 declare const exec: Exec;
+const takesString = (_value: string): void => {};
+takesString(new LxdInstanceNotFoundError('example', 'project').project);
+takesString(new LxdWrongInstanceTypeError('example', 'project', 'virtual-machine').project);
+const unknownProject: undefined = new LxdInstanceNotFoundError('example', undefined).project;
+const unknownTypeProject: undefined = new LxdWrongInstanceTypeError(
+  'example',
+  undefined,
+  'virtual-machine',
+).project;
+void unknownProject;
+void unknownTypeProject;
 const ambient: AmbientLxdConnection = { kind: 'ambient-cli' };
 
 // Ambient selection is explicit and does not require a project.

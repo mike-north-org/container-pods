@@ -100,11 +100,11 @@ export class LxdInventoryError extends Error {
 }
 
 /** An exact instance exists but is not a container. */
-export class LxdWrongInstanceTypeError extends Error {
+export class LxdWrongInstanceTypeError<P extends string | undefined = string> extends Error {
   constructor(
     readonly instanceName: string,
     /** Project reported by the server, if known. */
-    readonly project: string | undefined,
+    readonly project: P,
     readonly actualType: string,
   ) {
     super(`LXD instance ${instanceName} is ${actualType}`);

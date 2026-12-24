@@ -95,11 +95,11 @@ function creationInput(config: Record<string, string> | undefined): string | und
 }
 
 /** A successful exact inventory observation found no instance. */
-export class LxdInstanceNotFoundError extends Error {
+export class LxdInstanceNotFoundError<P extends string | undefined = string> extends Error {
   constructor(
     readonly instanceName: string,
     /** Known project, or undefined when the ambient client did not report it. */
-    readonly project: string | undefined,
+    readonly project: P,
   ) {
     super(`LXD instance ${instanceName} not found`);
     this.name = 'LxdInstanceNotFoundError';
