@@ -72,9 +72,9 @@ it.skipIf(process.platform !== 'linux')(
     const scope = dockerScope({
       ...options(),
       socket,
+      stateDirectory: '/run/pod-private/state',
       namespace: 'fixture',
       daemonId: result.engine.id,
-      exclusive: false,
     });
     expect(await scope.list()).toEqual([]);
     expect(await scope.get('absent')).toBeUndefined();

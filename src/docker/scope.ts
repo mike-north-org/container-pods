@@ -5,15 +5,17 @@ import type { PodDriver, PodInfo } from '../pod-driver.js';
 import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
 
 /** Explicit node authority. The caller serializes lifecycle and fences uncertain writes. @internal */
-interface Scope extends DockerConnection {
+export interface Scope extends DockerConnection {
   /** Existing private directory shared by every writer. */
   stateDirectory: string;
   /** Logical partition of the daemon's physical names. */
   namespace: string;
   /** Expected identity from node inspection. */
   daemonId: string;
-  /** Attests exclusive management on a stable local Linux Engine. */
-  exclusive: boolean;
+  /** Trusted node executable for direct peer comparison. */
+  dockerd?: string;
+  /** Reassert local exclusive control and absence of unresolved writes for each dispatch. */
+  authorize?: (name: string) => false | { local: boolean; exclusive: boolean; quiescent: boolean };
 }
 
 function check(value: unknown): asserts value {
@@ -57,19 +59,36 @@ function pod(value: unknown, expected?: string): PodInfo {
   return { name, instanceId, rawStatus, status, metadata };
 }
 
+/** No current authority or node proof permits this operation. @internal */
+export class DockerUnsupportedError extends Error {}
+/** Publication may have completed. Observe and reconcile before granting another write. @internal */
+export class DockerIndeterminateError extends Error {}
+/** Require a fresh synchronous decision after any asynchronous admission. @internal */
+export function requireAuthority(authorize: Scope['authorize'], name: string, dockerd?: string) {
+  const grant = authorize?.(name);
+  if (
+    !dockerd ||
+    !grant ||
+    !['local', 'exclusive', 'quiescent'].every(
+      (key) => Object.getOwnPropertyDescriptor(grant, key)?.value === true,
+    )
+  )
+    throw new DockerUnsupportedError();
+}
+
 /** Bind immutable connection inputs before any observation or mutation. @internal */
-export function dockerScope(
-  input: Scope,
-): Pick<PodDriver, 'get' | 'list' | 'pendingOperations' | 'setMetadata'> {
+export function bindScope(input: Scope) {
   const namespace = option(input, 'namespace'),
     daemonId = option(input, 'daemonId'),
-    exclusive = option(input, 'exclusive');
+    authorize = Object.hasOwn(input, 'authorize')
+      ? (option(input, 'authorize') as Scope['authorize'])
+      : undefined;
   check(
     isPodName(namespace) &&
       typeof daemonId === 'string' &&
       daemonId.trim() &&
       !/\p{Cs}/u.test(daemonId) &&
-      typeof exclusive === 'boolean',
+      (authorize === undefined || typeof authorize === 'function'),
   );
   const connection = {
     python: nodePath(input, 'python'),
@@ -82,8 +101,20 @@ export function dockerScope(
     stateDirectory: nodePath(input, 'stateDirectory'),
     namespace,
     daemonId,
-    exclusive,
+    dockerd: Object.hasOwn(input, 'dockerd') ? nodePath(input, 'dockerd') : undefined,
   };
+  return { connection, base, authorize };
+}
+/**
+ * Inventory establishes identity under a shared, daemon-declared private root.
+ * Callers serialize lifecycle changes and protect that root and its stable locks.
+ * Negative pending evidence cannot clear an outstanding caller operation.
+ * @internal
+ */
+export function dockerScope(
+  input: Scope,
+): Pick<PodDriver, 'get' | 'list' | 'pendingOperations' | 'setMetadata'> {
+  const { connection, base, authorize } = bindScope(input);
   function run(action: string, name?: string, entries?: string[][]) {
     check(action === 'list' || isPodName(name));
     return dispatch(connection, { ...base, action, name, entries });
@@ -111,7 +142,7 @@ export function dockerScope(
     },
     async setMetadata(name, entries: unknown) {
       check(
-        exclusive &&
+        isPodName(name) &&
           typeof entries === 'object' &&
           entries !== null &&
           !types.isProxy(entries) &&
@@ -125,7 +156,13 @@ export function dockerScope(
         check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
         return [key, value];
       });
-      check((await run('metadata', name, pairs)) === true);
+      requireAuthority(authorize, name, base.dockerd);
+      const result = await run('metadata', name, pairs).catch(() => {
+        throw new DockerIndeterminateError();
+      });
+      if (result === 'unsupported') throw new DockerUnsupportedError();
+      if (result === 'failed') throw Error('Docker metadata preflight failed');
+      if (result !== true) throw new DockerIndeterminateError();
     },
   };
 }

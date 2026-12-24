@@ -3,7 +3,11 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
-import { dockerScope } from '../../src/docker/scope.js';
+import {
+  dockerScope,
+  DockerUnsupportedError,
+  DockerIndeterminateError,
+} from '../../src/docker/scope.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const config = {
@@ -13,7 +17,8 @@ const config = {
   stateDirectory: '/state',
   namespace: 'NS',
   daemonId: 'fixture',
-  exclusive: true,
+  dockerd: '/trusted/dockerd',
+  authorize: () => ({ local: true, exclusive: true, quiescent: true }),
 };
 const pod = {
   name: 'A',
@@ -69,7 +74,7 @@ it('rejects mismatched, truncated and duplicate observations', async () => {
 it('requires explicit authority and snapshots metadata before dispatch', async () => {
   const exec = fake(true);
   await expect(
-    dockerScope({ ...config, exec, exclusive: false }).setMetadata('A', {}),
+    dockerScope({ ...config, exec, authorize: () => false }).setMetadata('A', {}),
   ).rejects.toThrow();
   const scope = dockerScope({ ...config, exec });
   await expect(scope.pendingOperations('../A')).rejects.toThrow();
@@ -102,4 +107,17 @@ it.each([true, false])('reports complete pending observations (%s)', async (pend
 it('rejects ambiguous pending receipts', async () => {
   const scope = dockerScope({ ...config, exec: fake(null) });
   await expect(scope.pendingOperations('A')).rejects.toThrow();
+});
+it('requires new authority after lost publication evidence', async () => {
+  const exec = vi.fn(() => Promise.reject(Error('lost')));
+  let permitted = true;
+  const scope = dockerScope({
+    ...config,
+    exec,
+    authorize: () => ({ local: true, exclusive: true, quiescent: permitted }),
+  });
+  await expect(scope.setMetadata('A', {})).rejects.toBeInstanceOf(DockerIndeterminateError);
+  permitted = false;
+  await expect(scope.setMetadata('A', {})).rejects.toBeInstanceOf(DockerUnsupportedError);
+  expect(exec).toHaveBeenCalledTimes(1);
 });

@@ -107,7 +107,7 @@ export async function dispatch(
     readonly action?: string;
     readonly namespace?: string;
     readonly daemonId?: string;
-    readonly exclusive?: boolean;
+    readonly dockerd?: string | undefined;
     readonly name?: string | undefined;
     readonly entries?: string[][] | undefined;
     readonly operation: 'inspect' | 'scope';
@@ -136,7 +136,7 @@ export async function dispatch(
     action: request.action,
     namespace: request.namespace,
     daemonId: request.daemonId,
-    exclusive: request.exclusive,
+    dockerd: request.dockerd,
     name: request.name,
     entries: request.entries,
     stateDirectory: nodePath(request, 'stateDirectory'),

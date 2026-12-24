@@ -5,26 +5,67 @@ import { engineSource } from './engine-source.js';
 export const scopeSource =
   engineSource +
   String.raw`
-import fcntl, hashlib, tempfile
+import fcntl, hashlib, secrets, struct, time
+from urllib.parse import quote
 from contextlib import contextmanager
 
 require(request['operation']=='scope')
 action = request['action']
 namespace = request['namespace']
-engine = inspect_engine()
-require(engine['status']=='observed' and engine['id']==request['daemonId'])
 writing = action=='metadata'
-if writing:
-    require(request['exclusive'] is True and sys.platform=='linux')
-    require(engine['os']=='linux' and engine['cgroupVersion']=='2' and engine['runtime']=='runc')
-    require(type(engine['securityOptions']) is list)
-    require(all('rootless' not in item for item in engine['securityOptions']))
-    require('desktop' not in request['socket'].lower())
-
-# The caller supplies a stable private root outside guest reach. Reject aliases.
 root = request['stateDirectory']
-require(os.path.realpath(root, strict=True)==root)
-directory = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+peer = None
+directory = None
+
+def unsupported():
+    reply('unsupported')
+    sys.exit(0)
+
+def verify_peer(client):
+    # A pinned proc directory ceases to resolve exe on process death, even on PID reuse.
+    global peer
+    if not writing:
+        return
+    try:
+        require(sys.platform=='linux')
+        pid, uid, _ = struct.unpack('3i',client.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
+        require(pid>0 and uid==0)
+        if peer is None:
+            binary = request['dockerd']
+            require(os.path.basename(binary)=='dockerd')
+            trusted = os.stat(binary,follow_symlinks=False)
+            require(stat.S_ISREG(trusted.st_mode) and trusted.st_uid==0 and not trusted.st_mode & 0o022)
+            peer = (pid,os.open('/proc/'+str(pid),os.O_DIRECTORY|os.O_NOFOLLOW),trusted)
+        require(peer[0]==pid and os.path.samestat(peer[2],os.stat('exe',dir_fd=peer[1])))
+        for kind in ('user','pid'):
+            require(os.path.samestat(os.stat('/proc/self/ns/'+kind),os.stat('ns/'+kind,dir_fd=peer[1])))
+    except (OSError,AttributeError,ValueError,TypeError,KeyError):
+        unsupported()
+
+def verify_root(info):
+    # The operator publishes one path and filesystem identity in daemon configuration.
+    global directory
+    try:
+        if writing:
+            require(info['OSType']=='linux' and info['CgroupVersion']=='2' and info['DefaultRuntime']=='runc')
+            require('desktop' not in info['OperatingSystem'].lower())
+            require(type(info['SecurityOptions']) is list and all('rootless' not in x for x in info['SecurityOptions']))
+        flags = os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW
+        directory = os.open('/',flags)
+        for component in root[1:].split('/'):
+            parent = os.fstat(directory)
+            require(parent.st_uid in (0,os.geteuid()) and not parent.st_mode & 0o022)
+            child = os.open(component,flags,dir_fd=directory)
+            os.close(directory)
+            directory = child
+        private(directory, True)
+        st = os.fstat(directory)
+        key = 'org.container-pods.state='
+        require([v for v in info['Labels'] if v.startswith(key)]==
+                [key+str(st.st_dev)+':'+str(st.st_ino)+':'+root])
+    except (OSError,AttributeError,ValueError,TypeError,KeyError):
+        unsupported()
+
 def private(fd, folder=False):
     info = os.fstat(fd)
     require(info.st_uid==os.geteuid())
@@ -32,11 +73,12 @@ def private(fd, folder=False):
         require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode)==0o700)
     else:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600)
-private(directory, True)
+engine = inspect_engine()
+if engine['status']!='observed' or engine['id']!=request['daemonId']:
+    unsupported()
 partition = hashlib.sha256(engine['id'].encode()).hexdigest()
 
-# Readers never prepare state. A missing lock linearizes before the first
-# writer. Atomic replacement means even that reader cannot see partial bytes.
+# Readers that started without a lock must exclude first-writer overlap.
 @contextmanager
 def locked(name):
     key = partition+'.'+namespace.encode().hex()+'.'+name.encode().hex()
@@ -48,7 +90,11 @@ def locked(name):
     except FileNotFoundError:
         require(not writing)
         yield True
-        return
+        try:
+            os.stat(path,dir_fd=directory,follow_symlinks=False)
+        except FileNotFoundError:
+            return
+        raise ValueError()
     try:
         private(fd)
         try:
@@ -78,53 +124,88 @@ def overrides(path):
 def publish(path, data):
     # Only sibling replacement publishes. Neither a lost receipt nor a failed
     # directory sync authorizes replay or restoration of an older value.
-    fd, temp = tempfile.mkstemp(dir=root)
+    for sibling in os.listdir(directory):
+        if re.fullmatch(re.escape(path)+r'\.[a-f0-9]{32}\.tmp',sibling):
+            stale = os.open(sibling,os.O_RDONLY|os.O_NONBLOCK|os.O_NOFOLLOW,dir_fd=directory)
+            try:
+                private(stale)
+                os.unlink(sibling,dir_fd=directory)
+            finally:
+                os.close(stale)
+    temp = path+'.'+secrets.token_hex(16)+'.tmp'
+    fd = os.open(temp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o600,dir_fd=directory)
     try:
         with os.fdopen(fd,'wb') as stream:
             private(fd)
             stream.write(json.dumps(data,ensure_ascii=False).encode())
             stream.flush()
             os.fsync(fd)
-        os.replace(temp,path,dst_dir_fd=directory)
+        os.replace(temp,path,src_dir_fd=directory,dst_dir_fd=directory)
         temp = None
         os.fsync(directory)
     finally:
         if temp is not None:
-            os.unlink(temp)
+            os.unlink(temp,dir_fd=directory)
 
 prefix = '/cp.'+namespace+'.'
 label = 'org.container-pods.'
 
+def checked(item):
+    ident = item['Id']
+    labels = strings(item['Config']['Labels'])
+    name = labels[label+'name']
+    require(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',name))
+    require(item['Name']==prefix+name and labels[label+'namespace']==namespace)
+    require(labels[label+'schema']=='1' and re.fullmatch('[a-f0-9]{32}',labels[label+'generation']))
+    require(re.fullmatch('[a-f0-9]{64}',ident))
+    return name,(ident,labels)
+
+def summaries(filters):
+    encoded = quote(json.dumps(filters),safe='').encode()
+    return read_engine(b'/v1.47/containers/json?all=1&filters='+encoded)
+
 def inventory(target=None):
-    # Include stopped places and foreign collisions. Never interpret a regex
-    # filter or a partial ID match as proof of ownership or absence.
+    # Registered aliases are hints only. Canonical ownership comes from inspect.
+    claims = [label+'namespace='+namespace]
+    if target is not None:
+        try:
+            item = read_engine(b'/v1.47/containers/'+(prefix[1:]+target).encode()+b'/json')
+        except HttpError as error:
+            if error.args!=(404,):
+                raise
+            item = None
+        rows = summaries({'label':claims+[label+'name='+target]})
+        if item is None:
+            require(not rows)
+            return {}
+        name,selected = checked(item)
+        require(name==target and [row['Id'] for row in rows]==[selected[0]])
+        return {name:selected}
     found = {}
-    ids = set()
-    for row in read_engine(b'/v1.47/containers/json?all=1'):
-        names = row['Names']
-        require(type(names) is list and names and all(type(n) is str and n.startswith('/') for n in names))
-        labels = row['Labels']
-        labels = {} if labels is None else strings(labels)
-        physical = prefix+target if target else prefix
-        matches = [n for n in names if (n==physical if target else n.startswith(prefix))]
-        claimed = labels.get(label+'namespace')==namespace
-        if not matches and not (claimed and (not target or labels.get(label+'name')==target)):
-            continue
-        name = labels[label+'name']
-        require(claimed and matches==[prefix+name] and names[0]==prefix+name)
-        require(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',name))
-        require(labels[label+'schema']=='1' and re.fullmatch('[a-f0-9]{32}',labels[label+'generation']))
-        ident = row['Id']
-        require(re.fullmatch('[a-f0-9]{64}',ident) and ident not in ids and name not in found)
-        ids.add(ident)
-        found[name] = (ident,labels)
+    seen = set()
+    for filters in ({'label':claims},{'name':['^'+re.escape(prefix)]}):
+        for row in summaries(filters):
+            ident = row['Id']
+            require(re.fullmatch('[a-f0-9]{64}',ident))
+            if ident in seen:
+                continue
+            seen.add(ident)
+            item = read_engine(b'/v1.47/containers/'+ident.encode()+b'/json')
+            require(item['Id']==ident)
+            if 'name' in filters and not item['Name'].startswith(prefix):
+                continue
+            name,selected = checked(item)
+            require(name not in found)
+            found[name] = selected
     return found
 
-def observe(name, expected=None):
-    with locked(name) as acquired:
+def observe(name, expected=None, preflight=False):
+    from contextlib import nullcontext
+    with (nullcontext(True) if preflight else locked(name)) as acquired:
         if not acquired:
             return True
-        selected = inventory(name).get(name) if expected is None else expected
+        selected = inventory(name).get(name)
+        require(expected is None or selected==expected)
         if selected is None:
             require(not writing)
             return False if action=='pending' else None
@@ -145,6 +226,8 @@ def observe(name, expected=None):
         initial = strings(decode(labels[label+'metadata'].encode()))
         path = partition+'.'+ident+'.json'
         changes = overrides(path)
+        if preflight:
+            return selected
         if writing:
             changes.update(dict(request['entries']))
             publish(path, changes)
@@ -156,5 +239,12 @@ if action=='list':
     reply([observe(name, row) for name,row in inventory().items()])
 else:
     require(action in ('get','pending','metadata'))
-    reply(observe(request['name']))
+    expected = None
+    if writing:
+        try:
+            expected = observe(request['name'],preflight=True)
+        except Exception:
+            reply('failed')
+            sys.exit(0)
+    reply(observe(request['name'],expected))
 `;

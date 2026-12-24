@@ -133,6 +133,8 @@ def connected():
     client = socket.socket(socket.AF_UNIX,socket.SOCK_STREAM)
     try:
         client.connect(request['socket'])
+        if request['operation']=='scope':
+            verify_peer(client)
         return client
     except BaseException:
         client.close()
@@ -145,7 +147,7 @@ def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     client.sendall(method+b' '+path+b' HTTP/1.1\r\nHost: localhost\r\n'+headers+b'\r\n'+payload)
     if path==b'/version':
         return response(stream,reuse=True)
-    return response(stream,path==b'/v1.47/containers/json?all=1',expected)
+    return response(stream,path.startswith(b'/v1.47/containers/json?'),expected)
 
 def read_engine(path,method=b'GET',payload=b'',expected=200):
     with connected() as client, client.makefile('rb') as stream:
@@ -188,8 +190,8 @@ def inspect_engine():
                 client.setblocking(True)
             stage = 'info'
             info = exchange(client,stream,b'/v1.47/info')
-        if request['operation']=='scope' and request['action']=='metadata':
-            require(info['OperatingSystem'].strip() and 'desktop' not in info['OperatingSystem'].lower())
+        if request['operation']=='scope':
+            verify_root(info)
         require(info['ServerVersion'] == version['Version'])
         for key in ('ID', 'OSType', 'Architecture'):
             require(valid(info[key]))
