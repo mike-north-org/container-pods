@@ -10,6 +10,24 @@ import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 import { classifyInvocation } from '../../src/invocation-boundary.js';
 
+it('reports an operation timeout using fixed wording and retains provider detail', async () => {
+  const diagnostic = 'context deadline exceeded: provider detail';
+  await expect(
+    waitLxdOperation(
+      () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 200 OK\r\n\r\n${JSON.stringify({ metadata: { status_code: 400, err: diagnostic } })}`,
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+    ),
+  ).rejects.toMatchObject({ message: 'LXD operation timed out', providerDiagnostic: diagnostic });
+});
+
 it('classifies a lost HTTP write reply at the public invocation boundary', async () => {
   const cause = new Error('provider-sentinel-42');
   const failure: unknown = await classifyInvocation('fixture.write', () =>

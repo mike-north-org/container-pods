@@ -211,7 +211,10 @@ describe('LXD targeting and aliases', () => {
     });
     expect(unguardedDelete.exitCode).not.toBe(0);
     expect(unguardedDelete.stderr).toMatch(/unknown flag.*request/i);
-    await expect(driver.remove(aliasName)).rejects.toThrow(/instance is running/i);
+    await expect(driver.remove(aliasName)).rejects.toMatchObject({
+      outcome: 'failed',
+      providerDiagnostic: expect.stringMatching(/instance is running/i) as string,
+    });
     expect((await driver.get(aliasName))?.status).toBe('running');
     await driver.forceStop(aliasName);
     expect((await driver.get(aliasName))?.status).toBe('stopped');

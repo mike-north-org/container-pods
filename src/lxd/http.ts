@@ -17,7 +17,12 @@ export class LxdCompletedOperationError extends Error {
   /** Untrusted daemon operation detail, which may contain submitted configuration. */
   readonly providerDiagnostic: unknown;
   constructor(diagnostic: unknown) {
-    super('LXD operation failed');
+    super(
+      typeof diagnostic === 'string' &&
+        /\b(?:timed?\s*out|timeout|deadline exceeded)\b/i.test(diagnostic)
+        ? 'LXD operation timed out'
+        : 'LXD operation failed',
+    );
     this.providerDiagnostic = diagnostic;
   }
 }
