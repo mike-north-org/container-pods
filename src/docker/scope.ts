@@ -119,8 +119,8 @@ export function requireAuthority(authorize: Scope['authorize'], name: string, do
   if (
     !dockerd ||
     !grant ||
-    !['local', 'exclusive', 'quiescent'].every(
-      (key) => Object.getOwnPropertyDescriptor(grant, key)?.value === true,
+    !['local', 'exclusive', 'quiescent'].every((key) =>
+      observeInput(() => Object.getOwnPropertyDescriptor(grant, key)?.value === true),
     )
   )
     throw markLibraryError(new DockerUnsupportedError());

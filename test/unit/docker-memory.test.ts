@@ -112,21 +112,33 @@ it('accepts a diagnostic only alongside a possible rejected update', async () =>
   }
 });
 
-it('preserves authorization errors privately before dispatch', async () => {
-  const cause = new Error('caller detail');
-  const exec = vi.fn(() => Promise.reject(cause));
-  const apply = dockerApply({
-    ...config,
-    exec,
-    authorize: () => {
-      throw cause;
-    },
-  });
-  const error: unknown = await apply('pod', request(64 * mib)).catch((reason: unknown) => reason);
-  expect(error).toMatchObject({ outcome: 'not-applied' });
-  expect((error as Error).cause).toBe(cause);
-  expect(
-    [inspect(error), JSON.stringify(error), String(error), (error as Error).stack].join(''),
-  ).not.toContain('caller detail');
-  expect(exec).not.toHaveBeenCalled();
-});
+it.each(['callback', 'descriptor'])(
+  'preserves authorization errors privately before dispatch at %s',
+  async (point) => {
+    const cause = new Error('caller detail');
+    const exec = vi.fn(() => Promise.reject(cause));
+    const apply = dockerApply({
+      ...config,
+      exec,
+      authorize: () => {
+        if (point === 'descriptor')
+          return new Proxy(
+            { exclusive: true, local: true, quiescent: true },
+            {
+              getOwnPropertyDescriptor() {
+                throw cause;
+              },
+            },
+          );
+        throw cause;
+      },
+    });
+    const error: unknown = await apply('pod', request(64 * mib)).catch((reason: unknown) => reason);
+    expect(error).toMatchObject({ outcome: 'not-applied' });
+    expect((error as Error).cause).toBe(cause);
+    expect(
+      [inspect(error), JSON.stringify(error), String(error), (error as Error).stack].join(''),
+    ).not.toContain('caller detail');
+    expect(exec).not.toHaveBeenCalled();
+  },
+);
