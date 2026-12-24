@@ -56,7 +56,8 @@ require(request['protocol']==1 and request['operation']=='inspect')
 class HttpError(Exception):
     """Expose only the validated final status."""
 
-def response(stream, array=False, expected=200):
+def response(stream, array=False, expected=200, reuse=False):
+    closing = False
     remaining = LIMIT
     def line():
         nonlocal remaining
@@ -89,11 +90,15 @@ def response(stream, array=False, expected=200):
             if key in (b'content-length',b'transfer-encoding',b'content-type',b'connection'):
                 require(key not in headers)
                 headers[key] = value.strip(b' \t').lower()
+        closing |= any(token.strip()==b'close' for token in headers.get(b'connection',b'').split(b','))
         length = headers.get(b'content-length')
         coding = headers.get(b'transfer-encoding')
         if code>=200:
             break
         require(code!=101 and length is None and coding is None)
+    # RFC 9112 section 6.3: a 304 length describes the selected representation.
+    if code==304:
+        raise HttpError(code)
     if code==204:
         require(length is None and coding is None)
         if expected==204:
@@ -116,6 +121,7 @@ def response(stream, array=False, expected=200):
     if code!=expected:
         raise HttpError(code)
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
+    require(not (reuse and closing))
     return decode(body)
 
 def connected():
@@ -132,6 +138,8 @@ def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     if method!=b'GET':
         headers = b'Content-Type: application/json\r\nContent-Length: '+str(len(payload)).encode()+b'\r\n'
     client.sendall(method+b' '+path+b' HTTP/1.1\r\nHost: localhost\r\n'+headers+b'\r\n'+payload)
+    if path==b'/version':
+        return response(stream,reuse=True)
     return response(stream,path==b'/v1.47/containers/json?all=1',expected)
 
 def valid(value):
@@ -153,6 +161,20 @@ def inspect_engine():
             if not api(minimum) <= (1, 47) <= api(maximum):
                 return dict(status='unavailable', stage=stage, reason='unsupported-api',
                             minimumApi=minimum, maximumApi=maximum)
+            # No pipelining: preexisting bytes cannot answer the next request.
+            # BufferedReader.peek also probes the socket, so never let it wait.
+            client.setblocking(False)
+            try:
+                require(not stream.peek(1))
+                try:
+                    client.recv(1,socket.MSG_PEEK)
+                except BlockingIOError:
+                    pass
+                else:
+                    # Either a queued byte or EOF prevents reuse.
+                    raise ValueError()
+            finally:
+                client.setblocking(True)
             stage = 'info'
             info = exchange(client,stream,b'/v1.47/info')
         require(info['ServerVersion'] == version['Version'])

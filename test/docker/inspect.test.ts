@@ -210,7 +210,11 @@ it.each([
       'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n' +
       body,
   ),
-  'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n',
+  'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nTransfer-Encoding: chunked\r\n\r\n' +
+    Buffer.byteLength(info).toString(16) +
+    '\r\n' +
+    info +
+    '\r\n',
 ])('rejects malformed or inconsistent daemon evidence %#', async (reply) => {
   const { result } = await scripted([version, reply]);
   expect(result).toMatchObject({
@@ -348,3 +352,22 @@ it.each([true, false])(
     });
   },
 );
+it.each([
+  version + response(info),
+  version.replace('Content-Type:', 'Connection: keep-alive, ClOsE\r\nContent-Type:'),
+])('refuses reuse before sending info %#', async (first) => {
+  const { result, paths } = await scripted([first, response(info)]);
+  expect(paths).toEqual(['GET /version HTTP/1.1']);
+  expect(result).toMatchObject({ engine: { status: 'unavailable' } });
+});
+
+it('treats 304 representation length as metadata on a persistent connection', async () => {
+  const { result } = await scripted(
+    ['HTTP/1.1 304 Not Modified\r\nContent-Length: 1000\r\n\r\n'],
+    2000,
+    true,
+  );
+  expect(result).toMatchObject({
+    engine: { status: 'unavailable', reason: 'http', httpStatus: 304 },
+  });
+});

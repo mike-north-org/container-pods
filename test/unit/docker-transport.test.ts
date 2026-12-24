@@ -5,6 +5,7 @@
  */
 import { expect, it, vi } from 'vitest';
 
+import { dispatch } from '../../src/docker/transport.js';
 import { inspectDockerNode } from '../../src/docker/inspect.js';
 import type { ExecRequest, ExecResult } from '../../src/exec.js';
 
@@ -227,4 +228,30 @@ it('limits control frames in both directions', async () => {
   ).rejects.toThrow();
   expect(exec).not.toHaveBeenCalled();
   await expect(inspectDockerNode({ ...options, exec })).rejects.toThrow();
+});
+it('keeps connection authority out of wider dispatch requests', async () => {
+  const request = {
+    operation: 'inspect' as const,
+    stateDirectory: options.stateDirectory,
+    protocol: 2,
+    socket: '/other',
+    timeoutMs: 1,
+  };
+  await dispatch(
+    {
+      ...options,
+      exec: (call) => {
+        if (!(call.stdin instanceof Uint8Array)) throw Error('Expected frame');
+        expect(JSON.parse(Buffer.from(call.stdin).subarray(4).toString())).toEqual({
+          operation: 'inspect',
+          stateDirectory: options.stateDirectory,
+          protocol: 1,
+          socket: options.socket,
+          timeoutMs: options.timeoutMs,
+        });
+        return Promise.resolve(receipt(observation));
+      },
+    },
+    request,
+  );
 });

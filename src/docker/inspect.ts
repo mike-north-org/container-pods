@@ -64,7 +64,7 @@ export type DockerNodeInspection =
       readonly host: string;
       /** Executor machine architecture. */
       readonly architecture: string;
-      /** Host-visible unified controllers, null when unavailable. */
+      /** Host-visible unified controllers, null when unavailable. The node administrator is trusted to preserve the cgroup v2 mount and avoid substituting another controller file via a bind mount. */
       readonly controllers: readonly string[] | null;
       /** Observed state path without a write test. */
       readonly state: Directory;
@@ -164,7 +164,12 @@ function engine(value: unknown): value is Engine | Unavailable {
   );
 }
 
-/** A successful read describes the node, never authorizes a subsequent operation. @internal */
+/**
+ * A successful read describes the node, never authorizes a subsequent operation.
+ * State inspection may return unknown on macOS when a search-only ancestor
+ * permits traversal but cannot be opened for reading during the no-follow walk.
+ * @internal
+ */
 export async function inspectDockerNode(
   input: DockerInspectionOptions,
 ): Promise<DockerNodeInspection> {
