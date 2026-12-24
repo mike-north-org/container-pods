@@ -22,3 +22,5 @@ Library-created error messages use fixed wording and identifiers. Provider outpu
 | updateGuest                                 | Inspect the returned per-step and transport evidence and observe the affected guest files, services, or command effects.                                                                                                                                                                                                                                                                               |
 
 Observations can be incomplete or race another actor; callers must serialize changes and decide how to proceed. For bare lock errors, inspect the named lock artifact and confirm its holder is gone before considering recovery. A stale artifact alone does not establish whether the preceding operation changed state.
+
+For Docker lifecycle changes, compare `get` identity and state and check `pendingOperations` before granting further authority. These observations do not establish whether an uncertain restart completed; a guest incarnation marker captured before the call may provide additional evidence.

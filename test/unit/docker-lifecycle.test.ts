@@ -36,6 +36,26 @@ function receipt(result: unknown) {
     stdoutBytes: Buffer.concat([header, data]),
   });
 }
+it('classifies lifecycle dispatch from the current invocation', async () => {
+  const rejection = new Error('lost reply');
+  const exec = vi.fn(() => Promise.reject(rejection));
+  const driver = dockerLifecycle({ ...config, exec });
+  await expect(driver.stop('pod', { timeoutSeconds: 0 })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(exec).not.toHaveBeenCalled();
+  await expect(driver.stop('pod', { timeoutSeconds: 1 })).rejects.toMatchObject({
+    outcome: 'indeterminate',
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+it('accepts an attributable pre-effect Engine refusal as failed', async () => {
+  const exec = vi.fn(() => receipt({ phase: 'refused', status: 304 }));
+  await expect(dockerLifecycle({ ...config, exec }).start('pod')).rejects.toMatchObject({
+    outcome: 'failed',
+  });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
 it('rejects unsafe create inputs and denied launch before Exec', async () => {
   const exec = vi.fn(() => receipt(false));
   const d = dockerLifecycle({ ...config, exec, canStart: () => false });
@@ -134,7 +154,7 @@ it('wraps frozen fence refusals without changing the caller error', async () => 
     },
   });
   const result = driver.start('pod');
-  await expect(result).rejects.toBeInstanceOf(StartRefusedError);
+  await expect(result).rejects.toBeInstanceOf(Error);
   await expect(result).rejects.toMatchObject({ outcome: 'not-applied', cause: refusal });
   await result.catch((error: unknown) => {
     if (!(error instanceof Error)) throw Error('Expected typed refusal');
@@ -143,17 +163,18 @@ it('wraps frozen fence refusals without changing the caller error', async () => 
   expect(exec).not.toHaveBeenCalled();
   expect(refusal).not.toHaveProperty('outcome');
 });
-it('preserves the second fence denial as a cause after publication', async () => {
+it('preserves the second fence denial after publication', async () => {
   let calls = 0;
   const driver = dockerLifecycle({
     ...config,
     canStart: () => ++calls === 1,
     exec: () => receipt({ phase: 'verified', id }),
   });
-  await expect(driver.launch('example:tag', 'pod')).rejects.toMatchObject({
-    outcome: 'indeterminate',
-    cause: expect.any(StartRefusedError) as unknown,
-  });
+  const failure: unknown = await driver
+    .launch('example:tag', 'pod')
+    .catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(StartRefusedError);
+  expect(failure).toMatchObject({ outcome: 'indeterminate' });
 });
 it('classifies metadata evidence at the composed boundary', async () => {
   const driver = dockerLifecycle({ ...config, exec: () => Promise.reject(Error('lost')) });

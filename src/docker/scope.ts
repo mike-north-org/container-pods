@@ -3,6 +3,7 @@ import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import type { PodDriver, PodInfo } from '../pod-driver.js';
 import { dispatch, nodePath, option, type DockerConnection } from './transport.js';
+import { markLibraryError } from '../error-ownership.js';
 
 /** Explicit node authority. The caller serializes lifecycle and fences uncertain writes. @internal */
 export interface Scope extends DockerConnection {
@@ -79,7 +80,7 @@ export function requireAuthority(authorize: Scope['authorize'], name: string, do
       (key) => Object.getOwnPropertyDescriptor(grant, key)?.value === true,
     )
   )
-    throw new DockerUnsupportedError();
+    throw markLibraryError(new DockerUnsupportedError());
 }
 
 /** Bind immutable connection inputs before any observation or mutation. @internal */
@@ -165,13 +166,14 @@ export function dockerScope(
       });
       requireAuthority(authorize, name, base.dockerd);
       const result = await run('metadata', name, pairs).catch((error: unknown) => {
-        // Dispatch wraps executor failures. A frame size rejection precedes Exec.
         if (error instanceof RangeError) throw error;
-        throw new DockerIndeterminateError();
+        throw markLibraryError(
+          new DockerIndeterminateError('Docker metadata outcome is uncertain', { cause: error }),
+        );
       });
-      if (result === 'unsupported') throw new DockerUnsupportedError();
+      if (result === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
       if (result === 'failed') throw Error('Docker metadata preflight failed');
-      if (result !== true) throw new DockerIndeterminateError();
+      if (result !== true) throw markLibraryError(new DockerIndeterminateError());
     },
   };
 }

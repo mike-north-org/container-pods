@@ -18,6 +18,8 @@ import {
   type Scope,
 } from './scope.js';
 import { dispatch, option, DockerTransportError } from './transport.js';
+import { structuredRefusal, wrapMutation } from '../invocation-boundary.js';
+import { markLibraryError } from '../error-ownership.js';
 
 interface Options extends Scope {
   /** Preserve image defaults or replace both command vectors. */
@@ -88,37 +90,16 @@ function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 /** Keep shared fence and replacement error identities for callers using instanceof. */
-function mutation<A extends unknown[]>(perform: (...args: A) => Promise<void>) {
-  return async (...args: A) => {
-    try {
-      await perform(...args);
-    } catch (error) {
-      if (error instanceof DockerIndeterminateError)
-        throw Object.assign(new DockerIndeterminateError(error.message, { cause: error }), {
-          outcome: 'indeterminate' as const,
-        });
-      if (error instanceof DockerMutationError) throw error;
-      if (
-        error instanceof PodReplacedError ||
-        error instanceof StartRefusedError ||
-        error instanceof DockerUnsupportedError
-      ) {
-        // Fences may throw frozen or shared errors. Only classify a fresh wrapper.
-        const wrapper =
-          error instanceof PodReplacedError
-            ? new PodReplacedError(error.expectedInstanceId, error.actualInstanceId)
-            : error instanceof StartRefusedError
-              ? new StartRefusedError('')
-              : new DockerUnsupportedError(error.message);
-        throw Object.assign(wrapper, {
-          message: error.message,
-          cause: error,
-          outcome: 'not-applied' as const,
-        });
-      }
-      throw new DockerMutationError('not-applied', error);
-    }
-  };
+function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Promise<void>) {
+  return wrapMutation(
+    `docker.${name}`,
+    (_boundary, ...args: A) => perform(...args),
+    (error): error is Error =>
+      error instanceof StartRefusedError ||
+      error instanceof PodReplacedError ||
+      error instanceof DockerUnsupportedError ||
+      error instanceof DockerIndeterminateError,
+  );
 }
 /**
  * Full-ID addressing requires caller serialization and stable socket and state
@@ -152,58 +133,42 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     const allowed: unknown = identity
       ? await identity(id === undefined ? { name } : { name, instanceId: id })
       : await legacy(name);
-    if (allowed !== true) throw new StartRefusedError(name);
+    if (allowed !== true) throw markLibraryError(new StartRefusedError(name));
   }
   async function write(name: string, verb: string, id?: string, extra: object = {}) {
     authorize(name);
     requireAuthority(grant, name, base.dockerd);
     const request = { ...base, action: 'lifecycle', name, verb, expected: id, ...extra };
-    const result = await dispatch(connection, request).catch((error: unknown) => {
-      throw new DockerMutationError(
-        error instanceof DockerTransportError ? 'indeterminate' : 'not-applied',
-        error,
-      );
-    });
+    const result = await dispatch(connection, request);
     // An invalid receipt provides no evidence about whether the write ran.
     if (typeof result === 'object' && result !== null && Object.hasOwn(result, 'phase')) {
       const receipt = result as Record<string, unknown>;
       const phase = receipt.phase;
-      if (Object.keys(receipt).length !== 2)
-        throw new DockerMutationError('indeterminate', new DockerTransportError());
+      if (Object.keys(receipt).length !== 2) throw new DockerTransportError();
       if (phase === 'verified' && canonical(receipt.id) && (id === undefined || receipt.id === id))
         return receipt.id;
       if (phase === 'preflight') {
         if (Object.hasOwn(receipt, 'replaced')) {
           const actual = receipt.replaced;
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
-            throw new PodReplacedError(id, actual ?? undefined);
+            throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
         } else {
           if (receipt.reason === 'pending-exec')
-            throw new DockerMutationError(
-              'not-applied',
-              Error('Pending Docker exec'),
-              'pending-exec',
-            );
-          if (receipt.reason === 'unsupported') throw new DockerUnsupportedError();
+            throw Error('Pending Docker exec');
+          if (receipt.reason === 'unsupported')
+            throw markLibraryError(new DockerUnsupportedError());
           if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')
-            throw new DockerMutationError('indeterminate', new DockerTransportError());
-          throw new DockerMutationError(
-            'not-applied',
-            Error('Docker lifecycle preflight rejected'),
-          );
+            throw new DockerTransportError();
+          throw Error('Docker lifecycle preflight rejected');
         }
       }
       if (phase === 'refused' && verb === 'start' && receipt.status === 304)
-        throw new DockerMutationError('failed', Error('Engine reported already started'));
+        throw structuredRefusal(Error('Engine reported already started'));
       if (phase === 'sent' || phase === 'acknowledged') {
-        throw new DockerMutationError(
-          'indeterminate',
-          Error('Docker mutation ' + phase),
-          receipt.reason === 'timeout' ? 'timeout' : 'operation',
-        );
+        throw Error('Docker mutation did not complete');
       }
     }
-    throw new DockerMutationError('indeterminate', new DockerTransportError());
+    throw new DockerTransportError();
   }
   async function create(image: string, name: string) {
     check(
@@ -224,18 +189,14 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     const observed = await dispatch(connection, { ...base, action: 'identity', name });
     check(observed === null || canonical(observed));
     const actual = observed ?? undefined;
-    if (id !== undefined && actual !== id) throw new PodReplacedError(id, actual);
+    if (id !== undefined && actual !== id) throw markLibraryError(new PodReplacedError(id, actual));
     check(actual);
     await fence(name, actual);
     return write(name, verb, actual, { timeout });
   }
   /** Once the first write succeeds, even a local refusal leaves a partial effect. */
   async function finish(name: string, id: string) {
-    try {
-      await admit(name, 'start', id);
-    } catch (error) {
-      throw new DockerMutationError('indeterminate', error);
-    }
+    await admit(name, 'start', id);
   }
   const methods: Methods = {
     async create(image, name) {
@@ -274,16 +235,16 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   };
   return {
     ...scope,
-    setMetadata: mutation(scope.setMetadata),
-    create: mutation(methods.create),
-    launch: mutation(methods.launch),
-    start: mutation(methods.start),
-    restart: mutation(methods.restart),
-    resume: mutation(methods.resume),
-    stop: mutation(methods.stop),
-    pause: mutation(methods.pause),
-    forceStop: mutation(methods.forceStop),
-    remove: mutation(methods.remove),
-    forceRemove: mutation(methods.forceRemove),
+    setMetadata: mutation('setMetadata', scope.setMetadata),
+    create: mutation('create', methods.create),
+    launch: mutation('launch', methods.launch),
+    start: mutation('start', methods.start),
+    restart: mutation('restart', methods.restart),
+    resume: mutation('resume', methods.resume),
+    stop: mutation('stop', methods.stop),
+    pause: mutation('pause', methods.pause),
+    forceStop: mutation('forceStop', methods.forceStop),
+    remove: mutation('remove', methods.remove),
+    forceRemove: mutation('forceRemove', methods.forceRemove),
   };
 }

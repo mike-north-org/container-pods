@@ -36,7 +36,9 @@ it('retains the exact executor rejection after a creation deadline', async () =>
           stderr: '',
         });
       deadline.abort(reason);
-      return Promise.reject(request.signal?.reason);
+      const rejection: unknown = request.signal?.reason;
+      if (!(rejection instanceof Error)) throw Error('Expected deadline reason');
+      return Promise.reject(rejection);
     };
     const driver = createLxdDriver({
       exec,
