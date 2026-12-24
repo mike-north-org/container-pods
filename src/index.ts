@@ -92,6 +92,7 @@ export type { BareInspection, BareInspectOptions, BareObservation } from './bare
 export {
   BareAdmissionError,
   BareDrainRefusedError,
+  BareQuarantineError,
   BareExecutorError,
   BareJournalError,
   BareLockError,

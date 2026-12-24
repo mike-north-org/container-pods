@@ -5,7 +5,12 @@ import { posix } from 'node:path';
 import { invokeExec, type Exec, type ExecRequest } from '../exec.js';
 import { PodReplacedError } from '../pod-driver.js';
 import { runBareCommand, runBarePython } from './command.js';
-import { BareDrainRefusedError, BareJournalError, BareLockError } from './error.js';
+import {
+  BareDrainRefusedError,
+  BareJournalError,
+  BareLockError,
+  BareQuarantineError,
+} from './error.js';
 import { filesystem } from './filesystem-source.js';
 import { parseProviderJson, providerError, withProviderDiagnostic } from '../mutation-error.js';
 import { dispatchMutation, observeExecutor, preEffectRefusal } from '../invocation-boundary.js';
@@ -100,6 +105,14 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
     holder?: string,
   ): Promise<string> => {
     const result = await node(filesystem, operation, name, operands, stdin, holder);
+    if (
+      operation === 'remove' &&
+      result.exitCode === 4 &&
+      result.stdout.startsWith('quarantine-error:')
+    ) {
+      const path: unknown = parseProviderJson(result.stdout.slice('quarantine-error:'.length));
+      if (typeof path === 'string') throw markLibraryError(new BareQuarantineError(path));
+    }
     if (operation === 'remove' && result.exitCode === 3) {
       if (result.stdout.startsWith('drain-refused:')) {
         const value: unknown = parseProviderJson(result.stdout.slice('drain-refused:'.length));

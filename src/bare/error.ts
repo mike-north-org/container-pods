@@ -1,6 +1,17 @@
 /** Failures specific to bare provider admission and unsupported operations. */
 import type { ExecResult } from '../exec.js';
 
+/** A workspace could not be restored after a removal observation. */
+export class BareQuarantineError extends Error {
+  /** Node path retaining the quarantined workspace. */
+  readonly path: string;
+  constructor(path: string) {
+    super(`Bare workspace restoration requires attention: ${path}`);
+    this.name = 'BareQuarantineError';
+    this.path = path;
+  }
+}
+
 /** Removal could not establish that the bare workspace has no attributable processes. */
 export class BareDrainRefusedError extends Error {
   /** Whether live processes were observed or observation was unavailable. */

@@ -136,6 +136,8 @@ def recorded_processes(state):
         except PermissionError:
             return None
         try:
+            if platform == 'linux' and linux_process_status(pid)[1] == 'Z':
+                continue
             if process_start(pid) == item['start']:
                 live.add(pid)
         except (OSError, ValueError):
@@ -148,6 +150,16 @@ def recorded_processes(state):
             return None
     return live
 
+def linux_process_status(pid):
+    """Read real credentials and process state from the kernel status record."""
+    with open('/proc/' + str(pid) + '/status', encoding='ascii') as stream:
+        lines = stream.read().splitlines()
+    uids = [line.split()[1:] for line in lines if line.startswith('Uid:')]
+    states = [line.split()[1:] for line in lines if line.startswith('State:')]
+    if len(uids) != 1 or len(uids[0]) != 4 or not uids[0][0].isdigit() or len(states) != 1 or not states[0]:
+        raise ValueError('Invalid process status')
+    return int(uids[0][0]), states[0][0]
+
 def linux_workspace_processes(workspace):
     """Observe workspace working directories visible in the process filesystem."""
     live = set()
@@ -156,14 +168,15 @@ def linux_workspace_processes(workspace):
         if not name.isdigit():
             continue
         try:
-            if os.stat('/proc/' + name).st_uid != os.geteuid():
+            uid, state = linux_process_status(int(name))
+            if uid != os.geteuid() or state == 'Z':
                 continue
             target = os.readlink('/proc/' + name + '/cwd')
         except FileNotFoundError:
             if not os.path.exists('/proc/' + name):
                 continue
             return None
-        except OSError:
+        except (OSError, ValueError, UnicodeError):
             return None
         if target == base or target.startswith(base + '/'):
             live.add(int(name))
@@ -196,17 +209,16 @@ def macos_workspace_processes(workspace):
         return None
     return live
 
-def observe_drain(state):
+def observe_drain(state, workspace=None):
     """Combine recorded incarnations and visible workspace working directories."""
     try:
         recorded = recorded_processes(state)
-        workspace = os.path.join(pod, 'workspace')
+        if workspace is None:
+            workspace = os.path.join(pod, 'workspace')
         try:
             observed = linux_workspace_processes(workspace) if platform == 'linux' else macos_workspace_processes(workspace)
         except (OSError, ValueError):
             observed = None
-        if recorded or observed:
-            return {'status': 'not-drained', 'pids': sorted((recorded or set()) | (observed or set()))}
         if recorded is None or observed is None:
             return {'status': 'undetermined', 'reason': 'Process inspection unavailable or incomplete'}
         pids = sorted(recorded | observed)
@@ -364,6 +376,7 @@ def owned_stage(expected=None):
 
 def clean_stage():
     """Recover only the verified payload and its reserved control entries."""
+    recover_quarantine()
     if entry(journal) is None:
         return
     stage, payload, kind, proof = owned_stage()
@@ -380,6 +393,44 @@ def clean_stage():
             write_exclusive(marker, proof.encode('ascii'))
             raise
     os.unlink(journal)
+
+def recover_quarantine():
+    """Restore an interrupted removal only when the recorded workspace identity matches."""
+    marker = os.path.join(pod, '.remove-journal')
+    if entry(marker) is None:
+        return
+    try:
+        record = json.loads(read_private(marker))
+        if (not isinstance(record, dict)
+            or set(record) not in ({'token', 'identity'}, {'token', 'identity', 'deleting'})
+            or ('deleting' in record and record['deleting'] is not True)
+            or not isinstance(record['identity'], list) or len(record['identity']) != 2
+            or any(type(value) is not int for value in record['identity'])):
+            raise ValueError('Invalid quarantine record')
+        token = record['token']
+        if str(UUID(token, version=4)) != token:
+            raise ValueError('Invalid quarantine token')
+        quarantine = os.path.join(pod, '.quarantine-' + token)
+        workspace = os.path.join(pod, 'workspace')
+        saved = entry(quarantine)
+        if record.get('deleting') is True:
+            if entry(workspace) is not None:
+                raise ValueError('Unexpected workspace during deletion')
+            if saved is not None and [saved.st_dev, saved.st_ino] != record['identity']:
+                raise ValueError('Invalid quarantine identity')
+            erase(pod)
+            return
+        if saved is not None:
+            if entry(workspace) is not None or [saved.st_dev, saved.st_ino] != record['identity']:
+                raise ValueError('Invalid quarantine identity')
+            os.rename(quarantine, workspace)
+        else:
+            current = entry(workspace)
+            if current is None or [current.st_dev, current.st_ino] != record['identity']:
+                raise ValueError('Missing or replaced quarantine workspace')
+        os.unlink(marker)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise JournalError() from error
 
 def report_control_error(error):
     """Use a dedicated receipt for failures the caller needs to handle by type."""
@@ -726,10 +777,11 @@ def manage():
         if operation == 'prepare-restart':
             print(json.dumps(read_state(pod).get('instanceId')), flush=True)
         return operation == 'prepare-restart'
-    if operation == 'read':
+    if operation in ('read', 'inventory-read'):
         # Case-insensitive lookup must still use the name actually in inventory.
         if entry(pod) is not None and name in os.listdir(root):
-            print(json.dumps(read_state(pod)))
+            state = read_state(pod)
+            print(json.dumps({'state': state, 'drain': observe_drain(state)} if operation == 'inventory-read' else state))
     elif operation == 'metadata':
         state = read_state(pod)
         state['metadata'].update(json.load(sys.stdin))
@@ -753,10 +805,27 @@ def manage():
         if operands == ['ordinary'] and state['status'] == 'running':
             raise ValueError('Cannot remove running bare pod: ' + name)
         if operands == ['ordinary']:
-            observed = observe_drain(state)
+            workspace = os.path.join(pod, 'workspace')
+            identity = os.lstat(workspace)
+            token = str(uuid4())
+            quarantine = os.path.join(pod, '.quarantine-' + token)
+            marker = os.path.join(pod, '.remove-journal')
+            write_exclusive(marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino]}).encode('ascii'))
+            os.rename(workspace, quarantine)
+            observed = observe_drain(state, quarantine)
             if observed['status'] != 'drained':
+                try:
+                    os.rename(quarantine, workspace)
+                    os.unlink(marker)
+                except OSError:
+                    print('quarantine-error:' + json.dumps(quarantine), flush=True)
+                    sys.exit(4)
                 print('drain-refused:' + json.dumps(observed), flush=True)
                 sys.exit(3)
+            # Once deletion starts, recovery must not restore a partial workspace.
+            next_marker = os.path.join(pod, '.remove-journal-' + token)
+            write_exclusive(next_marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino], 'deleting': True}).encode('ascii'))
+            os.replace(next_marker, marker)
         erase(pod)
     else:
         raise ValueError('Unknown bare filesystem operation')
@@ -770,6 +839,9 @@ def run_management():
         # uncertainty instead of converting a partial read into absence.
         before = entry(pod)
         if before is not None and name in os.listdir(root):
+            if entry(os.path.join(pod, '.remove-journal')) is not None:
+                print('undecidable')
+                return
             pinned = None
             try:
                 pinned = os.open(pod, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)

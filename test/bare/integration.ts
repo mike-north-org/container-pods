@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import {
+  access,
   chmod,
   link,
   lstat,
@@ -151,8 +152,8 @@ export function runBareIntegration(
           exec(
             injectBareSource(
               request,
-              'def observe_drain(state):',
-              "def observe_drain(state):\n    return {'status': 'undetermined', 'reason': 'inspection unavailable'}\n\ndef unused_observe_drain(state):",
+              'def observe_drain(state, workspace=None):',
+              "def observe_drain(state, workspace=None):\n    return {'status': 'undetermined', 'reason': 'inspection unavailable'}\n\ndef unused_observe_drain(state, workspace=None):",
             ),
           ),
       });
@@ -164,6 +165,145 @@ export function runBareIntegration(
       expect(await driver.get('work')).toBeDefined();
       await unavailable.forceRemove('work');
       expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('reports an incomplete scan even when a recorded process is live', async () => {
+      await driver.create(image, 'work');
+      const unavailable = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              '        recorded = recorded_processes(state)',
+              '        recorded = {123}\n        raise OSError("injected scan failure")',
+            ),
+          ),
+      });
+      expect((await unavailable.get('work'))?.drain).toMatchObject({ status: 'undetermined' });
+      await unavailable.forceRemove('work');
+    });
+
+    it('recovers a workspace after interruption immediately following quarantine', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            os.rename(workspace, quarantine)',
+                  '            os.rename(workspace, quarantine)\n            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect((await driver.get('work'))?.status).toBe('stopped');
+      await driver.forceRemove('work');
+    });
+
+    it('recovers a journal written before the workspace rename', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            os.rename(workspace, quarantine)',
+                  '            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect((await driver.get('work'))?.status).toBe('stopped');
+      await driver.forceRemove('work');
+    });
+
+    it('closes the workspace path before observing drainage', async () => {
+      await driver.create(image, 'work');
+      const checked = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            observed = observe_drain(state, quarantine)',
+                  '            assert not os.path.exists(workspace)\n            assert os.path.isdir(quarantine)\n            observed = observe_drain(state, quarantine)',
+                )
+              : request,
+          ),
+      });
+      await checked.remove('work');
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('finishes an interrupted removal after the deletion decision', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            os.replace(next_marker, marker)',
+                  '            os.replace(next_marker, marker)\n            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('reports the quarantine path when restoration fails', async () => {
+      await driver.create(image, 'work');
+      const injected = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request.args?.[5] === 'remove'
+                ? injectBareSource(
+                    request,
+                    '                os.rename(quarantine, workspace)',
+                    '                raise OSError("injected restore failure")',
+                  )
+                : request,
+              'def observe_drain(state, workspace=None):',
+              "def observe_drain(state, workspace=None):\n    return {'status': 'undetermined', 'reason': 'injected'}\n\ndef unused_observe_drain(state, workspace=None):",
+            ),
+          ),
+      });
+      const failure: unknown = await injected.remove('work').catch((error: unknown) => error);
+      expect(failure).toMatchObject({ name: 'BareQuarantineError', outcome: 'indeterminate' });
+      if (!(failure instanceof Error) || !('path' in failure) || typeof failure.path !== 'string')
+        throw new Error('Missing quarantine path');
+      expect(failure.path.startsWith(join(root, 'work', '.quarantine-'))).toBe(true);
+      await access(failure.path);
+      expect((await driver.get('work'))?.status).toBe('stopped');
+      await driver.forceRemove('work');
     });
 
     it('does not attribute a reused PID with a different start time', async () => {
@@ -203,6 +343,59 @@ export function runBareIntegration(
         await once(child, 'exit');
       }
       await driver.remove('work');
+    });
+
+    it.skipIf(platform !== 'linux')(
+      'refuses when a same-user workspace process is non-dumpable',
+      async () => {
+        await driver.create(image, 'work');
+        const child = spawn(
+          python,
+          [
+            '-c',
+            'import ctypes,time; ctypes.CDLL(None).prctl(4,0,0,0,0); print("ready",flush=True); time.sleep(30)',
+          ],
+          {
+            cwd: join(root, 'work', 'workspace'),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        try {
+          await once(child.stdout, 'data');
+          expect((await driver.get('work'))?.drain?.status).toBe('undetermined');
+          await expect(driver.remove('work')).rejects.toMatchObject({
+            name: 'BareDrainRefusedError',
+            reason: 'unknown',
+          });
+        } finally {
+          child.kill();
+          await once(child, 'exit');
+        }
+        await driver.forceRemove('work');
+      },
+    );
+
+    it.skipIf(platform !== 'linux')('ignores an unreaped same-user zombie', async () => {
+      await driver.create(image, 'work');
+      const child = spawn(
+        python,
+        [
+          '-c',
+          'import os,time; p=os.fork();\nif p == 0: os._exit(0)\ntime.sleep(.2); print("ready",flush=True); time.sleep(30)',
+        ],
+        {
+          cwd: directory,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      try {
+        await once(child.stdout, 'data');
+        expect((await driver.get('work'))?.drain?.status).toBe('drained');
+        await driver.remove('work');
+      } finally {
+        child.kill();
+        await once(child, 'exit');
+      }
     });
 
     it('does not match a restored incarnation while preserving metadata', async () => {
@@ -582,7 +775,7 @@ export function runBareIntegration(
       await driver.create(image, 'work');
       const id = (await driver.get('work'))?.instanceId;
       if (!id) throw new Error('Missing identity');
-      const pair = interleave('remove', '        erase(pod)');
+      const pair = interleave('remove', '        erase(pod)\n    else:');
       const removing = pair.first.remove('work', { expectedInstanceId: id });
       await pair.entered;
       const creating = pair.second.create(image, 'work');
@@ -670,13 +863,14 @@ export function runBareIntegration(
           pending = exec(
             injectBareSource(
               request,
-              '        erase(pod)',
+              '        erase(pod)\n    else:',
               [
                 '        import time',
                 `        write_exclusive(${JSON.stringify(entered)}, b'')`,
                 `        while entry(${JSON.stringify(release)}) is None:`,
                 '            time.sleep(.01)',
                 '        erase(pod)',
+                '    else:',
               ].join('\n'),
             ),
           );
@@ -1154,13 +1348,14 @@ raise SystemExit(42)
           exec(
             injectBareSource(
               request,
-              '        erase(pod)',
+              '        erase(pod)\n    else:',
               [
-                '        erase(os.path.join(pod, "workspace"))',
+                '        erase(quarantine)',
                 `        write_exclusive(${JSON.stringify(gone)}, b'')`,
                 `        while entry(${JSON.stringify(release)}) is None:`,
                 '            time.sleep(.01)',
                 '        erase(pod)',
+                '    else:',
               ].join('\n'),
             ),
           ),
@@ -1171,7 +1366,7 @@ raise SystemExit(42)
         startFence: () => true,
         exec: (request) =>
           exec(
-            request.args?.[5] === 'read'
+            request.args?.[5] === 'inventory-read'
               ? injectBareSource(
                   request,
                   '        except FileExistsError:',

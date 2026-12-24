@@ -395,10 +395,10 @@ it.each(['live', 'unknown'] as const)(
 
 it('reports an unknown drain observation without changing stopped status', async () => {
   const driver = createBareMacosDriver({
-    exec: (call) =>
+    exec: () =>
       Promise.resolve({
         ...success,
-        stdout: call.args?.[5] === 'read' ? '{"status":"stopped","metadata":{}}\n' : 'unknown\n',
+        stdout: JSON.stringify({ state: { status: 'stopped', metadata: {} }, drain: null }),
       }),
     python,
     root: '/pods',
@@ -406,7 +406,7 @@ it('reports an unknown drain observation without changing stopped status', async
   });
   await expect(driver.get('work')).resolves.toMatchObject({
     status: 'stopped',
-    drain: { status: 'undetermined', reason: 'Drain observation unavailable' },
+    drain: { status: 'undetermined', reason: 'Invalid drain observation' },
   });
 });
 
@@ -416,13 +416,10 @@ it.each([
   { status: 'undetermined', reason: 'permission denied' },
 ] as const)('returns the node drain observation $status', async (observation) => {
   const driver = createBareMacosDriver({
-    exec: (call) =>
+    exec: () =>
       Promise.resolve({
         ...success,
-        stdout:
-          call.args?.[5] === 'read'
-            ? '{"status":"stopped","metadata":{}}\n'
-            : JSON.stringify(observation),
+        stdout: JSON.stringify({ state: { status: 'stopped', metadata: {} }, drain: observation }),
       }),
     python,
     root: '/pods',
@@ -433,13 +430,10 @@ it.each([
 
 it.each(['[0]', '[]'])('does not accept invalid process identifiers %s', async (pids) => {
   const driver = createBareMacosDriver({
-    exec: (call) =>
+    exec: () =>
       Promise.resolve({
         ...success,
-        stdout:
-          call.args?.[5] === 'read'
-            ? '{"status":"stopped","metadata":{}}\n'
-            : `{"status":"not-drained","pids":${pids}}`,
+        stdout: `{"state":{"status":"stopped","metadata":{}},"drain":{"status":"not-drained","pids":${pids}}}`,
       }),
     python,
     root: '/pods',
@@ -504,6 +498,12 @@ it('closes admission before consulting a refusing restart fence', async () => {
       }
       if (call.args?.[5] === 'read') {
         return Promise.resolve({ ...success, stdout: state });
+      }
+      if (call.args?.[5] === 'inventory-read') {
+        return Promise.resolve({
+          ...success,
+          stdout: `{"state":${state},"drain":{"status":"drained"}}`,
+        });
       }
       if (call.args?.[5] === 'admit') {
         const input = Buffer.from(call.stdin ?? '');

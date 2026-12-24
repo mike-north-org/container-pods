@@ -76,6 +76,9 @@ A scan is a snapshot, not process isolation:
 processes can change working directories, and descendants that leave the
 workspace are not necessarily attributable. PID reuse is checked against the
 recorded start time. Force removal can delete a workspace under live processes.
+Ordinary removal first moves the workspace to an unpredictable quarantine path
+before observing processes. A process that already holds an open directory
+handle can still enter through that handle after the move.
 Import assigns a new pod identity and discards recorded process identities from
 the archive; those identities describe the source node and incarnation.
 

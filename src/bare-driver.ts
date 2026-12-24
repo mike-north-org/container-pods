@@ -9,6 +9,7 @@ import { markLibraryError } from './error-ownership.js';
 import {
   BareJournalError,
   BareDrainRefusedError,
+  BareQuarantineError,
   BareLockError,
   BarePythonVersionError,
   BareStorageError,
@@ -250,9 +251,8 @@ function createBareDriver(
     return parseBareState(encoded, platform);
   };
   /** A failed or malformed observation cannot establish that a pod is drained. */
-  const drain = async (name: string): Promise<NonNullable<PodInfo['drain']>> => {
+  const drain = (value: unknown): NonNullable<PodInfo['drain']> => {
     try {
-      const value: unknown = parseProviderJson(await fs('drain', name));
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const result = value as Record<string, unknown>;
         if (result.status === 'drained') return { status: 'drained', scope: 'current-user' };
@@ -274,6 +274,19 @@ function createBareDriver(
         reason: 'Drain observation unavailable',
       };
     }
+  };
+  /** Read identity and drain from the same locked node observation. */
+  const inventory = async (name: string): Promise<PodInfo | undefined> => {
+    const encoded = await fs('inventory-read', name);
+    if (encoded === '') return undefined;
+    const value: unknown = parseProviderJson(encoded);
+    if (!value || typeof value !== 'object' || Array.isArray(value))
+      throw new TypeError('Invalid bare inventory');
+    const record = value as Record<string, unknown>;
+    return {
+      ...info(name, parseBareState(JSON.stringify(record.state), platform)),
+      drain: drain(record.drain),
+    };
   };
 
   /** Complete a prepared transaction with its ownership token and the caller's decision. */
@@ -386,8 +399,7 @@ function createBareDriver(
     forceRemove: (name, options) => remove(name, true, options),
     async get(name) {
       validateInstanceName(name);
-      const state = await read(name);
-      return state && { ...info(name, state), drain: await drain(name) };
+      return inventory(name);
     },
     async list() {
       const entries = parseProviderJson(await fs('list', ''));
@@ -397,8 +409,8 @@ function createBareDriver(
         if (typeof name !== 'string') throw new TypeError('Invalid bare inventory name');
         // Non-label entries, including staging paths, are outside the inventory.
         if (!isPodName(name)) continue;
-        const state = await read(name);
-        if (state) pods.push({ ...info(name, state), drain: await drain(name) });
+        const observed = await inventory(name);
+        if (observed) pods.push(observed);
       }
       return pods;
     },
@@ -481,6 +493,7 @@ function createBareDriver(
         error instanceof BareLockError ||
         error instanceof BareJournalError ||
         error instanceof BareDrainRefusedError ||
+        error instanceof BareQuarantineError ||
         error instanceof BarePythonVersionError ||
         error instanceof BareUnsupportedError ||
         error instanceof BareStorageError,
