@@ -251,9 +251,13 @@ Use `createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart })` w
 the executor should use the same daemon and project as its ordinary `lxc`
 commands. Omit `project` and `canStartIdentity`. Trust the executor, the client
 binary, its configuration, aliases, and credentials. If you supply a streaming
-executor, it must use the same client environment.
+executor, it must use the same client environment. Ambient commands take the
+form a user types at the prompt, so the host's configured `lxc` aliases apply
+to the same ordered arguments. Executors must pass argv literally. Any shell
+layer must quote each argument individually.
 
-For ambient lookups, `get` returns undefined on absence and throws
+Ambient lookups accept bare DNS-label names and check the returned inventory
+for an exact match. `get` returns undefined on absence and throws
 `LxdAmbientWrongInstanceTypeError` for an exact non-container match;
 `requireInstance` throws that same wrong-type error and
 `LxdAmbientInstanceNotFoundError` on absence. Both can throw

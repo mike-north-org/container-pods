@@ -15,7 +15,7 @@ import {
   type LxdAmbientOperation,
   type LxdAmbientUnsupportedReason,
 } from './ambient-error.js';
-import { ambientExactNamePattern } from './ambient-name.js';
+import { isPodName } from '../pod-name.js';
 import { parseAmbientExactInventory, parseInventory } from './inventory.js';
 import { validateDeviceName, validateInstanceName, validateNewInstanceName } from './name.js';
 import { configuredEnvironment, diskDefinition, proxyDefinition } from './template-config.js';
@@ -26,12 +26,18 @@ const exportScript = `set -eu
 umask 077
 stage=$(mktemp -d -- "$3/.container-pods-export.XXXXXXXXXX")
 trap 'rm -rf -- "$stage"' EXIT
-lxc export --instance-only -- "$1" "$stage/archive"
+lxc export --instance-only "$1" "$stage/archive"
 mv -fT -- "$stage/archive" "$2"`;
 
-/** Format literal CLI assignments without shell evaluation. */
+/** Reject operands that could occupy an option token in native argv. */
+function operand(value: string): string {
+  if (value.startsWith('-')) throw new TypeError('Invalid LXD operand: leading hyphen');
+  return value;
+}
+
+/** Guard the complete token. A leading hyphen in the value after '=' is literal. */
 function assignments(entries: Readonly<Record<string, string>>): string[] {
-  return Object.entries(entries).map(([key, value]) => `${key}=${value}`);
+  return Object.entries(entries).map(([key, value]) => operand(`${key}=${value}`));
 }
 
 /** Refuse a guarantee that cannot be provided within one native invocation. */
@@ -89,7 +95,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
         const pending = fence(name);
         if (pending) await pending;
       }
-      await command([...args, '--', name]);
+      await command([...args, name]);
     };
   }
 
@@ -113,19 +119,16 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       if (pending) await pending;
     }
     await command(
-      [operation, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair]), '--', image, name],
+      [operation, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair]), image, name],
       signal,
     );
   }
 
-  /** Filter on the server and independently require an exact local match. */
+  /** Pass a regex-literal DNS label and resolve prefix matches locally. */
   async function get(name: string) {
     validateInstanceName(name);
-    const result = await ambientCommand(exec, [
-      'list',
-      '--format=json',
-      ambientExactNamePattern(name),
-    ]);
+    if (!isPodName(name)) throw new TypeError('Invalid LXD lookup name');
+    const result = await ambientCommand(exec, ['list', name, '--format=json']);
     return parseAmbientExactInventory(result.stdout, name);
   }
 
@@ -149,7 +152,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
           : forceNoninteractive === false
             ? []
             : ['--force-noninteractive']),
-        ...(cwd === undefined ? [] : ['--cwd', cwd]),
+        ...(cwd === undefined ? [] : ['--cwd', operand(cwd)]),
         ...assignments(env ?? {}).flatMap((pair) => ['--env', pair]),
         '--',
         ...argv,
@@ -261,7 +264,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     },
     async getConfiguredEnvironment(name) {
       validateInstanceName(name);
-      const { stdout } = await ambientCommand(exec, ['config', 'show', '--expanded', '--', name]);
+      const { stdout } = await ambientCommand(exec, ['config', 'show', '--expanded', name]);
       const document: unknown = parse(stdout, { schema: 'failsafe', maxAliasCount: 0 });
       if (typeof document !== 'object' || document === null || !('config' in document))
         throw new TypeError('Invalid instance configuration');
@@ -272,7 +275,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       if (!device || device.startsWith('-') || /[\s\p{Cc}]/u.test(device))
         throw new TypeError('Invalid NIC');
       return (
-        await ambientCommand(exec, ['config', 'device', 'get', '--', name, device, 'ipv4.address'])
+        await ambientCommand(exec, ['config', 'device', 'get', name, device, 'ipv4.address'])
       ).stdout.trim();
     },
     async listDevices(name) {
@@ -309,6 +312,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     async export(name, archive) {
       validateInstanceName(name);
       if (!archive) throw new TypeError('Invalid archive path');
+      operand(archive);
       const result = await exec({
         command: 'sh',
         args: ['-c', exportScript, 'container-pods-export', name, archive, posix.dirname(archive)],
@@ -326,7 +330,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
         storage.startsWith('-')
       )
         throw new TypeError('Invalid archive path or storage pool');
-      await command(['import', '--storage', storage, '--', archive, name]);
+      await command(['import', '--storage', storage, archive, name]);
     },
   };
   registerGuestUpdateRefusal(driver, () => refuse('updateGuest', 'multi-command-required'));
