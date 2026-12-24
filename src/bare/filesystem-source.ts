@@ -638,7 +638,7 @@ def manage():
 
 def run_management():
     """The helper that mutates also releases, except at a fenced transaction boundary."""
-    if operation == 'read':
+    if operation == 'creation-read':
         # Publication renames a complete stage into this slot. Concurrent
         # removal or replacement can make read_state fail; propagate that
         # uncertainty instead of converting a partial read into absence.

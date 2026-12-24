@@ -95,6 +95,8 @@ export const bareMacosBackground = 'darwinBackground';
 export interface BareDriver extends PodDriver {
   /** Discriminates the host command and prioritization semantics. */
   readonly kind: 'bare-macos' | 'bare-linux';
+  /** Observe only the committed slot for creation recovery, without recovering its journal. */
+  observeCreation(name: string): Promise<PodInfo | undefined>;
   /**
    * Publish a stopped pod with the supplied metadata. To resolve an uncertain
    * outcome, choose a unique token before creation and use {@link resolveCreation}
@@ -277,6 +279,11 @@ function createBareDriver(
 
   const driver: BareDriver = {
     kind: platform === 'macos' ? 'bare-macos' : 'bare-linux',
+    async observeCreation(name) {
+      validateInstanceName(name);
+      const encoded = await fs('creation-read', name);
+      return encoded === '' ? undefined : info(name, parseBareState(encoded, platform));
+    },
     async create(image, name, options) {
       validateInstanceName(name);
       await fs(

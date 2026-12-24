@@ -14,16 +14,20 @@ export type CreationResolution =
  * metadata changes can make a match ambiguous; the caller controls both.
  * Bare observations require recorded creation provenance; older bare pods
  * without it cannot establish a match. Adapters must preserve the provider kind.
+ * Bare committed-slot reads do not acquire or recover a writer's lock; concurrent
+ * lifecycle changes can cause an observation failure or change the result later.
  * LXD archives carry config tokens: after an LXD import a match does not prove
  * the original incarnation. A caller restoring an archive should stamp a fresh token.
  */
 export async function resolveCreation(
-  driver: Pick<PodDriver, 'get' | 'kind'>,
+  driver: Pick<PodDriver, 'get' | 'kind'> & {
+    observeCreation?: (name: string) => Promise<import('./pod-driver.js').PodInfo | undefined>;
+  },
   name: string,
   key: string,
   value: string,
 ): Promise<CreationResolution> {
-  const pod = await driver.get(name);
+  const pod = await (driver.observeCreation ? driver.observeCreation(name) : driver.get(name));
   if (!pod) return { status: 'absent' };
   const bare = driver.kind === 'bare-linux' || driver.kind === 'bare-macos';
   const provenanceMatches =

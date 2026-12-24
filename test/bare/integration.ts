@@ -107,15 +107,13 @@ export function runBareIntegration(
       await expect(
         interrupted.create(image, 'work', { metadata: { 'user.token': 'mine' } }),
       ).rejects.toMatchObject({ outcome: 'indeterminate' });
-      const pod = await driver.get('work');
-      expect(pod?.instanceId).toBeTruthy();
-      expect(await resolveCreation(driver, 'work', 'user.token', 'mine')).toEqual({
-        status: 'matching',
-        instanceId: pod?.instanceId,
-      });
+      const resolved = await resolveCreation(driver, 'work', 'user.token', 'mine');
+      expect(resolved.status).toBe('matching');
+      if (resolved.status !== 'matching') throw new Error('Missing matching pod');
+      expect(resolved.instanceId).toBeTruthy();
       expect(await resolveCreation(driver, 'work', 'user.token', 'other')).toEqual({
         status: 'different',
-        instanceId: pod?.instanceId,
+        instanceId: resolved.instanceId,
       });
     });
 
@@ -432,6 +430,31 @@ export function runBareIntegration(
         proceed: () => writeFile(next, ''),
       };
     }
+
+    it('presents the published identity to a start fence after staged creation', async () => {
+      const pair = interleave('create', '            publish_pod(payload)');
+      const creating = pair.first.create(image, 'work');
+      await pair.entered;
+      let presented: string | undefined;
+      const fenced = create({
+        python,
+        root,
+        startFence: () => true,
+        startFenceIdentity: (pod) => {
+          presented = pod.instanceId;
+          return true;
+        },
+        exec: async (request) => {
+          const result = exec(request);
+          if (request.args?.[5] === 'read') await pair.proceed();
+          return result;
+        },
+      });
+      await fenced.start('work');
+      await creating;
+      expect(presented).toBe((await driver.get('work'))?.instanceId);
+      expect(presented).toBeTruthy();
+    });
 
     it('rechecks running state before removal across driver instances', async () => {
       await driver.create(image, 'work');
