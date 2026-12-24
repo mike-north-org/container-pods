@@ -31,11 +31,19 @@ def mount(fd):
 def read_at(parent,key):
     fd = os.open(key,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK,dir_fd=parent)
     try:
-        require(mount(parent)==mount(fd))
+        # Once open succeeds, missing fdinfo cannot establish absence of the
+        # control. Losing mount evidence also invalidates a live readback.
+        try:
+            require(mount(parent)==mount(fd))
+        except (OSError,ValueError) as error:
+            raise RuntimeError('Unverified descriptor mount') from error
         with os.fdopen(fd,'rb',closefd=False) as stream:
             data = stream.read(8193)
         require(len(data)<=8192)
         return data
+    except FileNotFoundError as error:
+        # Only the initial open can prove a missing directory entry.
+        raise RuntimeError('Opened file disappeared') from error
     finally:
         os.close(fd)
 

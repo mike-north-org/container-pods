@@ -153,6 +153,15 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
       const parentIO = controllerFault("        if parent: raise OSError(5,'parent read')");
       const notApplied = { status: 'failed', error: 'Docker memory update not applied' };
       expect(await apply(32 * mib, parentIO)).toEqual(notApplied);
+      // ENOENT after open loses mount evidence for an existing controller.
+      const fdinfo = "    with open('/proc/self/fdinfo/'+str(fd),'rb') as info:";
+      const lostMount = fault(
+        fdinfo,
+        `    if os.readlink('/proc/self/fd/'+str(fd)).endswith('/memory.swap.max'):
+        raise FileNotFoundError()
+${fdinfo}`,
+      );
+      expect(await apply(32 * mib, postGuard(lostMount))).toEqual(notApplied);
       const missingSwap = fault(
         controllerRead,
         "        if key=='memory.swap.max': raise FileNotFoundError()\n" + controllerRead,
@@ -308,7 +317,7 @@ def trace(frame,event,arg):
     reads.append(fn)
     with open('${log}','a') as out: print(phase,fn,file=out)
     if len(reads)==${String(index)}:
-        if fn in ('read_at','mount'): raise ProcessLookupError()
+        if fn=='read_at': raise ProcessLookupError()
         raise FileNotFoundError()
 sys.settrace(trace)
 ${entry}`,
@@ -326,14 +335,14 @@ ${entry}`,
                   return restricted
                     ? counted.replace(
                         controllerRead,
-                        "        if key=='memory.swap.max': raise FileNotFoundError()\\n" +
+                        "        if key=='memory.swap.max': raise FileNotFoundError()\n" +
                           controllerRead,
                       )
                     : counted;
                 }),
               }),
             );
-            return { result, rows: (await readFile(log, 'utf8')).trim().split('\\n') };
+            return { result, rows: (await readFile(log, 'utf8')).trim().split('\n') };
           }
           for (const restricted of [false, true]) {
             const baseline = await replay(0, restricted);
@@ -386,7 +395,7 @@ ${entry}`,
                 args: req.args?.map((a) =>
                   a.replace(
                     controllerRead,
-                    "        if key=='memory.swap.max': raise FileNotFoundError()\\n" +
+                    "        if key=='memory.swap.max': raise FileNotFoundError()\n" +
                       controllerRead,
                   ),
                 ),

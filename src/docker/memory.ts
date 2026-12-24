@@ -75,6 +75,9 @@ function evidence(receipt: unknown): SettingResult {
  * OOM. Maintain stable socket and state-directory authority. Even a full ID
  * can fall back to name lookup in the Engine, so exclusion of outside writers
  * is essential. Live enforcement describes one observed run only.
+ * If an outside writer violates this exclusion and no update was sent, the
+ * distinction between unsupported, failed and conflict is best effort.
+ * Unsupported numeric requests can be rejected before selecting a pod.
  * Supply expectedInstanceId when applying changes prepared for a prior selection.
  * Every write requires explicit system.slice placement and delegated controls
  * for the next start, since init may exit before the Engine applies the pair.
