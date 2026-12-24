@@ -25,7 +25,9 @@ function guarded(driver: ReturnType<typeof dockerLifecycle>): PodDriver {
 }
 const cases = [1, 2, 3, 4, 5, 6, 11, 12, 16, 20, 23, 24, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  const deferred = [8, 9, 10, 13, 17, 18, 21, 22, 25, 26, 27, 28];
+  // Admission alone cannot establish output attribution or a guest exit.
+  const guestResults = [8, 9, 10, 25];
+  const deferred = [...guestResults, 13, 17, 18, 21, 22, 26, 27, 28];
   const fabricated = [7, 14, 15, 19];
   expect([...cases, ...deferred, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
     podDriverConformance.map((c) => c.id).sort(),
