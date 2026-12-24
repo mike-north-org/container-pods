@@ -7,6 +7,7 @@ import { dockerAdmission } from '../../src/docker/admission.js';
 import type { ExecRequest } from '../../src/exec.js';
 
 const id = 'a'.repeat(64);
+const run = { instanceId: id, initPid: 42, startedAt: '2026-01-01T00:00:00Z' };
 const config = {
   namespace: 'test',
   daemonId: 'fixture',
@@ -28,16 +29,29 @@ it('snapshots literal argv before fresh authorization and never replays lost evi
   });
   const admit = dockerAdmission({ ...config, exec, authorize: grant });
   const original = argv.slice();
-  await expect(admit('pod', id, argv)).rejects.toMatchObject({ outcome: 'indeterminate' });
+  await expect(
+    admit('pod', run, argv, {
+      env: { A: 'a b=c' },
+      stdin: new Uint8Array([0, 255]),
+      user: '100:200',
+      cwd: '/work',
+    }),
+  ).rejects.toMatchObject({ outcome: 'indeterminate' });
   expect(exec).toHaveBeenCalledTimes(1);
   const wire = Buffer.from(exec.mock.calls[0]?.[0].stdin ?? '');
   expect(JSON.parse(wire.subarray(4).toString())).toMatchObject({
     expected: id,
+    initPid: 42,
+    startedAt: run.startedAt,
+    env: ['A=a b=c'],
+    input: 'AP8=',
+    user: '100:200',
+    cwd: '/work',
     argv: original,
     action: 'admission',
   });
   grant.mockReturnValue({ local: true, exclusive: true, quiescent: false });
-  await expect(admit('pod', id, argv)).rejects.toMatchObject({ outcome: 'not-applied' });
+  await expect(admit('pod', run, argv)).rejects.toMatchObject({ outcome: 'not-applied' });
   expect(exec).toHaveBeenCalledTimes(1);
 });
 it('rejects unsafe selection and incomplete argv before calling the executor', async () => {
@@ -48,11 +62,24 @@ it('rejects unsafe selection and incomplete argv before calling the executor', a
     authorize: () => ({ local: true, exclusive: true, quiescent: true }),
   });
   for (const argv of [[], [''], ['a\0b'], new Array<string>(2)])
-    await expect(admit('pod', id, argv)).rejects.toMatchObject({ outcome: 'not-applied' });
-  await expect(admit('pod', id.slice(1), ['run'])).rejects.toMatchObject({
+    await expect(admit('pod', run, argv)).rejects.toMatchObject({ outcome: 'not-applied' });
+  await expect(admit('pod', { ...run, instanceId: id.slice(1) }, ['run'])).rejects.toMatchObject({
     outcome: 'not-applied',
   });
-  await expect(admit('../pod', id, ['run'])).rejects.toMatchObject({ outcome: 'not-applied' });
+  await expect(admit('../pod', run, ['run'])).rejects.toMatchObject({ outcome: 'not-applied' });
+  for (const settings of [
+    { tty: true, stdin: 'x' },
+    { env: { 'A=B': 'x' } },
+    { user: '-1' },
+    { cwd: '../x' },
+    { env: { A: '\0' } },
+  ])
+    await expect(admit('pod', run, ['x'], settings)).rejects.toMatchObject({
+      outcome: 'not-applied',
+    });
+  await expect(admit('pod', { ...run, initPid: 0 }, ['x'])).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
   expect(exec).not.toHaveBeenCalled();
 });
 it('bounds the caller even if the executor ignores cancellation', async () => {
@@ -62,5 +89,5 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
     exec: () => new Promise(() => {}),
     authorize: () => ({ local: true, exclusive: true, quiescent: true }),
   });
-  await expect(admit('pod', id, ['run'])).rejects.toMatchObject({ outcome: 'indeterminate' });
+  await expect(admit('pod', run, ['run'])).rejects.toMatchObject({ outcome: 'indeterminate' });
 });

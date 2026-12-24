@@ -98,6 +98,8 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
         length = headers.get(b'content-length')
         coding = headers.get(b'transfer-encoding')
         if code==101 and streaming=='attach':
+            media = b'raw-stream' if request['tty'] else b'multiplexed-stream'
+            require(headers.get(b'content-type')==b'application/vnd.docker.'+media)
             require(headers.get(b'upgrade')==b'tcp' and headers.get(b'connection')==b'upgrade')
             require(length is None and coding is None)
             return

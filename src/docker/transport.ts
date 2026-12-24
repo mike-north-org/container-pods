@@ -113,6 +113,13 @@ export async function dispatch(
     readonly image?: string;
     readonly signal?: string;
     readonly argv?: string[] | 'image';
+    readonly initPid?: number;
+    readonly startedAt?: string;
+    readonly tty?: boolean;
+    readonly env?: string[];
+    readonly input?: string | undefined;
+    readonly user?: string;
+    readonly cwd?: string;
     readonly timeout?: number;
     readonly namespace?: string;
     readonly daemonId?: string;
@@ -148,6 +155,13 @@ export async function dispatch(
     image: request.image,
     signal: request.signal,
     argv: request.argv,
+    initPid: request.initPid,
+    startedAt: request.startedAt,
+    tty: request.tty,
+    env: request.env,
+    input: request.input,
+    user: request.user,
+    cwd: request.cwd,
     timeout: request.timeout,
     namespace: request.namespace,
     daemonId: request.daemonId,
@@ -177,7 +191,7 @@ export async function dispatch(
           '-c',
           request.operation === 'inspect'
             ? inspectSource
-            : request.action === 'admission'
+            : request.action === 'admission' || request.action === 'run'
               ? admissionSource
               : request.action === 'lifecycle'
                 ? lifecycleSource

@@ -1,4 +1,5 @@
-/** Evidence of process admission only. No guest output or completion claims. */
+/** Buffered guest commands tied to a specific run of a managed container. */
+import type { GuestExecOptions } from '../pod-driver.js';
 import { types } from 'node:util';
 import { isPodName } from '../pod-name.js';
 import { PodReplacedError } from '../pod-driver.js';
@@ -23,23 +24,142 @@ function snapshot(argv: readonly string[]) {
     return arg;
   });
 }
+/** A publication can restart without changing its immutable ID. */
+interface Run {
+  instanceId: string;
+  initPid: number;
+  startedAt: string;
+}
+interface Settings extends GuestExecOptions {
+  /** Raw merged terminal output for hooks without piped input. */
+  tty?: boolean;
+  /** Linux user or UID with optional group or GID. */
+  user?: string;
+  /** Absolute guest path, resolved only by the Engine. */
+  cwd?: string;
+}
+
+function selection(value: unknown): Run {
+  const instanceId = option(value, 'instanceId'),
+    initPid = option(value, 'initPid'),
+    startedAt = option(value, 'startedAt');
+  if (
+    !fullId(instanceId) ||
+    !positive(initPid) ||
+    typeof startedAt !== 'string' ||
+    !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(startedAt) ||
+    !Number.isFinite(Date.parse(startedAt))
+  )
+    throw TypeError('Invalid Docker run');
+  return { instanceId, initPid, startedAt };
+}
+/** Observe the caller's run selection under the name lock. @internal */
+export async function dockerRun(input: Scope, name: string) {
+  if (!isPodName(name)) throw TypeError('Invalid Docker name');
+  const { base, connection } = bindScope(input);
+  return selection(await dispatch(connection, { ...base, name, action: 'run' }));
+}
+
+/** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
+function options(value: Settings) {
+  const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);
+  const stdin = get('stdin'),
+    raw = get('env'),
+    tty = get('tty') ?? false,
+    user = get('user') ?? '',
+    cwd = get('cwd') ?? '';
+  const account = /^(?:[a-z_][a-z0-9_-]*|[0-9]+)$/;
+  if (
+    typeof tty !== 'boolean' ||
+    typeof user !== 'string' ||
+    typeof cwd !== 'string' ||
+    (cwd && (!cwd.startsWith('/') || /[\p{Cc}\p{Cs}]/u.test(cwd))) ||
+    (user &&
+      (user.split(':').length > 2 ||
+        user
+          .split(':')
+          .some(
+            (part) => !account.test(part) || (/^\d/.test(part) && Number(part) > 2147483647),
+          ))) ||
+    (stdin !== undefined && (tty || !(typeof stdin === 'string' || types.isUint8Array(stdin))))
+  )
+    throw TypeError('Invalid Docker guest options');
+  const env: string[] = [];
+  if (raw !== undefined) {
+    if (
+      !raw ||
+      typeof raw !== 'object' ||
+      types.isProxy(raw) ||
+      Array.isArray(raw) ||
+      (Object.getPrototypeOf(raw) !== null && Object.getPrototypeOf(raw) !== Object.prototype)
+    )
+      throw TypeError('Invalid Docker environment');
+    for (const key of Reflect.ownKeys(raw)) {
+      if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(key))
+        throw TypeError('Invalid Docker variable');
+      const v = option(raw, key);
+      if (typeof v !== 'string' || /[\0\p{Cs}]/u.test(v)) throw TypeError('Invalid Docker value');
+      env.push(key + '=' + v);
+    }
+  }
+  return {
+    tty,
+    user,
+    cwd,
+    env,
+    input: stdin === undefined ? undefined : Buffer.from(stdin).toString('base64'),
+  };
+}
+
+/** Only canonical base64 can carry guest bytes through a compact JSON receipt. */
+function bytes(value: unknown) {
+  if (typeof value !== 'string') return;
+  const data = Buffer.from(value, 'base64');
+  return data.toString('base64') === value ? data : undefined;
+}
+
+/** Partial output can include daemon diagnostics and is never a guest result. */
+class UncertainExec extends DockerMutationError {
+  constructor(readonly untrusted: { stdout: Buffer; stderr: Buffer }) {
+    super('indeterminate', new DockerTransportError());
+  }
+}
+
 /**
- * Bind one attached, noninteractive command to an expected publication.
- * A positive receipt describes the process observed under lock. The attachment
- * drains after lock release, and the caller deadline still bounds that wait.
- * Callers keep the socket, directory and daemon stable, serialize conflicting
- * writers and reconcile any uncertain admission before granting another write.
+ * Execute once in the selected run. The caller maintains stable socket, root
+ * and daemon ownership and reconciles uncertainty before granting further writes.
+ * The caller timer covers dispatch. The executor must honor cancellation before
+ * a queued launch. The helper watchdog starts inside Python and its termination
+ * leaves the guest outcome indeterminate, proving neither signal nor cancellation.
+ * Input and combined output each share a 4 MiB control frame with base64 overhead.
  * @internal
  */
 export function dockerAdmission(input: Scope) {
   const { base, connection, authorize } = bindScope(input);
-  return async (name: string, expected: string, command: readonly string[]) => {
-    let result: unknown;
+  return async (
+    name: string,
+    selected: Run,
+    command: readonly string[],
+    settings: Settings = {},
+  ) => {
+    let result: unknown, run: Run, tty: boolean;
     try {
-      if (!isPodName(name) || !fullId(expected)) throw TypeError('Invalid Docker exec identity');
+      if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
+      run = selection(selected);
       const argv = snapshot(command);
+      const io = options(settings);
+      tty = io.tty;
       requireAuthority(authorize, name, base.dockerd);
-      result = await dispatch(connection, { ...base, name, expected, argv, action: 'admission' });
+      result = await dispatch(connection, {
+        ...base,
+        name,
+        expected: run.instanceId,
+        initPid: run.initPid,
+        startedAt: run.startedAt,
+        ...io,
+        argv,
+        action: 'admission',
+      });
     } catch (error) {
       throw new DockerMutationError(
         error instanceof DockerTransportError ? 'indeterminate' : 'not-applied',
@@ -48,24 +168,37 @@ export function dockerAdmission(input: Scope) {
     }
     if (result && typeof result === 'object') {
       const r = result as Record<string, unknown>;
-      if (
-        Object.keys(r).length === 6 &&
-        r.phase === 'admitted' &&
-        r.instanceId === expected &&
-        fullId(r.execId) &&
-        positive(r.pid) &&
-        positive(r.initPid) &&
-        typeof r.startedAt === 'string' &&
-        /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d)$/.test(r.startedAt) &&
-        Number.isFinite(Date.parse(r.startedAt))
-      ) {
-        return {
-          instanceId: expected,
-          execId: r.execId,
-          pid: r.pid,
-          initPid: r.initPid,
-          startedAt: r.startedAt,
-        };
+      const expected = run.instanceId;
+      const stdoutBytes = bytes(r.stdout),
+        stderrBytes = bytes(r.stderr);
+      if (stdoutBytes && stderrBytes) {
+        if (
+          Object.keys(r).length === 9 &&
+          r.phase === 'completed' &&
+          r.instanceId === expected &&
+          fullId(r.execId) &&
+          positive(r.pid) &&
+          r.initPid === run.initPid &&
+          r.startedAt === run.startedAt &&
+          typeof r.exitCode === 'number' &&
+          Number.isInteger(r.exitCode) &&
+          r.exitCode >= 0 &&
+          r.exitCode <= 255 &&
+          (!tty || !stderrBytes.length)
+        ) {
+          return {
+            ...run,
+            execId: r.execId,
+            pid: r.pid,
+            stdoutBytes,
+            stderrBytes,
+            stdout: stdoutBytes.toString(),
+            stderr: stderrBytes.toString(),
+            signal: null,
+            exitCode: r.exitCode,
+          };
+        }
+        throw new UncertainExec({ stdout: stdoutBytes, stderr: stderrBytes });
       }
       if (Object.keys(r).length === 2) {
         if (r.phase === 'preflight') {
