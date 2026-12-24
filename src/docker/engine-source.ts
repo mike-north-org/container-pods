@@ -119,7 +119,10 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
         require(code!=101 and length is None and coding is None)
     # Events are a live JSON stream: admission needs the successful headers,
     # then consumes replay and the live tail without waiting for stream closure.
-    if streaming is not None:
+    # A refused upgrade is a framed HTTP error. Only 101 can start attachment.
+    if streaming=='attach':
+        require(code>=400)
+    elif streaming is not None:
         require(streaming=='events' and code==200 and not closing)
         require(coding==b'chunked' and length is None)
         require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')

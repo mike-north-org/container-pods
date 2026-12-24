@@ -48,6 +48,7 @@ async function marker(path: string) {
 it
   .skipIf(process.platform !== 'linux')
   .each([
+    'attach http error',
     'race',
     'unresolved',
     'upgrade',
@@ -127,6 +128,29 @@ it
       );
     const run = await dockerRun(config, name);
     const invoke = dockerAdmission(config);
+    if (scenario === 'attach http error') {
+      // Keep the real registration and substitute a non-upgrade response before sending Start.
+      const body = JSON.stringify({ message: 'engine detail', other: 'unrelated' });
+      const wire = `HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
+      const anchor = "    body = json.dumps(dict(Detach=False,Tty=request['tty'])).encode()";
+      const exec = instrument(
+        anchor,
+        `${anchor}
+    import io
+    stream = io.BytesIO(b${JSON.stringify(wire)})
+    client = type('Sink',(),{'sendall':lambda self,data:None})()`,
+      );
+      const error = await dockerAdmission({ ...config, exec })(name, run, argv).catch(
+        (e: unknown) => e,
+      );
+      expect(error).toBeInstanceOf(UncertainExec);
+      expect(error).toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
+      expect(Object.getOwnPropertyDescriptor(error, 'providerDiagnostic')).toMatchObject({
+        value: 'engine detail',
+        enumerable: false,
+      });
+      return;
+    }
     if (scenario === 'restart') {
       await driver.restart(name);
       expect(await dockerRun(config, name)).not.toEqual(run);

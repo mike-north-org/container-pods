@@ -158,7 +158,14 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       );
       if (allowed !== true) throw new StartRefusedError('Docker pod');
     } catch (cause) {
-      if (types.isProxy(cause) || !(cause instanceof StartRefusedError)) throw cause;
+      // Even a plain thrown object can inherit from a proxy with a throwing trap.
+      let refused: boolean;
+      try {
+        refused = !types.isProxy(cause) && cause instanceof StartRefusedError;
+      } catch {
+        throw cause;
+      }
+      if (!refused) throw cause;
       // A caller's message can contain secrets or invoke a throwing getter.
       const refusal = new StartRefusedError('Docker pod');
       Object.defineProperty(refusal, 'cause', { value: cause, configurable: true, writable: true });
