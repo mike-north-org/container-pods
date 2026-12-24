@@ -45,19 +45,14 @@ def proc_snapshot(proc):
     require(start.isdigit())
     return start,read_at(proc,'cgroup')
 
-# Before dispatch, absence settles support immediately. After dispatch,
-# continue checking the other control for contradictory evidence.
-class MissingControl(Exception):
-    pass
-
+# Missing controls are provisional until the enclosing probe revalidates
+# the daemon, directory and (for a live leaf) the process that owns it.
 def controller(leaf,key):
     try:
         raw = read_at(leaf,key)
         require(re.fullmatch(rb'(max|[0-9]+)\n',raw))
         return raw[:-1].decode('ascii')
     except FileNotFoundError:
-        if not dispatched:
-            raise MissingControl()
         return None
     except (OSError,ValueError):
         # A partial post-write read must not hide the other file's mismatch.
@@ -65,12 +60,17 @@ def controller(leaf,key):
             raise
         return None
 
+def check_daemon():
+    # The proc directory pinned at peer verification cannot follow PID reuse.
+    require(os.path.samestat(peer[2],os.stat('exe',dir_fd=peer[1])))
+    for process in ('1',str(peer[0])):
+        require(os.path.samestat(os.stat('/proc/self/ns/cgroup'),os.stat('/proc/'+process+'/ns/cgroup')))
+
 def live_pair(ident,pid):
     # Pin the process and exact host leaf. Reject delegated roots, extra
     # unified mounts and every mount crossing below the verified root.
     # A private cgroup namespace can expose a different apparent root.
-    for process in ('1',str(peer[0])):
-        require(os.path.samestat(os.stat('/proc/self/ns/cgroup'),os.stat('/proc/'+process+'/ns/cgroup')))
+    check_daemon()
     with ExitStack() as stack:
         def folder(part,parent=None):
             fd = os.open(part,directory_flags,dir_fd=parent)
@@ -95,17 +95,26 @@ def live_pair(ident,pid):
         with open('/proc/self/mountinfo','rb') as info:
             row, = [line.split() for line in info if b' - cgroup2 ' in line]
         require(row[3:5]==[b'/',b'/sys/fs/cgroup'])
-        leaf = folder('cgroup',folder('fs',folder('/sys')))
-        require(mount(leaf)==row[0])
-        for part in parts:
-            leaf = folder(part,leaf)
+        def hierarchy():
+            leaf = folder('cgroup',folder('fs',folder('/sys')))
             require(mount(leaf)==row[0])
-        pair = controller(leaf,'memory.max'),controller(leaf,'memory.swap.max')
-        if pid is None:
+            for part in parts:
+                leaf = folder(part,leaf)
+                require(mount(leaf)==row[0])
+            return leaf
+        leaf = hierarchy()
+        memory_value = controller(leaf,'memory.max')
+        # Stop on a missing preflight control. After a write always look for
+        # a contradictory value in the other half of the pair.
+        swap_value = controller(leaf,'memory.swap.max') if dispatched or memory_value is not None else None
+        pair = memory_value,swap_value
+        if pid is None and None not in pair:
             if b'memory' not in read_at(leaf,'cgroup.subtree_control').split():
-                return None,None
-        else:
+                pair = None,None
+        require(os.path.samestat(os.fstat(leaf),os.fstat(hierarchy())))
+        if pid is not None:
             require(proc_snapshot(proc)==identity and alive(handle,pid,ident))
+        check_daemon()
         return pair
 
 def version(selected):
@@ -166,17 +175,10 @@ def change(selected,prior):
     restriction = False
     failed = False
     try:
-        parent_probe = True
         restriction = None in live_pair(ident,None)
-        parent_probe = False
         if not restriction and run[0] in ('running','paused'):
             existing = live_pair(ident,run[1])
             restriction = None in existing or (total==-1 and existing[1]!='max')
-    except MissingControl:
-        restriction = True
-    except FileNotFoundError:
-        restriction = parent_probe
-        failed = not restriction
     except Exception:
         failed = True
     # Engine has no conditional update. Exclusive ownership and the shared
@@ -187,10 +189,13 @@ def change(selected,prior):
         if inventory(name).get(name)!=selected:
             return 'conflict'
         current = version(selected)
-    except Replacement:
+    except (Replacement,PeerLost):
         raise
     except Exception:
-        return 'unsupported' if restriction else 'preflight'
+        if restriction:
+            check_daemon()
+            return 'unsupported'
+        return 'preflight'
     if current!=prior:
         return 'conflict'
     if failed:

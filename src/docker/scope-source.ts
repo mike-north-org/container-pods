@@ -23,9 +23,13 @@ def unsupported():
     reply(dict(phase='preflight',reason='unsupported') if action in ('lifecycle','admission') else 'unsupported')
     sys.exit(0)
 
+class PeerLost(Exception):
+    pass
+
 def verify_peer(client):
     # A pinned proc directory ceases to resolve exe on process death, even on PID reuse.
     global peer
+    pinned = peer is not None
     if not writing and not (action=='samples' and request.get('dockerd')):
         return
     try:
@@ -42,6 +46,9 @@ def verify_peer(client):
         for kind in ('user','pid'):
             require(os.path.samestat(os.stat('/proc/self/ns/'+kind),os.stat('ns/'+kind,dir_fd=peer[1])))
     except (OSError,AttributeError,ValueError,TypeError,KeyError):
+        # Losing a previously verified daemon invalidates the memory snapshot.
+        if action=='memory' and pinned:
+            raise PeerLost()
         unsupported()
 
 def verify_root(info):

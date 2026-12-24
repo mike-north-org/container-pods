@@ -296,15 +296,40 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
             )
           )?.status,
         ).toBe('unsupported');
-        // An unavailable final inspect cannot undo a proven restriction.
-        const lateFailure: Exec = (req) =>
-          missingSwap({
-            ...req,
-            args: req.args?.map((a) =>
-              a.replace('    current = version(selected)', "    raise OSError(5,'final inspect')"),
-            ),
-          });
-        expect((await apply(48 * mib, postGuard(lateFailure)))?.status).toBe('unsupported');
+        // With both controls present only the failed final inspect prevents POST.
+        const finalInspect = '        current = version(selected)';
+        const lateFailure = fault(finalInspect, "        raise OSError(5,'final inspect')");
+        expect(await apply(48 * mib, postGuard(lateFailure))).toEqual(notApplied);
+        // A stale Engine record alone cannot make a missing leaf control a restriction.
+        const absentLeaf = '        if not parent: raise FileNotFoundError()';
+        expect((await apply(48 * mib, controllerFault(absentLeaf)))?.status).toBe('unsupported');
+        for (const change of [
+          "globals()['alive']=lambda *args: False",
+          "globals()['proc_snapshot']=lambda proc: None",
+          'os.dup2(directory,leaf)',
+        ]) {
+          const gone = controllerFault('        if not parent: ' + change + '\n' + absentLeaf);
+          expect(await apply(48 * mib, gone)).toEqual(notApplied);
+        }
+        // Make later Engine reads unavailable too. A lost daemon must not
+        // be confused with a missing controller on a stable parent.
+        const namespaceCheck = "    for process in ('1',str(peer[0])):";
+        const lostDaemon = fault(
+          namespaceCheck,
+          `    def unavailable(*args):
+        raise ConnectionRefusedError()
+    globals()['read_engine']=unavailable
+    raise FileNotFoundError('daemon namespace')
+${namespaceCheck}`,
+        );
+        expect(await apply(48 * mib, postGuard(lostDaemon))).toEqual(notApplied);
+        const lostDuringRead = controllerFault(`        if parent:
+            def unavailable(*args):
+                raise ConnectionRefusedError()
+            globals()['read_engine']=unavailable
+            os.close(peer[1])
+            raise FileNotFoundError()`);
+        expect(await apply(48 * mib, lostDuringRead)).toEqual(notApplied);
         const state = "\n    status = state['Status']";
         for (const after of [false, true]) {
           const restarting = fault(
