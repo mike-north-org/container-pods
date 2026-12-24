@@ -100,19 +100,19 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
     ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
     let reads = 0;
-    const driver = guarded({
-      ...dockerLifecycle(config),
-      ...dockerObservations(config),
-      exec: guest,
-      apply: dockerApply({
-        ...config,
-        memorySwap: 'disabled',
-        exec: (req) => {
-          reads++;
-          return connection.exec(req);
-        },
+    const driver = guarded(
+      Object.assign(dockerLifecycle(config), dockerObservations(config), {
+        exec: guest,
+        apply: dockerApply({
+          ...config,
+          memorySwap: 'disabled',
+          exec: (req) => {
+            reads++;
+            return connection.exec(req);
+          },
+        }),
       }),
-    });
+    );
     let count = 0;
     const fenced = {
       driver: guarded(

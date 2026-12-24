@@ -9,6 +9,7 @@ import { execFileSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
+import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerApply } from '../../src/docker/memory.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
@@ -201,6 +202,9 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           expect((await set(name, request.value, opt)).memoryMax?.status).toBe('conflict');
           const identity = dockerLifecycle({ ...guarded, canStartIdentity: () => true });
           await expect(identity.start(name, opt)).rejects.toBeInstanceOf(PodReplacedError);
+          await expect(dockerObservations(guarded).samples(name, opt)).rejects.toBeInstanceOf(
+            PodReplacedError,
+          );
           await expect(dockerRun(guarded, name, opt)).rejects.toBeInstanceOf(PodReplacedError);
           await expect(
             dockerAdmission(guarded)(name, originalRun, ['/bin/id']),
@@ -221,6 +225,7 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
             ),
             'memory',
             'identity',
+            'samples',
             'run',
             'admission',
           ]);

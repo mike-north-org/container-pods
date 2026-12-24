@@ -94,9 +94,6 @@ def alive(handle,pid,ident):
 
 def sample(name):
     selected = inventory(name).get(name)
-    actual = selected[0] if selected else None
-    if 'expected' in request and actual!=request['expected']:
-        return dict(replaced=actual)
     require(selected is not None)
     ident = selected[0]
     path = b'/v1.47/containers/'+ident.encode()
