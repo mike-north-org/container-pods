@@ -89,7 +89,7 @@ describe('ambient LXD CLI selection', () => {
     await driver.stop('example', { timeoutSeconds: 12 });
     expect(calls).toEqual([
       { command: 'lxc', args: ['start', 'example'] },
-      { command: 'lxc', args: ['stop', '--timeout', '12', 'example'] },
+      { command: 'lxc', args: ['stop', 'example', '--timeout', '12'] },
     ]);
   });
 
@@ -111,7 +111,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       { command: 'lxc', args: ['restart', 'example'] },
       { command: 'lxc', args: ['pause', 'example'] },
-      { command: 'lxc', args: ['stop', '--force', 'example'] },
+      { command: 'lxc', args: ['stop', 'example', '--force'] },
       { command: 'lxc', args: ['delete', 'example'] },
     ]);
   });
@@ -535,7 +535,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['launch', '-c', 'user.label=a b=c', 'images:alpine', 'example'],
+        args: ['launch', 'images:alpine', 'example', '-c', 'user.label=a b=c'],
       },
     ]);
   });
@@ -555,7 +555,7 @@ describe('ambient LXD CLI selection', () => {
     await driver.createWithOptions('images:alpine', 'example', { config: { 'user.label': 'a b' } });
     expect(calls).toEqual([
       { command: 'lxc', args: ['init', 'images:alpine', 'example'] },
-      { command: 'lxc', args: ['init', '-c', 'user.label=a b', 'images:alpine', 'example'] },
+      { command: 'lxc', args: ['init', 'images:alpine', 'example', '-c', 'user.label=a b'] },
     ]);
   });
 
@@ -773,7 +773,7 @@ describe('ambient LXD CLI selection', () => {
     expect(calls).toEqual([
       {
         command: 'lxc',
-        args: ['import', '--storage', 'pool', '/tmp/example.tar', 'example'],
+        args: ['import', '/tmp/example.tar', 'example', '--storage', 'pool'],
       },
       { command: 'lxc', args: ['config', 'device', 'list', 'example'] },
     ]);

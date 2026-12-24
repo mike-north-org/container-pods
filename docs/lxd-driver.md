@@ -254,7 +254,17 @@ binary, its configuration, aliases, and credentials. If you supply a streaming
 executor, it must use the same client environment. Ambient commands take the
 form a user types at the prompt, so the host's configured `lxc` aliases apply
 to the same ordered arguments. Executors must pass argv literally. Any shell
-layer must quote each argument individually.
+layer must quote each argument individually. Aliases should be keyed on the command
+word or on the following exact ambient forms (options in brackets are optional):
+
+- `lxc list NAME --format=json` for `get` and `requireInstance`
+- `lxc launch IMAGE NAME [-c k=v ...]` and `lxc init IMAGE NAME [-c k=v ...]`
+- `lxc start NAME`, `lxc pause NAME`, and `lxc restart NAME`
+- `lxc stop NAME --timeout N` and `lxc stop NAME --force`
+- `lxc delete NAME` and `lxc delete --force NAME`
+- `lxc import ARCHIVE NAME --storage POOL`
+
+Caller-supplied operands beginning with `-` are refused.
 
 Ambient lookups accept bare DNS-label names and check the returned inventory
 for an exact match. `get` returns undefined on absence and throws

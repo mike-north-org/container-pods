@@ -119,7 +119,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       if (pending) await pending;
     }
     await command(
-      [operation, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair]), image, name],
+      [operation, image, name, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair])],
       signal,
     );
   }
@@ -207,7 +207,11 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     start: lifecycle('start', ['start'], true),
     restart: lifecycle('restart', ['restart'], true),
     pause: lifecycle('pause', ['pause']),
-    forceStop: lifecycle('forceStop', ['stop', '--force']),
+    async forceStop(name, settings) {
+      if (settings?.expectedInstanceId !== undefined) refuse('forceStop', 'identity-required');
+      validateInstanceName(name);
+      await command(['stop', name, '--force']);
+    },
     remove: lifecycle('remove', ['delete']),
     forceRemove: lifecycle('forceRemove', ['delete', '--force']),
     async stop(name, settings) {
@@ -215,7 +219,8 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       const { timeoutSeconds } = settings;
       if (!Number.isSafeInteger(timeoutSeconds) || timeoutSeconds <= 0)
         throw new TypeError('Invalid stop timeout');
-      await lifecycle('stop', ['stop', '--timeout', String(timeoutSeconds)])(name);
+      validateInstanceName(name);
+      await command(['stop', name, '--timeout', String(timeoutSeconds)]);
     },
     async exec(name, argv, settings = {}) {
       return exec(guestRequest(name, argv, settings));
@@ -330,7 +335,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
         storage.startsWith('-')
       )
         throw new TypeError('Invalid archive path or storage pool');
-      await command(['import', '--storage', storage, archive, name]);
+      await command(['import', archive, name, '--storage', storage]);
     },
   };
   registerGuestUpdateRefusal(driver, () => refuse('updateGuest', 'multi-command-required'));
