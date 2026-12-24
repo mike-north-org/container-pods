@@ -2,6 +2,7 @@
  * Exact publication receipts and mutation authority across Exec.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { resolveCreation } from '../../src/creation-resolution.js';
 import { expect, it, vi } from 'vitest';
 import { dockerScope, DockerUnsupportedError } from '../../src/docker/scope.js';
 import type { ExecRequest } from '../../src/exec.js';
@@ -126,4 +127,33 @@ it('rejects oversized metadata before dispatch with a definite validation error'
     dockerScope({ ...config, exec }).setMetadata('A', { large: 'x'.repeat(4 * 1024 * 1024) }),
   ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   expect(exec).not.toHaveBeenCalled();
+});
+
+it('resolves against the creation snapshot with the full ID, independent of overrides', async () => {
+  const exec = fake(pod);
+  const scope = dockerScope({ ...config, exec });
+  expect(await resolveCreation(scope, 'A', '__proto__', 'literal')).toEqual({
+    status: 'matching',
+    instanceId: pod.instanceId,
+  });
+  expect(await resolveCreation(scope, 'A', '1', 'other')).toEqual({
+    status: 'different',
+    instanceId: pod.instanceId,
+  });
+  expect((await scope.get('A'))?.creationInstanceId).toBe(pod.instanceId);
+  expect(
+    exec.mock.calls.map(
+      ([req]) =>
+        (
+          JSON.parse(
+            Buffer.from(req.stdin ?? '')
+              .subarray(4)
+              .toString(),
+          ) as { action: string }
+        ).action,
+    ),
+  ).toEqual(['creation', 'creation', 'get']);
+  expect(
+    await resolveCreation(dockerScope({ ...config, exec: fake(null) }), 'A', '1', 'one'),
+  ).toEqual({ status: 'absent' });
 });

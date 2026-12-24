@@ -53,7 +53,7 @@ def create():
     require(not any(key.startswith(label) for key in labels))
     # Bind the publication to the opened directory in the create request itself.
     labels.update({label+'state':root_identity(),label+'schema':'1',label+'namespace':namespace,label+'name':name,
-                   label+'generation':secrets.token_hex(16),label+'metadata':'{}'})
+                   label+'generation':secrets.token_hex(16),label+'metadata':json.dumps(strings(dict(request['entries'])),ensure_ascii=False,separators=(',',':'))})
     if 'memorySwap' in request:
         labels[label+'memory-swap'] = str(request['memorySwap'])
     sig = 'SIG'+request['signal']

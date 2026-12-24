@@ -124,7 +124,7 @@ it('C19 attributes a failed graceful request without force', async () => {
     },
   });
   await contract.run({
-    driver: driver as PodDriver,
+    driver: driver as typeof driver & PodDriver,
     name: 'pod',
     image: 'example:tag',
     timeoutSeconds: 1,
@@ -319,4 +319,61 @@ it('transmits explicit stopped-update placement only when selected', async () =>
   );
   expect(frames[0]).toContain('"cgroupParent":"system.slice"');
   expect(frames[1]).not.toContain('"cgroupParent"');
+});
+
+it.each(['create', 'launch'] as const)(
+  '%s snapshots literal creation metadata before callbacks',
+  async (method) => {
+    const metadata = { token: 'original', ['__proto__']: '雪\n"\\' };
+    const exec = vi.fn<(req: ExecRequest) => Promise<never>>(() => Promise.reject(Error('lost')));
+    const mutate = () => {
+      metadata.token = 'changed';
+      return true;
+    };
+    const driver = dockerLifecycle({
+      ...config,
+      exec,
+      canStart: mutate,
+      authorize: () => {
+        mutate();
+        return config.authorize();
+      },
+    });
+    await expect(driver[method]('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(exec).toHaveBeenCalledTimes(1);
+    const req = exec.mock.calls[0]?.[0];
+    expect(req?.args?.join(' ')).not.toContain('雪');
+    expect(
+      JSON.parse(
+        Buffer.from(req?.stdin ?? '')
+          .subarray(4)
+          .toString(),
+      ),
+    ).toMatchObject({
+      verb: 'create',
+      entries: [
+        ['token', 'original'],
+        ['__proto__', '雪\n"\\'],
+      ],
+    });
+  },
+);
+it('rejects unsafe initial metadata before the launch fence or dispatch', async () => {
+  const exec = vi.fn(() => Promise.reject(Error()));
+  const canStart = vi.fn(() => true);
+  const driver = dockerLifecycle({ ...config, exec, canStart });
+  const getter = vi.fn(() => 'secret');
+  for (const metadata of [
+    { token: '\ud800' },
+    Object.defineProperty({}, 'token', { get: getter, enumerable: true }) as Record<string, string>,
+  ]) {
+    await expect(driver.launch('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+      outcome: 'not-applied',
+    });
+  }
+  expect(getter).not.toHaveBeenCalled();
+  expect(canStart).not.toHaveBeenCalled();
+  expect(exec).not.toHaveBeenCalled();
 });

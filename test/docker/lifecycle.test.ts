@@ -4,6 +4,7 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
+import { resolveCreation } from '../../src/creation-resolution.js';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
@@ -61,7 +62,7 @@ it('accounts for every shared case exactly once', () => {
       .sort(),
   ).toEqual(fabricated.map((n) => 'C' + String(n)).sort());
 });
-it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
+it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
   'lifecycle case %i',
   async (number) => {
     const socket = process.env.DOCKER_TEST_SOCKET,
@@ -161,7 +162,61 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
           '{{.Id}} {{index .Config.Labels "org.container-pods.state"}} {{.State.Status}} {{.State.ExitCode}}',
           physical,
         );
-      if (number === -3) {
+      if (number === -4) {
+        const metadata = { token: 'first', keep: '雪\n"\\' };
+        const resolve = () => resolveCreation(driver, name, 'token', metadata.token);
+        expect(await resolve()).toEqual({ status: 'absent' });
+        // Lose the helper immediately after the Engine accepts create, before
+        // any inspect, start, or possible follow-up metadata operation.
+        let lost = false;
+        const interrupted = dockerLifecycle({
+          ...config,
+          exec: async (req) => {
+            const result = await connection.exec({
+              ...req,
+              args: req.args?.map((a) => a.replace("    ident = result['Id']", '    os._exit(94)')),
+            });
+            lost = result.exitCode === 94;
+            return result;
+          },
+        });
+        await expect(interrupted.create(image, name, { metadata })).rejects.toMatchObject({
+          outcome: 'indeterminate',
+        });
+        expect(lost).toBe(true);
+        const id = cli('inspect', '--format', '{{.Id}}', physical);
+        expect(id).toMatch(/^[a-f0-9]{64}$/);
+        const label = () =>
+          JSON.parse(
+            cli(
+              'inspect',
+              '--format',
+              '{{index .Config.Labels "org.container-pods.metadata"}}',
+              physical,
+            ),
+          ) as unknown;
+        expect(label()).toEqual(metadata);
+        expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
+        await driver.setMetadata(name, { token: 'edited', extra: 'added' });
+        const merged = {
+          instanceId: id,
+          creationInstanceId: id,
+          metadata: { ...metadata, token: 'edited', extra: 'added' },
+        };
+        expect(await driver.get(name)).toMatchObject(merged);
+        expect(await driver.list()).toMatchObject([merged]);
+        expect(label()).toEqual(metadata);
+        expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
+        await driver.remove(name, { expectedInstanceId: id });
+        expect(await resolve()).toEqual({ status: 'absent' });
+        const other = dockerLifecycle(config);
+        await other.launch(image, name, { metadata: { token: 'other' } });
+        const replacement = cli('inspect', '--format', '{{.Id}}', physical);
+        expect(replacement).not.toBe(id);
+        expect(label()).toEqual({ token: 'other' });
+        await other.setMetadata(name, { token: 'first' });
+        expect(await resolve()).toEqual({ status: 'different', instanceId: replacement });
+      } else if (number === -3) {
         await expect(driver.samples(name)).rejects.toThrow();
         await driver.create(image, name);
         expect(await driver.samples(name)).toEqual({});

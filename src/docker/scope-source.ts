@@ -298,7 +298,8 @@ def observe(name, expected=None, preflight=False):
         initial = strings(decode(labels[label+'metadata'].encode()))
         path = partition+'.'+ident+'.json'
         # Legacy containers expose only their immutable baseline, never arbitrary local files.
-        changes = overrides(path) if label+'state' in labels else {}
+        # Token resolution cannot be forged or obscured by a later override.
+        changes = overrides(path) if action!='creation' and label+'state' in labels else {}
         if preflight:
             return selected
         if writing:
@@ -317,7 +318,7 @@ export const scopeSource =
 if action=='list':
     reply([observe(name, row) for name,row in inventory().items()])
 else:
-    require(action in ('get','pending','identity','metadata'))
+    require(action in ('get','creation','pending','identity','metadata'))
     expected = None
     if writing:
         try:

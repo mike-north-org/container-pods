@@ -231,6 +231,7 @@ ${fdinfo}`,
             create: () => d.create(image, name, opt),
             launch: () => d.launch(image, name, opt),
             get: () => d.get(name, opt),
+            observeCreation: () => d.observeCreation(name, opt),
             pendingOperations: () => d.pendingOperations(name, opt),
             setMetadata: () => d.setMetadata(name, { key: 'stale' }, opt),
             stop: () => d.stop(name, { ...opt, timeoutSeconds: 1 }),
@@ -244,7 +245,7 @@ ${fdinfo}`,
           };
           expect(Object.keys(calls).sort()).toEqual(
             Object.keys(d)
-              .filter((k) => k !== 'list')
+              .filter((k) => k !== 'list' && k !== 'kind')
               .sort(),
           );
           for (const call of Object.values(calls)) {
@@ -270,10 +271,12 @@ ${fdinfo}`,
             ...Object.keys(calls).map(
               (k) =>
                 (
-                  ({ get: 'get', pendingOperations: 'pending', setMetadata: 'metadata' }) as Record<
-                    string,
-                    string
-                  >
+                  ({
+                    get: 'get',
+                    observeCreation: 'creation',
+                    pendingOperations: 'pending',
+                    setMetadata: 'metadata',
+                  }) as Record<string, string>
                 )[k] ?? 'lifecycle',
             ),
             'memory',

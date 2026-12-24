@@ -11,6 +11,7 @@ import {
 import { isPodName } from '../pod-name.js';
 import {
   expected,
+  metadataPairs,
   checkSelection,
   requireAuthority,
   DockerUnsupportedError,
@@ -75,12 +76,22 @@ function forceOptions(o?: ForceOptions) {
       option(o, 'discardPendingExecs') === true,
   };
 }
+interface CreationOptions extends PodIdentityOptions {
+  /** Initial string entries published with the container. Labels are visible to Engine clients. */
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+
+/** Freeze the caller's selection and token before any asynchronous fence. */
+function creation(options?: CreationOptions) {
+  const id = expected(options);
+  const entries =
+    options && 'metadata' in options ? metadataPairs(option(options, 'metadata')) : [];
+  return { id, entries };
+}
+
 type Methods = {
-  [K in 'create' | 'launch']: (
-    image: string,
-    name: string,
-    o?: PodIdentityOptions,
-  ) => Promise<void>;
+  /** Publish initial metadata atomically. Launch starts only the resulting full ID. */
+  [K in 'create' | 'launch']: (image: string, name: string, o?: CreationOptions) => Promise<void>;
 } & {
   forceStop: (name: string, o?: ForceOptions) => Promise<void>;
   forceRemove: (name: string, o?: ForceOptions) => Promise<void>;
@@ -101,6 +112,10 @@ function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Pr
   );
 }
 /**
+ * Pass a unique, non-secret token in create or launch metadata. After failure,
+ * resolveCreation reads the original label even if setMetadata has since
+ * changed the view returned by get and list. Fence later calls with the
+ * observed instanceId. Absence cannot exclude a pending Engine create.
  * Full-ID addressing requires caller serialization and stable socket and state
  * directory authority. Each write needs a fresh grant confirming locality,
  * exclusivity and quiescence. Reconcile indeterminate effects before granting
@@ -185,7 +200,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     }
     throw new DockerTransportError();
   }
-  async function create(image: string, name: string, id?: string) {
+  async function create(image: string, name: string, { id, entries }: ReturnType<typeof creation>) {
     check(
       typeof image === 'string' &&
         image.length <= 255 &&
@@ -193,7 +208,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           image,
         ),
     );
-    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent });
+    return write(name, 'create', id, { image, argv, signal, memorySwap, cgroupParent, entries });
   }
   async function admit(name: string, verb: string, id?: string) {
     authorize(name);
@@ -221,10 +236,10 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   }
   const methods: Methods = {
     async create(image, name, o) {
-      await create(image, name, expected(o));
+      await create(image, name, creation(o));
     },
     async launch(image, name, o) {
-      const target = expected(o);
+      const target = creation(o);
       await fence(name);
       const id = await create(image, name, target);
       await finish(name, id);

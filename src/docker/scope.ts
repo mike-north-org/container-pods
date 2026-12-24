@@ -66,7 +66,30 @@ export function checkSelection(result: unknown, id?: string) {
   }
 }
 
+/** Snapshot literal string entries before admission without invoking getters. @internal */
+export function metadataPairs(entries: unknown) {
+  check(
+    typeof entries === 'object' &&
+      entries !== null &&
+      !types.isProxy(entries) &&
+      !Array.isArray(entries) &&
+      (Object.getPrototypeOf(entries) === Object.prototype ||
+        Object.getPrototypeOf(entries) === null),
+  );
+  return Reflect.ownKeys(entries).map((key) => {
+    check(typeof key === 'string');
+    const value = option(entries, key);
+    check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
+    return [key, value];
+  });
+}
+
 type ScopedMethods = {
+  /** Docker labels belong to a single Engine-assigned container ID. */
+  readonly kind: 'docker';
+  /** Read only immutable creation labels, independent of subsequent metadata writes. */
+  observeCreation(name: string, options?: PodIdentityOptions): Promise<PodInfo | undefined>;
+} & {
   [K in 'get' | 'pendingOperations' | 'setMetadata']: (
     ...args: [...Parameters<PodDriver[K]>, options?: PodIdentityOptions]
   ) => ReturnType<PodDriver[K]>;
@@ -106,7 +129,8 @@ function pod(value: unknown, expected?: string): PodInfo {
         : rawStatus === 'created' || rawStatus === 'exited'
           ? 'stopped'
           : 'other';
-  return { name, instanceId, rawStatus, status, metadata };
+  // The immutable label and the full ID come from the same verified inspect.
+  return { name, instanceId, creationInstanceId: instanceId, rawStatus, status, metadata };
 }
 
 /** No current authority or node proof permits this operation. @internal */
@@ -167,13 +191,16 @@ export function dockerScope(input: Scope): ScopedMethods {
     check(action === 'list' || isPodName(name));
     return dispatch(connection, { ...base, action, name, entries, expected: id });
   }
+  async function read(action: 'get' | 'creation', name: string, o?: PodIdentityOptions) {
+    const id = expected(o);
+    const result = await run(action, name, undefined, id);
+    checkSelection(result, id);
+    return result === null ? undefined : pod(result, name);
+  }
   return {
-    async get(name, o) {
-      const id = expected(o);
-      const result = await run('get', name, undefined, id);
-      checkSelection(result, id);
-      return result === null ? undefined : pod(result, name);
-    },
+    kind: 'docker',
+    get: (name, o) => read('get', name, o),
+    observeCreation: (name, o) => read('creation', name, o),
     /** Rows are observed separately under per-name locks. They need not coexist at one instant. */
     async list() {
       const result = await run('list');
@@ -197,21 +224,8 @@ export function dockerScope(input: Scope): ScopedMethods {
       'docker.setMetadata',
       async (_boundary, name: string, entries: unknown, o?: PodIdentityOptions) => {
         const id = expected(o);
-        check(
-          isPodName(name) &&
-            typeof entries === 'object' &&
-            entries !== null &&
-            !types.isProxy(entries) &&
-            !Array.isArray(entries) &&
-            (Object.getPrototypeOf(entries) === Object.prototype ||
-              Object.getPrototypeOf(entries) === null),
-        );
-        const pairs = Reflect.ownKeys(entries).map((key) => {
-          check(typeof key === 'string');
-          const value = option(entries, key);
-          check(typeof value === 'string' && !/\p{Cs}/u.test(key) && !/\p{Cs}/u.test(value));
-          return [key, value];
-        });
+        check(isPodName(name));
+        const pairs = metadataPairs(entries);
         requireAuthority(authorize, name, base.dockerd);
         const result = await run('metadata', name, pairs, id).catch((error: unknown) => {
           if (isExecutorRejection(error)) throw error;
