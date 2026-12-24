@@ -391,22 +391,35 @@ describe('ambient LXD CLI selection', () => {
 
   it('resolves the client configuration independently on each invocation', async () => {
     let selected = 'remote-a/project-a';
-    const targets: string[] = [];
+    const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
-      expect(request.command).toBe('lxc');
-      expect(request.args).toEqual(['start', '--', 'example']);
-      targets.push(selected);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      calls.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: JSON.stringify([
+          {
+            name: 'example',
+            type: 'container',
+            status: 'Stopped',
+            config: { 'user.namespace': selected },
+          },
+        ]),
+        stderr: '',
+      });
     };
     const driver = createLxdDriver({
       connection: { kind: 'ambient-cli' },
       exec,
       canStart: () => true,
     });
-    await driver.start('example');
+    expect((await driver.get('example'))?.metadata['user.namespace']).toBe(selected);
     selected = 'remote-b/project-b';
-    await driver.start('example');
-    expect(targets).toEqual(['remote-a/project-a', 'remote-b/project-b']);
+    expect((await driver.get('example'))?.metadata['user.namespace']).toBe(selected);
+    expect(calls).toEqual([
+      { command: 'lxc', args: ['list', '--format=json', '^example$'] },
+      { command: 'lxc', args: ['list', '--format=json', '^example$'] },
+    ]);
   });
 
   it('passes a qualified image and literal initial configuration to launch', async () => {
