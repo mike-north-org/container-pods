@@ -105,15 +105,15 @@ def write_state(place, state):
 def process_start(pid):
     """Identify a process incarnation without trusting a PID alone."""
     if platform == 'linux':
-        with open('/proc/' + str(pid) + '/stat', encoding='ascii') as stream:
+        with open('/proc/' + str(pid) + '/stat', 'rb') as stream:
             value = stream.read()
-        end = value.rfind(')')
-        if end < 0 or value[end + 1:end + 2] != ' ':
+        end = value.rfind(b')')
+        if end < 0 or value[end + 1:end + 2] != b' ':
             raise ValueError('Invalid process stat')
         tail = value[end + 2:].split()
         if len(tail) < 20 or not tail[19].isdigit():
             raise ValueError('Invalid process stat')
-        return tail[19]
+        return tail[19].decode('ascii')
     import subprocess
     result = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)],
                             capture_output=True, text=True)
@@ -137,7 +137,9 @@ def recorded_processes(state):
             return None
         try:
             if platform == 'linux' and linux_process_status(pid)[1] == 'Z':
-                continue
+                tasks = os.listdir('/proc/' + str(pid) + '/task')
+                if not any(linux_process_status(pid, int(task))[1] != 'Z' for task in tasks if task.isdigit()):
+                    continue
             if process_start(pid) == item['start']:
                 live.add(pid)
         except (OSError, ValueError):
@@ -150,15 +152,16 @@ def recorded_processes(state):
             return None
     return live
 
-def linux_process_status(pid):
+def linux_process_status(pid, task=None):
     """Read real credentials and process state from the kernel status record."""
-    with open('/proc/' + str(pid) + '/status', encoding='ascii') as stream:
+    path = '/proc/' + str(pid) + ('' if task is None else '/task/' + str(task))
+    with open(path + '/status', 'rb') as stream:
         lines = stream.read().splitlines()
-    uids = [line.split()[1:] for line in lines if line.startswith('Uid:')]
-    states = [line.split()[1:] for line in lines if line.startswith('State:')]
+    uids = [line.split()[1:] for line in lines if line.startswith(b'Uid:')]
+    states = [line.split()[1:] for line in lines if line.startswith(b'State:')]
     if len(uids) != 1 or len(uids[0]) != 4 or not uids[0][0].isdigit() or len(states) != 1 or not states[0]:
         raise ValueError('Invalid process status')
-    return int(uids[0][0]), states[0][0]
+    return int(uids[0][0]), states[0][0].decode('ascii')
 
 def linux_workspace_processes(workspace):
     """Observe workspace working directories visible in the process filesystem."""
@@ -169,7 +172,19 @@ def linux_workspace_processes(workspace):
             continue
         try:
             uid, state = linux_process_status(int(name))
-            if uid != os.geteuid() or state == 'Z':
+            if uid != os.geteuid():
+                continue
+            if state == 'Z':
+                tasks = os.listdir('/proc/' + name + '/task')
+                for task in tasks:
+                    if not task.isdigit():
+                        continue
+                    _, task_state = linux_process_status(int(name), int(task))
+                    if task_state == 'Z':
+                        continue
+                    target = os.readlink('/proc/' + name + '/task/' + task + '/cwd')
+                    if target == base or target.startswith(base + '/'):
+                        live.add(int(name))
                 continue
             target = os.readlink('/proc/' + name + '/cwd')
         except FileNotFoundError:
@@ -376,6 +391,7 @@ def owned_stage(expected=None):
 
 def clean_stage():
     """Recover only the verified payload and its reserved control entries."""
+    recover_retired()
     recover_quarantine()
     if entry(journal) is None:
         return
@@ -393,6 +409,37 @@ def clean_stage():
             write_exclusive(marker, proof.encode('ascii'))
             raise
     os.unlink(journal)
+
+def recover_retired():
+    """Finish deletion of retired slots in this pod's reserved namespace."""
+    reserved = prefix + 'retired-'
+    for candidate in os.listdir(root):
+        if not candidate.startswith(reserved) or not candidate.endswith('.receipt'):
+            continue
+        token = candidate[len(reserved):-len('.receipt')]
+        try:
+            if str(UUID(token, version=4)) != token:
+                raise ValueError('Invalid retired token')
+            receipt = os.path.join(root, candidate)
+            retired = os.path.join(root, reserved + token)
+            identity = json.loads(read_private(receipt))
+            if (not isinstance(identity, list) or len(identity) != 2
+                or any(type(value) is not int for value in identity)):
+                raise ValueError('Invalid retired receipt')
+            saved = entry(retired)
+            if saved is not None:
+                if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
+                    raise ValueError('Invalid retired identity')
+                erase(retired)
+            elif entry(pod) is not None:
+                current = os.lstat(pod)
+                if identity != [current.st_dev, current.st_ino]:
+                    raise ValueError('Invalid pending retirement identity')
+                os.rename(pod, retired)
+                erase(retired)
+            os.unlink(receipt)
+        except (OSError, ValueError, TypeError) as error:
+            raise JournalError() from error
 
 def recover_quarantine():
     """Restore an interrupted removal only when the recorded workspace identity matches."""
@@ -418,7 +465,7 @@ def recover_quarantine():
                 raise ValueError('Unexpected workspace during deletion')
             if saved is not None and [saved.st_dev, saved.st_ino] != record['identity']:
                 raise ValueError('Invalid quarantine identity')
-            erase(pod)
+            retire_pod(token)
             return
         if saved is not None:
             if entry(workspace) is not None or [saved.st_dev, saved.st_ino] != record['identity']:
@@ -431,6 +478,20 @@ def recover_quarantine():
         os.unlink(marker)
     except (OSError, ValueError, KeyError, TypeError) as error:
         raise JournalError() from error
+
+def retire_pod(token):
+    """Publish slot identity before its atomic retirement and recursive cleanup."""
+    retired = os.path.join(root, prefix + 'retired-' + token)
+    receipt = retired + '.receipt'
+    temporary = retired + '.receipt-tmp'
+    if entry(temporary) is not None:
+        os.unlink(temporary)
+    current = os.lstat(pod)
+    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino]).encode('ascii'))
+    os.rename(temporary, receipt)
+    os.rename(pod, retired)
+    erase(retired)
+    os.unlink(receipt)
 
 def report_control_error(error):
     """Use a dedicated receipt for failures the caller needs to handle by type."""
@@ -810,7 +871,9 @@ def manage():
             token = str(uuid4())
             quarantine = os.path.join(pod, '.quarantine-' + token)
             marker = os.path.join(pod, '.remove-journal')
-            write_exclusive(marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino]}).encode('ascii'))
+            initial_marker = os.path.join(pod, '.remove-initial-' + token)
+            write_exclusive(initial_marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino]}).encode('ascii'))
+            os.rename(initial_marker, marker)
             os.rename(workspace, quarantine)
             observed = observe_drain(state, quarantine)
             if observed['status'] != 'drained':
@@ -826,7 +889,9 @@ def manage():
             next_marker = os.path.join(pod, '.remove-journal-' + token)
             write_exclusive(next_marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino], 'deleting': True}).encode('ascii'))
             os.replace(next_marker, marker)
-        erase(pod)
+            retire_pod(token)
+        else:
+            erase(pod)
     else:
         raise ValueError('Unknown bare filesystem operation')
     return False

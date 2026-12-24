@@ -178,11 +178,16 @@ export function runBareIntegration(
             injectBareSource(
               request,
               '        recorded = recorded_processes(state)',
-              '        recorded = {123}\n        raise OSError("injected scan failure")',
+              '        recorded = {123}\n        linux_workspace_processes = lambda workspace: None\n        macos_workspace_processes = lambda workspace: None',
             ),
           ),
       });
       expect((await unavailable.get('work'))?.drain).toMatchObject({ status: 'undetermined' });
+      await expect(unavailable.remove('work')).rejects.toMatchObject({
+        name: 'BareDrainRefusedError',
+        reason: 'unknown',
+        outcome: 'not-applied',
+      });
       await unavailable.forceRemove('work');
     });
 
@@ -232,6 +237,29 @@ export function runBareIntegration(
       await driver.forceRemove('work');
     });
 
+    it('keeps the workspace usable when initial journal creation is interrupted', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            write_exclusive(initial_marker, json.dumps',
+                  '            os.open(initial_marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)\n            os._exit(9)\n            write_exclusive(initial_marker, json.dumps',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect((await driver.get('work'))?.status).toBe('stopped');
+      await driver.forceRemove('work');
+    });
+
     it('closes the workspace path before observing drainage', async () => {
       await driver.create(image, 'work');
       const checked = create({
@@ -266,6 +294,52 @@ export function runBareIntegration(
                   request,
                   '            os.replace(next_marker, marker)',
                   '            os.replace(next_marker, marker)\n            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('recovers a retired slot after its internal journal is deleted', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '    erase(retired)\n    os.unlink(receipt)',
+                  '    os.unlink(os.path.join(retired, ".remove-journal"))\n    os._exit(9)\n    erase(retired)\n    os.unlink(receipt)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      expect(await driver.get('work')).toBeUndefined();
+      await driver.create(image, 'work');
+      await driver.forceRemove('work');
+    });
+
+    it('recovers when retirement receipt publication is interrupted', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '    os.rename(temporary, receipt)',
+                  '    os._exit(9)\n    os.rename(temporary, receipt)',
                 )
               : request,
           ),
@@ -397,6 +471,61 @@ export function runBareIntegration(
         await once(child, 'exit');
       }
     });
+
+    it.skipIf(platform !== 'linux')('ignores non-ASCII names on unrelated processes', async () => {
+      await driver.create(image, 'work');
+      const child = spawn(
+        python,
+        [
+          '-c',
+          'import ctypes,time; ctypes.CDLL(None).prctl(15, "é".encode(),0,0,0); print("ready",flush=True); time.sleep(30)',
+        ],
+        {
+          cwd: directory,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        },
+      );
+      try {
+        await once(child.stdout, 'data');
+        await driver.remove('work');
+      } finally {
+        child.kill();
+        await once(child, 'exit');
+      }
+    });
+
+    it.skipIf(platform !== 'linux')(
+      'detects a live worker after its thread-group leader exits',
+      async () => {
+        await driver.create(image, 'work');
+        const child = spawn(
+          python,
+          [
+            '-c',
+            'import ctypes,threading,time; threading.Thread(target=lambda: time.sleep(30)).start(); print("ready",flush=True); f=ctypes.CDLL(None).pthread_exit; f.argtypes=[ctypes.c_void_p]; f(None)',
+          ],
+          {
+            cwd: join(root, 'work', 'workspace'),
+            stdio: ['ignore', 'pipe', 'pipe'],
+          },
+        );
+        try {
+          await once(child.stdout, 'data');
+          await vi.waitFor(async () => {
+            expect(await readFile(`/proc/${String(child.pid)}/stat`, 'utf8')).toMatch(
+              /^\d+ \(.*\) Z /,
+            );
+          });
+          await expect(driver.remove('work')).rejects.toMatchObject({
+            name: 'BareDrainRefusedError',
+          });
+        } finally {
+          child.kill();
+          await once(child, 'exit');
+        }
+        await driver.forceRemove('work');
+      },
+    );
 
     it('does not match a restored incarnation while preserving metadata', async () => {
       await driver.create(image, 'work', { metadata: { token: 'mine' } });
@@ -775,7 +904,7 @@ export function runBareIntegration(
       await driver.create(image, 'work');
       const id = (await driver.get('work'))?.instanceId;
       if (!id) throw new Error('Missing identity');
-      const pair = interleave('remove', '        erase(pod)\n    else:');
+      const pair = interleave('remove', '            retire_pod(token)\n        else:');
       const removing = pair.first.remove('work', { expectedInstanceId: id });
       await pair.entered;
       const creating = pair.second.create(image, 'work');
@@ -863,14 +992,14 @@ export function runBareIntegration(
           pending = exec(
             injectBareSource(
               request,
-              '        erase(pod)\n    else:',
+              '            retire_pod(token)\n        else:',
               [
-                '        import time',
-                `        write_exclusive(${JSON.stringify(entered)}, b'')`,
-                `        while entry(${JSON.stringify(release)}) is None:`,
-                '            time.sleep(.01)',
-                '        erase(pod)',
-                '    else:',
+                '            import time',
+                `            write_exclusive(${JSON.stringify(entered)}, b'')`,
+                `            while entry(${JSON.stringify(release)}) is None:`,
+                '                time.sleep(.01)',
+                '            retire_pod(token)',
+                '        else:',
               ].join('\n'),
             ),
           );
@@ -1348,14 +1477,14 @@ raise SystemExit(42)
           exec(
             injectBareSource(
               request,
-              '        erase(pod)\n    else:',
+              '            retire_pod(token)\n        else:',
               [
-                '        erase(quarantine)',
-                `        write_exclusive(${JSON.stringify(gone)}, b'')`,
-                `        while entry(${JSON.stringify(release)}) is None:`,
-                '            time.sleep(.01)',
-                '        erase(pod)',
-                '    else:',
+                '            erase(quarantine)',
+                `            write_exclusive(${JSON.stringify(gone)}, b'')`,
+                `            while entry(${JSON.stringify(release)}) is None:`,
+                '                time.sleep(.01)',
+                '            retire_pod(token)',
+                '        else:',
               ].join('\n'),
             ),
           ),
