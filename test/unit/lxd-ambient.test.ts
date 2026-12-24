@@ -12,6 +12,35 @@ import { join } from 'node:path';
 import { createLocalExec } from '../../src/exec.js';
 
 describe('ambient LXD CLI selection', () => {
+  it.each(['launch', 'start', 'restart'] as const)(
+    '%s dispatches in the fence turn or after an asynchronous decision',
+    async (operation) => {
+      for (const decision of ['allow', 'deny', 'async'] as const) {
+        const calls: ExecRequest[] = [];
+        let resolveDecision!: (allowed: boolean) => void;
+        const pending = new Promise<boolean>((resolve) => {
+          resolveDecision = resolve;
+        });
+        const driver = createLxdDriver({
+          connection: { kind: 'ambient-cli' },
+          exec: (request) => {
+            calls.push(request);
+            return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+          },
+          canStart: () => (decision === 'async' ? pending : decision === 'allow'),
+        });
+        const result =
+          operation === 'launch' ? driver.launch('image', 'example') : driver[operation]('example');
+        expect(calls).toHaveLength(decision === 'allow' ? 1 : 0);
+        if (decision === 'deny') await expect(result).rejects.toThrow();
+        else {
+          if (decision === 'async') resolveDecision(true);
+          await result;
+          expect(calls).toHaveLength(1);
+        }
+      }
+    },
+  );
   it('uses one unscoped client invocation for each lifecycle operation', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {

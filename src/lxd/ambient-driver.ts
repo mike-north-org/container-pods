@@ -65,8 +65,15 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
   }
 
   /** Use only name-based authorization, before submitting a start-capable command. */
-  async function fence(name: string): Promise<void> {
-    if (!(await canStart.call(options, name))) throw new StartRefusedError(name);
+  function fence(name: string): void | Promise<void> {
+    const decision = canStart.call(options, name);
+    if (typeof decision === 'boolean') {
+      if (!decision) throw new StartRefusedError(name);
+      return;
+    }
+    return Promise.resolve(decision).then((allowed) => {
+      if (!allowed) throw new StartRefusedError(name);
+    });
   }
 
   /** Reject identity conditions before admitting a lifecycle command. */
@@ -78,7 +85,10 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     return async (name, settings) => {
       if (settings?.expectedInstanceId !== undefined) refuse(operation, 'identity-required');
       validateInstanceName(name);
-      if (starts) await fence(name);
+      if (starts) {
+        const pending = fence(name);
+        if (pending) await pending;
+      }
       await command([...args, '--', name]);
     };
   }
@@ -98,7 +108,10 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     }
     const signal = settings?.signal;
     signal?.throwIfAborted();
-    if (operation === 'launch') await fence(name);
+    if (operation === 'launch') {
+      const pending = fence(name);
+      if (pending) await pending;
+    }
     await command(
       [operation, ...assignments(config ?? {}).flatMap((pair) => ['-c', pair]), '--', image, name],
       signal,
