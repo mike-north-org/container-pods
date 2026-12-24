@@ -83,7 +83,13 @@ def private(fd, folder=False):
     else:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600)
 engine = inspect_engine()
-if engine['status']!='observed' or engine['id']!=request['daemonId']:
+if engine['status']!='observed':
+    unsupported()
+if engine['id']!=request['daemonId']:
+    # A verified different Engine conclusively denies the requested scope.
+    if action=='memory':
+        reply('unsupported')
+        sys.exit(0)
     unsupported()
 partition = hashlib.sha256(engine['id'].encode()).hexdigest()
 

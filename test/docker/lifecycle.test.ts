@@ -8,6 +8,7 @@ import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
 import { DockerUnsupportedError } from '../../src/docker/scope.js';
+import { parseApplyRequest, isApplyResultForRequest } from '../../src/settings.js';
 import { it, expect } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
@@ -82,6 +83,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
     const config = {
       ...connection,
       daemonId: observed.engine.id,
+      ...(number === 27 || number === 28
+        ? { memorySwap: 128 * 1024 ** 2, cgroupParent: 'system.slice' as const }
+        : {}),
       namespace: 'case' + String(number),
       dockerd: '/opt/pod-engine/usr/bin/dockerd',
       authorize: () => ({ local: true, exclusive: true, quiescent: true }),
@@ -99,16 +103,30 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
       ...[pod, argv, settings]: Parameters<PodDriver['exec']>
     ): Promise<DockerExecResult> =>
       dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
-    let reads = 0;
+    let attempts = 0;
+    let trace: string | undefined;
     const driver = guarded(
       Object.assign(dockerLifecycle(config), dockerObservations(config), {
         exec: guest,
         apply: dockerApply({
           ...config,
-          memorySwap: 'disabled',
+          memorySwap: config.memorySwap ?? 'disabled',
           exec: (req) => {
-            reads++;
-            return connection.exec(req);
+            attempts++;
+            // Record every mutating HTTP exchange, including repeats in one helper.
+            const directory = trace;
+            if (!directory) throw Error('Unexpected setting dispatch');
+            return connection.exec({
+              ...req,
+              args: req.args?.map((a) =>
+                a.replace(
+                  '        dispatched = True',
+                  `        with open('${directory}/requests','a') as log:
+            print(json.dumps([method.decode(),path.decode(),json.loads(payload)]),file=log)
+        dispatched = True`,
+                ),
+              ),
+            });
           },
         }),
       }),
@@ -372,12 +390,39 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
         if (!test) throw Error('Missing case');
         await test.run({
           driver,
-          unsupportedApply: { key: 'unknown', writes: () => reads },
+          unsupportedApply: { key: 'unknown', writes: () => attempts },
           fenced,
           image,
           name,
           timeoutSeconds: 5,
         });
+        if (number === 27 || number === 28) {
+          expect(attempts).toBe(0);
+          const expectedInstanceId = (await driver.get(name))?.instanceId;
+          if (!expectedInstanceId) throw Error('Missing publication');
+          const mixed = parseApplyRequest({
+            memoryMax: { action: 'set', value: 64 * 1024 ** 2 },
+            cpuWeight: { action: 'set', value: 100 },
+            nice: { action: 'clear' },
+            extensions: { memoryMax: { action: 'clear' } },
+          });
+          if (!mixed.ok) throw Error(mixed.error);
+          trace = await mkdtemp('/run/apply-');
+          const result = await driver.apply(name, mixed.value, { expectedInstanceId });
+          expect(attempts).toBe(1);
+          expect(JSON.parse(await readFile(trace + '/requests', 'utf8'))).toEqual([
+            'POST',
+            '/v1.47/containers/' + expectedInstanceId + '/update',
+            { Memory: 64 * 1024 ** 2, MemorySwap: config.memorySwap },
+          ]);
+          expect(isApplyResultForRequest(result, mixed.value)).toBe(true);
+          expect(result).toMatchObject({
+            memoryMax: { status: 'enforced' },
+            cpuWeight: { status: 'unsupported' },
+            nice: { status: 'unsupported' },
+            extensions: { memoryMax: { status: 'unsupported' } },
+          });
+        }
       } else {
         await driver.create(image, name);
         await driver.setMetadata(name, { binding: 'original' });
@@ -447,6 +492,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3])(
         expect((await driver.get(name))?.status).toBe('stopped');
       }
     } finally {
+      if (trace) await rm(trace, { recursive: true, force: true });
       for (const pod of await driver.list())
         if (pod.instanceId)
           await driver.forceRemove(pod.name, { expectedInstanceId: pod.instanceId });

@@ -184,6 +184,22 @@ ${fdinfo}`,
         const opt = { expectedInstanceId };
         const request = parseApplyRequest({ memoryMax: { action: 'set', value: 32 * mib } });
         if (!request.ok) throw Error(request.error);
+        // Check helper exits outside apply, which converts executor failures to outcomes.
+        const exits: (number | null)[] = [];
+        const noPost: Exec = async (req) => {
+          const result = await fault('        dispatched = True', '        os._exit(93)')(req);
+          exits.push(result.exitCode);
+          return result;
+        };
+        const denied = dockerApply({ ...config, exec: noPost, daemonId: daemonId + '-different' });
+        expect((await denied(name, request.value, opt)).memoryMax?.status).toBe('unsupported');
+        const absent = dockerApply({ ...config, exec: noPost });
+        expect((await absent('never-created', request.value)).memoryMax).toEqual(notApplied);
+        expect((await absent('never-created', request.value, opt)).memoryMax?.status).toBe(
+          'conflict',
+        );
+        expect(exits).toEqual([0, 0, 0]);
+        expect(inspect()).toBe(initial);
         const checks = await mkdtemp('/run/check-');
         const gate = "        if actual!=request['expected']:";
         const recorded = fault(
@@ -192,13 +208,21 @@ ${fdinfo}`,
         );
         const guarded = { ...config, exec: postGuard(recorded) };
         const d = dockerLifecycle(guarded);
-        const set = dockerApply(guarded);
+        let attempts = 0;
+        const set = dockerApply({
+          ...guarded,
+          exec: (req) => {
+            attempts++;
+            return guarded.exec(req);
+          },
+        });
         try {
           await driver.start(name);
           const originalRun = await dockerRun(config, name, opt);
           await driver.stop(name, { timeoutSeconds: 5, ...opt });
           await driver.remove(name);
           expect((await set(name, request.value, opt)).memoryMax?.status).toBe('conflict');
+          expect(attempts).toBe(1);
           await driver.create(image, name);
           const replacement = (await driver.get(name))?.instanceId;
           expect(replacement).toBeTruthy();
@@ -240,6 +264,7 @@ ${fdinfo}`,
             expectedInstanceId,
             actualInstanceId: replacement,
           });
+          expect(attempts).toBe(2);
           expect((await readFile(checks + '/log', 'utf8')).trim().split('\n')).toEqual([
             'memory',
             ...Object.keys(calls).map(

@@ -142,3 +142,51 @@ it.each(['callback', 'descriptor'])(
     expect(exec).not.toHaveBeenCalled();
   },
 );
+it('keeps unsupported namespaces independent and requires a fresh complete grant', async () => {
+  const body = Buffer.from(JSON.stringify({ protocol: 1, result: 'enforced' }));
+  const header = Buffer.alloc(4);
+  header.writeUInt32BE(body.length);
+  const exec = vi.fn(() =>
+    Promise.resolve({
+      exitCode: 0,
+      signal: null,
+      stdout: '',
+      stderr: '',
+      stdoutBytes: Buffer.concat([header, body]),
+    }),
+  );
+  const authorize = vi.fn(() => ({ local: true, exclusive: true, quiescent: true }));
+  const apply = dockerApply({ ...config, exec, authorize });
+  for (const action of ['set', 'clear'] as const) {
+    const change = action === 'set' ? { action, value: 100 } : { action };
+    const parsed = parseApplyRequest({
+      cpuWeight: change,
+      nice: change,
+      memoryMax: { action: 'clear' },
+      extensions: { cpuWeight: change, memoryMax: change, skip: { action: 'leave' } },
+    });
+    if (!parsed.ok) throw Error(parsed.error);
+    const result = await apply('pod', parsed.value);
+    expect(isApplyResultForRequest(result, parsed.value)).toBe(true);
+    expect(Object.isFrozen(result)).toBe(true);
+    for (const entry of [
+      result.cpuWeight,
+      result.nice,
+      result.memoryMax,
+      ...Object.values(result.extensions ?? {}),
+    ])
+      expect(entry?.status).toBe('unsupported');
+  }
+  expect(authorize).not.toHaveBeenCalled();
+  const grant = { local: true, exclusive: true, quiescent: true };
+  for (const key of Object.keys(grant)) {
+    authorize.mockReturnValueOnce({ ...grant, [key]: false });
+    expect((await apply('pod', request(64 * mib))).memoryMax?.status).toBe('unsupported');
+  }
+  expect(exec).not.toHaveBeenCalled();
+  expect((await apply('pod', request(64 * mib))).memoryMax).toEqual({ status: 'enforced' });
+  expect(exec).toHaveBeenCalledTimes(1);
+  authorize.mockReturnValueOnce({ ...grant, quiescent: false });
+  expect((await apply('pod', request(64 * mib))).memoryMax?.status).toBe('unsupported');
+  expect(exec).toHaveBeenCalledTimes(1);
+});
