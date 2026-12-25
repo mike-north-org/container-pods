@@ -54,7 +54,7 @@ import {
   type SettingResult,
 } from './settings.js';
 
-/** Node dependencies and the admission fence for a bare workspace provider. */
+/** Node dependencies and the admission fence for a bare workspace provider. @public */
 export interface BareDriverOptions {
   /** Executes on the host and captures bytes when requested; createLocalExec supports this. */
   readonly exec: Exec;
@@ -78,6 +78,7 @@ export interface BareDriverOptions {
  * @see https://keith.github.io/xcode-man-pages/taskpolicy.8.html
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/bsd/kern/kern_resource.c
  * @see https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/task_policy.c
+ * @public
  */
 export const bareMacosBackground = 'darwinBackground';
 
@@ -94,6 +95,7 @@ export const bareMacosBackground = 'darwinBackground';
  * checked. Callers control the root and archive paths and keep managed paths
  * free of mounts. Concurrent layout changes by the same host user are outside
  * the scope of caller-input protection.
+ * @public
  */
 export interface BareDriver extends PodDriver {
   /** Discriminates the host command and prioritization semantics. */
@@ -115,7 +117,13 @@ export interface BareDriver extends PodDriver {
   /** Bare pods have no frozen state to resume. Reject with {@link BareUnsupportedError} before dispatch. */
   resume(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission without signalling or waiting. Requires a positive integer timeout. */
-  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
+  stop(
+    name: string,
+    settings: {
+      /** Positive timeout accepted by the shared stop contract. */
+      timeoutSeconds: number;
+    } & PodIdentityOptions,
+  ): Promise<void>;
   /** Close admission without signalling or waiting. */
   forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission, then attempt the fenced reopen. Existing processes continue. */
@@ -141,18 +149,18 @@ export interface BareDriver extends PodDriver {
   import(archive: string, name: string, storage: string): Promise<void>;
 }
 
-/** Metadata committed with a newly published bare pod. */
+/** Metadata committed with a newly published bare pod. @public */
 export interface BareCreateOptions {
   /** Caller-selected metadata entries stored in the initial pod state. */
   readonly metadata?: Readonly<Record<string, string>>;
 }
 
-/** Create a macOS host-folder provider. A bare pod provides no isolation. */
+/** Create a macOS host-folder provider. A bare pod provides no isolation. @public */
 export function createBareMacosDriver(options: BareDriverOptions): BareDriver {
   return createBareDriver('macos', options);
 }
 
-/** Create a Linux host-folder provider. A bare pod provides no isolation. */
+/** Create a Linux host-folder provider. A bare pod provides no isolation. @public */
 export function createBareLinuxDriver(options: BareDriverOptions): BareDriver {
   return createBareDriver('linux', options);
 }

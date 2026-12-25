@@ -7,6 +7,7 @@ import { constants } from 'node:os';
  *
  * The command runs directly, never through a shell, so arguments are passed
  * through as given.
+ * @public
  */
 export interface ExecRequest {
   /**
@@ -60,7 +61,7 @@ export interface ExecRequest {
   readonly killProcessGroup?: boolean | undefined;
 }
 
-/** What happened when a command ran to completion. */
+/** What happened when a command ran to completion. @public */
 export interface ExecResult {
   /** Exit code, or `null` when the child was ended by a signal. */
   readonly exitCode: number | null;
@@ -88,6 +89,7 @@ export interface ExecResult {
  * Buffered node commands use an `Exec`, so a host process
  * can substitute its own (to add logging, run over SSH, or record calls in
  * tests).
+ * @public
  */
 export type Exec = (request: ExecRequest) => Promise<ExecResult>;
 
@@ -104,6 +106,7 @@ export function invokeExec(exec: Exec, request: ExecRequest): Promise<ExecResult
  * Cancellation rejects with the abort reason; sink rejection rejects with the
  * sink's error. Either stops observation and waits for pending callbacks to
  * settle before rejecting. Neither establishes that a remote command stopped.
+ * @public
  */
 export type StreamingExec = (
   request: ExecRequest,
@@ -121,6 +124,7 @@ export type StreamingExec = (
  * `sh -c 'daemon &'`) keeps the promise pending until that process exits
  * or closes them; redirect the background process's output, or use
  * `killProcessGroup` with an abort signal to end it.
+ * @public
  */
 export function createLocalExec(): Exec {
   return (request) =>

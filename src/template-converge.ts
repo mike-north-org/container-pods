@@ -51,7 +51,9 @@ export interface ConvergeTemplateOptions extends GuestUpdateOptions<
   readonly expectedImageFingerprint: string;
   /** Supplies the account or probe mode when a template-user run needs an omitted declaration. */
   readonly templateExecution?: {
+    /** Account to use when the template omits one. */
     readonly userWhenOmitted: string;
+    /** Probe mode to use when the template omits one. */
     readonly probeWhenOmitted: UserEnvProbe;
   };
 }
@@ -63,23 +65,36 @@ export type TemplateConfiguredKey = 'containerEnv' | 'mounts' | 'forwardPorts';
 export type ConvergeBlocker =
   | GuestUpdateBlocker
   | {
+      /** Category of change or observation preventing convergence. */
       readonly kind: 'requires-recreate' | 'requires-offline-change' | 'unverified';
+      /** Template declaration whose state prevented convergence. */
       readonly key: 'image' | TemplateConfiguredKey;
+      /** Explanation of the blocking observation. */
       readonly reason: string;
     };
 
 /** Preflight refusal or the evidence from applying settings and executing an ordered guest plan. @public */
 export type TemplateConvergeResult =
-  | { readonly status: 'refused'; readonly blockers: readonly ConvergeBlocker[] }
   | {
+      /** Preflight prevented convergence. */
+      readonly status: 'refused';
+      /** Observations that prevented dispatch. */
+      readonly blockers: readonly ConvergeBlocker[];
+    }
+  | {
+      /** Overall evidence from the attempted convergence. */
       readonly status: 'completed' | 'partial' | 'indeterminate';
+      /** Ordered guest step outcomes. */
       readonly steps: readonly GuestUpdateOutcome[];
       /** Outcomes returned by apply, including failures and configured-only acknowledgements. */
       readonly applyResult?: ParsedApplyResult;
       /** Failure evidence from a settings request, including its original cause. */
       readonly settingsFailure?: {
+        /** Dispatch evidence for the failed settings request. */
         readonly outcome: MutationOutcome;
+        /** Failure description. */
         readonly message: string;
+        /** Original failure. */
         readonly cause: unknown;
         /** Untrusted provider detail, possibly including configuration. */
         readonly providerDiagnostic?: string;
@@ -88,7 +103,9 @@ export type TemplateConvergeResult =
       readonly reason?: string;
       /** Shell invocations handed to the executor and whether an environment was obtained. */
       readonly shellProbe?: {
+        /** Whether probing completed or its outcome is uncertain. */
         readonly status: 'completed' | 'indeterminate';
+        /** Number of shell invocations submitted to the executor. */
         readonly dispatches: number;
       };
       /** Declared launch configuration observed to match. This is configuration evidence. */

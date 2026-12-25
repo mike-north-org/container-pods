@@ -10,47 +10,74 @@
 import type { Exec, ExecRequest, ExecResult } from './exec.js';
 import { genericAbiMachinePatterns } from './reader-abi.js';
 
-/** A structurally invalid observation. */
+/** A structurally invalid observation. @public */
 export class ReaderFormatError extends Error {}
-/** CPU ticks in kernel order. Guest ticks are included in user/nice; do not double-count them. */
+/** CPU ticks in kernel order. Guest ticks are included in user/nice; do not double-count them. @public */
 export interface CpuCounter {
+  /** Kernel CPU row name, including the aggregate row. */
   readonly name: string;
+  /** Cumulative counters in kernel column order. */
   readonly ticks: readonly bigint[];
 }
-/** Observed memory fields, in bytes. */
+/** Observed memory fields, in bytes. @public */
 export type Memory = Readonly<
   Partial<Record<'MemTotal' | 'MemAvailable' | 'SwapTotal' | 'SwapFree', bigint>>
 >;
-/** One caller-timed node observation. */
+/** One caller-timed node observation. @public */
 export interface NodeReading {
+  /** Caller clock sampled after the source reads. */
   readonly at: number;
   /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
   readonly bootId?: string;
+  /** Parsed CPU counter rows. */
   readonly cpu: readonly CpuCounter[];
+  /** Available memory quantities in bytes. */
   readonly memory: Memory;
+  /** Source names or expected fields that were unavailable. */
   readonly unknowns: readonly string[];
 }
-/** Whether a source was fully read, partly read, or could not provide evidence. */
+/** Whether a source was fully read, partly read, or could not provide evidence. @public */
 export type SourceStatus = 'complete' | 'partial' | 'unavailable';
-/** Independent source observations with CPU receipt time in the caller's clock domains. */
+/** Independent source observations with CPU receipt time in the caller's clock domains. @public */
 export interface NodeSourceReading {
   /** CPU rows and the caller's clocks sampled after the CPU command settles. */
   readonly cpu: {
+    /** Completeness of the CPU source read. */
     readonly status: SourceStatus;
-    readonly completedAt: { readonly wallMs: number; readonly monotonicNs: bigint };
+    /** Caller clocks sampled after the CPU command settled. */
+    readonly completedAt: {
+      /** Wall clock milliseconds in the caller's clock domain. */
+      readonly wallMs: number;
+      /** Monotonic nanoseconds in the caller's clock domain. */
+      readonly monotonicNs: bigint;
+    };
+    /** Observed CPU-like rows in source order. */
     readonly rows: readonly CpuRowObservation[];
   };
   /** Memory read independently; malformed data does not erase CPU evidence. */
-  readonly memory: { readonly status: SourceStatus | 'malformed'; readonly values?: Memory };
+  readonly memory: {
+    /** Read completeness or a structurally invalid source. */
+    readonly status: SourceStatus | 'malformed';
+    /** Parsed memory quantities when available. */
+    readonly values?: Memory;
+  };
 }
 /**
  * Read sources independently, preserving complete records from failed reads.
  * Clock values describe receipt in the caller's clock domain, including transport delay.
  * Explicit cancellation propagates instead of becoming an unavailable source.
+ * @public
  */
 export async function readNodeSources(
   exec: Exec,
-  clocks: { wallClockMs: () => number; monotonicClockNs: () => bigint; signal?: AbortSignal },
+  clocks: {
+    /** Caller wall clock sampled after the CPU read. */
+    wallClockMs: () => number;
+    /** Caller monotonic clock sampled after the CPU read. */
+    monotonicClockNs: () => bigint;
+    /** Cancellation for the source observations. */
+    signal?: AbortSignal;
+  },
 ): Promise<NodeSourceReading> {
   const signal = clocks.signal;
   let completedAt: { wallMs: number; monotonicNs: bigint } | undefined;
@@ -127,12 +154,21 @@ function integer(value: string | undefined, source: string): bigint {
   if (value === undefined || !/^\d+$/.test(value)) throw new ReaderFormatError(`Invalid ${source}`);
   return BigInt(value);
 }
-/** A CPU-like row, including tokens that cannot be interpreted as counters. */
+/** A CPU-like row, including tokens that cannot be interpreted as counters. @public */
 export interface CpuRowObservation {
   /** Source row name, including malformed CPU-like names. */
   readonly name: string;
   /** Kernel column positions are retained even for invalid tokens. */
-  readonly counters: readonly ({ readonly ticks: bigint } | { readonly invalid: string })[];
+  readonly counters: readonly (
+    | {
+        /** Parsed cumulative kernel ticks. */
+        readonly ticks: bigint;
+      }
+    | {
+        /** Original token that could not be parsed. */
+        readonly invalid: string;
+      }
+  )[];
   /** Reasons the row may be unsuitable for a delta. */
   readonly issues: readonly ('invalid-name' | 'duplicate-name' | 'short-row' | 'invalid-counter')[];
 }
@@ -141,7 +177,7 @@ function cpuTokens(line: string): [string, ...string[]] {
   const [name = '', ...fields] = line.trim().split(/\s+/);
   return [name, ...fields];
 }
-/** Preserve CPU-like rows, token positions and duplicate observations in source order. */
+/** Preserve CPU-like rows, token positions and duplicate observations in source order. @public */
 export function observeProcStat(text: string): readonly CpuRowObservation[] {
   const seen = new Set<string>();
   const rows: CpuRowObservation[] = [];
@@ -164,7 +200,7 @@ export function observeProcStat(text: string): readonly CpuRowObservation[] {
   }
   return rows;
 }
-/** Parse CPU rows, retaining independent counters in kernel order. */
+/** Parse CPU rows, retaining independent counters in kernel order. @public */
 export function parseProcStat(text: string): readonly CpuCounter[] {
   const result: CpuCounter[] = [];
   const seen = new Set<string>();
@@ -179,7 +215,7 @@ export function parseProcStat(text: string): readonly CpuCounter[] {
   }
   return Object.freeze(result);
 }
-/** Parse reported memory quantities; absent fields remain absent. */
+/** Parse reported memory quantities; absent fields remain absent. @public */
 export function parseMeminfo(text: string): Memory {
   const result: Partial<Record<(typeof names)[number], bigint>> = {};
   for (const line of text.split('\n')) {
@@ -192,7 +228,7 @@ export function parseMeminfo(text: string): Memory {
   }
   return Object.freeze(result);
 }
-/** Process identity and kernel counters in ticks and pages, without conversion. */
+/** Process identity and kernel counters in ticks and pages, without conversion. @public */
 export interface ProcPidStat {
   /** Process identity in the source procfs namespace. */
   readonly pid: bigint;
@@ -211,7 +247,7 @@ export interface ProcPidStat {
   /** Signed resident page count, absent when the source ends before that field. */
   readonly rssPages?: bigint;
 }
-/** Parse process identity and counters; RSS can be absent from truncated input. */
+/** Parse process identity and counters; RSS can be absent from truncated input. @public */
 export function parseProcPidStat(text: string): ProcPidStat {
   const match = /^(\d+) \(([\s\S]*)\) ([^\s]) ([\s\S]*)$/.exec(text.trimEnd());
   if (!match) throw new ReaderFormatError('Invalid /proc/pid/stat');
@@ -245,7 +281,7 @@ function signedInteger(value: string): bigint {
   if (!/^-?\d+$/.test(value)) throw new ReaderFormatError('Invalid /proc/pid/stat');
   return BigInt(value);
 }
-/** Parse boot time in seconds since the epoch, if present. */
+/** Parse boot time in seconds since the epoch, if present. @public */
 export function parseBootTime(text: string): bigint | undefined {
   const rows = text.split('\n').filter((line) => /^btime(?:\s|$)/.test(line));
   if (rows.length === 0) return undefined;
@@ -253,7 +289,7 @@ export function parseBootTime(text: string): bigint | undefined {
     throw new ReaderFormatError('Invalid /proc/stat');
   return integer(rows[0]?.trim().split(/\s+/)[1], '/proc/stat');
 }
-/** Parse vm_stat page counts as bytes, keyed by their reported names. */
+/** Parse vm_stat page counts as bytes, keyed by their reported names. @public */
 export function parseVmStat(text: string): Readonly<Partial<Record<string, bigint>>> {
   const page = /^Mach Virtual Memory Statistics: \(page size of (\d+) bytes\)\s*$/m.exec(
     text.split('\n')[0] ?? '',
@@ -286,15 +322,19 @@ export function parseVmStat(text: string): Readonly<Partial<Record<string, bigin
   }
   return Object.freeze(result);
 }
-/** Cumulative Mach host CPU state counters, in ticks; counters can wrap. */
+/** Cumulative Mach host CPU state counters, in ticks; counters can wrap. @public */
 export interface MacosCpuTicks {
+  /** Time attributed to user execution, in Mach ticks. */
   readonly user: bigint;
+  /** Time attributed to kernel execution, in Mach ticks. */
   readonly system: bigint;
+  /** Idle time, in Mach ticks. */
   readonly idle: bigint;
+  /** Time attributed to niced execution, in Mach ticks. */
   readonly nice: bigint;
 }
 
-/** Parse the four unsigned Mach HOST_CPU_LOAD_INFO state counters in kernel order. */
+/** Parse the four unsigned Mach HOST_CPU_LOAD_INFO state counters in kernel order. @public */
 export function parseMacosCpuTicks(text: string): MacosCpuTicks {
   const fields = text.trim().split(/\s+/);
   if (
@@ -310,15 +350,21 @@ export function parseMacosCpuTicks(text: string): MacosCpuTicks {
   });
 }
 
-/** A macOS host observation; missing source values are identified in unknowns. */
+/** A macOS host observation; missing source values are identified in unknowns. @public */
 export interface MacosNodeReading {
+  /** Caller clock sampled after the source reads. */
   readonly at: number;
   /** UUID identifying the observed boot, normalized to lowercase; absent when unavailable. */
   readonly bootId?: string;
+  /** Logical processors reported by the host. */
   readonly logicalCpuCount?: bigint;
+  /** Physical memory capacity in bytes. */
   readonly totalMemory?: bigint;
+  /** Cumulative host CPU state ticks, when available. */
   readonly cpuTicks?: MacosCpuTicks;
+  /** Reported virtual memory page quantities converted to bytes. */
   readonly pages: Readonly<Partial<Record<string, bigint>>>;
+  /** Sources or expected fields that were unavailable. */
   readonly unknowns: readonly string[];
 }
 
@@ -376,10 +422,16 @@ const macosPageNames = [
  * vm_stat report capacity and page counts; caller-supplied Python uses the Mach
  * host_statistics HOST_CPU_LOAD_INFO interface for exact cumulative ticks.
  * The caller clock is sampled after all independent reads.
+ * @public
  */
 export async function readMacosNode(
   exec: Exec,
-  options: { python: string; clock: () => number },
+  options: {
+    /** Absolute path to the selected Python interpreter. */
+    python: string;
+    /** Caller-supplied observation clock. */
+    clock: () => number;
+  },
 ): Promise<MacosNodeReading> {
   const cpuCount = await observe(exec, {
     command: '/usr/sbin/sysctl',
@@ -430,8 +482,14 @@ export async function readMacosNode(
     unknowns: Object.freeze(unknowns),
   });
 }
-/** Read Linux sources separately, then sample the caller's clock after the last read. */
-export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
+/** Read Linux sources separately, then sample the caller's clock after the last read. @public */
+export async function readNode(
+  exec: Exec,
+  options: {
+    /** Caller-supplied observation clock. */
+    clock: () => number;
+  },
+): Promise<NodeReading> {
   const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });
   const mem = await observe(exec, { command: 'cat', args: ['--', '/proc/meminfo'] });
   const boot = await observe(exec, {
@@ -459,11 +517,16 @@ export async function readNode(exec: Exec, options: { clock: () => number }): Pr
     unknowns: Object.freeze(unknowns),
   });
 }
-/** Return raw state deltas; aggregate requires complete CPU sets in both readings. */
+/** Return raw state deltas; aggregate requires complete CPU sets in both readings. @public */
 export function cpuDeltas(
   previous: NodeReading,
   current: NodeReading,
-): { aggregate?: readonly bigint[]; perCpu: Readonly<Partial<Record<string, readonly bigint[]>>> } {
+): {
+  /** Aggregate delta when the observations are comparable. */
+  aggregate?: readonly bigint[];
+  /** Comparable per-CPU deltas keyed by source row. */
+  perCpu: Readonly<Partial<Record<string, readonly bigint[]>>>;
+} {
   const before = new Map(previous.cpu.map((row) => [row.name, row]));
   const perCpu: Record<string, readonly bigint[]> = {};
   let aggregate: readonly bigint[] | undefined;
@@ -493,10 +556,13 @@ export function cpuDeltas(
   }
   return { ...(aggregate === undefined ? {} : { aggregate }), perCpu: Object.freeze(perCpu) };
 }
-/** Report markers and cgroup lines; sentinel absence requires a successful parent listing. */
+/** Report markers and cgroup lines; sentinel absence requires a successful parent listing. @public */
 export async function readContainerMarkers(exec: Exec): Promise<{
+  /** Markers observed on the node. */
   markers: readonly string[];
+  /** Sources that could not be observed. */
   unknowns: readonly string[];
+  /** Observed cgroup lines. */
   cgroups: readonly string[];
 }> {
   const markers: string[] = [];
@@ -536,18 +602,26 @@ export async function readContainerMarkers(exec: Exec): Promise<{
   return { markers, unknowns, cgroups };
 }
 
-/** Evidence from one source in the selected executor's filesystem and procfs view. */
+/** Evidence from one source in the selected executor's filesystem and procfs view. @public */
 export type ContainerMarkerEvidence =
   | {
+      /** File marker mechanism used for this observation. */
       readonly source: 'sentinel' | 'systemd';
+      /** Marker path in the executor's filesystem view. */
       readonly path: string;
+      /** Whether presence or absence was established. */
       readonly status: 'present' | 'absent' | 'unknown';
+      /** Marker contents when the systemd source was read. */
       readonly value?: string;
     }
   | {
+      /** Record source in the executor's procfs view. */
       readonly source: 'process-env' | 'cgroup' | 'mountinfo';
+      /** Source path in the executor's filesystem view. */
       readonly path: string;
+      /** Completeness of the source observation. */
       readonly status: SourceStatus;
+      /** Complete records retained from the source. */
       readonly values: readonly string[];
     };
 
@@ -558,12 +632,16 @@ export type ContainerMarkerEvidence =
  * `self` for the helper's namespace. Perl with Fcntl is required on the executor
  * for environment filtering and the systemd marker. Unreadable sources are
  * reported separately; a successful empty read is not positive evidence.
+ * @public
  */
 export async function readContainerEvidence(
   exec: Exec,
   options: {
+    /** Positive process IDs whose environments are inspected. */
     readonly environmentPids: readonly bigint[];
+    /** Process mount namespace to inspect, or omitted to skip it. */
     readonly mountInfoPid?: 'self' | bigint;
+    /** Cancellation for the observation. */
     readonly signal?: AbortSignal;
   },
 ): Promise<readonly ContainerMarkerEvidence[]> {

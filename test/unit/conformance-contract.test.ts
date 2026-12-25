@@ -4,11 +4,12 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createBareLinuxDriver } from '../../src/bare-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { failureMessage } from '../../src/mutation-error.js';
 
 it('offers unique runnable cases with stable neutral identifiers', () => {
   expect(podDriverConformance.length).toBeGreaterThanOrEqual(15);
   expect(podDriverConformance.some((testCase) => testCase.id === 'C25')).toBe(true);
-  expect(podDriverConformance.some((testCase) => testCase.id === 'C26')).toBe(true);
+  expect(podDriverConformance.some((testCase) => testCase.id === 'C26')).toBe(false);
   expect(new Set(podDriverConformance.map((testCase) => testCase.id)).size).toBe(
     podDriverConformance.length,
   );
@@ -19,18 +20,19 @@ it('offers unique runnable cases with stable neutral identifiers', () => {
   }
 });
 
-it('includes a shared mutation outcome case for injected write boundaries', () => {
-  const testCase = podDriverConformance.find((item) => item.id === 'C31');
-  expect(testCase?.requires).toContain('mutation-outcomes');
-  if (!testCase) throw new Error('Missing mutation outcome case');
-  expect(conformanceSkipReason(testCase, [])).toContain('mutation-outcomes');
+it('does not publish the synthetic mutation boundary case', () => {
+  expect(podDriverConformance.some((item) => item.id === 'C31')).toBe(false);
+});
+
+it('publishes no cases requiring fabricated provider observations', () => {
+  expect(
+    podDriverConformance.filter((item) => ['C7', 'C14', 'C15', 'C19'].includes(item.id)),
+  ).toEqual([]);
 });
 
 it.each(['lxd', 'bare'] as const)(
   'runs the shared outcome case at the %s write boundary',
   async (kind) => {
-    const testCase = podDriverConformance.find((item) => item.id === 'C31');
-    if (!testCase) throw new Error('Missing case');
     const create = (exec: Exec, allowed = true) =>
       kind === 'lxd'
         ? createLxdDriver({ project: 'default', canStart: () => allowed, exec })
@@ -71,13 +73,21 @@ it.each(['lxd', 'bare'] as const)(
     const refused = fixture('denied');
     const providerRefusal = fixture('refusal');
     const lostReply = fixture('lost');
-    await testCase.run({
-      driver: refused.driver,
-      name: 'pod',
-      image: 'image',
-      timeoutSeconds: 1,
-      mutationOutcomes: { refused, providerRefusal, lostReply },
-    });
+    await expect(refused.driver.start('pod')).rejects.toMatchObject({ outcome: 'not-applied' });
+    expect(refused.writes()).toBe(0);
+    for (const [item, outcome] of [
+      [providerRefusal, 'failed'],
+      [lostReply, 'indeterminate'],
+    ] as const) {
+      const error: unknown = await item.driver.forceStop('pod').catch((reason: unknown) => reason);
+      expect(error).toBeInstanceOf(Error);
+      expect(error).toMatchObject({ outcome });
+      const detail = error as Error & { providerDiagnostic?: unknown };
+      expect(failureMessage(detail.providerDiagnostic ?? detail.cause ?? detail.message)).toContain(
+        item.diagnostic,
+      );
+      expect(item.writes()).toBe(1);
+    }
   },
 );
 

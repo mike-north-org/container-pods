@@ -14,6 +14,14 @@ import {
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('does not compile generated API declarations as examples', () => {
+    expect(
+      extractTypeScript('```ts\nexport function example(): void;\n```\n', 'etc/index.api.md'),
+    ).toEqual([]);
+    expect(extractTypeScript('```ts\nconst example = 1;\n```\n', 'docs/example.md')).toHaveLength(
+      1,
+    );
+  });
   it('rejects raw HTML links and images outside code', () => {
     for (const text of ['<a href=README.md#L1>go</a>', '<IMG src="x.png">']) {
       expect(() => {

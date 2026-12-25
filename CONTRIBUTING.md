@@ -11,6 +11,15 @@ Install dependencies with `npm ci`, then run `npm run check` for typechecking,
 lint, formatting and unit tests. On macOS the archive publisher unit test needs
 GNU `mv` installed as `gmv`.
 
+The API reports in `etc/` record the declarations exposed by each entry point.
+After an intentional API change, run `npm run build`, then run API Extractor
+with `--local` for each affected configuration, for example
+`npx api-extractor run --local --config api-extractor.index.json`. Review and
+commit the report changes. `npm run check:api` checks the reports without
+updating them; it builds the declarations first.
+When the package export map changes intentionally, review and update
+`etc/exports.api.json` alongside the declarations and runtime targets.
+
 Integration projects run separately:
 
 - `npm run test:lxd` needs an exclusive, disposable LXD daemon and `lxc`; it

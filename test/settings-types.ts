@@ -1,6 +1,7 @@
 import type { ApplyResult, SettingRequest } from '../src/index.js';
 import type { ApplyRequest } from '../src/index.js';
-import { isApplyResultForRequest, outcomeOf } from '../src/index.js';
+import { isApplyResultForRequest } from '../src/index.js';
+import { outcomeOf } from '../src/settings.js';
 
 // @ts-expect-error Browser DOM globals are not part of the library's Node type environment.
 export type BrowserDocument = typeof document;

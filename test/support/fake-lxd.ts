@@ -5,7 +5,7 @@ import { createLocalExec } from '../../src/exec.js';
 import { chmod, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import type { ConformanceScenario } from '../../src/conformance.js';
+import type { Scenario as ConformanceScenario } from './fabricated-conformance.js';
 
 interface Instance {
   name: string;

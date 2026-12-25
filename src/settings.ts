@@ -1,9 +1,9 @@
 /** Settings contracts and parsers for independent changes and outcomes. */
 import { types } from 'node:util';
 
-/** A concrete extension value; numeric values must be finite. */
+/** A concrete extension value; numeric values must be finite. @public */
 export type JsonScalar = string | number | boolean | null;
-/** Concrete settings; additional names represent scalar driver-defined values. */
+/** Concrete settings; additional names represent scalar driver-defined values. @public */
 export interface Settings {
   /** Relative CPU weight as a non-negative safe integer. */
   readonly cpuWeight?: number;
@@ -11,52 +11,102 @@ export interface Settings {
   readonly memoryMax?: number;
   /** Signed safe integer nice value. Provider ranges are driver responsibilities. */
   readonly nice?: number;
+  /** Additional scalar settings understood by the selected driver. */
   readonly [name: string]: JsonScalar | undefined;
 }
-/** Set carries a defined value; clear and leave carry none. */
+/** Set carries a defined value; clear and leave carry none. @public */
 export type SettingRequest<T = unknown> =
-  // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type
-  | { readonly action: 'set'; readonly value: T & (NonNullable<unknown> | null) }
-  | { readonly action: 'clear'; readonly value?: never }
-  | { readonly action: 'leave'; readonly value?: never };
-/** Outcome of an independent change. A conflict means the observed version changed before the write. */
-export type SettingResult =
-  | { readonly status: 'enforced' }
   | {
+      /** Apply the supplied value. */
+      readonly action: 'set';
+      /** Concrete value to apply. */
+      // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type
+      readonly value: T & (NonNullable<unknown> | null);
+    }
+  | {
+      /** Remove the configured value. */
+      readonly action: 'clear';
+      /** Clear carries no value. */
+      readonly value?: never;
+    }
+  | {
+      /** Keep the current value unchanged. */
+      readonly action: 'leave';
+      /** Leave carries no value. */
+      readonly value?: never;
+    };
+/** Outcome of an independent change. A conflict means the observed version changed before the write. @public */
+export type SettingResult =
+  | {
+      /** The requested value was observed in effect. */
+      readonly status: 'enforced';
+    }
+  | {
+      /** Configuration was written without confirmed enforcement. */
       readonly status: 'configured-only';
+      /** Why enforcement could not be observed. */
       readonly reason: string;
       /** Untrusted provider output, possibly including configuration. */ readonly providerDiagnostic?: string;
     }
-  | { readonly status: 'unsupported'; readonly reason: string }
-  | { readonly status: 'conflict'; readonly reason: string }
   | {
+      /** The provider does not support the requested change. */
+      readonly status: 'unsupported';
+      /** Why the requested change is unsupported. */ readonly reason: string;
+    }
+  | {
+      /** The observed version changed before the write. */
+      readonly status: 'conflict';
+      /** Why the observed version could not be used. */ readonly reason: string;
+    }
+  | {
+      /** The change or its observation failed. */
       readonly status: 'failed';
+      /** Description of the failed observation or write. */
       readonly error: string;
       /** Untrusted provider output, possibly including configuration. */ readonly providerDiagnostic?: string;
     };
-/** Built-ins and driver extensions occupy separate namespaces. */
+/** Built-ins and driver extensions occupy separate namespaces. @public */
 export interface ApplyRequest {
+  /** Requested CPU weight action. */
   readonly cpuWeight?: SettingRequest<number>;
+  /** Requested memory limit action in bytes. */
   readonly memoryMax?: SettingRequest<number>;
+  /** Requested process nice action. */
   readonly nice?: SettingRequest<number>;
+  /** Requested driver-specific setting actions. */
   readonly extensions?: Readonly<Record<string, SettingRequest<JsonScalar> | undefined>>;
 }
-/** Outcomes exist only for requested set and clear actions. */
+/** Outcomes exist only for requested set and clear actions. @public */
 export interface ApplyResult {
+  /** Outcome of the requested CPU weight change. */
   readonly cpuWeight?: SettingResult;
+  /** Outcome of the requested memory limit change. */
   readonly memoryMax?: SettingResult;
+  /** Outcome of the requested nice change. */
   readonly nice?: SettingResult;
+  /** Outcomes of requested driver-specific changes. */
   readonly extensions?: Readonly<Record<string, SettingResult | undefined>>;
 }
 declare const requestBrand: unique symbol;
 declare const resultBrand: unique symbol;
-/** Detached, frozen request returned by the parser. */
+/** Detached, frozen request returned by the parser. @public */
 export type ParsedApplyRequest = ApplyRequest & { readonly [requestBrand]: true };
-/** Detached, frozen result returned by the parser. */
+/** Detached, frozen result returned by the parser. @public */
 export type ParsedApplyResult = ApplyResult & { readonly [resultBrand]: true };
-/** Parser success or a description of the rejected data. */
+/** Parser success or a description of the rejected data. @public */
 export type ParseResult<T> =
-  { readonly ok: true; readonly value: T } | { readonly ok: false; readonly error: string };
+  | {
+      /** The input was accepted. */
+      readonly ok: true;
+      /** Detached value accepted by the parser. */
+      readonly value: T;
+    }
+  | {
+      /** The input was rejected. */
+      readonly ok: false;
+      /** Description of the rejected input. */
+      readonly error: string;
+    };
 
 /** Identity establishes that helpers only inspect parser-owned immutable records. */
 const parsedRequests = new WeakSet<object>();
@@ -189,6 +239,7 @@ function resultEntry(value: unknown, privateDiagnostics: boolean): object | unde
  * Records must have Object.prototype or null as prototype. Only enumerable own
  * data properties are read; enumerable accessors are rejected. Node-detectable exotic types
  * are rejected. Other native objects are read only for the enumerable data they expose.
+ * @public
  */
 export function parseSettings(value: unknown): ParseResult<Settings> {
   const entries = snapshot(value);
@@ -234,13 +285,13 @@ function parseApply(
   }
   return { ok: true, value: frozen(output) };
 }
-/** Parse a frozen request under the same record rules as {@link parseSettings}. */
+/** Parse a frozen request under the same record rules as {@link parseSettings}. @public */
 export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyRequest> {
   const parsed = parseApply(value, false) as ParseResult<ParsedApplyRequest>;
   if (parsed.ok) parsedRequests.add(parsed.value);
   return parsed;
 }
-/** Parse a frozen result under the same record rules as {@link parseSettings}. */
+/** Parse a frozen result under the same record rules as {@link parseSettings}. @public */
 export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult> {
   return parseDriverResult(value, false);
 }
@@ -253,7 +304,7 @@ export function parseDriverResult(
   if (parsed.ok) parsedResults.add(parsed.value);
   return parsed;
 }
-/** Compare exact requested changes in each namespace. */
+/** Compare exact requested changes in each namespace. @public */
 export function isApplyResultForRequest(
   result: ParsedApplyResult,
   request: ParsedApplyRequest,
@@ -279,7 +330,7 @@ export function isApplyResultForRequest(
     ) && matches(request.extensions ?? {}, result.extensions ?? {})
   );
 }
-/** Read a built-in outcome from a parsed result; use its extensions map for extension outcomes. */
+/** Read a built-in outcome from a parsed result; use its extensions map for extension outcomes. @public */
 export function outcomeOf(result: ParsedApplyResult, key: string): SettingResult | undefined {
   if (!parsedResults.has(result)) throw new TypeError('Expected parsed result');
   if (!known(key)) return undefined;

@@ -2,12 +2,13 @@
 import type { ExecResult } from './exec.js';
 import type { ParsedApplyRequest, ParsedApplyResult } from './settings.js';
 
-/** A named pod no longer has the identity selected by the caller. */
+/** A named pod no longer has the identity selected by the caller. @public */
 export class PodReplacedError extends Error {
   /** Identity selected by the caller. */
   readonly expectedInstanceId: string;
   /** Observed identity, or undefined when the provider has none. */
   readonly actualInstanceId: string | undefined;
+  /** Preserve the expected and observed incarnation identities. */
   constructor(expectedInstanceId: string, actualInstanceId: string | undefined) {
     super('Pod incarnation differs from the expected identity');
     this.name = 'PodReplacedError';
@@ -16,13 +17,13 @@ export class PodReplacedError extends Error {
   }
 }
 
-/** Restrict a lifecycle operation to a previously observed incarnation. */
+/** Restrict a lifecycle operation to a previously observed incarnation. @public */
 export interface PodIdentityOptions {
   /** Required provider identity; a missing identity does not match and raises PodReplacedError. */
   readonly expectedInstanceId?: string;
 }
 
-/** Name and incarnation presented to a start fence when known. */
+/** Name and incarnation presented to a start fence when known. @public */
 export interface PodStartIdentity {
   /** Provider-local name. */
   readonly name: string;
@@ -30,24 +31,27 @@ export interface PodStartIdentity {
   readonly instanceId?: string;
 }
 
-/** The caller's start fence refused an operation that could start a pod. */
+/** The caller's start fence refused an operation that could start a pod. @public */
 export class StartRefusedError extends Error {
+  /** Identify the pod whose admission was refused. */
   constructor(name: string) {
     super(`Start refused for ${name}`);
     this.name = 'StartRefusedError';
   }
 }
 
-/** State normalized across providers; the original state is also retained. */
+/** State normalized across providers; the original state is also retained. @public */
 export type PodStatus = 'running' | 'stopped' | 'frozen' | 'other';
 
-/** A reported IPv4 address and its provider-reported scope. */
+/** A reported IPv4 address and its provider-reported scope. @public */
 export interface PodIPv4Address {
+  /** Address as reported by the provider. */
   readonly address: string;
+  /** Provider-reported reachability scope. */
   readonly scope: 'global' | 'link' | 'local';
 }
 
-/** An observed place where a pod lives. */
+/** An observed place where a pod lives. @public */
 export interface PodInfo {
   /** Provider-local name. */
   readonly name: string;
@@ -57,14 +61,32 @@ export interface PodInfo {
   readonly rawStatus: string;
   /** Snapshot of inspectable current-user processes and recorded guests; uninspectable counts excluded cwd checks. Independent of lifecycle status. */
   readonly drain?:
-    | { readonly status: 'drained'; readonly scope: 'current-user'; readonly uninspectable: number }
     | {
-        readonly status: 'not-drained';
+        /** No attributable live processes were observed. */
+        readonly status: 'drained';
+        /** Process observation scope. */
         readonly scope: 'current-user';
-        readonly pids: readonly number[];
+        /** Processes excluded because their working directories could not be inspected. */
         readonly uninspectable: number;
       }
-    | { readonly status: 'undetermined'; readonly scope: 'current-user'; readonly reason: string };
+    | {
+        /** Attributable live processes remain. */
+        readonly status: 'not-drained';
+        /** Process observation scope. */
+        readonly scope: 'current-user';
+        /** Attributable live process IDs. */
+        readonly pids: readonly number[];
+        /** Processes excluded because their working directories could not be inspected. */
+        readonly uninspectable: number;
+      }
+    | {
+        /** The observation could not establish drain state. */
+        readonly status: 'undetermined';
+        /** Process observation scope. */
+        readonly scope: 'current-user';
+        /** Why the drain state could not be established. */
+        readonly reason: string;
+      };
   /** Configuration entries reported by the provider. */
   readonly metadata: Readonly<Record<string, string>>;
   /** Provider-assigned stable identity, when available. */
@@ -81,6 +103,7 @@ export interface PodInfo {
  * CPU time and memory, swap, and disk usage observations; omitted values are
  * unavailable. Network and cumulative disk I/O counters are not exposed.
  * LXD also omits ambiguous zeroes.
+ * @public
  */
 export interface PodSample {
   /** Exact cumulative CPU nanoseconds since start; absent when unavailable or stopped. */
@@ -93,7 +116,7 @@ export interface PodSample {
   readonly diskBytes?: Readonly<Record<string, number>>;
 }
 
-/** Pending operation observation; skipped rows make a negative result incomplete. */
+/** Pending operation observation; skipped rows make a negative result incomplete. @public */
 export interface PodPendingOperations {
   /** Whether a validated unfinished operation refers to the pod. */
   readonly pending: boolean;
@@ -101,7 +124,7 @@ export interface PodPendingOperations {
   readonly skipped: number;
 }
 
-/** Input forwarded to a command running in a pod. */
+/** Input forwarded to a command running in a pod. @public */
 export interface GuestExecOptions {
   /** Environment variables added to the guest command. */
   readonly env?: Readonly<Record<string, string>>;
@@ -113,6 +136,7 @@ export interface GuestExecOptions {
  * Common lifecycle and observation mechanisms; callers serialize lifecycle changes.
  * LXD lifecycle checks cannot prevent replacement between observation and the request,
  * so callers must continue to serialize lifecycle changes.
+ * @public
  */
 export interface PodDriver {
   /**
@@ -151,7 +175,13 @@ export interface PodDriver {
   /** Start a stopped place; a frozen place is resumed. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Gracefully stop without forcing after the caller's timeout. Bare stop closes admission without waiting for existing processes. */
-  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
+  stop(
+    name: string,
+    settings: {
+      /** Maximum graceful stop wait in seconds. */
+      timeoutSeconds: number;
+    } & PodIdentityOptions,
+  ): Promise<void>;
   /** Stop forcibly. */
   forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Freeze execution while preserving memory. */

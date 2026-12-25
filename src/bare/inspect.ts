@@ -7,7 +7,7 @@ import { bareEnvironment, barePythonSupported } from './command.js';
 import { normalizeBarePath } from './path.js';
 import { providerDiagnosticText, providerError } from '../mutation-error.js';
 
-/** One observed requirement; unknown means it could not be checked. */
+/** One observed requirement; unknown means it could not be checked. @public */
 export interface BareObservation<T> {
   /** Relationship to the requirement. For Python, missing means neither POSIX test -e nor -L sees an entry as the executing user; lookup failures are included. Unsupported means a visible entry cannot serve as the interpreter. */
   readonly status: 'ok' | 'missing' | 'unsupported' | 'unknown';
@@ -17,31 +17,45 @@ export interface BareObservation<T> {
   readonly reason?: string;
 }
 
-/** Read-only facts and the outcome of a throwaway lifecycle. */
+/** Read-only facts and the outcome of a throwaway lifecycle. @public */
 export interface BareInspection {
   /** Operating system reported by the node. */
   readonly os: BareObservation<string | null>;
   /** The supplied interpreter and its observed version. */
-  readonly python: BareObservation<{ path: string; version: string | null }>;
+  readonly python: BareObservation<{
+    /** Caller-selected interpreter path. */
+    path: string;
+    /** Observed interpreter version, when available. */
+    version: string | null;
+  }>;
   /** Root properties; owner and uid are observations, not prerequisites. */
   readonly root: BareObservation<{
+    /** Caller-selected management root. */
     path: string;
+    /** Whether the selected path is absolute. */
     absolute: boolean;
+    /** Whether the root exists, or null if unavailable. */
     exists: boolean | null;
+    /** Whether the root is a directory, or null if unavailable. */
     directory: boolean | null;
+    /** Root owner user ID, when observable. */
     owner: number | null;
+    /** Effective user ID of the inspection command, when observable. */
     uid: number | null;
   }>;
   /** Whether create, remove, and image cleanup succeeded. */
   readonly ready: BareObservation<{
+    /** Name selected for the disposable pod. */
     name: string;
+    /** Error class name when the lifecycle failed. */
     error?: string;
+    /** Error message when the lifecycle failed. */
     message?: string;
     /** Untrusted provider detail, possibly containing configuration. */ providerDiagnostic?: string;
   } | null>;
 }
 
-/** Caller-selected node and paths. */
+/** Caller-selected node and paths. @public */
 export interface BareInspectOptions {
   /** Executes commands on the node. */
   readonly exec: Exec;
@@ -79,6 +93,7 @@ function termination(result: ExecResult): string {
  * image under root. The caller must have exclusive use of root throughout.
  * A failed operation may leave those entries behind; an uncertain remove is
  * not retried because its node-side lock may still be held.
+ * @public
  */
 export async function inspectBareNode({
   exec,

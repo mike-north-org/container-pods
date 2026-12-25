@@ -59,6 +59,15 @@ export { UnsupportedLxdVersionError } from './lxd/version.js';
 export { createNodeRuntime, RuntimeCapacityError, RuntimeStoppedError } from './runtime.js';
 export { WireDecoder, decodeRequestLine, decodeStream } from './wire.js';
 export type {
+  ISeries,
+  Values,
+  IFrame,
+  IRequest,
+  IPosition,
+  IOpening,
+  IDecodedSample,
+} from './wire.js';
+export type {
   CollectorConnection,
   NodeRuntimeOptions,
   RegisterCleanup,
@@ -68,6 +77,7 @@ export type {
   RuntimeValue,
 } from './runtime.js';
 export type { LxdDriver, LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
+export type { ScopedLxdDriverOptions, AmbientLxdDriverOptions } from './lxd-driver.js';
 export { updateGuest } from './guest-update.js';
 export type {
   GuestFileInstall,
@@ -120,7 +130,7 @@ export type {
   TemplateConfiguredKey,
   TemplateConvergeResult,
 } from './template-converge.js';
-export type { UserEnvProbe } from './template-probe.js';
+export type { UserEnvProbe, RemoteOptions } from './template-probe.js';
 export type {
   ParsedTemplate,
   TemplateMount,
@@ -156,7 +166,6 @@ export type {
 } from './settings.js';
 export {
   isApplyResultForRequest,
-  outcomeOf,
   parseSettings,
   parseApplyRequest,
   parseApplyResult,

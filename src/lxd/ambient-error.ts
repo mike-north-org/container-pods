@@ -1,10 +1,10 @@
 /** Refusals for guarantees the ambient CLI cannot provide in one invocation. */
 import type { LxdDriver } from '../lxd-driver.js';
 
-/** Public driver operations and the guest-update adapter can refuse ambient use. */
+/** Public driver operations and the guest-update adapter can refuse ambient use. @public */
 export type LxdAmbientOperation = Exclude<keyof LxdDriver, 'kind'> | 'updateGuest';
 
-/** Stable reasons for refusing an ambient operation. */
+/** Stable reasons for refusing an ambient operation. @public */
 export type LxdAmbientUnsupportedReason =
   | 'identity-required'
   | 'project-unsafe-query'
@@ -12,8 +12,9 @@ export type LxdAmbientUnsupportedReason =
   | 'conditional-write-required'
   | 'multi-command-required';
 
-/** An ambient operation was refused before submitting an executor request. */
+/** An ambient operation was refused before submitting an executor request. @public */
 export class LxdAmbientUnsupportedError extends Error {
+  /** Preserve the refused operation and its reason. */
   constructor(
     /** The public operation that could not be performed. */
     readonly operation: LxdAmbientOperation,

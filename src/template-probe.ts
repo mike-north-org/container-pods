@@ -95,13 +95,16 @@ export function resolveGuestGroups(
   return account.groups;
 }
 
-/** Shell startup modes supported by the devcontainer environment probe. */
+/** Shell startup modes supported by the devcontainer environment probe. @public */
 export type UserEnvProbe = 'none' | 'interactiveShell' | 'loginShell' | 'loginInteractiveShell';
 
-/** Immutable user and environment options for guest command execution. */
+/** Immutable user and environment options for guest command execution. @public */
 export interface RemoteOptions {
+  /** Guest account selected for remote commands, when specified. */
   readonly remoteUser?: string;
+  /** Environment overrides applied to guest commands. */
   readonly remoteEnv?: Readonly<Record<string, string>>;
+  /** Shell startup mode used to observe the guest environment. */
   readonly userEnvProbe: UserEnvProbe;
 }
 

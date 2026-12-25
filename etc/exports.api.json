@@ -1,0 +1,7 @@
+{
+  ".": { "types": "./dist/index.d.ts", "default": "./dist/index.js" },
+  "./conformance": { "types": "./dist/conformance.d.ts", "default": "./dist/conformance.js" },
+  "./readers": { "types": "./dist/readers.d.ts", "default": "./dist/readers.js" },
+  "./process": { "types": "./dist/process.d.ts", "default": "./dist/process.js" },
+  "./package.json": "./package.json"
+}

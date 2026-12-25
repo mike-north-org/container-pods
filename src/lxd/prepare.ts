@@ -4,37 +4,53 @@ import { providerError, type MutationOutcome } from '../mutation-error.js';
 import { finalizeMutationFailure, mutationCheckpoint } from '../invocation-boundary.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
 
-/** Resource categories used in preparation outcomes. */
+/** Resource categories used in preparation outcomes. @public */
 export type PrepareKind = 'projects' | 'storagePools' | 'networks' | 'profiles';
-/** A resource created by LXD as a consequence of a requested creation. */
+/** A resource created by LXD as a consequence of a requested creation. @public */
 export interface ImplicitResource {
+  /** Category of resource created as a side effect. */
   readonly kind: 'profile';
+  /** Provider-assigned name of the implicit resource. */
   readonly name: 'default';
 }
-/** Conflict is read-only; created-mismatch and created-unverified acknowledge a create before verification failed. */
+/** Conflict is read-only; created-mismatch and created-unverified acknowledge a create before verification failed. @public */
 export type PrepareOutcome =
   | {
+      /** Resource category being prepared. */
       readonly kind: PrepareKind;
+      /** Requested resource name. */
       readonly name: string;
+      /** Whether the resource was created or already present. */
       readonly status: 'created' | 'present';
+      /** Additional resources created as a consequence. */
       readonly alsoCreated?: readonly ImplicitResource[];
     }
   | {
+      /** Resource category being prepared. */
       readonly kind: PrepareKind;
+      /** Requested resource name. */
       readonly name: string;
+      /** Whether an existing or newly created resource differs. */
       readonly status: 'conflict' | 'created-mismatch';
+      /** Requested configuration paths with differing observations. */
       readonly differingKeys: readonly string[];
+      /** Additional resources created as a consequence. */
       readonly alsoCreated?: readonly ImplicitResource[];
     }
   | {
+      /** Resource category being prepared. */
       readonly kind: PrepareKind;
+      /** Requested resource name. */
       readonly name: string;
+      /** Whether creation failed or its result could not be verified. */
       readonly status: 'failed' | 'created-unverified';
+      /** Description of the failure or missing verification. */
       readonly error: string;
       /** Dispatch evidence for this resource's attempted creation. */
       readonly outcome: MutationOutcome;
       /** Original error, when a creation or its verification did not complete. */
       readonly cause: unknown;
+      /** Additional resources created as a consequence. */
       readonly alsoCreated?: readonly ImplicitResource[];
     };
 

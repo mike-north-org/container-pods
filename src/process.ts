@@ -4,7 +4,7 @@ import { isParsedSettings } from './settings.js';
 import type { Settings, SettingResult } from './settings.js';
 import { withProviderDiagnostic } from './mutation-error.js';
 
-/** Inputs to a system-manager transient service launch. */
+/** Inputs to a system-manager transient service launch. @public */
 export interface SystemdProcessOptions {
   /** Command transport. */
   readonly exec: Exec;
@@ -22,7 +22,7 @@ export interface SystemdProcessOptions {
   readonly env?: Readonly<Record<string, string>>;
 }
 
-/** Identity and setting outcomes for a launched service. */
+/** Identity and setting outcomes for a launched service. @public */
 export interface SystemdProcessHandle {
   /** Service name. */
   readonly unit: string;
@@ -34,7 +34,7 @@ export interface SystemdProcessHandle {
   readonly settings: Readonly<Record<string, SettingResult>>;
 }
 
-/** Refuses invalid inputs, unsafe unit configuration, or a failed start. */
+/** Refuses invalid inputs, unsafe unit configuration, or a failed start. @public */
 export class ProcessLaunchRefusedError extends Error {}
 
 // v255 quotes each ExecStart argument and escapes specifiers and shell syntax;
@@ -83,7 +83,9 @@ exec /usr/bin/systemd-notify --ready --status="container-pods verified $INVOCATI
  * The node's systemd configuration, including all drop-ins and dependencies, is trusted;
  * choose a unit-name prefix that no drop-in targets. Enforcement is reported only
  * when a subsequent read finds the verifier's exact status for that invocation.
- * A payload status update before the read leaves enforcement unconfirmed. */
+ * A payload status update before the read leaves enforcement unconfirmed.
+ * @public
+ */
 export async function launchSystemdProcess(
   options: SystemdProcessOptions,
 ): Promise<SystemdProcessHandle> {
@@ -247,13 +249,30 @@ export async function launchSystemdProcess(
 
 /** Read-only observation, scoped to one service invocation. For an exit, code
  * is the CLD discriminator and exitStatus is the exit code or signal number.
- * systemd's Result describes the service as a whole, not just its main process. */
+ * systemd's Result describes the service as a whole, not just its main process.
+ * @public
+ */
 export type SystemdProcessObservation =
-  | { readonly status: 'running' }
-  | { readonly status: 'exited'; readonly code: number; readonly exitStatus: number }
-  | { readonly status: 'unknown'; readonly reason: string };
+  | {
+      /** The selected invocation is running. */
+      readonly status: 'running';
+    }
+  | {
+      /** The selected invocation has exited. */
+      readonly status: 'exited';
+      /** CLD discriminator describing how the main process ended. */
+      readonly code: number;
+      /** Exit code or signal number, interpreted using code. */
+      readonly exitStatus: number;
+    }
+  | {
+      /** The selected invocation could not be classified. */
+      readonly status: 'unknown';
+      /** Why the invocation's state could not be established. */
+      readonly reason: string;
+    };
 
-/** Query one service without changing its state; ambiguous results are unknown. */
+/** Query one service without changing its state; ambiguous results are unknown. @public */
 export async function observeSystemdProcess(
   exec: Exec,
   handle: SystemdProcessHandle,

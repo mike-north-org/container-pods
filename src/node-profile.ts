@@ -2,34 +2,43 @@
 import { types } from 'node:util';
 import type { ParseResult } from './settings.js';
 
-/** LXD configuration is expressed as string-valued keys. */
+/** LXD configuration is expressed as string-valued keys. @public */
 export type NodeConfig = Readonly<Record<string, string>>;
-/** A project and its requested configuration. */
+/** A project and its requested configuration. @public */
 export interface NodeProject {
+  /** Resource name in its provider namespace. */
   readonly name: string;
+  /** Requested provider configuration. */
   readonly config: NodeConfig;
 }
-/** A storage pool and its requested driver and configuration. */
+/** A storage pool and its requested driver and configuration. @public */
 export interface NodeStoragePool extends NodeProject {
+  /** Provider storage driver. */
   readonly driver: string;
 }
-/** A network and its requested type and configuration. */
+/** A network and its requested type and configuration. @public */
 export interface NodeNetwork extends NodeProject {
+  /** Provider network type. */
   readonly type: string;
 }
-/** An LXD profile and its requested configuration and devices. */
+/** An LXD profile and its requested configuration and devices. @public */
 export interface NodeLxdProfile extends NodeProject {
+  /** Requested device configuration keyed by device name. */
   readonly devices: Readonly<Record<string, NodeConfig>>;
 }
-/** Only listed resources are candidates for preparation. */
+/** Only listed resources are candidates for preparation. @public */
 export interface NodeProfile {
+  /** Projects selected for preparation. */
   readonly projects?: readonly NodeProject[];
+  /** Storage pools selected for preparation. */
   readonly storagePools?: readonly NodeStoragePool[];
+  /** Networks selected for preparation. */
   readonly networks?: readonly NodeNetwork[];
+  /** LXD profiles selected for preparation. */
   readonly profiles?: readonly NodeLxdProfile[];
 }
 declare const profileBrand: unique symbol;
-/** Parser-owned, detached profile accepted by preparation. */
+/** Parser-owned, detached profile accepted by preparation. @public */
 export type ParsedNodeProfile = NodeProfile & { readonly [profileBrand]: true };
 const owned = new WeakSet<object>();
 
@@ -81,7 +90,7 @@ function config(value: unknown): NodeConfig {
   return Object.freeze(result);
 }
 
-/** Parse an untrusted profile into detached, immutable data. */
+/** Parse an untrusted profile into detached, immutable data. @public */
 export function parseNodeProfile(value: unknown): ParseResult<ParsedNodeProfile> {
   try {
     const input = record(value);

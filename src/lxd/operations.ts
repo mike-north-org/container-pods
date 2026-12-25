@@ -7,15 +7,17 @@ function object(value: unknown): Record<string, unknown> {
   return value as Record<string, unknown>;
 }
 
-/** Caller-confirmed origin for absolute operation resource identifiers. */
+/** Caller-confirmed origin for absolute operation resource identifiers. @public */
 export interface LxdPendingOperationOptions {
   /** Absolute HTTP(S) origin whose identifiers may be inspected, never fetched. */
   readonly resourceOrigin?: string;
 }
 
-/** An operation observation could not establish whether the instance is affected. */
+/** An operation observation could not establish whether the instance is affected. @public */
 export class LxdOperationObservationError extends Error {
+  /** Preserve the reason operation evidence was inconclusive. */
   constructor(
+    /** Reason the observation could not establish the operation's scope. */
     readonly reason: 'invalid-response' | 'invalid-resource' | 'untrusted-origin' | 'read-failed',
   ) {
     super(`LXD operation observation: ${reason}`);

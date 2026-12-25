@@ -74,6 +74,7 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run typecheck
+      - run: npm run check:api
       - run: node scripts/check-source.mjs
       - run: node --test scripts/pack-policy.test.mjs
       - run: npm run check:docs
