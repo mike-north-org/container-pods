@@ -65,17 +65,24 @@ it('rejects escaping paths and forged plans before dispatch', async () => {
   });
   const plan = parseDockerTemplate('{"dockerFile":"../Dockerfile","context":".."}');
   if (!plan.ok) throw Error('fixture');
-  for (const p of [plan.value, { ...plan.value }])
+  const modern = parseDockerTemplate('{"build":{"dockerfile":"../Dockerfile","context":".."}}');
+  if (!modern.ok) throw Error('fixture');
+  let grants = 0;
+  for (const p of [plan.value, modern.value, { ...plan.value }])
     await expect(
       build(p, {
-        configDirectory: '/project',
+        configDirectory: '/project/config',
         contextDirectory: '/project',
         maxBytes: 100,
         maxMembers: 2,
-        authorize: () => false,
+        authorize: () => {
+          grants++;
+          return false;
+        },
       }),
     ).rejects.toMatchObject({ outcome: 'not-applied' });
   expect(calls).toBe(0);
+  expect(grants).toBe(0);
 });
 
 it('compiles the exact build helper without contacting a node', () => {

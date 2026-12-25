@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { validateContents } from './pack-contents.mjs';
 
 const valid = [
+  'examples/docker/devcontainer.json',
   'examples/docker.mjs',
   'package.json',
   'LICENSE',
@@ -20,6 +21,7 @@ test('accepts a release archive with declarations', () => {
 
 test('rejects missing required files and development artifacts', () => {
   for (const file of [
+    'examples/docker/devcontainer.json',
     'examples/docker.mjs',
     'package.json',
     'LICENSE',

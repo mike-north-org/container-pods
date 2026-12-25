@@ -2,6 +2,8 @@
  * Linux Engine. Only --run-exclusive authorizes a fresh, quiescent name.
  * Leave the publication available for inspection even on hook failure. */
 import { readFileSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { resolveCreation } from 'container-pods';
 import process from 'node:process';
 import console from 'node:console';
 import { createDockerDriver, createLocalExec, parseDockerTemplate } from 'container-pods';
@@ -40,14 +42,55 @@ if (process.argv[2] === '--run-exclusive') {
     canStart: () => true,
   });
   const name = 'workspace';
-  const { instanceId } = await driver.createTemplate(plan, name);
-  console.log(instanceId);
-  const identity = { expectedInstanceId: instanceId };
-  await driver.start(name, identity);
-  const steps = await driver.runTemplateHooks(plan, name, instanceId);
-  if (steps.some((step) => step.exitCode !== 0))
-    throw Error('Check hook outcomes before granting further operations');
-  if ((await driver.get(name, identity))?.status !== 'running')
-    throw Error('Expected running workspace');
-  console.log('Running', instanceId);
+  const token = randomUUID();
+  console.log('Creation token', token);
+  const cleanup = process.argv[3] === '--verify-and-remove';
+  let instanceId;
+  // Identity alone cannot prove an interrupted mutation has stopped.
+  let settled = false;
+  const failures = [];
+  try {
+    ({ instanceId } = await driver.createTemplate(plan, name, {
+      metadata: { creationToken: token },
+    }));
+    console.log(instanceId);
+    const identity = { expectedInstanceId: instanceId };
+    await driver.start(name, identity);
+    const steps = await driver.runTemplateHooks(plan, name, instanceId);
+    settled = steps.every(
+      (step) =>
+        step.exitCode !== null || step.outcome === 'failed' || step.outcome === 'not-applied',
+    );
+    if (steps.some((step) => step.exitCode !== 0)) throw Error('Hook failed');
+    if ((await driver.get(name, identity))?.status !== 'running')
+      throw Error('Expected running workspace');
+    console.log('Running', instanceId);
+    if (cleanup) {
+      settled = false;
+      const result = await driver.exec(name, ['/bin/cat', '/tmp/ready'], identity);
+      settled = true;
+      if (result.exitCode !== 0 || result.stdout !== 'ready\n') throw Error('Missing hook effect');
+    }
+  } catch (error) {
+    if (error?.outcome === 'failed' || error?.outcome === 'not-applied') settled = true;
+    if (!settled)
+      console.log(
+        'Reconcile before another grant',
+        await resolveCreation(driver, name, 'creationToken', token),
+      );
+    failures.push(error);
+  }
+  try {
+    if (cleanup && settled && instanceId) {
+      const current = await resolveCreation(driver, name, 'creationToken', token);
+      if (current.status !== 'matching' || current.instanceId !== instanceId)
+        throw Error('Cleanup identity changed');
+      await driver.forceRemove(name, { expectedInstanceId: instanceId });
+      if (await driver.get(name)) throw Error('Cleanup not confirmed');
+      console.log('Removal confirmed', instanceId);
+    }
+  } catch (error) {
+    failures.push(error);
+  }
+  if (failures.length) throw new AggregateError(failures, 'Workspace example failed');
 } else if (process.argv[2] !== '--plan') throw Error('Choose --plan or --run-exclusive');

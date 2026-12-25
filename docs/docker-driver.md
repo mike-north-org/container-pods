@@ -162,11 +162,23 @@ apply only to templates with binds.
 
 ## Run the installed example
 
-Use a package build containing the Docker beta, outside the 0.1.0 support set.
-Install its tarball with `npm install ./container-pods.tgz` in a fresh Node.js
-22.14+ project. Save the [sample configuration](../examples/docker/devcontainer.json)
-as `devcontainer.json`, replacing the example tag
-with a trusted local Linux image meeting the shell and account requirements above.
+Docker is beta outside the 0.1.0 support set. Clone the
+[repository](https://github.com/mike-north-org/container-pods) at a revision
+containing this guide. In its root run `npm ci`, then `npm run build`, then
+`npm pack`. In a fresh Node.js 22.14+ project run `npm install /absolute/path/to/archive.tgz`
+using the filename printed by npm pack.
+
+Copy `node_modules/container-pods/examples/docker/devcontainer.json` to
+`devcontainer.json` or save the following JSON. Replace the tag with a trusted
+local Linux image meeting the shell and account requirements above.
+
+```json examples/docker/devcontainer.json
+{
+  "image": "example:dev",
+  "userEnvProbe": "none",
+  "postCreateCommand": ["/bin/sh", "-c", "echo ready > /tmp/ready"]
+}
+```
 
 Run `node node_modules/container-pods/examples/docker.mjs --plan` to check
 the plan without contacting the Engine. Review the reported keys and every
@@ -184,8 +196,13 @@ and mutation authority for that single invocation.
 Run `node node_modules/container-pods/examples/docker.mjs --run-exclusive`.
 It creates a stopped `workspace`, prints its ID, starts that exact publication,
 runs the hooks and checks for running status. It leaves the pod running.
-Keep the ID for fenced stop and removal. On failure inspect the publication
-and reconcile uncertainty before granting more work. Do not replay blindly.
+Keep the ID for fenced stop and removal. Before creation the example prints a fresh token and publishes it as immutable
+metadata. Save it. If the reply is lost, use the same driver configuration
+and call `resolveCreation(driver, 'workspace', 'creationToken', token)` from
+the package root. Only a matching result with a full instance ID identifies
+this attempt. Absence can precede delayed publication. Never reuse the token
+or set its key later. Reconcile pending work and reestablish quiescence
+before granting another write, even after a match. Do not replay blindly.
 
 ## Planning a devcontainer
 
@@ -201,74 +218,60 @@ reported as ignored. The planner has no executor and never reads
 the node. A plan grants no authority
 to read a context, build an image, mount a directory or run a hook.
 
-| Input                                                                                                   | Docker plan                                                                                                                                                                                                                                                              |
-| ------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `image`                                                                                                 | One local tagged reference or full image ID, using the driver's creation syntax.                                                                                                                                                                                         |
-| `build.dockerfile`, `build.context` or legacy `dockerFile`, `context`                                   | Alternative to image. Local paths relative to the config directory. Context defaults to the Dockerfile's parent and must contain the file. Mixed forms and additional build options are refused.                                                                         |
-| `containerEnv`, `remoteEnv`                                                                             | Portable variable names and literal strings, including empty values. No null unsets. Remote values overlay the probe for hooks.                                                                                                                                          |
-| `containerUser`, `remoteUser`, `userEnvProbe`                                                           | Container and hook account selectors. Hooks inherit the container user unless overridden. All four probe modes, defaulting to `loginInteractiveShell`.                                                                                                                   |
-| `updateRemoteUserUID`, `overrideCommand`, `init`                                                        | No local UID sync (false only). Idle command required (true or omitted). Only true requests init.                                                                                                                                                                        |
-| `mounts`                                                                                                | Explicit `type=bind` strings with canonical absolute non-root paths, `bind-recursive=disabled` and optional readonly. Last identical target wins. Overlapping sources or nested targets are refused. Node-side stability and authorization remain separate requirements. |
-| `onCreateCommand`, `updateContentCommand`, `postCreateCommand`, `postStartCommand`, `postAttachCommand` | In this order, with shell strings, literal argv or parallel named commands.                                                                                                                                                                                              |
-| `customizations.container-pods.settings`                                                                | Parsed settings request. Planning cannot establish enforcement. Other tools' customizations are listed as ignored.                                                                                                                                                       |
-| `name`, `shutdownAction`, `portsAttributes`, `otherPortsAttributes`, `waitFor`, `secrets`, `$schema`    | Ignored and reported.                                                                                                                                                                                                                                                    |
-| `features`, `overrideFeatureInstallOrder`, `dockerComposeFile`, `service`, `runServices`                | Refused. No Feature installer or Compose service lifetime.                                                                                                                                                                                                               |
-| `workspaceMount`, `workspaceFolder`, `initializeCommand`, `hostRequirements`                            | Refused. No checkout, host commands or hardware admission.                                                                                                                                                                                                               |
-| `appPort`, `forwardPorts`                                                                               | Refused. Direct routing isolation is unverified and publishing cannot tunnel to guest loopback.                                                                                                                                                                          |
-| `privileged`, `capAdd`, `securityOpt`, `runArgs`                                                        | Refused. No privilege overrides or arbitrary runtime flags.                                                                                                                                                                                                              |
-| Unknown properties, unknown library customizations and substitutions in active fields                   | Refused to avoid dropping effects or reading ambient values.                                                                                                                                                                                                             |
-
 ## Property coverage
 
-The [pinned base schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421/schemas/devContainer.base.schema.json) defines these top-level and build properties. Supported forms are limited to the table above. Refusals return `ok: false` with `error` equal to `Unsupported template key: KEY (REASON)`. Replace KEY with the exact path and REASON with the final column. Ignored keys have no effect.
+The [pinned schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421/schemas/devContainer.base.schema.json) defines the following properties. Refused rows show the exact planner error. Empty declarations follow the rules above. Unknown keys and substitutions in active values are refused.
 
-| Property                      | Outcome   | Refusal reason                                      |
-| ----------------------------- | --------- | --------------------------------------------------- |
-| `image`                       | Supported | —                                                   |
-| `dockerFile`                  | Supported | —                                                   |
-| `context`                     | Supported | —                                                   |
-| `build`                       | Supported | —                                                   |
-| `build.dockerfile`            | Supported | —                                                   |
-| `build.context`               | Supported | —                                                   |
-| `containerEnv`                | Supported | —                                                   |
-| `remoteEnv`                   | Supported | —                                                   |
-| `containerUser`               | Supported | —                                                   |
-| `remoteUser`                  | Supported | —                                                   |
-| `userEnvProbe`                | Supported | —                                                   |
-| `updateRemoteUserUID`         | Supported | —                                                   |
-| `overrideCommand`             | Supported | —                                                   |
-| `init`                        | Supported | —                                                   |
-| `mounts`                      | Supported | —                                                   |
-| `onCreateCommand`             | Supported | —                                                   |
-| `updateContentCommand`        | Supported | —                                                   |
-| `postCreateCommand`           | Supported | —                                                   |
-| `postStartCommand`            | Supported | —                                                   |
-| `postAttachCommand`           | Supported | —                                                   |
-| `customizations`              | Supported | —                                                   |
-| `name`                        | Ignored   | —                                                   |
-| `shutdownAction`              | Ignored   | —                                                   |
-| `portsAttributes`             | Ignored   | —                                                   |
-| `otherPortsAttributes`        | Ignored   | —                                                   |
-| `waitFor`                     | Ignored   | —                                                   |
-| `secrets`                     | Ignored   | —                                                   |
-| `$schema`                     | Ignored   | —                                                   |
-| `features`                    | Refused   | Feature resolution and installation are unavailable |
-| `overrideFeatureInstallOrder` | Refused   | Feature installation is unavailable                 |
-| `dockerComposeFile`           | Refused   | only a single container is supported                |
-| `service`                     | Refused   | Compose services are unavailable                    |
-| `runServices`                 | Refused   | Compose services are unavailable                    |
-| `workspaceMount`              | Refused   | no local workspace is available                     |
-| `workspaceFolder`             | Refused   | no local workspace is available                     |
-| `appPort`                     | Refused   | direct routing isolation cannot be verified         |
-| `forwardPorts`                | Refused   | port publishing cannot tunnel to guest loopback     |
-| `initializeCommand`           | Refused   | host execution is unavailable                       |
-| `privileged`                  | Refused   | privileged execution is unavailable                 |
-| `capAdd`                      | Refused   | additional capabilities are unavailable             |
-| `securityOpt`                 | Refused   | security overrides are unavailable                  |
-| `runArgs`                     | Refused   | arbitrary runtime arguments are unavailable         |
-| `hostRequirements`            | Refused   | hardware admission is unavailable                   |
-| `additionalProperties`        | Refused   | unknown property                                    |
-| `build.args`                  | Refused   | only dockerfile and context are supported           |
-| `build.cacheFrom`             | Refused   | only dockerfile and context are supported           |
-| `build.options`               | Refused   | only dockerfile and context are supported           |
-| `build.target`                | Refused   | only dockerfile and context are supported           |
+| Property                      | Outcome   | Contract                                                                                                                                                                                                                                                            |
+| ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `image`                       | Supported | Local tagged reference or full image ID.                                                                                                                                                                                                                            |
+| `dockerFile`                  | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
+| `context`                     | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
+| `build`                       | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
+| `build.dockerfile`            | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
+| `build.context`               | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
+| `containerEnv`                | Supported | Portable names and literal strings.                                                                                                                                                                                                                                 |
+| `remoteEnv`                   | Supported | Literal hook overlay after probing. No null unsets.                                                                                                                                                                                                                 |
+| `containerUser`               | Supported | Container account or UID with optional group.                                                                                                                                                                                                                       |
+| `remoteUser`                  | Supported | Hook account or UID, otherwise inherits container user.                                                                                                                                                                                                             |
+| `userEnvProbe`                | Supported | All four modes. Default loginInteractiveShell.                                                                                                                                                                                                                      |
+| `updateRemoteUserUID`         | Supported | Only false. No UID synchronization.                                                                                                                                                                                                                                 |
+| `overrideCommand`             | Supported | Only true or omitted. Uses the idle command.                                                                                                                                                                                                                        |
+| `init`                        | Supported | True requests Engine init. False or omission disables it.                                                                                                                                                                                                           |
+| `mounts`                      | Supported | Explicit bind strings only. Canonical absolute non-root paths, bind-recursive=disabled and optional readonly. Last identical target wins. No overlapping sources or nested targets.                                                                                 |
+| `onCreateCommand`             | Supported | Stage in listed order. Shell string, argv or parallel named commands.                                                                                                                                                                                               |
+| `updateContentCommand`        | Supported | Stage in listed order. Shell string, argv or parallel named commands.                                                                                                                                                                                               |
+| `postCreateCommand`           | Supported | Stage in listed order. Shell string, argv or parallel named commands.                                                                                                                                                                                               |
+| `postStartCommand`            | Supported | Stage in listed order. Shell string, argv or parallel named commands.                                                                                                                                                                                               |
+| `postAttachCommand`           | Supported | Stage in listed order. Shell string, argv or parallel named commands.                                                                                                                                                                                               |
+| `customizations`              | Supported | Only container-pods.settings. Other tools are ignored. Creation checks support separately.                                                                                                                                                                          |
+| `name`                        | Ignored   | Reported without effect.                                                                                                                                                                                                                                            |
+| `shutdownAction`              | Ignored   | Reported without effect.                                                                                                                                                                                                                                            |
+| `portsAttributes`             | Ignored   | Reported without effect. Entire subtree: `portsAttributes[].elevateIfNeeded`, `portsAttributes[].label`, `portsAttributes[].onAutoForward`, `portsAttributes[].protocol`, `portsAttributes[].requireLocalPort`.                                                     |
+| `otherPortsAttributes`        | Ignored   | Reported without effect. Entire subtree: `otherPortsAttributes.elevateIfNeeded`, `otherPortsAttributes.label`, `otherPortsAttributes.onAutoForward`, `otherPortsAttributes.protocol`, `otherPortsAttributes.requireLocalPort`.                                      |
+| `waitFor`                     | Ignored   | Reported without effect.                                                                                                                                                                                                                                            |
+| `secrets`                     | Ignored   | Reported without effect. Entire subtree: `secrets[].description`, `secrets[].documentationUrl`.                                                                                                                                                                     |
+| `$schema`                     | Ignored   | Reported without effect.                                                                                                                                                                                                                                            |
+| `features`                    | Refused   | Unsupported template key: features (Feature resolution and installation are unavailable) Entire subtree: `features.fish`, `features.gradle`, `features.homebrew`, `features.jupyterlab`, `features.maven`.                                                          |
+| `overrideFeatureInstallOrder` | Refused   | Unsupported template key: overrideFeatureInstallOrder (Feature installation is unavailable)                                                                                                                                                                         |
+| `dockerComposeFile`           | Refused   | Unsupported template key: dockerComposeFile (only a single container is supported)                                                                                                                                                                                  |
+| `service`                     | Refused   | Unsupported template key: service (Compose services are unavailable)                                                                                                                                                                                                |
+| `runServices`                 | Refused   | Unsupported template key: runServices (Compose services are unavailable)                                                                                                                                                                                            |
+| `workspaceMount`              | Refused   | Unsupported template key: workspaceMount (no local workspace is available)                                                                                                                                                                                          |
+| `workspaceFolder`             | Refused   | Unsupported template key: workspaceFolder (no local workspace is available)                                                                                                                                                                                         |
+| `appPort`                     | Refused   | Unsupported template key: appPort (direct routing isolation cannot be verified)                                                                                                                                                                                     |
+| `forwardPorts`                | Refused   | Unsupported template key: forwardPorts (port publishing cannot tunnel to guest loopback)                                                                                                                                                                            |
+| `initializeCommand`           | Refused   | Unsupported template key: initializeCommand (host execution is unavailable)                                                                                                                                                                                         |
+| `privileged`                  | Refused   | Unsupported template key: privileged (privileged execution is unavailable)                                                                                                                                                                                          |
+| `capAdd`                      | Refused   | Unsupported template key: capAdd (additional capabilities are unavailable)                                                                                                                                                                                          |
+| `securityOpt`                 | Refused   | Unsupported template key: securityOpt (security overrides are unavailable)                                                                                                                                                                                          |
+| `runArgs`                     | Refused   | Unsupported template key: runArgs (arbitrary runtime arguments are unavailable)                                                                                                                                                                                     |
+| `hostRequirements`            | Refused   | Unsupported template key: hostRequirements (hardware admission is unavailable) Entire subtree: `hostRequirements.cpus`, `hostRequirements.gpu`, `hostRequirements.gpu.cores`, `hostRequirements.gpu.memory`, `hostRequirements.memory`, `hostRequirements.storage`. |
+| `additionalProperties`        | Refused   | Unsupported template key: additionalProperties (unknown property)                                                                                                                                                                                                   |
+| `build.args`                  | Refused   | Unsupported template key: build.args (only dockerfile and context are supported)                                                                                                                                                                                    |
+| `build.cacheFrom`             | Refused   | Unsupported template key: build.cacheFrom (only dockerfile and context are supported)                                                                                                                                                                               |
+| `build.options`               | Refused   | Unsupported template key: build.options (only dockerfile and context are supported)                                                                                                                                                                                 |
+| `build.target`                | Refused   | Unsupported template key: build.target (only dockerfile and context are supported)                                                                                                                                                                                  |
+| `mounts[].source`             | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |
+| `mounts[].target`             | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |
+| `mounts[].type`               | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |

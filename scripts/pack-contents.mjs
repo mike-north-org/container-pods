@@ -2,6 +2,7 @@
 export function validateContents(files, expected) {
   const allowed = new Set([
     'examples/docker.mjs',
+    'examples/docker/devcontainer.json',
     'package.json',
     'LICENSE',
     'README.md',

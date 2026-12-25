@@ -127,11 +127,19 @@ jobs:
           mkdir "$RUNNER_TEMP/tutorial"
           cd "$RUNNER_TEMP/tutorial"
           npm install --ignore-scripts "$RUNNER_TEMP/consumer.tgz"
-          jq --arg image "$DOCKER_HOOK_IMAGE" '.image=$image' "$GITHUB_WORKSPACE/examples/docker/devcontainer.json" > devcontainer.json
-          sudo env POD_SOCKET=/run/pod-engine.sock POD_ENGINE="$DOCKER_TEST_ID" POD_PYTHON=/usr/bin/python3.12 \
-            POD_DOCKERD=/opt/pod-engine/usr/bin/dockerd POD_STATE=/run/pod-private/state \
-            "$(command -v node)" node_modules/container-pods/examples/docker.mjs --run-exclusive
-          docker --host unix:///run/pod-engine.sock exec cp.tutorial.workspace /bin/cat /tmp/ready | grep -Fx ready
+          jq --arg image "$DOCKER_HOOK_IMAGE" '.image=$image' node_modules/container-pods/examples/docker/devcontainer.json > devcontainer.json
+          run_tutorial() {
+            sudo env POD_SOCKET=/run/pod-engine.sock POD_ENGINE="$DOCKER_TEST_ID" POD_PYTHON=/usr/bin/python3.12 \
+              POD_DOCKERD=/opt/pod-engine/usr/bin/dockerd POD_STATE=/run/pod-private/state \
+              "$(command -v node)" node_modules/container-pods/examples/docker.mjs --run-exclusive --verify-and-remove
+          }
+          run_tutorial | tee success.log
+          grep '^Removal confirmed ' success.log
+          jq '.postCreateCommand=["/bin/sh","-c","exit 7"]' devcontainer.json > failure.json
+          mv failure.json devcontainer.json
+          if run_tutorial > failure.log 2>&1; then exit 1; fi
+          grep 'Hook failed' failure.log
+          grep '^Removal confirmed ' failure.log
 
   docker:
     name: Docker (${{ matrix.store }}, Python ${{ matrix.python }})
@@ -168,7 +176,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           IMAGE_STORE: ${{ matrix.store }}
-          DOCKER_TEST_SOCKET: /run/pod-engine.sock
+          DOCKER_TEST_SOCKET: /run/pod-engine-${{ matrix.store }}.sock
         run: bash .github/scripts/docker-engine.sh
       # Reading the root daemon's procfs identity requires elevated access.
       - run: |
@@ -187,7 +195,7 @@ jobs:
           fi
         env:
           DOCKER_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && '/run/pod-engine.sock' || '' }}
+          DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && format('/run/pod-engine-{0}.sock', matrix.store) || '' }}
 
   systemd:
     name: systemd launch
