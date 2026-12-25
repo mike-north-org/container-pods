@@ -12,7 +12,7 @@ from contextlib import contextmanager
 require(request['operation']=='scope')
 action = request['action']
 namespace = request['namespace']
-writing = action in ('metadata','lifecycle','admission','memory')
+writing = action in ('build','build-preview','metadata','lifecycle','admission','memory')
 dispatched = False
 root = request['stateDirectory']
 peer = None

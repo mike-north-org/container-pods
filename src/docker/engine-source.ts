@@ -69,7 +69,7 @@ class HttpError(Exception):
     """Status drives classification. Only the JSON message may accompany it."""
     message = None
 
-def response(stream, array=False, expected=200, reuse=False, streaming=None, archive=False):
+def response(stream, array=False, expected=200, reuse=False, streaming=None, archive=False, builder=False, progress=False):
     closing = False
     remaining = LIMIT
     if archive:
@@ -104,7 +104,7 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None, arc
             require(colon and re.fullmatch(rb"[!#$%&'*+.^_\x60|~a-zA-Z0-9-]+",key))
             require(re.fullmatch(rb'[\t\x20-\x7e\x80-\xff]*',value))
             key = key.lower()
-            if key in (b'content-length',b'transfer-encoding',b'content-type',b'connection',b'upgrade'):
+            if (builder and key==b'builder-version') or key in (b'content-length',b'transfer-encoding',b'content-type',b'connection',b'upgrade'):
                 require(key not in headers)
                 headers[key] = value.strip(b' \t').lower()
         closing |= any(token.strip()==b'close' for token in headers.get(b'connection',b'').split(b','))
@@ -162,6 +162,12 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None, arc
             except (ValueError,RecursionError):
                 pass
         raise error
+    if builder:
+        require(headers.get(b'builder-version')==b'2' and body==b'OK')
+        return
+    if progress:
+        require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
+        return body
     if archive:
         return body
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')

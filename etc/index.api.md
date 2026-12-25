@@ -333,6 +333,27 @@ export function decodeRequestLine(chunks: Iterable<Buffer>): IRequest | null;
 export function decodeStream(chunks: Iterable<Buffer>, opening: IOpening, onSample?: (sample: IDecodedSample) => void): readonly IFrame[];
 
 // @beta
+export interface DockerBuildOptions {
+    readonly authorize: (snapshot: {
+        readonly daemonId: string;
+        readonly version: string;
+        readonly digest: string;
+        readonly dockerfile: string;
+        readonly contextDirectory: string;
+    }) => false | {
+        readonly local: true;
+        readonly exclusive: true;
+        readonly quiescent: true;
+        readonly network: true;
+        readonly dependencies: true;
+    };
+    readonly configDirectory: string;
+    readonly contextDirectory: string;
+    readonly maxBytes: number;
+    readonly maxMembers: number;
+}
+
+// @beta
 export interface DockerCreateOptions extends PodIdentityOptions {
     readonly metadata?: Readonly<Record<string, string>>;
 }
@@ -340,6 +361,7 @@ export interface DockerCreateOptions extends PodIdentityOptions {
 // @beta
 export interface DockerDriver extends PodDriver {
     apply(name: string, request: ParsedApplyRequest, options?: PodIdentityOptions): Promise<ParsedApplyResult>;
+    buildTemplate(plan: DockerTemplatePlan, options: DockerBuildOptions): Promise<DockerTemplatePlan>;
     create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
     createTemplate(plan: DockerTemplatePlan, name: string, options?: DockerCreateOptions): Promise<{
         readonly instanceId: string;

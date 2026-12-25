@@ -1,0 +1,206 @@
+/** @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/internal/builder-next/builder.go
+ * @see https://docs.python.org/3/library/tarfile.html
+ */
+import { spawnSync } from 'node:child_process';
+import { it, expect } from 'vitest';
+import { buildFunctions, buildSource } from '../../src/docker/build-source.js';
+import { dockerBuild } from '../../src/docker/build.js';
+import { isDockerTemplate, parseDockerTemplate } from '../../src/docker/template.js';
+
+it('requires one BuildKit digest and parses errors even after success', () => {
+  const result = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      `
+import json
+def require(ok):
+    if not ok: raise ValueError()
+def decode(data): return json.loads(data)
+` +
+        buildFunctions +
+        `
+digest='sha256:'+'a'*64
+ok=json.dumps(dict(id='moby.image.id',aux=dict(ID=digest))).encode()+bytes([10])
+assert proof(ok)==digest
+for fault in [b'{"error":"private"}',b'{"errorDetail":{"message":"private"}}']:
+    assert proof(ok+fault+bytes([10])) is None
+for raw in [ok+ok,ok[:-1],ok.replace(b'moby.image.id',b'classic'),ok+b'{',ok.replace(b'sha256',b'sha512')]:
+    try: proof(raw)
+    except ValueError: continue
+    raise AssertionError(raw)
+`,
+    ],
+    { encoding: 'utf8' },
+  );
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+});
+
+it('rejects escaping paths and forged plans before dispatch', async () => {
+  let calls = 0;
+  const build = dockerBuild({
+    socket: '/socket',
+    python: '/python',
+    daemonId: 'fixture',
+    namespace: 'test',
+    stateDirectory: '/state',
+    dockerd: '/dockerd',
+    timeoutMs: 5000,
+    exec: () => {
+      calls++;
+      return Promise.reject(Error());
+    },
+  });
+  const plan = parseDockerTemplate('{"dockerFile":"../Dockerfile","context":".."}');
+  if (!plan.ok) throw Error('fixture');
+  for (const p of [plan.value, { ...plan.value }])
+    await expect(
+      build(p, {
+        configDirectory: '/project',
+        contextDirectory: '/project',
+        maxBytes: 100,
+        maxMembers: 2,
+        authorize: () => false,
+      }),
+    ).rejects.toMatchObject({ outcome: 'not-applied' });
+  expect(calls).toBe(0);
+});
+
+it('compiles the exact build helper without contacting a node', () => {
+  const compiled = spawnSync(
+    'python3',
+    ['-I', '-S', '-c', 'import sys; compile(sys.stdin.read(), "<build>", "exec")'],
+    { input: buildSource, encoding: 'utf8' },
+  );
+  expect(compiled.stderr).toBe('');
+  expect(compiled.status).toBe(0);
+});
+it.each(['approve', 'no dependencies', 'wrong digest', 'failed'])(
+  'binds both passes to the grant: %s',
+  async (scenario) => {
+    const digest = 'sha256:' + 'b'.repeat(64),
+      image = 'sha256:' + 'a'.repeat(64);
+    const trace: unknown[] = [];
+    const build = dockerBuild({
+      socket: '/socket',
+      python: '/python',
+      daemonId: 'fixture',
+      namespace: 'test',
+      stateDirectory: '/state',
+      dockerd: '/dockerd',
+      timeoutMs: 5000,
+      exec: (req) => {
+        const frame = JSON.parse(
+          Buffer.from(req.stdin ?? '')
+            .subarray(4)
+            .toString(),
+        ) as { action: string; build: unknown };
+        trace.push([frame.action, frame.build]);
+        const result =
+          frame.action === 'build-preview'
+            ? { daemonId: 'fixture', version: '29.10.1', digest }
+            : scenario === 'failed'
+              ? 'failed'
+              : { digest: scenario === 'wrong digest' ? image : digest, image };
+        const data = Buffer.from(JSON.stringify({ protocol: 1, result }));
+        const head = Buffer.alloc(4);
+        head.writeUInt32BE(data.length);
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: '',
+          stderr: '',
+          stdoutBytes: Buffer.concat([head, data]),
+        });
+      },
+    });
+    const plan = parseDockerTemplate('{"dockerFile":"tree/Recipe","postCreateCommand":"true"}');
+    if (!plan.ok) throw Error('fixture');
+    const call = build(plan.value, {
+      configDirectory: '/project',
+      contextDirectory: '/project/tree',
+      maxBytes: 100,
+      maxMembers: 2,
+      authorize: (snapshot) => {
+        trace.push(snapshot);
+        return {
+          local: true,
+          exclusive: true,
+          quiescent: true,
+          network: true,
+          dependencies: (scenario !== 'no dependencies') as true,
+        };
+      },
+    });
+    const spec = { root: '/project/tree', maxBytes: 100, maxMembers: 2, dockerfile: 'Recipe' };
+    if (scenario === 'approve') {
+      const resolved = await call;
+      expect(isDockerTemplate(resolved)).toBe(true);
+      expect(Object.isFrozen(resolved.source)).toBe(true);
+      expect(resolved.source).toEqual({ kind: 'image', image });
+      expect(resolved.hooks).toBe(plan.value.hooks);
+    } else
+      await expect(call).rejects.toMatchObject({
+        outcome:
+          scenario === 'no dependencies'
+            ? 'not-applied'
+            : scenario === 'failed'
+              ? 'failed'
+              : 'indeterminate',
+      });
+    expect(trace).toEqual([
+      ['build-preview', spec],
+      {
+        daemonId: 'fixture',
+        version: '29.10.1',
+        digest,
+        contextDirectory: spec.root,
+        dockerfile: 'Recipe',
+      },
+      ...(scenario === 'no dependencies'
+        ? []
+        : [['build', { ...spec, digest, version: '29.10.1' }]]),
+    ]);
+  },
+);
+it('drains progress while a bounded socket is still receiving the context', () => {
+  const check = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      `
+import socket, threading
+def require(value):
+    if not value: raise ValueError()
+` +
+        buildFunctions +
+        `
+left,right=socket.socketpair()
+left.settimeout(3)
+right.settimeout(3)
+data=b'z'*2097152
+def server():
+    right.sendall(data)
+    with right.makefile('rb') as stream:
+        require(stream.read(len(data))==data)
+    right.sendall(b'ok')
+worker=threading.Thread(target=server)
+worker.start()
+def response(stream,progress):
+    require(progress)
+    return stream.read(len(data)+2)
+with left.makefile('rb') as stream:
+    require(upload(left,stream,data)==data+b'ok')
+worker.join()
+`,
+    ],
+    { encoding: 'utf8', timeout: 7000 },
+  );
+  expect(check.stderr).toBe('');
+  expect(check.status).toBe(0);
+});

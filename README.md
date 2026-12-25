@@ -204,6 +204,8 @@ alone cannot establish quiescence. Each container runs the chosen command as PID
 - Exec returns Engine-delivered bytes. Background writers holding output open
   more than two seconds after exit may cause lost bytes despite normal status.
   Withhold start, restart and resume grants after uncertain exec until reconciled.
+- Use `buildTemplate` for an explicitly approved BuildKit context and all its
+  dependencies. Pass the resulting digest-pinned image plan to `createTemplate`.
 - After a fenced start, `runTemplateHooks(plan, name, instanceId)` explicitly
   runs lifecycle commands on that running publication. Starts never replay them.
 - No archive import/export, IP pinning, TUN, runtime tmpfs or Docker template
