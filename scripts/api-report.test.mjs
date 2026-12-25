@@ -8,6 +8,48 @@ import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
 import ts from 'typescript';
+import { undocumentedMembers } from './public-docs.mjs';
+
+test('public nested members and constructors require summaries', () => {
+  const fixture = ts.createSourceFile(
+    'fixture.d.ts',
+    `
+    export type Result = { /** accepted */ ok: true; value: string } | { ok: false };
+    export class Failure { constructor(); }
+  `,
+    ts.ScriptTarget.Latest,
+    true,
+  );
+  assert.deepEqual(
+    undocumentedMembers(fixture).map((item) => item.name),
+    ['ok', 'value', 'ok', 'constructor'],
+  );
+});
+
+test('published declarations document their nested members', () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const entries = Object.values(pkg.exports).filter((entry) => typeof entry === 'object');
+  const program = ts.createProgram(
+    entries.map((entry) => entry.types),
+    {
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      skipLibCheck: true,
+    },
+  );
+  const checker = program.getTypeChecker();
+  const missing = [];
+  for (const entry of entries) {
+    const source = program.getSourceFile(entry.types);
+    for (const exported of checker.getExportsOfModule(checker.getSymbolAtLocation(source))) {
+      const symbol =
+        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+      for (const declaration of symbol.declarations ?? [])
+        missing.push(...undocumentedMembers(declaration));
+    }
+  }
+  assert.deepEqual(missing, []);
+});
 
 test('the committed export map detects changed runtime mappings and aliases', async () => {
   const { checkExportMap } = await import('./check-export-map.mjs');
