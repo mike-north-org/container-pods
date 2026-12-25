@@ -127,16 +127,10 @@ export function extractTypeScript(text: string, file: string): Sample[] {
   return markdown.parse(text, {}).flatMap((token) => {
     if (
       [token, ...(token.children ?? [])].some(
-        (part) =>
-          (part.type === 'html_block' || part.type === 'html_inline') &&
-          !(
-            part.content.trim().startsWith('<!--') &&
-            part.content.trim().indexOf('-->') === part.content.trim().length - 3
-          ) &&
-          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content),
+        (part) => part.type === 'html_block' || part.type === 'html_inline',
       )
     )
-      throw new Error(`${file}: raw HTML code is not classified`);
+      throw new Error(`${file}: raw HTML is not supported`);
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];

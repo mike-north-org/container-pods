@@ -81,7 +81,10 @@ describe('documentation sample checks', () => {
   it('rejects rendered HTML code blocks', () => {
     expect(() =>
       extractTypeScript('<!-- <pre><code>hidden</code></pre> -->', 'README.md'),
-    ).not.toThrow();
+    ).toThrow();
+    expect(() => {
+      extractTypeScript('<!-- start\n--!> <pre>echo unchecked</pre><!-- end -->', 'README.md');
+    }).toThrow();
     expect(() => {
       extractTypeScript('<!-- start\n--> <pre>echo unchecked</pre><!-- end -->', 'README.md');
     }).toThrow();
