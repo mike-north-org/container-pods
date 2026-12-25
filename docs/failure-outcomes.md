@@ -8,9 +8,18 @@ An uncertain LXD create or launch raises `LxdCreateIndeterminateError`, which in
 
 Choose a unique token before creation and include it in the LXD initial `config` or bare initial `metadata`. Use `resolveCreation(driver, name, key, value)` to compare the current pod and retain the returned `instanceId` for subsequent identity-fenced operations. An absent observation does not rule out a later publication by a pending operation. Token reuse or later metadata changes can make a match ambiguous; callers control those choices and serialize lifecycle changes.
 
+Creation metadata is published with the pod. `resolveCreation` reports `absent`, `undecidable`, `matching`, or `different`; a match can include an instance identity. Older bare pods without creation provenance cannot establish a match. LXD archives retain configuration tokens, so an imported archive should receive a fresh token.
+
 Library-created error messages use fixed wording and identifiers. Provider output is untrusted and travels in `providerDiagnostic`; it may contain submitted configuration. Errors raised by the caller's executor are caller-owned and are retained unchanged as the cause of a `MutationError`. Causes may contain submitted values. A library-created typed error with no existing outcome retains its identity when it can be annotated; other errors and values are wrapped with the original as cause. An annotation is verified before it is returned.
 
 Drivers may restrict `providerDiagnostic`. The Docker driver permits only the Engine error's `message` field there; it does not place request or response bodies, environment, or build context in errors.
+
+The LXD observations in the table assume scoped mode. In ambient mode,
+`pendingOperations` is unsupported and inventory omits `instanceId`. Use
+`get` to observe the name, state and metadata in the trusted client context,
+and inspect the daemon's operations separately where possible. These observations
+cannot establish an incarnation identity or rule out a later publication;
+the outcome can remain unresolved.
 
 | Operation                                   | Observation after an indeterminate outcome                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -31,4 +40,4 @@ Observations can be incomplete or race another actor; callers must serialize cha
 
 For Docker lifecycle changes, compare `get` identity and state and check `pendingOperations` before granting further authority. These observations do not establish whether an uncertain restart completed; a guest incarnation marker captured before the call may provide additional evidence.
 
-For Docker guest admission, reconcile the selected publication and any command effects before granting another mutation; an uncertain command marks the publication non-quiescent. A pending-operation observation alone cannot establish the command's effects.
+For Docker guest admission, reconcile the selected publication and any command effects before granting another mutation; an uncertain command marks the publication non-quiescent. A pending-operation observation alone cannot establish the command's effects. See [Docker Engine beta](docker-driver.md) for the authority and observation boundaries.

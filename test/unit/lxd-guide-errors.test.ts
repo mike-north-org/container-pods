@@ -23,7 +23,8 @@ describe('LXD guide error contracts', () => {
         'throw that unsupported error when given an expected identity.',
     );
     expect(ambient).toContain(
-      'Other CLI failures\nsurface as ordinary `Error` diagnostics, not ambient lookup errors.',
+      '`create`, `createWithOptions`, and `launch` raise `LxdCreateIndeterminateError`.',
     );
+    expect(ambient).toContain('Other mutation failures carry classified outcomes');
   });
 });

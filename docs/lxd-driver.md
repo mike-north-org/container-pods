@@ -270,7 +270,7 @@ arguments after `--` are literal guest argv, including option-shaped arguments.
 
 These calls use `example` as the instance name and show a 12-second timeout:
 
-```text
+```text reference
 lxc list --format=json
 lxc list example --format=json
 lxc start example
@@ -343,9 +343,10 @@ try {
 For lifecycle calls in ambient mode, `launch`, `start`, and `restart` can
 throw `StartRefusedError`; `resume` always throws `LxdAmbientUnsupportedError`.
 `start`, `stop`, `forceStop`, `pause`, `restart`, `remove`, and `forceRemove`
-throw that unsupported error when given an expected identity. Other CLI failures
-surface as ordinary `Error` diagnostics, not ambient lookup errors. `create`
-and `createWithOptions` likewise report CLI failures as ordinary errors.
+throw that unsupported error when given an expected identity. CLI failures in
+`create`, `createWithOptions`, and `launch` raise `LxdCreateIndeterminateError`.
+Other mutation failures carry classified outcomes; CLI diagnostics are evidence
+attached to those errors.
 Invalid inputs can throw `TypeError`, and executor and fence errors propagate.
 
 In scoped mode, `launch`, `start`, `restart`, and `resume` can throw
@@ -371,7 +372,7 @@ require the caller's name-based start fence. The client resolves images,
 including `remote:image`, and applies initial configuration during creation.
 Launch creates and starts in separate server phases. A failed start can leave
 the created instance behind. Failed or interrupted commands can leave side
-effects and report ordinary CLI diagnostics. Reconcile those outcomes against
+effects and report classified mutation outcomes with diagnostics. Reconcile those outcomes against
 a destination you trust.
 
 Ambient config and device writes use ordinary CLI concurrency semantics.

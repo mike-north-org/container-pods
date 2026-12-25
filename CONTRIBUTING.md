@@ -22,6 +22,7 @@ When the package export map changes intentionally, review and update
 
 Integration projects run separately:
 
+- `npm run test:docker` needs a disposable Docker Engine on a Linux host.
 - `npm run test:lxd` needs an exclusive, disposable LXD daemon and `lxc`; it
   creates and deletes resources.
 - `npm run test:systemd` needs a systemd system manager and passwordless sudo.

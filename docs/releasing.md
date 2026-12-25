@@ -5,6 +5,10 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 
 ## Checklist
 
+The release tag determines the published package version; keep the development
+version in the manifest. Update the README install and checkout pins to the
+topmost stable release in the changelog, which the docs check uses.
+
 1. Confirm CI passes on the commit to release. For every release, add a
    `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md` using LF line endings; include the
    complete prerelease suffix when applicable. Commit and merge that entry
@@ -24,10 +28,12 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
    packed archive, and publishes that archive with provenance. Prereleases go
    to `next`; versions without a prerelease suffix go to `latest`.
 4. Confirm the workflow succeeded, the expected version and provenance appear
-   on npm, and `next` points to the candidate. In a new empty directory on
-   macOS or Linux, install the exact candidate and run the bare example below.
+   on npm, and `next` points to the candidate. On macOS or Linux, install the
+   exact candidate and run the bare example below.
    Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
-   Export the interpreter path and verify it before running the example:
+   Export the interpreter path as `PYTHON`, then run from the checkout root
+   `bash scripts/verify-release.sh <version>` with the exact candidate version.
+   The script prints the path to a fresh temporary directory on each run.
    The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
@@ -35,16 +41,7 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
    version and changelog heading, repeat the checks, then publish the final tag
    (for example `v0.1.0`) through the same workflow and verify its installation.
 
-```sh
-export PYTHON=/absolute/path/to/python3
-"$PYTHON" --version
-mkdir release-check
-cd release-check
-npm init -y
-npm install container-pods@0.1.0-rc.1
-```
-
-Save the following as `bare.mts`, set `PYTHON` to an absolute executable path,
+In that printed directory, save the following as `bare.mts`
 and run `node --experimental-strip-types bare.mts`:
 
 ```ts

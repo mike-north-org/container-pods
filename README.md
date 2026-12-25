@@ -6,32 +6,38 @@ macOS and Linux hosts. Your program chooses where pods run and what resources
 they receive; the library provides the operations and observations. Bare pods
 run with the host user's access and provide no isolation or resource limits.
 
-Install the library in your Node.js 22.14+ application with `npm install container-pods`.
+Install the library in your Node.js 22.14+ application with `npm install container-pods@0.1.0`.
 To try a pod, choose one of the paths below. Both examples create a pod, check
 it, and remove it before exiting.
 
 ## Get a pod running
 
-The runnable examples live in the repository, not the npm package. First get
-and build the checkout:
-
-```sh
-git clone https://github.com/mike-north-org/container-pods.git
-cd container-pods
-npm ci
-npm run build
-```
+The runnable examples live in the repository, not the npm package. The commands
+below clone the release and build it in a new `container-pods` directory.
 
 ### LXD
 
 You need an initialized LXD daemon, an accessible `lxc` client, a storage pool,
 permission to apply instance settings, and guest-visible cgroup v2 memory
-control. Choose a local daemon socket and pool, then import a container image
-into the default project. Substitute your own socket and pool below:
+control. CI exercises the `5.21/stable` and `latest/stable` channels, currently
+the 5.21 and 6.10 series. Separately, conditional instance writes require a
+plain numeric version at least 5.18, or at least 5.0.3 in the 5.0 series;
+suffixed versions such as `6.10-rc1` are refused.
+Choose a local daemon socket and pool, then import a container image
+into the default project. Export `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
+`LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER` (`direct`
+or `sudo`), then copy and run the following commands in a directory that does
+not contain `container-pods`. They are also in the [LXD script](examples/lxd/quickstart.sh):
 
-```sh
-LXD_SOCKET=/var/snap/lxd/common/lxd/unix.socket lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
-LXD_EXAMPLE_POOL=default LXD_EXAMPLE_IMAGE=container-pods-example LXD_EXAMPLE_SOCKET=/var/snap/lxd/common/lxd/unix.socket LXD_EXAMPLE_HELPER=direct node --experimental-strip-types examples/lxd.ts
+```sh examples/lxd/quickstart.sh
+#!/usr/bin/env bash
+set -euo pipefail
+git clone --branch v0.1.0 https://github.com/mike-north-org/container-pods.git container-pods
+cd container-pods
+npm ci
+npm run build
+LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+node --experimental-strip-types examples/lxd.ts
 ```
 
 Set `LXD_EXAMPLE_HELPER=sudo` if the host helper needs passwordless sudo. The
@@ -49,10 +55,18 @@ absolute path and create a dedicated directory owned by your user. The user
 must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
 background mark. Boot ID and memory readings must be accessible.
 
-Substitute your paths and run [the bare example](examples/bare.ts):
+Export `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` with your absolute paths and
+copy and run the following commands in a directory that does not contain
+`container-pods`. They are also in the [bare script](examples/bare/quickstart.sh):
 
-```sh
-BARE_EXAMPLE_ROOT=/absolute/path/to/dedicated-root BARE_EXAMPLE_PYTHON=/absolute/path/to/python3 node --experimental-strip-types examples/bare.ts
+```sh examples/bare/quickstart.sh
+#!/usr/bin/env bash
+set -euo pipefail
+git clone --branch v0.1.0 https://github.com/mike-north-org/container-pods.git container-pods
+cd container-pods
+npm ci
+npm run build
+node --experimental-strip-types examples/bare.ts
 ```
 
 `inspection=ok` and `running` confirm admission opened; `stopped` and `removed`
@@ -139,12 +153,16 @@ contain submitted configuration.
 ## Reference
 
 See [LXD](docs/lxd-driver.md), [bare drivers](docs/bare-drivers.md),
+[Docker Engine beta](docs/docker-driver.md),
 [templates](docs/templates.md), [settings](docs/settings.md),
 [readers](docs/readers.md), [process launcher](docs/process-launcher.md),
 [node runtime](docs/node-runtime.md), [conformance](docs/conformance.md), and
-[development and release](docs/overview.md). Post-launch process
-control ([#8](https://github.com/mike-north-org/container-pods/issues/8)) and
-devcontainer templates on bare hosts are not supported.
+[development and release](docs/overview.md).
+
+## What is not supported yet
+
+Post-launch process control ([#8](https://github.com/mike-north-org/container-pods/issues/8))
+and devcontainer templates on bare hosts are not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 [MIT License](LICENSE).

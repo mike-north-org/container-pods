@@ -1,6 +1,6 @@
 /** Documentation snippets are isolated consumers of the package exports. */
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -10,10 +10,228 @@ import {
   lycheeResult,
   rejectLineAnchors,
   rejectUnsafeDocLinks,
+  checkReadmeRecipes,
+  checkReleasePins,
+  stableRelease,
+  checkQuickstart,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
+import { hasRelease } from '../../scripts/check-changelog.mjs';
 
 describe('documentation sample checks', () => {
+  it('installs the exact version passed to the release verification script', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'release-recipe-'));
+    try {
+      mkdirSync(resolve(root, 'checkout/scripts'), { recursive: true });
+      writeFileSync(
+        resolve(root, 'checkout/scripts/verify-release.sh'),
+        readFileSync('scripts/verify-release.sh'),
+      );
+      writeFileSync(
+        resolve(root, 'npm'),
+        `#!/bin/sh\nprintf '<%s>' "$@" >> "${root}/calls"\nprintf '\\n' >> "${root}/calls"\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      const result = spawnSync(
+        '/bin/bash',
+        [resolve(root, 'checkout/scripts/verify-release.sh'), '8.7.6-rc.2'],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env.PATH ?? ''}`,
+            PYTHON: '/usr/bin/true',
+            TMPDIR: root,
+          },
+        },
+      );
+      expect(result.status).toBe(0);
+      expect(readFileSync(resolve(root, 'calls'), 'utf8')).toBe(
+        '<init><-y>\n<install><container-pods@8.7.6-rc.2>\n',
+      );
+      const second = spawnSync(
+        '/bin/bash',
+        [resolve(root, 'checkout/scripts/verify-release.sh'), '8.7.6-rc.2'],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env.PATH ?? ''}`,
+            PYTHON: '/usr/bin/true',
+            TMPDIR: root,
+          },
+        },
+      );
+      expect(second.status).toBe(0);
+      expect(second.stdout.toString()).not.toBe(result.stdout.toString());
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('ignores hidden changelog headings and rejects whole-tag mismatches', () => {
+    expect(stableRelease('<!--\n## 9.9.9\n-->\n## 0.1.0\n- release\n')).toBe('0.1.0');
+    const changelog = '## 9.9.9 ##\n- notes\n## 0.1.0\n- notes\n';
+    expect(hasRelease(changelog, '9.9.9')).toBe(false);
+    expect(hasRelease(changelog, '0.1.0')).toBe(true);
+    expect(stableRelease(changelog)).toBe('0.1.0');
+    expect(stableRelease(changelog + '## 9.9.9\n- later notes\n')).toBe('0.1.0');
+  });
+  it('rejects rendered HTML code blocks', () => {
+    for (const text of [
+      '![alt <code>sample</code>](image.png)',
+      '- item <code>sample</code>',
+      '> quote <code>sample</code>',
+      '| heading |\n| --- |\n| <code>sample</code> |',
+    ]) {
+      expect(() => {
+        extractTypeScript(text, 'README.md');
+      }).toThrow();
+    }
+    expect(() =>
+      extractTypeScript('<!-- <pre><code>hidden</code></pre> -->', 'README.md'),
+    ).toThrow();
+    expect(() => {
+      extractTypeScript('<!-- start\n--!> <pre>echo unchecked</pre><!-- end -->', 'README.md');
+    }).toThrow();
+    expect(() => {
+      extractTypeScript('<!-- start\n--> <pre>echo unchecked</pre><!-- end -->', 'README.md');
+    }).toThrow();
+    expect(() => {
+      extractTypeScript('<pre><code>echo unchecked</code></pre>\n', 'README.md');
+    }).toThrow();
+    expect(() => {
+      extractTypeScript('Inline <code>echo unchecked</code>.', 'README.md');
+    }).toThrow();
+  });
+  it('rejects a second checkout even when the recipe and script match', () => {
+    const source = readFileSync('examples/bare/quickstart.sh', 'utf8');
+    const altered = source.replace(
+      'cd container-pods\n',
+      'cd container-pods\ngit checkout --detach HEAD~1\n',
+    );
+    expect(() => {
+      checkQuickstart(source, 'bare', '0.1.0');
+    }).not.toThrow();
+    expect(() => {
+      checkQuickstart(altered, 'bare', '0.1.0');
+    }).toThrow();
+  });
+  it('requires each exact recipe even when a fence is removed or relabelled', () => {
+    const readme = readFileSync('README.md', 'utf8');
+    for (const kind of ['bare', 'lxd']) {
+      const fence = `\`\`\`sh examples/${kind}/quickstart.sh`;
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, '```text'));
+      }).toThrow();
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, '```sh reference'));
+      }).toThrow();
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, ''));
+      }).toThrow();
+    }
+    expect(() => {
+      extractTypeScript(
+        readme + '\n```bash examples/lxd/quickstart.sh\necho x\n```\n',
+        'README.md',
+      );
+    }).toThrow();
+    for (const [file, fence] of [
+      ['docs/releasing.md', 'sh'],
+      ['docs/lxd-driver.md', 'text'],
+    ] as const) {
+      expect(() => {
+        extractTypeScript(
+          readFileSync(file, 'utf8') + `\n\`\`\`${fence} reference\necho x\n\`\`\`\n`,
+          file,
+        );
+      }).toThrow();
+    }
+  });
+  it('compares release pins to the supplied version', () => {
+    expect(() => {
+      checkReleasePins('container-pods@0.1.0', '0.1.0');
+    }).not.toThrow();
+    expect(() => {
+      checkReleasePins('container-pods@0.1.1', '0.1.0');
+    }).toThrow();
+  });
+  it.skipIf(!existsSync('/bin/bash'))(
+    'stops the LXD recipe when import fails (requires /bin/bash)',
+    () => {
+      const root = mkdtempSync(resolve(tmpdir(), 'quickstart-'));
+      try {
+        writeFileSync(resolve(root, 'lxc'), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+        writeFileSync(resolve(root, 'git'), '#!/bin/sh\n/bin/mkdir container-pods\n', {
+          mode: 0o755,
+        });
+        writeFileSync(resolve(root, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+        writeFileSync(
+          resolve(root, 'node'),
+          `#!/bin/sh\n[ -f "${root}/existing-alias" ] || exit 2\n: > "${root}/launched"\n`,
+          {
+            mode: 0o755,
+          },
+        );
+        writeFileSync(resolve(root, 'existing-alias'), 'old image');
+        const result = spawnSync('/bin/bash', [resolve('examples/lxd/quickstart.sh')], {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: root,
+            LXD_EXAMPLE_SOCKET: '/socket',
+            LXD_EXAMPLE_IMAGE: 'existing-alias',
+          },
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(42);
+        expect(existsSync(resolve(root, 'launched'))).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
+  it('records release pins, tested LXD scope and published capabilities', () => {
+    const readme = readFileSync('README.md', 'utf8');
+    checkReleasePins(readme, stableRelease(readFileSync('CHANGELOG.md', 'utf8')));
+    expect(readme).toContain('`5.21/stable`');
+    expect(readme).toContain('`latest/stable`');
+    expect(readme).toContain('`6.10-rc1`');
+    const changes = readFileSync('CHANGELOG.md', 'utf8');
+    const release = changes.split('## 0.1.0\n')[1]?.split('\n## ')[0] ?? '';
+    expect(release.match(/Docker/g)).toHaveLength(1);
+    expect(changes).toContain('Bootstrap local LXD');
+    expect(changes).toContain('converge supported templates');
+    expect(changes).toContain('interactive terminal');
+  });
+  it('states the limits of ambient recovery', () => {
+    const guide = readFileSync('docs/failure-outcomes.md', 'utf8');
+    expect(guide).toContain('`pendingOperations` is unsupported');
+    expect(guide).toContain('inventory omits `instanceId`');
+    expect(guide).toContain('cannot establish an incarnation identity');
+  });
+  it('documents Docker restart, uncertain exec and diagnostic boundaries', () => {
+    const guide = readFileSync('docs/failure-outcomes.md', 'utf8');
+    expect(guide).toContain("Engine error's `message` field");
+    expect(guide).toContain('do not establish whether an uncertain restart completed');
+    expect(guide).toContain('guest incarnation marker captured before the call');
+    expect(guide).toContain('reconcile the selected publication and any command effects');
+    expect(guide).toContain('uncertain command marks the publication non-quiescent');
+  });
+  it('rejects shell fences that are not verified quickstart scripts', () => {
+    expect(() => extractTypeScript('```sh\necho unchecked\n```\n', 'README.md')).toThrow();
+    expect(() => extractTypeScript('```sh reference\necho x\n```\n', 'docs/other.md')).toThrow();
+    expect(() =>
+      extractTypeScript('```sh reference\necho x\n```\n', 'docs/releasing.md'),
+    ).toThrow();
+  });
+  it('requires quickstart commands to match the checked-in script exactly', () => {
+    expect(() =>
+      extractTypeScript('```sh examples/bare/quickstart.sh\necho typo\n```\n', 'README.md'),
+    ).toThrow('quickstart differs');
+  });
   it('does not compile generated API declarations as examples', () => {
     expect(
       extractTypeScript('```ts\nexport function example(): void;\n```\n', 'etc/index.api.md'),
@@ -182,7 +400,9 @@ describe('documentation sample checks', () => {
     expect(() => extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toThrow(
       'README.md:1',
     );
-    expect(extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'README.md')).toEqual([]);
+    expect(() =>
+      extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'docs/example.md'),
+    ).toThrow();
     expect(() => extractTypeScript('    unlabelled\n', 'README.md')).toThrow('README.md:1');
     expect(() => extractTypeScript('```ts\nconst x = 1;\n', 'README.md')).toThrow('unclosed');
   });

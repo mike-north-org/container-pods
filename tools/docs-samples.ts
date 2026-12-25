@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import ts from 'typescript';
 import { markdownFiles } from '../scripts/markdown-list.mjs';
+import { releaseSections } from '../scripts/check-changelog.mjs';
 
 /** A standalone example and the location of its opening fence. */
 export interface Sample {
@@ -24,6 +25,65 @@ export interface Sample {
   tsx?: boolean;
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
+
+/** Reject raw HTML wherever it appears in a Markdown token tree. */
+function containsHtml(token: { type: string; children?: readonly HtmlToken[] | null }): boolean {
+  if (token.type === 'html_block' || token.type === 'html_inline') return true;
+  return (token.children ?? []).some(containsHtml);
+}
+
+/** The recursive portion of a Markdown token needed for HTML classification. */
+type HtmlToken = { type: string; children?: readonly HtmlToken[] | null };
+
+/** Require one verified recipe for each supported quickstart. */
+export function checkReadmeRecipes(text: string): void {
+  const fences = markdown.parse(text, {}).filter((token) => token.type === 'fence');
+  for (const kind of ['bare', 'lxd']) {
+    const label = `sh examples/${kind}/quickstart.sh`;
+    const matches = fences.filter((token) => token.info.trim() === label);
+    if (
+      matches.length !== 1 ||
+      matches[0]?.content !== readFileSync(resolve(`examples/${kind}/quickstart.sh`), 'utf8')
+    )
+      throw new Error(`README.md: expected exactly one matching ${kind} quickstart`);
+  }
+}
+
+/** Select the newest stable release announced by the changelog. */
+export function stableRelease(changelog: string): string {
+  const stable = releaseSections(changelog).find((version) => /^\d+\.\d+\.\d+$/.test(version));
+  if (stable) return stable;
+  throw new Error('No stable changelog release');
+}
+
+/** Keep release install and checkout pins aligned with the stable release. */
+export function checkQuickstart(script: string, kind: 'bare' | 'lxd', version: string): void {
+  const tail =
+    kind === 'bare'
+      ? 'node --experimental-strip-types examples/bare.ts'
+      : 'LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"\nnode --experimental-strip-types examples/lxd.ts';
+  const expected = `#!/usr/bin/env bash\nset -euo pipefail\ngit clone --branch v${version} https://github.com/mike-north-org/container-pods.git container-pods\ncd container-pods\nnpm ci\nnpm run build\n${tail}\n`;
+  if (script !== expected) throw new Error(`Quickstart ${kind} checkout does not match release`);
+}
+
+/** Keep release install and checkout pins aligned with the stable release. */
+export function checkReleasePins(text: string, version: string): void {
+  const parts = markdown
+    .parse(text, {})
+    .flatMap((token) =>
+      (token.children ?? [])
+        .filter((child) => child.type === 'text' || child.type === 'code_inline')
+        .map((child) => ({ text: child.content, code: child.type === 'code_inline' })),
+    );
+  const content = parts.map((part) => part.text).join('\n');
+  const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
+  if (!installs.length || installs.some((pin) => pin !== version))
+    throw new Error('README release pins do not match package version');
+  for (const kind of ['bare', 'lxd'] as const) {
+    const script = readFileSync(resolve(`examples/${kind}/quickstart.sh`), 'utf8');
+    checkQuickstart(script, kind, version);
+  }
+}
 
 /** Keep repository metadata and raw HTML links out of the documentation. */
 export function rejectUnsafeDocLinks(text: string, file: string): void {
@@ -69,14 +129,23 @@ export function rejectLineAnchors(text: string, file: string): void {
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
+  file = file.replace(/^\.\//, '');
   // API reports contain declaration excerpts, not standalone consumer examples.
   if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
+  let references = 0;
   return markdown.parse(text, {}).flatMap((token) => {
+    if (containsHtml(token)) throw new Error(`${file}: raw HTML is not supported`);
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];
     const language = token.info.trim().split(/\s+/)[0];
+    const label = token.info.trim().split(/\s+/)[1];
     const line = (token.map?.[0] ?? 0) + 1;
+    const preceding = text
+      .split('\n')
+      .slice(0, token.map?.[0] ?? 0)
+      .join('\n')
+      .trimEnd();
     const last = text.split('\n')[(token.map?.[1] ?? 0) - 1] ?? '';
     const closing = last.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
     if (!new RegExp(`^${token.markup.charAt(0)}{${String(token.markup.length)},}$`).test(closing))
@@ -84,9 +153,29 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
     if (language === 'ts' || language === 'typescript' || language === 'tsx')
       return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
-    if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
-      throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
-    return [];
+    if (language === 'sh' || language === 'bash') {
+      if (
+        file === 'README.md' &&
+        token.info.trim() === `sh ${label ?? ''}` &&
+        label &&
+        /^examples\/(?:bare|lxd)\/quickstart\.sh$/.test(label)
+      ) {
+        if (token.content !== readFileSync(resolve(label), 'utf8'))
+          throw new Error(`${file}:${String(line)}: quickstart differs from ${label}`);
+        return [];
+      }
+      throw new Error(`${file}:${String(line)}: unverified shell sample`);
+    }
+    if (
+      token.info.trim() === 'text reference' &&
+      file === 'docs/lxd-driver.md' &&
+      ++references === 1 &&
+      preceding.endsWith(
+        'These calls use `example` as the instance name and show a 12-second timeout:',
+      )
+    )
+      return [];
+    throw new Error(`${file}:${String(line)}: unclassified fence ${language}`);
   });
 }
 
@@ -200,6 +289,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const text = readFileSync(resolve(root, file), 'utf8');
       rejectUnsafeDocLinks(text, file);
       rejectLineAnchors(text, file);
+      if (
+        file.replace(/^\.\//, '') === 'docs/releasing.md' &&
+        !text.includes('bash scripts/verify-release.sh <version>')
+      )
+        throw new Error('Release guide must reference the verification script');
+      if (file.replace(/^\.\//, '') === 'README.md') {
+        checkReadmeRecipes(text);
+        checkReleasePins(text, stableRelease(readFileSync(resolve(root, 'CHANGELOG.md'), 'utf8')));
+      }
       return extractTypeScript(text, file);
     });
     if (!samples.length) throw new Error('No TypeScript documentation samples found');

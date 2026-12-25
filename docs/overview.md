@@ -17,9 +17,7 @@ and how much of the machine each pod may use.
 
 ## Install
 
-```sh
-npm install container-pods
-```
+See the [README install step](../README.md) for the release pin.
 
 Requires Node.js 22.14 or later.
 
@@ -58,11 +56,8 @@ or fingerprint), `LXD_EXAMPLE_SOCKET` (local daemon Unix socket), and
 `LXD_EXAMPLE_HELPER` (`direct` or `sudo`; the latter requires passwordless
 sudo). CPU weight may be reported as configured-only if the host cannot observe
 live enforcement. The image must be a compatible container image in the local
-daemon's `default` project. Import one into the selected socket with:
-
-```sh
-LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
-```
+daemon's `default` project. See the [LXD quickstart](../README.md#lxd)
+for image import and execution.
 
 LXD may retain an optimized image volume in the selected pool and update image
 last-use metadata. These are shared image state, outside the example's cleanup;
@@ -96,14 +91,7 @@ Keep tests and fixtures under `test/`.
 On macOS, the archive publisher unit test requires GNU `mv` available as
 `gmv`; on Linux it uses `mv`.
 
-```sh
-npm ci
-npm run check      # typecheck, lint, format check, unit tests
-npm run build
-npm run test:lxd   # needs a local LXD daemon and the lxc client
-BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-macos
-BARE_TEST_PYTHON=/absolute/path/to/python3 npm run test:bare-linux
-```
+See [contributing](../CONTRIBUTING.md) for checks and integration prerequisites.
 
 The LXD tests create and delete instances, projects, pools, networks and
 profiles. Run them only against an exclusive, disposable LXD daemon, such
