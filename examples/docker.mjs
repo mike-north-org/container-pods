@@ -12,9 +12,12 @@ const parsed = parseDockerTemplate(readFileSync('devcontainer.json', 'utf8'));
 if (!parsed.ok) throw Error(parsed.error);
 const plan = parsed.value;
 if (plan.source.kind !== 'image' || plan.settings || plan.mounts?.length)
-  throw Error('Use a local image with no settings or binds for this example');
+  throw Error('Use a full local image ID with no settings or binds for this example');
 console.log(plan.honouredKeys, plan.ignoredKeys);
 if (process.argv[2] === '--run-exclusive') {
+  // The bundled placeholder permits offline planning only.
+  if (plan.source.image === 'sha256:' + '0'.repeat(64))
+    throw Error('Replace the sample ID with the full ID of a trusted local image');
   const {
     POD_SOCKET: socket,
     POD_ENGINE: daemonId,

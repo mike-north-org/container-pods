@@ -11,7 +11,7 @@ protected ancestors and lock files stable throughout each container's lifetime.
 The probe does not authorize writes.
 
 Use `createDockerDriver` with a caller-controlled start fence and fresh grants.
-Provide a local image, an explicit workspace command or image defaults, and a
+Provide a full local image ID, an explicit workspace command or image defaults, and a
 graceful signal handled by PID 1. A start can fail after creation succeeds.
 Publish a unique non-secret token in the initial metadata and use
 `resolveCreation` after failure. Preserve the full container ID returned by
@@ -169,12 +169,18 @@ containing this guide. In its root run `npm ci`, then `npm run build`, then
 using the filename printed by npm pack.
 
 Copy `node_modules/container-pods/examples/docker/devcontainer.json` to
-`devcontainer.json` or save the following JSON. Replace the tag with a trusted
-local Linux image meeting the shell and account requirements above.
+`devcontainer.json` or save the following JSON. Replace the all-zero placeholder
+before running. Choose a trusted local Linux image meeting the shell and
+account requirements above. On the intended Engine, resolve it yourself with
+`docker image inspect --format '{{.Id}}' example:dev` and verify the result
+against the image you intended. Paste the entire ID into `image`.
+The driver accepts only `sha256:` followed by 64 lowercase hex digits.
+Tags and registry manifest digests cannot identify the local configuration
+unambiguously. The driver never resolves names or pulls images.
 
 ```json examples/docker/devcontainer.json
 {
-  "image": "example:dev",
+  "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "userEnvProbe": "none",
   "postCreateCommand": ["/bin/sh", "-c", "echo ready > /tmp/ready"]
 }
@@ -224,7 +230,7 @@ The [pinned schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe
 
 | Property                      | Outcome   | Contract                                                                                                                                                                                                                                                            |
 | ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`                       | Supported | Local explicit tag, named digest or full image ID. Registry hosts may include a decimal port. No implicit latest or pull.                                                                                                                                           |
+| `image`                       | Supported | Full local image ID only (sha256: plus 64 lowercase hex digits). The caller resolves names.                                                                                                                                                                         |
 | `dockerFile`                  | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
 | `context`                     | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
 | `build`                       | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
@@ -275,4 +281,4 @@ The [pinned schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe
 | `mounts[].source`             | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |
 | `mounts[].target`             | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |
 | `mounts[].type`               | Refused   | Unsupported template key: mounts[0] (expected explicit bind strings)                                                                                                                                                                                                |
-| `image` (ambiguous Hub path)  | Refused   | First namespace contains a dot or colon or equals `localhost`. Unsupported template key: image (Ambiguous Docker Hub namespace. Use a full image ID or an unambiguous named digest instead.)                                                                        |
+| `image` (other forms)         | Refused   | Unsupported template key: image (Resolve the image name to a full image ID first (sha256: followed by 64 lowercase hex digits).)                                                                                                                                    |

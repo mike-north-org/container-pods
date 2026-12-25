@@ -184,7 +184,7 @@ permission to verify the root daemon through procfs.
 Pass the probe your `exec`, absolute `python`, `socket` and `stateDirectory` paths
 and `timeoutMs` per helper. Verify the observed Engine ID before using it as
 `daemonId`. Supply the trusted `dockerd` path, a namespace, an existing private
-0700 state directory under protected ancestors, a local image at creation,
+0700 state directory under protected ancestors, a full local image ID at creation (`sha256:` plus 64 lowercase hex digits),
 `command` (argv or `'image'`), `stopSignal`, restart grace `timeoutSeconds`,
 `memorySwap`, a `canStart` fence and a synchronous `authorize` callback.
 Keep the socket, directory identity and locks stable. Grant local, exclusive,

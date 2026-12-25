@@ -88,7 +88,7 @@ function obligations(schema) {
   return { keys, patterns, required };
 }
 
-const image = 'example:dev';
+const image = 'sha256:' + 'a'.repeat(64);
 const defaults = {
   source: { kind: 'image', image },
   containerEnv: {},
@@ -119,7 +119,7 @@ support(
   'image',
   { image },
   {},
-  'Local explicit tag, named digest or full image ID. Registry hosts may include a decimal port. No implicit latest or pull.',
+  'Full local image ID only (sha256: plus 64 lowercase hex digits). The caller resolves names.',
 );
 const dockerfile = 'tree/sub/Recipe';
 const paths =
@@ -260,10 +260,13 @@ function fixtures(row) {
           : expected,
     });
   }
-  if (key === 'image') {
-    const tag = 'localhost:5000/example:dev';
-    add(tag, { source: { kind: 'image', image: tag } });
-  }
+  if (key === 'image')
+    for (const name of ['tool:dev', 'tool@' + image, 'sha512:' + 'a'.repeat(128)])
+      add(
+        name,
+        {},
+        'image (Resolve the image name to a full image ID first (sha256: followed by 64 lowercase hex digits).)',
+      );
   if (key === 'init') add(false, { init: false });
   if (key === 'privileged') add(false);
   if (key === 'overrideCommand')
@@ -404,19 +407,8 @@ for (const row of rows) {
   }
   lines.push('| `' + row.key + '` | ' + row.status + ' | ' + row.detail + ' |');
 }
-// This refusal is a subform of image, not a separate schema property.
-const ambiguity =
-  'Unsupported template key: image (Ambiguous Docker Hub namespace. Use a full image ID or an unambiguous named digest instead.)';
-for (const namespace of ['acme.dev', 'localhost', 'host:5000']) {
-  assert.deepEqual(
-    parseDockerTemplate(JSON.stringify({ image: 'docker.io/' + namespace + '/tool:dev' })),
-    { ok: false, error: ambiguity },
-  );
-}
 lines.push(
-  '| `image` (ambiguous Hub path) | Refused | First namespace contains a dot or colon or equals `localhost`. ' +
-    ambiguity +
-    ' |',
+  '| `image` (other forms) | Refused | Unsupported template key: image (Resolve the image name to a full image ID first (sha256: followed by 64 lowercase hex digits).) |',
 );
 assert.deepEqual([...keys], []);
 for (const [path, kinds] of required) assert.deepEqual([...kinds], [], path);

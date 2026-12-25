@@ -1,5 +1,5 @@
 {
-  "image": "example:dev",
+  "image": "sha256:0000000000000000000000000000000000000000000000000000000000000000",
   "userEnvProbe": "none",
   "postCreateCommand": ["/bin/sh", "-c", "echo ready > /tmp/ready"]
 }
