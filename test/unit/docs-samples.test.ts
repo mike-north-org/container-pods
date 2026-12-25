@@ -212,6 +212,14 @@ describe('documentation sample checks', () => {
     expect(guide).toContain('inventory omits `instanceId`');
     expect(guide).toContain('cannot establish an incarnation identity');
   });
+  it('documents Docker restart, uncertain exec and diagnostic boundaries', () => {
+    const guide = readFileSync('docs/failure-outcomes.md', 'utf8');
+    expect(guide).toContain("Engine error's `message` field");
+    expect(guide).toContain('do not establish whether an uncertain restart completed');
+    expect(guide).toContain('guest incarnation marker captured before the call');
+    expect(guide).toContain('reconcile the selected publication and any command effects');
+    expect(guide).toContain('uncertain command marks the publication non-quiescent');
+  });
   it('rejects shell fences that are not verified quickstart scripts', () => {
     expect(() => extractTypeScript('```sh\necho unchecked\n```\n', 'README.md')).toThrow();
     expect(() => extractTypeScript('```sh reference\necho x\n```\n', 'docs/other.md')).toThrow();
