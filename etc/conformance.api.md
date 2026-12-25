@@ -6,7 +6,6 @@
 
 // @public
 export interface ConformanceCase {
-    readonly fabricated?: boolean;
     readonly id: string;
     readonly requires?: readonly ConformanceFeature[];
     readonly run: (context: ConformanceContext) => Promise<void>;
@@ -38,12 +37,9 @@ export interface ConformanceContext {
         readonly driver: PodDriver;
         readonly commandCount: () => number;
     };
-    readonly forceStopAttempts?: () => number;
     readonly holdGuest?: () => Promise<() => Promise<void>>;
     readonly image: string;
-    readonly isInjectedStopFailure?: (error: unknown) => boolean;
     readonly name: string;
-    readonly prepare?: (scenario: ConformanceScenario, name: string) => void | Promise<void>;
     readonly timeoutSeconds: number;
     readonly unsupportedApply?: {
         readonly key: string;
@@ -53,19 +49,6 @@ export interface ConformanceContext {
 
 // @public
 export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs' | 'fenced-restart-resume' | 'archive-failure-injection' | 'unsupported-apply-observation' | 'live-process-after-stop';
-
-// @public
-export type ConformanceScenario = {
-    readonly kind: 'state';
-    readonly state: 'running' | 'stopped' | 'frozen' | 'other';
-} | {
-    readonly kind: 'malformed-inventory';
-} | {
-    readonly kind: 'graceful-stop-fails';
-} | {
-    readonly kind: 'operation';
-    readonly outcome: string;
-};
 
 // @public
 export function conformanceSkipReason(testCase: ConformanceCase, features: readonly ConformanceFeature[]): string | undefined;

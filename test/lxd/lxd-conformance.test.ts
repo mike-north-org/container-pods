@@ -72,9 +72,7 @@ describe('LXD driver conformance', () => {
   });
 
   for (const testCase of podDriverConformance) {
-    const reason = testCase.fabricated
-      ? 'requires fabricated observations'
-      : conformanceSkipReason(testCase, features);
+    const reason = conformanceSkipReason(testCase, features);
     it.skipIf(reason !== undefined)(
       `${testCase.id}: ${testCase.title}${reason ? ` (skip: ${reason})` : ''}`,
       async () => {
@@ -98,14 +96,6 @@ describe('LXD driver conformance', () => {
               canStart: () => false,
             }),
             commandCount: () => commands,
-          },
-          async prepare(scenario, name) {
-            if (scenario.kind !== 'state' || scenario.state === 'other') {
-              throw new Error(`Real LXD cannot prepare ${scenario.kind}`);
-            }
-            if (scenario.state === 'stopped') await driver.stop(name, { timeoutSeconds: 60 });
-            else if (scenario.state === 'frozen') await driver.pause(name);
-            else await driver.start(name);
           },
         });
       },

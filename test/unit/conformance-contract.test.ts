@@ -24,6 +24,12 @@ it('does not publish the synthetic mutation boundary case', () => {
   expect(podDriverConformance.some((item) => item.id === 'C31')).toBe(false);
 });
 
+it('publishes no cases requiring fabricated provider observations', () => {
+  expect(
+    podDriverConformance.filter((item) => ['C7', 'C14', 'C15', 'C19'].includes(item.id)),
+  ).toEqual([]);
+});
+
 it.each(['lxd', 'bare'] as const)(
   'runs the shared outcome case at the %s write boundary',
   async (kind) => {

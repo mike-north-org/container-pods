@@ -17,29 +17,6 @@ export type ConformanceFeature =
   | 'unsupported-apply-observation'
   | 'live-process-after-stop';
 
-/** Test conditions that cannot be arranged by the driver under test alone. @public */
-export type ConformanceScenario =
-  | {
-      /** Arrange an observed pod state. */
-      readonly kind: 'state';
-      /** State the backend must make observable. */
-      readonly state: 'running' | 'stopped' | 'frozen' | 'other';
-    }
-  | {
-      /** Arrange an inventory response that cannot be interpreted. */
-      readonly kind: 'malformed-inventory';
-    }
-  | {
-      /** Arrange a graceful stop failure. */
-      readonly kind: 'graceful-stop-fails';
-    }
-  | {
-      /** Arrange the named provider operation outcome. */
-      readonly kind: 'operation';
-      /** Outcome evidence the backend must make observable. */
-      readonly outcome: string;
-    };
-
 /** Dependencies supplied by a backend for an independent test case. @public */
 export interface ConformanceContext {
   /** Start a guest and return a release function once it is known to be alive. */
@@ -59,8 +36,6 @@ export interface ConformanceContext {
   readonly image: string;
   /** Caller-selected graceful stop timeout. */
   readonly timeoutSeconds: number;
-  /** Arrange a scenario, or throw clearly if it cannot be prepared. */
-  readonly prepare?: (scenario: ConformanceScenario, name: string) => void | Promise<void>;
   /** A driver whose start fence always refuses, with a count of executor calls. */
   readonly fenced?: {
     /** Driver configured to refuse admission. */
@@ -68,10 +43,6 @@ export interface ConformanceContext {
     /** Count executor calls made by the driver. */
     readonly commandCount: () => number;
   };
-  /** Count force attempts when simulating a failed graceful stop. */
-  readonly forceStopAttempts?: () => number;
-  /** Identify the failure deliberately injected into a graceful stop. */
-  readonly isInjectedStopFailure?: (error: unknown) => boolean;
   /** A prepared archive destination and observations for a failed export. */
   readonly archiveFailure?: {
     /** Prepared archive destination. */
@@ -114,8 +85,6 @@ export interface ConformanceCase {
   readonly id: string;
   /** Human-readable contract. */
   readonly title: string;
-  /** True when the case requires fabricated backend observations. */
-  readonly fabricated?: boolean;
   /** Features a backend must declare before this case is run. */
   readonly requires?: readonly ConformanceFeature[];
   /** Execute the case with a fresh name. */
@@ -129,11 +98,6 @@ export function conformanceSkipReason(
 ): string | undefined {
   const missing = (testCase.requires ?? []).filter((feature) => !features.includes(feature));
   return missing.length ? `Backend does not declare: ${missing.join(', ')}` : undefined;
-}
-
-async function prepare(context: ConformanceContext, scenario: ConformanceScenario): Promise<void> {
-  if (!context.prepare) throw new Error(`Backend cannot prepare ${scenario.kind}`);
-  await context.prepare(scenario, context.name);
 }
 
 /** Contract cases usable from any JavaScript test runner. @public */
@@ -294,15 +258,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       assert.equal((await c.driver.get(c.name))?.status, 'running');
     },
   },
-  {
-    id: 'C7',
-    title: 'malformed inventory is rejected',
-    fabricated: true,
-    async run(c) {
-      await prepare(c, { kind: 'malformed-inventory' });
-      await assert.rejects(() => c.driver.get(c.name));
-    },
-  },
+
   {
     id: 'C8',
     title: 'guest execution preserves input and output',
@@ -369,40 +325,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       assert.ok(capabilities.includes('pause'));
     },
   },
-  {
-    id: 'C14',
-    title: 'unknown states retain their raw value',
-    fabricated: true,
-    async run(c) {
-      await c.driver.launch(c.image, c.name);
-      await prepare(c, { kind: 'state', state: 'other' });
-      const result = await c.driver.get(c.name);
-      assert.equal(result?.status, 'other');
-      assert.equal(result.rawStatus, 'Unknown');
-    },
-  },
-  {
-    id: 'C15',
-    title: 'pending operations match the exact place',
-    fabricated: true,
-    async run(c) {
-      for (const [outcome, expected] of [
-        ['pending', true],
-        ['pending-resources', true],
-        ['pending-container', true],
-        ['pending-original', true],
-        ['pending-sibling', false],
-        ['completed', false],
-        ['unrelated', false],
-      ] as const) {
-        await prepare(c, { kind: 'operation', outcome });
-        assert.deepEqual(await c.driver.pendingOperations(c.name), {
-          pending: expected,
-          skipped: 0,
-        });
-      }
-    },
-  },
+
   {
     id: 'C16',
     title: 'start fence refuses admission',
@@ -470,25 +393,7 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       assert.equal(result.exitCode, 0);
     },
   },
-  {
-    id: 'C19',
-    title: 'graceful stop does not force after failure',
-    fabricated: true,
-    async run(c) {
-      if (!c.forceStopAttempts) throw new Error('Backend cannot observe force-stop attempts');
-      if (!c.isInjectedStopFailure)
-        throw new Error('Backend cannot identify injected stop failure');
-      await c.driver.launch(c.image, c.name);
-      await prepare(c, { kind: 'graceful-stop-fails' });
-      const before = c.forceStopAttempts();
-      await assert.rejects(
-        () => c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds }),
-        c.isInjectedStopFailure,
-      );
-      assert.equal(c.forceStopAttempts(), before);
-      assert.equal((await c.driver.get(c.name))?.status, 'running');
-    },
-  },
+
   {
     id: 'C20',
     requires: ['identity'],

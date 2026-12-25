@@ -24,9 +24,7 @@ export function runBareConformance(
   ];
   const exec = createLocalExec();
   for (const testCase of podDriverConformance) {
-    const reason = testCase.fabricated
-      ? 'requires fabricated observations'
-      : conformanceSkipReason(testCase, features);
+    const reason = conformanceSkipReason(testCase, features);
     it.skipIf(process.platform !== platform || reason !== undefined)(
       `${testCase.id} ${testCase.title}${reason ? ` (${reason})` : ''}`,
       async () => {

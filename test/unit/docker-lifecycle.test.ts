@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { expect, it, vi } from 'vitest';
+import { fabricatedConformance } from '../support/fabricated-conformance.js';
 import {
   dockerScope,
   DockerIndeterminateError,
@@ -13,7 +14,6 @@ import { DockerTransportError } from '../../src/docker/transport.js';
 import { inspect } from 'node:util';
 import { PodReplacedError, StartRefusedError } from '../../src/pod-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
-import { podDriverConformance } from '../../src/conformance.js';
 import type { PodDriver } from '../../src/pod-driver.js';
 const id = 'a'.repeat(64);
 const config = {
@@ -107,7 +107,7 @@ it('never dispatches a second write after uncertain graceful stop', async () => 
 });
 
 it('C19 attributes a failed graceful request without force', async () => {
-  const contract = podDriverConformance.find((c) => c.id === 'C19');
+  const contract = fabricatedConformance.find((c) => c.id === 'C19');
   if (!contract) throw Error('Missing C19');
   let injected = false,
     forces = 0,

@@ -2,6 +2,7 @@ import { expect, it } from 'vitest';
 import { podDriverConformance } from '../../src/conformance.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { fabricatedConformance } from '../support/fabricated-conformance.js';
 
 it('detects a removal that stops a running instance before rejecting', async () => {
   const host = new FakeLxd();
@@ -34,7 +35,7 @@ it('detects a force attempt even if a stop reports the injected failure', async 
       throw new Error('stop timed out');
     },
   };
-  const testCase = podDriverConformance.find((item) => item.id === 'C19');
+  const testCase = fabricatedConformance.find((item) => item.id === 'C19');
   if (!testCase) throw new Error('Missing case');
   await expect(
     testCase.run({
@@ -64,7 +65,7 @@ it('uses the backend identity for an injected stop failure', async () => {
       }
     },
   };
-  const testCase = podDriverConformance.find((item) => item.id === 'C19');
+  const testCase = fabricatedConformance.find((item) => item.id === 'C19');
   if (!testCase) throw new Error('Missing case');
   await expect(
     testCase.run({

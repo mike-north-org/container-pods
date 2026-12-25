@@ -13,6 +13,10 @@ the same reason. `LxdDriver` now has an explicit interface matching the concrete
 implementation, so its methods are recorded directly in the report.
 The synthetic C31 mutation-boundary case and its fixture were moved to internal
 tests because real provider authors cannot supply those injected failures.
+C7 (malformed inventory), C14 (unknown state), C15 (synthetic operation
+representations), and C19 (injected stop failure) also moved to internal tests.
+Their scenario type and fixture-only fields were removed from the public entry
+point because these observations cannot be arranged through a real provider.
 
 The subpath reports refer to shared `Exec`, settings, and `PodDriver` types
 without re-exporting them. Their definitions are reviewed in the root report;
@@ -49,7 +53,6 @@ the subpath reports record where those shared types are used.
 | `IOpening`                         | `.`              | `@beta`   | Represents the reader's opening state.                            |
 | `IDecodedSample`                   | `.`              | `@beta`   | Represents a decoded sample in schema order.                      |
 | `ConformanceFeature`               | `./conformance`  | `@public` | Names capabilities required by cases.                             |
-| `ConformanceScenario`              | `./conformance`  | `@public` | Describes conditions a backend must arrange.                      |
 | `ConformanceContext`               | `./conformance`  | `@public` | Supplies a driver and backend fixtures to cases.                  |
 | `ConformanceCase`                  | `./conformance`  | `@public` | Defines a runner-independent contract case.                       |
 | `conformanceSkipReason`            | `./conformance`  | `@public` | Explains missing case prerequisites.                              |

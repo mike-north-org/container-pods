@@ -62,13 +62,19 @@ test('the committed export map detects changed runtime mappings and aliases', as
   const alias = JSON.parse(JSON.stringify(pkg.exports));
   alias['./alias'] = alias['./conformance'];
   assert.throws(() => checkExportMap(alias, contract));
+  const reordered = JSON.parse(JSON.stringify(pkg.exports));
+  reordered['./conformance'] = {
+    default: reordered['./conformance'].default,
+    types: reordered['./conformance'].types,
+  };
+  assert.throws(() => checkExportMap(reordered, contract));
 });
 
 test('runtime entry points provide every declared value export', async () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
-  const entries = Object.values(pkg.exports).filter((entry) => typeof entry === 'object');
+  const entries = Object.entries(pkg.exports).filter(([, entry]) => typeof entry === 'object');
   const program = ts.createProgram(
-    entries.map((entry) => entry.types),
+    entries.map(([, entry]) => entry.types),
     {
       module: ts.ModuleKind.NodeNext,
       moduleResolution: ts.ModuleResolutionKind.NodeNext,
@@ -76,9 +82,9 @@ test('runtime entry points provide every declared value export', async () => {
     },
   );
   const checker = program.getTypeChecker();
-  for (const entry of entries) {
+  for (const [key, entry] of entries) {
     const source = program.getSourceFile(entry.types);
-    const runtime = await import(resolve(entry.default));
+    const runtime = await import(key === '.' ? pkg.name : pkg.name + key.slice(1));
     for (const exported of checker.getExportsOfModule(checker.getSymbolAtLocation(source))) {
       const symbol =
         exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;

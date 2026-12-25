@@ -6,6 +6,7 @@ import {
 } from '../../src/conformance.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { FakeLxd } from '../support/fake-lxd.js';
+import { fabricatedConformance } from '../support/fabricated-conformance.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -25,7 +26,7 @@ describe('LXD driver conformance', () => {
     'runtime-tmpfs',
     'fenced-restart-resume',
   ];
-  for (const testCase of podDriverConformance) {
+  for (const testCase of [...podDriverConformance, ...fabricatedConformance]) {
     const reason = conformanceSkipReason(testCase, features);
     it.skipIf(reason !== undefined)(
       `${testCase.id}: ${testCase.title}${reason ? ` (skip: ${reason})` : ''}`,
