@@ -1,11 +1,16 @@
 /** Parse the supported devcontainer subset into an explicit LXD launch plan. */
-import { parseTree, type Node, type ParseError } from 'jsonc-parser';
 import {
-  isApplyResultForRequest,
-  parseApplyRequest,
-  type ParsedApplyRequest,
-  type ParseResult,
-} from './settings.js';
+  templateHooks,
+  ignoredKeys,
+  templateInput,
+  object,
+  rejectSubstitutions,
+  mountObject,
+  parseHooks,
+  templateSettings,
+} from './template-syntax.js';
+export { templateHooks } from './template-syntax.js';
+import { isApplyResultForRequest, type ParsedApplyRequest, type ParseResult } from './settings.js';
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
 import { providerDiagnosticText } from './mutation-error.js';
@@ -68,15 +73,6 @@ export function templateDeclarations(template: ParsedTemplate): ReadonlySet<stri
   return keys;
 }
 
-/** Ordered launch stages whose commands require a launch or an explicit caller step. @internal */
-export const templateHooks = [
-  'onCreateCommand',
-  'updateContentCommand',
-  'postCreateCommand',
-  'postStartCommand',
-  'postAttachCommand',
-] as const;
-
 /** Properties that contribute to the launch plan or its settings. */
 const honouredKeys: readonly string[] = [
   'image',
@@ -89,17 +85,6 @@ const honouredKeys: readonly string[] = [
   'mounts',
   ...templateHooks,
   'customizations',
-];
-
-/** Properties whose effects do not apply to this launch and are reported to the caller. */
-const ignoredKeys: readonly string[] = [
-  'name',
-  'shutdownAction',
-  'portsAttributes',
-  'otherPortsAttributes',
-  'waitFor',
-  'secrets',
-  '$schema',
 ];
 
 /** Properties whose effects cannot be reproduced by this launch model. */
@@ -126,132 +111,10 @@ const refusedKeys: Readonly<Record<string, string>> = {
   hostRequirements: 'cannot verify node requirements',
 };
 
-/** JSONC objects with duplicate keys cannot express an unambiguous plan. */
-function decode(node: Node, context?: string): unknown {
-  if (node.type === 'object') {
-    const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-    for (const property of node.children ?? []) {
-      const key = property.children?.[0]?.value as unknown;
-      const value = property.children?.[1];
-      if (typeof key !== 'string' || !value)
-        throw new TypeError(`Invalid ${context ?? 'template'}: invalid key`);
-      if (Object.hasOwn(result, key))
-        throw new TypeError(`Invalid ${context ?? key}: duplicate key ${key}`);
-      result[key] = decode(value, context ?? key);
-    }
-    return result;
-  }
-  if (node.type === 'array') return (node.children ?? []).map((child) => decode(child, context));
-  return node.value as unknown;
-}
-
-function object(value: unknown, key = 'template'): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value))
-    throw new TypeError(`Invalid ${key}: expected object`);
-  return value as Record<string, unknown>;
-}
-
-/** Supported fields must not retain unresolved devcontainer variables. */
-function rejectSubstitutions(value: unknown, key: string): void {
-  if (typeof value === 'string' && value.includes('${'))
-    throw new TypeError(
-      `Unsupported template key: ${key} (substitutions require context not supplied by this library)`,
-    );
-  if (Array.isArray(value)) for (const entry of value) rejectSubstitutions(entry, key);
-  else if (typeof value === 'object' && value !== null)
-    for (const [entryKey, entry] of Object.entries(value)) {
-      rejectSubstitutions(entryKey, key);
-      rejectSubstitutions(entry, key);
-    }
-}
-
-/** Normalize the standard bind string into the same fields as an object mount. */
-function mountObject(value: unknown): Record<string, unknown> {
-  if (typeof value !== 'string') return object(value, 'mounts');
-  const result: Record<string, unknown> = Object.create(null) as Record<string, unknown>;
-  const fields: string[] = [];
-  let field = '';
-  let quoted = false;
-  let closed = false;
-  for (let index = 0; index < value.length; index++) {
-    const char = value.charAt(index);
-    if (quoted) {
-      if (char === '"' && value[index + 1] === '"') {
-        field += '"';
-        index++;
-      } else if (char === '"') {
-        quoted = false;
-        closed = true;
-      } else field += char;
-    } else if (char === ',') {
-      fields.push(field);
-      field = '';
-      closed = false;
-    } else if (char === '"' && !field && !closed) quoted = true;
-    else if (char === '"' || closed) throw new TypeError('Invalid mounts: malformed CSV quoting');
-    else field += char;
-  }
-  if (quoted) throw new TypeError('Invalid mounts: unterminated CSV quote');
-  fields.push(field);
-  for (const field of fields) {
-    const separator = field.indexOf('=');
-    const original = (separator < 0 ? field : field.slice(0, separator)).toLowerCase();
-    const key =
-      (
-        { src: 'source', dst: 'target', destination: 'target', ro: 'readonly' } as Record<
-          string,
-          string
-        >
-      )[original] ?? original;
-    if (!key || Object.hasOwn(result, key))
-      throw new TypeError('Invalid mounts: empty or duplicate field');
-    const entry = separator < 0 ? undefined : field.slice(separator + 1);
-    if (key === 'readonly') {
-      if (entry === undefined || ['1', 't', 'T', 'true', 'TRUE', 'True'].includes(entry))
-        result[key] = true;
-      else if (['0', 'f', 'F', 'false', 'FALSE', 'False'].includes(entry)) result[key] = false;
-      else throw new TypeError('Invalid mounts: readonly must be boolean');
-    } else result[key] = key === 'type' ? entry?.toLowerCase() : entry;
-  }
-  if (result.type !== 'bind') throw new TypeError('Invalid mounts: expected bind type');
-  return result;
-}
-
-function command(value: unknown, nested = false): TemplateCommand {
-  if (Array.isArray(value) && typeof value[0] === 'string' && value[0].includes('='))
-    throw new TypeError('argv[0] contains = and would be parsed as an environment assignment');
-  if (typeof value === 'string' && (nested || value.length > 0) && !value.includes('\0'))
-    return value;
-  if (
-    Array.isArray(value) &&
-    value.length > 0 &&
-    value.every(
-      (entry: unknown): entry is string => typeof entry === 'string' && !entry.includes('\0'),
-    ) &&
-    typeof value[0] === 'string' &&
-    value[0].length > 0
-  )
-    return Object.freeze<string[]>([...value]);
-  if (!nested && typeof value === 'object' && value !== null && !Array.isArray(value)) {
-    const result: Record<string, string | readonly string[]> = Object.create(null) as Record<
-      string,
-      string | readonly string[]
-    >;
-    for (const [key, entry] of Object.entries(value))
-      result[key] = command(entry, true) as string | readonly string[];
-    if (!Object.keys(result).length) throw new TypeError('Empty command object');
-    return Object.freeze(result);
-  }
-  throw new TypeError('Invalid lifecycle command');
-}
-
 /** Parse JSONC, reject unsupported effects, and report unrecognized top-level keys. @public */
 export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
   try {
-    const errors: ParseError[] = [];
-    const tree = parseTree(json, errors, { allowTrailingComma: true });
-    if (!tree || errors.length) throw new TypeError('Invalid JSONC');
-    const input = object(decode(tree));
+    const input = templateInput(json);
     if (
       Object.hasOwn(input, 'updateRemoteUserUID') &&
       typeof input.updateRemoteUserUID !== 'boolean'
@@ -377,44 +240,22 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
           .reverse(),
       );
     }
-    for (const key of templateHooks) {
-      if (!Object.hasOwn(input, key)) continue;
-      const value = input[key];
-      if (typeof value === 'string' && value.trim().length === 0) continue;
-      if (Array.isArray(value) && value.length === 0) continue;
-      if (
-        typeof value === 'object' &&
-        value !== null &&
-        !Array.isArray(value) &&
-        Object.keys(value).length === 0
-      )
-        continue;
-      try {
-        output[key] = command(value);
-      } catch (error) {
-        throw new TypeError(
-          `Invalid ${key}: ${error instanceof Error ? error.message : 'invalid command'}`,
-          { cause: error },
-        );
-      }
-    }
+    Object.assign(
+      output,
+      parseHooks(input, (program) => {
+        if (program.includes('='))
+          throw new TypeError(
+            'argv[0] contains = and would be parsed as an environment assignment',
+          );
+      }),
+    );
     let ignoredCustomizations = false;
     if (Object.hasOwn(input, 'customizations')) {
       const customizations = object(input.customizations, 'customizations');
       ignoredCustomizations = Object.keys(customizations).some((key) => key !== 'container-pods');
       if (Object.hasOwn(customizations, 'container-pods')) {
-        const ours = object(customizations['container-pods'], 'customizations.container-pods');
-        rejectSubstitutions(ours, 'customizations');
-        if (Object.keys(ours).some((key) => key !== 'settings'))
-          throw new TypeError('Invalid customizations.container-pods: unknown property');
-        if (Object.hasOwn(ours, 'settings')) {
-          const settings = parseApplyRequest(ours.settings);
-          if (!settings.ok)
-            throw new TypeError(
-              `Invalid customizations.container-pods.settings: ${settings.error}`,
-            );
-          output.settings = settings.value;
-        }
+        const settings = templateSettings(customizations);
+        if (settings) output.settings = settings;
       }
     }
     for (const key of Object.keys(input))
