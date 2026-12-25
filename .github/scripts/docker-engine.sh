@@ -70,7 +70,8 @@ verify_engine
 # The fixture uses local binaries from the hosted runner without a registry or mutable tag.
 gcc -static -O2 "$GITHUB_WORKSPACE/.github/scripts/docker-fixture.c" -o fixture
 # Keep the static init independent of the real guest utilities used by conformance.
-mkdir -p guest/bin
+mkdir -p guest/bin guest/data
+ln -s data guest/alias
 cp fixture guest/
 cp /bin/dash guest/bin/sh
 cp /usr/bin/cat /usr/bin/id /usr/bin/sleep guest/bin/

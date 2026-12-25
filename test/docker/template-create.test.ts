@@ -118,6 +118,48 @@ it.skipIf(process.platform !== 'linux')(
         outcome: 'not-applied',
       });
       expect(events).toEqual([]);
+      // A matching caller grant cannot override host protection or image aliases.
+      for (const [src, dst] of [
+        ['/var/lib/pod-engine', target],
+        [source, '/alias'],
+        [source, '/alias/nested'],
+      ] as const) {
+        const unsafe = parseDockerTemplate(
+          JSON.stringify({
+            ...fields,
+            mounts: [`type=bind,source=${src},target=${dst},bind-recursive=disabled,readonly`],
+          }),
+        );
+        if (!unsafe.ok) throw Error(unsafe.error);
+        const restricted = createDockerDriver({
+          ...config,
+          authorizeBinds: () => [{ source: src, target: dst, readonly: true }],
+        });
+        await expect(restricted.createTemplate(unsafe.value, name)).rejects.toMatchObject({
+          outcome: 'not-applied',
+        });
+      }
+      // Substitute a different root on the pinned process without changing its namespace.
+      function differentRoot() {
+        return createDockerDriver({
+          ...config,
+          exec: (req) =>
+            config.exec({
+              ...req,
+              args:
+                req.args?.map((arg) =>
+                  arg.replace(
+                    "os.open('root',directory_flags",
+                    "os.open('root/run',directory_flags",
+                  ),
+                ) ?? [],
+            }),
+        });
+      }
+      await expect(differentRoot().createTemplate(parsed.value, name)).rejects.toMatchObject({
+        outcome: 'not-applied',
+      });
+      events.length = 0;
       execFileSync('mount', ['-t', 'tmpfs', 'tmpfs', source + '/nested']);
       mounted = true;
       await writeFile(source + '/nested/hidden', 'private');
@@ -152,11 +194,12 @@ it.skipIf(process.platform !== 'linux')(
           '/v1.47/containers/create?name=cp.templates.workspace',
           {
             Image: image,
+            Healthcheck: { Test: ['NONE'] },
             Labels: { 'org.container-pods.metadata': '{"token":"unique"}' },
             Env: ['EMPTY=', 'MULTI=a\nb'],
             StopSignal: 'SIGTERM',
             Entrypoint: [''],
-            HostConfig: { Memory: 67108864, MemorySwap: 134217728 },
+            HostConfig: { CgroupnsMode: 'private', Memory: 67108864, MemorySwap: 134217728 },
           },
         ],
       ]);
@@ -171,11 +214,12 @@ it.skipIf(process.platform !== 'linux')(
       expect(inspected).toMatchObject([
         {
           State: { Status: 'created', Pid: 0 },
-          Config: { User: '0', StopSignal: 'SIGTERM' },
+          Config: { User: '0', StopSignal: 'SIGTERM', Healthcheck: { Test: ['NONE'] } },
           HostConfig: {
             Memory: 67108864,
             MemorySwap: 134217728,
             Init: true,
+            CgroupnsMode: 'private',
             Mounts: [
               {
                 Type: 'bind',
@@ -191,12 +235,53 @@ it.skipIf(process.platform !== 'linux')(
       expect(cli('inspect', '--format', '{{json .Config.Env}}', id)).toContain('EMPTY=');
       const denied = createDockerDriver({ ...config, authorizeBinds: () => [] });
       await expect(denied.start(name)).rejects.toMatchObject({ outcome: 'not-applied' });
+      await expect(differentRoot().start(name)).rejects.toMatchObject({ outcome: 'not-applied' });
       await driver.start(name);
       expect(
         cli('exec', id, '/bin/sh', '-c', 'test ! -e /data/nested/hidden && echo isolated'),
       ).toBe('isolated\n');
       await driver.forceStop(name);
+      // A stopped writable layer can differ from its image. Simulate a symlink
+      // in the exported directory evidence without changing Engine configuration.
+      const changed = createDockerDriver({
+        ...config,
+        exec: (req) =>
+          config.exec({
+            ...req,
+            args:
+              req.args?.map((arg) =>
+                arg.replace(
+                  'verify_directories(snapshot,targets)',
+                  "verify_directories(snapshot,['/alias'])",
+                ),
+              ) ?? [],
+          }),
+      });
+      await expect(changed.start(name)).rejects.toMatchObject({ outcome: 'not-applied' });
       await driver.remove(name);
+      for (const fault of [
+        "item['HostConfig']['CgroupnsMode']='host'",
+        "item['Config']['Healthcheck']['Test']=['CMD','/fixture']",
+      ]) {
+        const altered = createDockerDriver({
+          ...config,
+          exec: (req) =>
+            exec({
+              ...req,
+              args:
+                req.args?.map((arg) =>
+                  arg.replace(
+                    '        verify_template(item,body,plan)',
+                    '        ' + fault + '\\n        verify_template(item,body,plan)',
+                  ),
+                ) ?? [],
+            }),
+        });
+        await expect(altered.createTemplate(parsed.value, name)).rejects.toMatchObject({
+          outcome: 'indeterminate',
+        });
+        await driver.remove(name);
+      }
       // Corrupt only the daemon readback after a real successful publication.
       let injected = false;
       const mismatch = createDockerDriver({

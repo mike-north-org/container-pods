@@ -43,7 +43,8 @@ or retry occurs.
 
 Only image plans are executable here. The image must supply `/bin/sh` and
 `sleep` for the template idle command, which handles TERM independently of the
-plain driver command and signal. The driver does not run the container or any
+plain driver command and signal. Creation disables inherited image health checks
+and requires a private cgroup namespace. The driver verifies both before returning. The driver does not run the container or any
 hook during creation. Remote user, probe and remote environment apply to hooks
 only. Ordinary starts do not run template hooks.
 
@@ -55,12 +56,21 @@ No live enforcement can be established until the pod runs.
 For binds, supply `authorizeBinds(name)` independently of template input. Return
 approved source, target and readonly tuples. Grant only dedicated data directories,
 never control paths, sockets or credentials. The helper and daemon must share
-the mount namespace. All parent directories must be root-owned and protected
+the mount namespace and the same filesystem root and root mount. The observed
+Docker data directory must be verifiable and disjoint from the source. All parent directories must be root-owned and protected
 from group and other writes. Keep sources stable, including across other grants,
 and prevent guests from modifying ancestors for the entire lifetime. The driver
 checks grants before image lookup and publication, records directory identities
 in visible labels, and verifies grants, identities and nonrecursive mount options
 on start, restart and resume. Denial during restart may leave the pod stopped.
+
+Bind destinations and their ancestors must already be distinct, symlink-free
+directories. The helper reads the pinned image archive before publication and the
+stopped container filesystem archive before start. It checks directory entries
+without extracting files. Missing evidence, ambiguous layer changes or unsupported
+compression prevent admission. Each archive response including framing and the
+combined uncompressed image layers must fit within 64 MiB each. These limits
+apply only to templates with binds.
 
 ## Planning a devcontainer
 

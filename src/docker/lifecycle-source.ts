@@ -74,7 +74,13 @@ def create():
     if 'cgroupParent' in request:
         require(engine['cgroupDriver']=='systemd' and request['cgroupParent']=='system.slice')
         body['HostConfig']['CgroupParent'] = request['cgroupParent']
-    argv = template_config(plan,config,body) if plan else request['argv']
+    if plan:
+        try:
+            argv=template_config(plan,config,body,image)
+        except Exception:
+            unsupported()
+    else:
+        argv=request['argv']
     if argv=='image':
         argv = (config.get('Entrypoint') or [])+(config.get('Cmd') or [])
     else:
@@ -143,7 +149,14 @@ def transition():
     elif verb in ('resume','start'):
         require(status=='paused' or (verb=='start' and status in ('created','exited')))
         if label+'binds' in labels:
-            check_binds(item['HostConfig'],labels,request.get('bindGrants',[]))
+            try:
+                check_binds(item['HostConfig'],labels,request.get('bindGrants',[]))
+                if status!='paused':
+                    targets=[spec['Target'] for spec in item['HostConfig']['Mounts']]
+                    snapshot=read_engine(path+b'/export')
+                    verify_directories(snapshot,targets)
+            except Exception:
+                return dict(phase='preflight',reason='bind')
         endpoint,goal = (b'/unpause' if status=='paused' else b'/start'),'running'
     else:
         raise ValueError()
