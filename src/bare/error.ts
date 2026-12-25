@@ -1,6 +1,32 @@
 /** Failures specific to bare provider admission and unsupported operations. */
 import type { ExecResult } from '../exec.js';
 
+/** A workspace could not be restored after a removal observation. */
+export class BareQuarantineError extends Error {
+  /** Node path retaining the quarantined workspace. */
+  readonly path: string;
+  constructor(path: string) {
+    super(`Bare workspace restoration requires attention: ${path}`);
+    this.name = 'BareQuarantineError';
+    this.path = path;
+  }
+}
+
+/** Removal could not establish that the bare workspace has no attributable processes. */
+export class BareDrainRefusedError extends Error {
+  /** Whether live processes were observed or observation was unavailable. */
+  readonly reason: 'live' | 'unknown';
+  /** Explanation supplied by the node when observation is incomplete. */
+  readonly detail: string | undefined;
+
+  constructor(reason: 'live' | 'unknown', detail?: string) {
+    super('Bare pod removal requires a drained workspace');
+    this.name = 'BareDrainRefusedError';
+    this.reason = reason;
+    this.detail = detail;
+  }
+}
+
 /** The executor did not preserve bytes needed to separate guest output from admission control. */
 export class BareExecutorError extends Error {
   /** Text received from the executor, including any admission trailer. */

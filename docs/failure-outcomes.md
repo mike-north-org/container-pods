@@ -1,6 +1,8 @@
 # Mutation failure outcomes
 
-Mutation failures carry an `outcome`: `not-applied` means the mutation was not dispatched; `failed` means a structured refusal established that no effect occurred; `indeterminate` means its effects are uncertain. A multi-step operation can be indeterminate after an earlier step succeeded, even when a later step was refused. Use `isMutationError(error)` to narrow these errors; some retain a provider-specific class.
+Mutation failures carry an `outcome`: `not-applied` means the mutation was not dispatched or the node confirmed a refusal before effects; `failed` means a provider's structured refusal established that no effect occurred; `indeterminate` means its effects are uncertain. A multi-step operation can be indeterminate after an earlier step succeeded, even when a later step was refused. Use `isMutationError(error)` to narrow these errors; some retain a provider-specific class.
+
+A bare drain refusal is `not-applied` when the node confirms that it refused before changing the workspace. Its typed error distinguishes observed live processes from an unavailable observation.
 
 An uncertain LXD create or launch raises `LxdCreateIndeterminateError`, which includes `operation`, `instanceName`, `project`, `outcome`, and `cause`. Keep the image from the request for recovery. LXD CLI failures after dispatch are indeterminate.
 

@@ -16,7 +16,8 @@ export type ConformanceFeature =
   | 'fenced-restart-resume'
   | 'archive-failure-injection'
   | 'unsupported-apply-observation'
-  | 'mutation-outcomes';
+  | 'mutation-outcomes'
+  | 'live-process-after-stop';
 
 /** Test conditions that cannot be arranged by the driver under test alone. */
 export type ConformanceScenario =
@@ -27,6 +28,8 @@ export type ConformanceScenario =
 
 /** Dependencies supplied by a backend for an independent test case. */
 export interface ConformanceContext {
+  /** Start a guest and return a release function once it is known to be alive. */
+  readonly holdGuest?: () => Promise<() => Promise<void>>;
   /** Independent drivers with failures injected at the named stop boundary. */
   readonly mutationOutcomes?: {
     readonly refused: { readonly driver: PodDriver; readonly writes: () => number };
@@ -110,6 +113,30 @@ async function prepare(context: ConformanceContext, scenario: ConformanceScenari
 
 /** Contract cases usable from any JavaScript test runner. */
 export const podDriverConformance: readonly ConformanceCase[] = [
+  {
+    id: 'C32',
+    title: 'ordinary removal refuses a live guest after stop',
+    requires: ['live-process-after-stop'],
+    async run(c) {
+      assert.ok(c.holdGuest);
+      await c.driver.launch(c.image, c.name);
+      const release = await c.holdGuest();
+      try {
+        await c.driver.stop(c.name, { timeoutSeconds: c.timeoutSeconds });
+        const observation = (await c.driver.get(c.name))?.drain;
+        assert.equal(observation?.status, 'not-drained');
+        assert.ok(observation.pids.length > 0);
+        await assert.rejects(() => c.driver.remove(c.name), {
+          name: 'BareDrainRefusedError',
+          outcome: 'not-applied',
+        });
+        assert.ok(await c.driver.get(c.name));
+      } finally {
+        await release();
+      }
+      await c.driver.remove(c.name);
+    },
+  },
   {
     id: 'C31',
     title: 'classifies failures at the mutation boundary',

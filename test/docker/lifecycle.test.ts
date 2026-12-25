@@ -51,7 +51,8 @@ function guarded<T extends ReturnType<typeof dockerLifecycle>>(
 const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 27, 28, 29, 30];
 it('accounts for every shared case exactly once', () => {
   // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
-  const unsupported = [17, 18, 21, 22, 26];
+  // Docker stop does not expose the bare admission-only behavior exercised by C32.
+  const unsupported = [17, 18, 21, 22, 26, 32];
   const fabricated = [7, 14, 15, 19, 31];
   expect([...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
     podDriverConformance.map((c) => c.id).sort(),

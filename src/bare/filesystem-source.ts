@@ -65,15 +65,21 @@ def write_exclusive(path, data):
         os.unlink(path)
         raise
 
-def read_state(place):
+def read_state(place, workspace=None):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
         raise FileNotFoundError('Bare pod does not exist: ' + name)
     directory(place)
-    directory(os.path.join(place, 'workspace'))
+    directory(os.path.join(place, 'workspace') if workspace is None else workspace)
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
-        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId'}
+        or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId', 'processes'}
+        or ('processes' in data and (not isinstance(data['processes'], list) or any(
+            not isinstance(item, dict) or set(item) != {'pid', 'pgid', 'start'}
+            or type(item['pid']) is not int or item['pid'] <= 0 or item['pid'] > 9007199254740991
+            or type(item['pgid']) is not int or item['pgid'] <= 0 or item['pgid'] > 9007199254740991
+            or not isinstance(item['start'], str) or not item['start']
+            for item in data['processes'])))
         or ('creationInstanceId' in data and (not isinstance(data['creationInstanceId'], str) or not data['creationInstanceId']))
         or ('instanceId' in data and (not isinstance(data['instanceId'], str) or not data['instanceId']))
         or data.get('status') not in ('stopped', 'running')
@@ -95,6 +101,166 @@ def write_state(place, state):
     finally:
         if entry(temp) is not None:
             os.unlink(temp)
+
+def process_start(pid):
+    """Identify a process incarnation without trusting a PID alone."""
+    if platform == 'linux':
+        with open('/proc/' + str(pid) + '/stat', 'rb') as stream:
+            value = stream.read()
+        end = value.rfind(b')')
+        if end < 0 or value[end + 1:end + 2] != b' ':
+            raise ValueError('Invalid process stat')
+        tail = value[end + 2:].split()
+        if len(tail) < 20 or not tail[19].isdigit():
+            raise ValueError('Invalid process stat')
+        return tail[19].decode('ascii')
+    import subprocess
+    result = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)],
+                            capture_output=True, text=True)
+    if result.returncode != 0 or result.stderr:
+        raise ValueError('Process start time unavailable')
+    value = result.stdout.strip()
+    if not value:
+        raise ValueError('Missing process start time')
+    return value
+
+def recorded_processes(state):
+    """Find live recorded incarnations, refusing to guess on inspection errors."""
+    live = set()
+    for item in state.get('processes', []):
+        pid = item['pid']
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            continue
+        except PermissionError as error:
+            raise ValueError('Cannot inspect pid ' + str(pid) + ' with kill: errno ' + str(error.errno)) from error
+        try:
+            if platform == 'linux' and linux_process_status(pid)[1] == 'Z':
+                tasks = os.listdir('/proc/' + str(pid) + '/task')
+                if not any(linux_process_status(pid, int(task))[1] != 'Z' for task in tasks if task.isdigit()):
+                    continue
+            if process_start(pid) == item['start']:
+                live.add(pid)
+        except (OSError, ValueError) as error:
+            try:
+                os.kill(pid, 0)
+            except ProcessLookupError:
+                continue
+            except PermissionError as permission:
+                raise ValueError('Cannot inspect pid ' + str(pid) + ' with kill: errno ' + str(permission.errno)) from permission
+            raise ValueError('Cannot inspect pid ' + str(pid) + ' start or task state: errno ' + str(getattr(error, 'errno', 'invalid'))) from error
+    return live
+
+def linux_process_status(pid, task=None):
+    """Read real credentials and process state from the kernel status record."""
+    path = '/proc/' + str(pid) + ('' if task is None else '/task/' + str(task))
+    with open(path + '/status', 'rb') as stream:
+        lines = stream.read().splitlines()
+    uids = [line.split()[1:] for line in lines if line.startswith(b'Uid:')]
+    states = [line.split()[1:] for line in lines if line.startswith(b'State:')]
+    if len(uids) != 1 or len(uids[0]) != 4 or not uids[0][0].isdigit() or len(states) != 1 or not states[0]:
+        raise ValueError('Invalid process status')
+    return int(uids[0][0]), states[0][0].decode('ascii')
+
+def linux_workspace_processes(workspace):
+    """Observe workspace working directories visible in the process filesystem."""
+    import errno
+    live = set()
+    uninspectable = 0
+    base = os.path.realpath(workspace)
+    try:
+        processes = os.listdir('/proc')
+    except OSError as error:
+        raise ValueError('Cannot inspect /proc: errno ' + str(error.errno)) from error
+    for name in processes:
+        if not name.isdigit():
+            continue
+        try:
+            tasks = os.listdir('/proc/' + name + '/task')
+        except FileNotFoundError:
+            continue
+        except (OSError, ValueError, UnicodeError) as error:
+            if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ESRCH):
+                continue
+            raise ValueError('Cannot inspect /proc/' + name + '/task: errno ' + str(getattr(error, 'errno', 'invalid'))) from error
+        for task in tasks:
+            if not task.isdigit():
+                continue
+            path = '/proc/' + name + '/task/' + task + '/status'
+            try:
+                uid, state = linux_process_status(int(name), int(task))
+                if uid != os.geteuid() or state == 'Z':
+                    continue
+                path = '/proc/' + name + '/task/' + task + '/cwd'
+                target = os.readlink(path)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError, UnicodeError) as error:
+                if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ESRCH):
+                    continue
+                if isinstance(error, OSError) and path.endswith('/cwd') and error.errno in (errno.EACCES, errno.EPERM):
+                    uninspectable += 1
+                    continue
+                raise ValueError('Cannot inspect ' + path + ': errno ' + str(getattr(error, 'errno', 'invalid'))) from error
+            if target == base or target.startswith(base + '/'):
+                live.add(int(name))
+    return live, uninspectable
+
+def macos_workspace_processes(workspace):
+    """Read lsof's process fields for working directories under the workspace."""
+    import subprocess
+    try:
+        result = subprocess.run(['/usr/sbin/lsof', '+w', '-a', '-u', str(os.geteuid()), '-d', 'cwd', '-Fpn', '+D', workspace],
+                                capture_output=True, text=True)
+    except OSError as error:
+        raise ValueError('Cannot run /usr/sbin/lsof: errno ' + str(error.errno)) from error
+    if result.returncode not in (0, 1) or result.stderr:
+        raise ValueError('Cannot complete /usr/sbin/lsof scan: exit ' + str(result.returncode))
+    live = set()
+    pid = None
+    field = None
+    for line in result.stdout.splitlines():
+        if line.startswith('p'):
+            if not line[1:].isdigit() or int(line[1:]) <= 0 or (pid is not None and field != 'name'):
+                return None
+            pid = int(line[1:])
+            field = 'pid'
+        elif line == 'fcwd' and field == 'pid':
+            field = 'cwd'
+        elif line.startswith('n') and len(line) > 1 and field == 'cwd':
+            live.add(pid)
+            field = 'name'
+        else:
+            return None
+    if pid is not None and field != 'name':
+        return None
+    return live
+
+def observe_drain(state, workspace=None):
+    """Combine recorded incarnations and visible workspace working directories."""
+    try:
+        recorded = recorded_processes(state)
+        if workspace is None:
+            workspace = os.path.join(pod, 'workspace')
+        try:
+            if platform == 'linux':
+                scan = linux_workspace_processes(workspace)
+                if scan is None:
+                    return {'status': 'undetermined', 'reason': 'Linux workspace scan unavailable'}
+                observed, uninspectable = scan
+            else:
+                observed, uninspectable = macos_workspace_processes(workspace), 0
+        except (OSError, ValueError) as error:
+            return {'status': 'undetermined', 'reason': str(error)}
+        if recorded is None or observed is None:
+            return {'status': 'undetermined', 'reason': 'Process inspection unavailable or incomplete'}
+        pids = sorted(recorded | observed)
+        return {'status': 'not-drained', 'pids': pids, 'uninspectable': uninspectable} if pids else {'status': 'drained', 'uninspectable': uninspectable}
+    except OSError as error:
+        return {'status': 'undetermined', 'reason': 'Process inspection failed: errno ' + str(error.errno)}
+    except ValueError as error:
+        return {'status': 'undetermined', 'reason': str(error)}
 
 def acquire_lock():
     """Claim the pod on the node, even when the caller loses its connection."""
@@ -244,10 +410,12 @@ def owned_stage(expected=None):
     except (OSError, ValueError, TypeError) as error:
         raise JournalError() from error
 
-def clean_stage():
+def clean_stage(force=False, expected=None):
     """Recover only the verified payload and its reserved control entries."""
+    completed = recover_retired(force, expected)
+    completed = recover_quarantine(force, expected) or completed
     if entry(journal) is None:
-        return
+        return completed
     stage, payload, kind, proof = owned_stage()
     if proof is not None:
         if kind != 'export':
@@ -262,6 +430,135 @@ def clean_stage():
             write_exclusive(marker, proof.encode('ascii'))
             raise
     os.unlink(journal)
+    return completed
+
+def recover_retired(force=False, expected=None):
+    """Finish deletion of retired slots in this pod's reserved namespace."""
+    reserved = prefix + 'retired-'
+    completed = False
+    for candidate in os.listdir(root):
+        if not candidate.startswith(reserved) or not candidate.endswith('.receipt'):
+            continue
+        token = candidate[len(reserved):-len('.receipt')]
+        try:
+            if str(UUID(token, version=4)) != token:
+                raise ValueError('Invalid retired token')
+            receipt = os.path.join(root, candidate)
+            retired = os.path.join(root, reserved + token)
+            identity = json.loads(read_private(receipt))
+            if (not isinstance(identity, list) or len(identity) != 2
+                or any(type(value) is not int for value in identity)):
+                raise ValueError('Invalid retired receipt')
+            saved = entry(retired)
+            if saved is not None:
+                if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
+                    raise ValueError('Invalid retired identity')
+                if force:
+                    check_recovery_identity(retired, token, expected)
+                else:
+                    recheck_retired(retired, token)
+                erase(os.path.join(retired, '.quarantine-' + token))
+                erase(retired)
+            elif entry(pod) is not None:
+                if name not in os.listdir(root):
+                    raise ValueError('Invalid pending retirement name')
+                directory(pod)
+                current = os.lstat(pod)
+                if identity != [current.st_dev, current.st_ino]:
+                    raise ValueError('Invalid pending retirement identity')
+                if force:
+                    check_recovery_identity(pod, token, expected)
+                else:
+                    recheck_retired(pod, token)
+                os.rename(pod, retired)
+                erase(os.path.join(retired, '.quarantine-' + token))
+                erase(retired)
+            elif force and expected is not None:
+                raise ValueError('Cannot verify retired incarnation')
+            os.unlink(receipt)
+            completed = True
+        except (OSError, ValueError, TypeError) as error:
+            raise JournalError() from error
+    return completed
+
+def check_recovery_identity(place, token, expected):
+    """Fence explicit recovery against a different or unverifiable incarnation."""
+    if place == pod and name not in os.listdir(root):
+        raise ValueError('Invalid recovery name')
+    directory(place)
+    if expected is None:
+        return
+    workspace = os.path.join(place, '.quarantine-' + token)
+    actual = read_state(place, workspace).get('instanceId')
+    if actual != expected:
+        print('replaced:' + json.dumps([expected, actual]), flush=True)
+        sys.exit(2)
+
+def recheck_retired(place, token):
+    """Require a fresh drain observation before deleting surviving workspace data."""
+    workspace = os.path.join(place, '.quarantine-' + token)
+    if entry(workspace) is None:
+        return
+    state = read_state(place, workspace)
+    if observe_drain(state, workspace)['status'] != 'drained':
+        raise JournalError()
+
+def recover_quarantine(force=False, expected=None):
+    """Restore an interrupted removal only when the recorded workspace identity matches."""
+    marker = os.path.join(pod, '.remove-journal')
+    if entry(marker) is None:
+        return
+    try:
+        record = json.loads(read_private(marker))
+        if (not isinstance(record, dict)
+            or set(record) not in ({'token', 'identity'}, {'token', 'identity', 'deleting'})
+            or ('deleting' in record and record['deleting'] is not True)
+            or not isinstance(record['identity'], list) or len(record['identity']) != 2
+            or any(type(value) is not int for value in record['identity'])):
+            raise ValueError('Invalid quarantine record')
+        token = record['token']
+        if str(UUID(token, version=4)) != token:
+            raise ValueError('Invalid quarantine token')
+        quarantine = os.path.join(pod, '.quarantine-' + token)
+        workspace = os.path.join(pod, 'workspace')
+        saved = entry(quarantine)
+        if record.get('deleting') is True:
+            if entry(workspace) is not None:
+                raise ValueError('Unexpected workspace during deletion')
+            if saved is not None and [saved.st_dev, saved.st_ino] != record['identity']:
+                raise ValueError('Invalid quarantine identity')
+            if force:
+                check_recovery_identity(pod, token, expected)
+            else:
+                recheck_retired(pod, token)
+            retire_pod(token)
+            return True
+        if saved is not None:
+            if entry(workspace) is not None or [saved.st_dev, saved.st_ino] != record['identity']:
+                raise ValueError('Invalid quarantine identity')
+            os.rename(quarantine, workspace)
+        else:
+            current = entry(workspace)
+            if current is None or [current.st_dev, current.st_ino] != record['identity']:
+                raise ValueError('Missing or replaced quarantine workspace')
+        os.unlink(marker)
+    except (OSError, ValueError, KeyError, TypeError) as error:
+        raise JournalError() from error
+
+def retire_pod(token):
+    """Publish slot identity before its atomic retirement and recursive cleanup."""
+    retired = os.path.join(root, prefix + 'retired-' + token)
+    receipt = retired + '.receipt'
+    temporary = retired + '.receipt-tmp'
+    if entry(temporary) is not None:
+        os.unlink(temporary)
+    current = os.lstat(pod)
+    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino]).encode('ascii'))
+    os.rename(temporary, receipt)
+    os.rename(pod, retired)
+    erase(os.path.join(retired, '.quarantine-' + token))
+    erase(retired)
+    os.unlink(receipt)
 
 def report_control_error(error):
     """Use a dedicated receipt for failures the caller needs to handle by type."""
@@ -567,6 +864,7 @@ def staged_operation():
             extract_archive(source, payload)
             state = read_state(payload)
             state['instanceId'] = instance_id
+            state.pop('processes', None)
             write_state(payload, state)
             print(state['status'], flush=True)
             print(json.dumps(state.get('instanceId')), flush=True)
@@ -607,10 +905,11 @@ def manage():
         if operation == 'prepare-restart':
             print(json.dumps(read_state(pod).get('instanceId')), flush=True)
         return operation == 'prepare-restart'
-    if operation == 'read':
+    if operation in ('read', 'inventory-read'):
         # Case-insensitive lookup must still use the name actually in inventory.
         if entry(pod) is not None and name in os.listdir(root):
-            print(json.dumps(read_state(pod)))
+            state = read_state(pod)
+            print(json.dumps({'state': state, 'drain': observe_drain(state)} if operation == 'inventory-read' else state))
     elif operation == 'metadata':
         state = read_state(pod)
         state['metadata'].update(json.load(sys.stdin))
@@ -627,11 +926,39 @@ def manage():
     elif operation == 'sample':
         read_state(pod)
         sample_workspace(os.path.join(pod, 'workspace'))
+    elif operation == 'drain':
+        print(json.dumps(observe_drain(read_state(pod))))
     elif operation == 'remove':
         state = read_state(pod)
         if operands == ['ordinary'] and state['status'] == 'running':
             raise ValueError('Cannot remove running bare pod: ' + name)
-        erase(pod)
+        if operands == ['ordinary']:
+            workspace = os.path.join(pod, 'workspace')
+            identity = os.lstat(workspace)
+            token = str(uuid4())
+            quarantine = os.path.join(pod, '.quarantine-' + token)
+            marker = os.path.join(pod, '.remove-journal')
+            initial_marker = os.path.join(pod, '.remove-initial-' + token)
+            write_exclusive(initial_marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino]}).encode('ascii'))
+            os.rename(initial_marker, marker)
+            os.rename(workspace, quarantine)
+            observed = observe_drain(state, quarantine)
+            if observed['status'] != 'drained':
+                try:
+                    os.rename(quarantine, workspace)
+                    os.unlink(marker)
+                except OSError:
+                    print('quarantine-error:' + json.dumps(quarantine), flush=True)
+                    sys.exit(4)
+                print('drain-refused:' + json.dumps(observed), flush=True)
+                sys.exit(3)
+            # Once deletion starts, recovery must not restore a partial workspace.
+            next_marker = os.path.join(pod, '.remove-journal-' + token)
+            write_exclusive(next_marker, json.dumps({'token': token, 'identity': [identity.st_dev, identity.st_ino], 'deleting': True}).encode('ascii'))
+            os.replace(next_marker, marker)
+            retire_pod(token)
+        else:
+            erase(pod)
     else:
         raise ValueError('Unknown bare filesystem operation')
     return False
@@ -644,6 +971,9 @@ def run_management():
         # uncertainty instead of converting a partial read into absence.
         before = entry(pod)
         if before is not None and name in os.listdir(root):
+            if entry(os.path.join(pod, '.remove-journal')) is not None:
+                print('undecidable')
+                return
             pinned = None
             try:
                 pinned = os.open(pod, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
@@ -679,7 +1009,11 @@ def run_management():
     retained = False
     try:
         if not continuation:
-            clean_stage()
+            force = operation == 'remove' and operands and operands[-1] == 'force'
+            expected = operands[0][len('expected:'):] if force and operands[0].startswith('expected:') else None
+            completed = clean_stage(force, expected)
+            if force and completed:
+                return
         retained = manage()
     finally:
         if not retained:

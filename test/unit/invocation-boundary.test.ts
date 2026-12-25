@@ -153,6 +153,17 @@ it('does not treat a refusal after an earlier successful write as failure withou
   expect(error).toMatchObject({ outcome: 'indeterminate' });
 });
 
+it('classifies a confirmed pre-effect refusal without hiding earlier writes', async () => {
+  for (const earlierWrite of [false, true]) {
+    const error: unknown = await classifyInvocation('test', async (boundary) => {
+      if (earlierWrite) await boundary.dispatch(() => Promise.resolve());
+      await boundary.dispatch(() => Promise.resolve());
+      throw boundary.preEffectRefusal(new Error('refused before mutation'));
+    }).catch((caught: unknown) => caught);
+    expect(error).toMatchObject({ outcome: earlierWrite ? 'indeterminate' : 'not-applied' });
+  }
+});
+
 it('preserves a library typed error while assigning the invocation outcome', async () => {
   const original = markLibraryError(new BareLockError('/pods/lock'));
   const failure: unknown = await classifyInvocation(

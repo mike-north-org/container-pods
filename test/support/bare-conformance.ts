@@ -1,5 +1,5 @@
 /** Exercise portable cases on a real host with independent disposable directories. */
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
+import { access, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { it } from 'vitest';
@@ -20,6 +20,7 @@ export function runBareConformance(
     'identity',
     'archive-failure-injection',
     'unsupported-apply-observation',
+    'live-process-after-stop',
   ];
   const exec = createLocalExec();
   for (const testCase of podDriverConformance) {
@@ -79,6 +80,44 @@ export function runBareConformance(
           });
           await testCase.run({
             driver,
+            holdGuest: async () => {
+              const ready = join(directory, 'guest-ready');
+              const release = join(directory, 'guest-release');
+              const running = driver.exec('work', [
+                bareTestPython(),
+                '-c',
+                'import os,sys,time; open(sys.argv[1], "w").close();\nwhile not os.path.exists(sys.argv[2]): time.sleep(0.05)',
+                ready,
+                release,
+              ]);
+              const guest = { exited: false };
+              void running.then(
+                () => {
+                  guest.exited = true;
+                },
+                () => {
+                  guest.exited = true;
+                },
+              );
+              const deadline = Date.now() + 10_000;
+              for (;;) {
+                try {
+                  await access(ready);
+                  break;
+                } catch {
+                  if (guest.exited) throw new Error('Guest exited before reporting readiness');
+                  if (Date.now() >= deadline) {
+                    await writeFile(release, '');
+                    throw new Error('Guest did not report readiness');
+                  }
+                  await new Promise((resolve) => setTimeout(resolve, 50));
+                }
+              }
+              return async () => {
+                await writeFile(release, '');
+                await running;
+              };
+            },
             image,
             name: 'work',
             timeoutSeconds: 10,

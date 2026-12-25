@@ -64,6 +64,29 @@ A crashed holder can leave the lock
 behind. Remove that lock only after confirming the holder and any in-flight
 node command are gone.
 
+Stopped describes admission, not process drainage. Guest admission records the
+PID, process group and start time; a matching PID and start time identifies the
+recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
+`/proc/<pid>/task/<tid>/status` and `cwd`. macOS reads start time with `ps` and
+scans working directories with `lsof`. A failed scan or an unavailable recorded
+identity leaves the observation undetermined. Working-directory scans cover processes owned by
+the current user whose working directories the caller can inspect; other users'
+processes and same-user processes denied by the kernel are outside that scope.
+The observation counts denied cwd checks in `uninspectable`. Recorded guest
+identities remain in scope even when they cannot be inspected. Observations
+report `scope: 'current-user'`.
+A scan is a snapshot, not process isolation:
+processes can change working directories, and descendants that leave the
+workspace are not necessarily attributable. PID reuse is checked against the
+recorded start time. Force removal can delete a workspace under live processes.
+Attribution covers ordinary processes and tools, not a same-user program
+deliberately evading observation; such a program already has workspace write access.
+Ordinary removal first moves the workspace to an unpredictable quarantine path
+before observing processes. A process that already holds an open directory
+handle can still enter through that handle after the move.
+Import assigns a new pod identity and discards recorded process identities from
+the archive; those identities describe the source node and incarnation.
+
 The filesystem boundary covers inputs supplied to the library, including pod
 names, paths, archive contents and argv. A concurrent process running as the
 same host user already has that user's access. Races with changes that process
