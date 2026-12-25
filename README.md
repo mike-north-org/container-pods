@@ -26,7 +26,8 @@ suffixed versions such as `6.10-rc1` are refused.
 Choose a local daemon socket and pool, then import a container image
 into the default project. Export `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
 `LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER` (`direct`
-or `sudo`), then run `bash examples/lxd/quickstart.sh` from the checkout root:
+or `sudo`), then run the [LXD script](examples/lxd/quickstart.sh) with
+`bash examples/lxd/quickstart.sh` from the checkout root:
 
 ```sh examples/lxd/quickstart.sh
 #!/usr/bin/env bash
@@ -51,7 +52,8 @@ must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
 background mark. Boot ID and memory readings must be accessible.
 
 Export `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` with your absolute paths and
-run `bash examples/bare/quickstart.sh` from the checkout root:
+run the [bare script](examples/bare/quickstart.sh) with
+`bash examples/bare/quickstart.sh` from the checkout root:
 
 ```sh examples/bare/quickstart.sh
 #!/usr/bin/env bash

@@ -12,6 +12,7 @@ import {
   rejectUnsafeDocLinks,
   checkReadmeRecipes,
   checkReleasePins,
+  stableRelease,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
@@ -30,6 +31,23 @@ describe('documentation sample checks', () => {
         checkReadmeRecipes(readme.replace(fence, ''));
       }).toThrow();
     }
+    expect(() => {
+      extractTypeScript(
+        readme + '\n```bash examples/lxd/quickstart.sh\necho x\n```\n',
+        'README.md',
+      );
+    }).toThrow();
+    for (const [file, fence] of [
+      ['docs/releasing.md', 'sh'],
+      ['docs/lxd-driver.md', 'text'],
+    ] as const) {
+      expect(() => {
+        extractTypeScript(
+          readFileSync(file, 'utf8') + `\n\`\`\`${fence} reference\necho x\n\`\`\`\n`,
+          file,
+        );
+      }).toThrow();
+    }
   });
   it('compares release pins to the supplied version', () => {
     expect(() => {
@@ -38,33 +56,43 @@ describe('documentation sample checks', () => {
     expect(() => {
       checkReleasePins('container-pods@1.2.2 `v1.2.3`', '1.2.3');
     }).toThrow();
+    expect(() => {
+      checkReleasePins('container-pods@1.2.3 `v1.2.3` Check out tag v9.9.9.', '1.2.3');
+    }).toThrow();
   });
-  it('stops the LXD recipe when import fails even if an alias exists', () => {
-    const root = mkdtempSync(resolve(tmpdir(), 'quickstart-'));
-    try {
-      writeFileSync(resolve(root, 'lxc'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
-      writeFileSync(resolve(root, 'node'), `#!/bin/sh\ntouch "${root}/launched"\n`, {
-        mode: 0o755,
-      });
-      writeFileSync(resolve(root, 'existing-alias'), 'old image');
-      const result = spawnSync('bash', ['examples/lxd/quickstart.sh'], {
-        env: {
-          ...process.env,
-          PATH: root,
-          LXD_EXAMPLE_SOCKET: '/socket',
-          LXD_EXAMPLE_IMAGE: 'existing-alias',
-        },
-      });
-      expect(result.status).not.toBe(0);
-      expect(existsSync(resolve(root, 'launched'))).toBe(false);
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
+  it.skipIf(!existsSync('/bin/bash'))(
+    'stops the LXD recipe when import fails (requires /bin/bash)',
+    () => {
+      const root = mkdtempSync(resolve(tmpdir(), 'quickstart-'));
+      try {
+        writeFileSync(resolve(root, 'lxc'), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+        writeFileSync(
+          resolve(root, 'node'),
+          `#!/bin/sh\n[ -f "${root}/existing-alias" ] || exit 2\n: > "${root}/launched"\n`,
+          {
+            mode: 0o755,
+          },
+        );
+        writeFileSync(resolve(root, 'existing-alias'), 'old image');
+        const result = spawnSync('/bin/bash', ['examples/lxd/quickstart.sh'], {
+          env: {
+            ...process.env,
+            PATH: root,
+            LXD_EXAMPLE_SOCKET: '/socket',
+            LXD_EXAMPLE_IMAGE: 'existing-alias',
+          },
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(42);
+        expect(existsSync(resolve(root, 'launched'))).toBe(false);
+      } finally {
+        rmSync(root, { recursive: true, force: true });
+      }
+    },
+  );
   it('records release pins, tested LXD scope and published capabilities', () => {
     const readme = readFileSync('README.md', 'utf8');
-    const packageJson = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
-    checkReleasePins(readme, packageJson.version);
+    checkReleasePins(readme, stableRelease(readFileSync('CHANGELOG.md', 'utf8')));
     expect(readme).toContain('`5.21/stable`');
     expect(readme).toContain('`latest/stable`');
     expect(readme).toContain('`6.10-rc1`');
@@ -84,7 +112,7 @@ describe('documentation sample checks', () => {
     expect(() => extractTypeScript('```sh reference\necho x\n```\n', 'docs/other.md')).toThrow();
     expect(() =>
       extractTypeScript('```sh reference\necho x\n```\n', 'docs/releasing.md'),
-    ).not.toThrow();
+    ).toThrow();
   });
   it('requires quickstart commands to match the checked-in script exactly', () => {
     expect(() =>

@@ -39,10 +39,19 @@ export function checkReadmeRecipes(text: string): void {
   }
 }
 
-/** Keep release install and checkout pins aligned with the package version. */
+/** Select the newest stable release announced by the changelog. */
+export function stableRelease(changelog: string): string {
+  const match = /^## (\d+\.\d+\.\d+)\s*$/m.exec(changelog);
+  if (!match?.[1]) throw new Error('No stable changelog release');
+  return match[1];
+}
+
+/** Keep release install and checkout pins aligned with the stable release. */
 export function checkReleasePins(text: string, version: string): void {
   const installs = [...text.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
-  const tags = [...text.matchAll(/`v(\d[\w.+-]*)`/g)].map((match) => match[1]);
+  const tags = [...text.matchAll(/\bv(\d+\.\d+\.\d+(?:-[\w.-]+)?)/g)].map((match) =>
+    match[1]?.replace(/\.$/, ''),
+  );
   if (!installs.length || !tags.length || [...installs, ...tags].some((pin) => pin !== version))
     throw new Error('README release pins do not match package version');
 }
@@ -94,6 +103,7 @@ export function extractTypeScript(text: string, file: string): Sample[] {
   file = file.replace(/^\.\//, '');
   // API reports contain declaration excerpts, not standalone consumer examples.
   if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
+  let references = 0;
   return markdown.parse(text, {}).flatMap((token) => {
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
@@ -101,6 +111,11 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     const language = token.info.trim().split(/\s+/)[0];
     const label = token.info.trim().split(/\s+/)[1];
     const line = (token.map?.[0] ?? 0) + 1;
+    const preceding = text
+      .split('\n')
+      .slice(0, token.map?.[0] ?? 0)
+      .join('\n')
+      .trimEnd();
     const last = text.split('\n')[(token.map?.[1] ?? 0) - 1] ?? '';
     const closing = last.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
     if (!new RegExp(`^${token.markup.charAt(0)}{${String(token.markup.length)},}$`).test(closing))
@@ -109,15 +124,34 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (language === 'ts' || language === 'typescript' || language === 'tsx')
       return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
     if (language === 'sh' || language === 'bash') {
-      if (label === 'reference' && file === 'docs/releasing.md') return [];
-      if (file === 'README.md' && label && /^examples\/(?:bare|lxd)\/quickstart\.sh$/.test(label)) {
+      if (
+        token.info.trim() === 'sh reference' &&
+        file === 'docs/releasing.md' &&
+        ++references === 1 &&
+        preceding.endsWith('The following commands verify the selected version:')
+      )
+        return [];
+      if (
+        file === 'README.md' &&
+        token.info.trim() === `sh ${label ?? ''}` &&
+        label &&
+        /^examples\/(?:bare|lxd)\/quickstart\.sh$/.test(label)
+      ) {
         if (token.content !== readFileSync(resolve(label), 'utf8'))
           throw new Error(`${file}:${String(line)}: quickstart differs from ${label}`);
         return [];
       }
       throw new Error(`${file}:${String(line)}: unverified shell sample`);
     }
-    if (language === 'text' && label === 'reference' && file === 'docs/lxd-driver.md') return [];
+    if (
+      token.info.trim() === 'text reference' &&
+      file === 'docs/lxd-driver.md' &&
+      ++references === 1 &&
+      preceding.endsWith(
+        'These calls use `example` as the instance name and show a 12-second timeout:',
+      )
+    )
+      return [];
     throw new Error(`${file}:${String(line)}: unclassified fence ${language}`);
   });
 }
@@ -234,10 +268,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       rejectLineAnchors(text, file);
       if (file.replace(/^\.\//, '') === 'README.md') {
         checkReadmeRecipes(text);
-        const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
-          version: string;
-        };
-        checkReleasePins(text, packageJson.version);
+        checkReleasePins(text, stableRelease(readFileSync(resolve(root, 'CHANGELOG.md'), 'utf8')));
       }
       return extractTypeScript(text, file);
     });

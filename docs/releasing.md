@@ -5,9 +5,9 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 
 ## Checklist
 
-When preparing a release, update the package version and lockfile, then update
-the README install and example checkout pins to that same version. The docs
-check compares the pins with `package.json`.
+The release tag determines the published package version; keep the development
+version in the manifest. Update the README install and checkout pins to the
+topmost stable release in the changelog, which the docs check uses.
 
 1. Confirm CI passes on the commit to release. For every release, add a
    `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md` using LF line endings; include the
@@ -31,7 +31,8 @@ check compares the pins with `package.json`.
    on npm, and `next` points to the candidate. In a new empty directory on
    macOS or Linux, install the exact candidate and run the bare example below.
    Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
-   Export the interpreter path and verify it before running the example:
+   Export the interpreter path and set `VERSION` to the exact candidate version
+   before running the example:
    The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
@@ -39,13 +40,15 @@ check compares the pins with `package.json`.
    version and changelog heading, repeat the checks, then publish the final tag
    (for example `v0.1.0`) through the same workflow and verify its installation.
 
+The following commands verify the selected version:
+
 ```sh reference
 export PYTHON=/absolute/path/to/python3
 "$PYTHON" --version
 mkdir release-check
 cd release-check
 npm init -y
-npm install container-pods@0.1.0-rc.1
+npm install "container-pods@$VERSION"
 ```
 
 Save the following as `bare.mts`, set `PYTHON` to an absolute executable path,
