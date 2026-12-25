@@ -8,6 +8,7 @@ import { it, expect } from 'vitest';
 import { mkdtemp, rm, writeFile, symlink, link, mkdir } from 'node:fs/promises';
 import {
   createDockerDriver,
+  DockerUnsupportedError,
   parseDockerTemplate,
   createLocalExec,
   type DockerBuildOptions,
@@ -39,6 +40,23 @@ it.skipIf(process.platform !== 'linux')(
         if (frame.action === 'build') {
           submissions++;
           if (change) writeFileSync(dir + '/tree/data', 'changed');
+          if (!change && !late) {
+            const anchor = '        dispatched=True';
+            return local({
+              ...req,
+              args: inject(req, 'offline BuildKit submission', (source) =>
+                source.replace(
+                  anchor,
+                  `        __hit__(); require(path.startswith(b'/v1.47/build?version=2&networkmode=none&nocache=1&dockerfile='))
+        with tarfile.open(fileobj=io.BytesIO(archive),mode='r:') as staged:
+            recipe=staged.extractfile(spec['dockerfile']).read()
+            require(all(line==b'FROM scratch' for line in recipe.splitlines() if line.startswith(b'FROM ')))
+            require(b'--from=sha256:' not in recipe)
+${anchor}`,
+                ),
+              ),
+            });
+          }
           if (late) {
             const anchor = '    ident=proof(body)';
             return local({
@@ -89,7 +107,6 @@ ${anchor}`,
             local: true,
             exclusive: true,
             quiescent: true,
-            network: true,
             dependencies: true,
           };
         },
@@ -102,6 +119,33 @@ ${anchor}`,
         await expect(
           driver.buildTemplate(plan, { ...options, authorize: () => false }),
         ).rejects.toMatchObject({ outcome: 'not-applied' });
+      }
+      const inherited = execFileSync(
+        'docker',
+        [
+          '--host',
+          'unix://' + socket,
+          'image',
+          'inspect',
+          '--format',
+          '{{.Id}}',
+          'local/parent-with-onbuild:test',
+        ],
+        { encoding: 'utf8' },
+      ).trim();
+      for (const recipe of [
+        'FROM ' + inherited,
+        'FROM sha256:' + '0'.repeat(64),
+        'FROM scratch\nCOPY --from=missing:latest /x /x',
+        'FROM scratch\nVOLUME /cache',
+        'FROM scratch\nRUN --mount=type=cache,target=/x true',
+        '#syntax=remote\nFROM scratch',
+        'FROM scratch\nADD https://example.invalid/file /x',
+      ]) {
+        await writeFile(file, recipe);
+        const attempt = driver.buildTemplate(plan, options);
+        await expect(attempt).rejects.toBeInstanceOf(DockerUnsupportedError);
+        await expect(attempt).rejects.toMatchObject({ outcome: 'not-applied' });
       }
       await writeFile(file, 'FROM scratch\nLABEL devcontainer.metadata=[]\n');
       await expect(driver.buildTemplate(plan, options)).rejects.toMatchObject({
@@ -134,7 +178,8 @@ ${anchor}`,
       change = false;
       late = true;
       await expect(driver.buildTemplate(plan, options)).rejects.toMatchObject({
-        outcome: 'failed',
+        outcome: 'indeterminate',
+        cause: expect.objectContaining({ message: 'Docker build failed' }) as unknown,
       });
       late = false;
       const built = await driver.buildTemplate(plan, options);
@@ -152,9 +197,15 @@ ${anchor}`,
       } finally {
         await driver.remove('built', { expectedInstanceId: instanceId });
       }
+      await writeFile(
+        file,
+        'FROM ' + built.source.image + '\nCOPY --from=' + built.source.image + ' /data /again\n',
+      );
+      expect((await driver.buildTemplate(plan, options)).source.kind).toBe('image');
       await writeFile(file, 'FROM scratch\nCOPY missing /missing\n');
       await expect(driver.buildTemplate(plan, options)).rejects.toMatchObject({
-        outcome: 'failed',
+        outcome: 'indeterminate',
+        cause: expect.objectContaining({ message: 'Docker build failed' }) as unknown,
       });
     } finally {
       await rm(dir, { recursive: true, force: true });

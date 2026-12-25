@@ -5,7 +5,7 @@ import { dockerMutation } from './mutation.js';
 import { dispatch, option, nodePath } from './transport.js';
 import { bindScope, DockerUnsupportedError, type Scope } from './scope.js';
 import { isDockerTemplate, builtTemplate, type DockerTemplatePlan } from './template.js';
-import { observeInput, preEffectRefusal, structuredRefusal } from '../invocation-boundary.js';
+import { observeInput, preEffectRefusal } from '../invocation-boundary.js';
 import { markLibraryError } from '../error-ownership.js';
 
 /** Authority to read a stable dedicated tree, then decide on its exact executable snapshot.
@@ -19,8 +19,7 @@ export interface DockerBuildOptions {
   readonly maxBytes: number;
   /** Positive entry count including directories, at most 16384. */
   readonly maxMembers: number;
-  /** Decide once after staging. A grant covers all transitive inputs including external
-   * frontends, remote sources, mutable tags and inherited ONBUILD instructions. */
+  /** Approve only the staged offline recipe and its local image dependencies. */
   readonly authorize: (snapshot: {
     /** Verified daemon identity. */ readonly daemonId: string;
     /** Engine release advertising BuildKit. */ readonly version: string;
@@ -33,7 +32,6 @@ export interface DockerBuildOptions {
         /** Assert a direct local Engine. */ readonly local: true;
         /** Assert exclusive management. */ readonly exclusive: true;
         /** All prior ambiguous operations have settled. */ readonly quiescent: true;
-        /** Permit builder networking. */ readonly network: true;
         /** Approve all executable dependencies of this snapshot. */ readonly dependencies: true;
       };
 }
@@ -99,7 +97,7 @@ export function dockerBuild(input: Scope) {
         !grant ||
         typeof grant !== 'object' ||
         types.isProxy(grant) ||
-        !['local', 'exclusive', 'quiescent', 'network', 'dependencies'].every(
+        !['local', 'exclusive', 'quiescent', 'dependencies'].every(
           (key) => Object.getOwnPropertyDescriptor(grant, key)?.value === true,
         )
       )
@@ -111,9 +109,10 @@ export function dockerBuild(input: Scope) {
       });
       if (result === 'unsupported')
         throw preEffectRefusal(markLibraryError(new DockerUnsupportedError()));
-      if (result === 'failed') throw structuredRefusal(Error('Docker build failed'));
+      if (result === 'failed') throw Error('Docker build failed');
       if (option(result, 'digest') !== hash) throw Error('Docker build snapshot changed');
       return builtTemplate(plan, digest(option(result, 'image')));
     },
+    (error): error is DockerUnsupportedError => error instanceof DockerUnsupportedError,
   );
 }

@@ -4,6 +4,7 @@
 import { spawnSync } from 'node:child_process';
 import { it, expect } from 'vitest';
 import { buildFunctions, buildSource } from '../../src/docker/build-source.js';
+import { DockerUnsupportedError } from '../../src/docker/scope.js';
 import { dockerBuild } from '../../src/docker/build.js';
 import { isDockerTemplate, parseDockerTemplate } from '../../src/docker/template.js';
 
@@ -130,7 +131,6 @@ it.each(['approve', 'no dependencies', 'wrong digest', 'failed'])(
           local: true,
           exclusive: true,
           quiescent: true,
-          network: true,
           dependencies: (scenario !== 'no dependencies') as true,
         };
       },
@@ -142,15 +142,17 @@ it.each(['approve', 'no dependencies', 'wrong digest', 'failed'])(
       expect(Object.isFrozen(resolved.source)).toBe(true);
       expect(resolved.source).toEqual({ kind: 'image', image });
       expect(resolved.hooks).toBe(plan.value.hooks);
-    } else
+    } else {
+      if (scenario === 'no dependencies')
+        await expect(call).rejects.toBeInstanceOf(DockerUnsupportedError);
+      if (scenario === 'failed')
+        await expect(call).rejects.toMatchObject({
+          cause: expect.objectContaining({ message: 'Docker build failed' }) as unknown,
+        });
       await expect(call).rejects.toMatchObject({
-        outcome:
-          scenario === 'no dependencies'
-            ? 'not-applied'
-            : scenario === 'failed'
-              ? 'failed'
-              : 'indeterminate',
+        outcome: scenario === 'no dependencies' ? 'not-applied' : 'indeterminate',
       });
+    }
     expect(trace).toEqual([
       ['build-preview', spec],
       {
@@ -200,6 +202,85 @@ worker.join()
 `,
     ],
     { encoding: 'utf8', timeout: 7000 },
+  );
+  expect(check.stderr).toBe('');
+  expect(check.status).toBe(0);
+});
+it('admits only a closed offline graph, including inherited effects', () => {
+  const result = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      `
+def require(ok):
+    if not ok: raise ValueError()
+` +
+        buildFunctions +
+        String.raw`
+base='sha256:'+'1'*64
+for bad in ['FROM foo:tag','FROM scratch\nCOPY --from=repo:tag /a /b','# syntax=remote\nFROM scratch','FROM scratch\nRUN --mount=type=cache,target=/x true','FROM scratch\nRUN --network=host true','FROM scratch\nADD https://example.invalid/x /x','FROM scratch\nVOLUME /data','FROM scratch\nLABEL $KEY=x','FROM scratch\nLABEL devcontainer.metadata=[]','FROM scratch\nONBUILD RUN true','FROM scratch\nRUN <<EOF']:
+    try: offline(bad.encode(),{})
+    except ValueError: continue
+    raise AssertionError(bad)
+for config in [dict(OnBuild=['RUN --mount=type=cache,target=/cache true']),dict(Labels={'devcontainer.metadata':'[]'}),dict(Volumes={'/data':{}})]:
+    def read_engine(path): return dict(Id=base,Config=config,Os='linux')
+    try: offline(('FROM '+base).encode(),{})
+    except ValueError: continue
+    raise AssertionError(config)
+def local_image(ident):
+    require(ident==base)
+    return b'layer'
+files={}
+recipe=offline(('FROM '+base+'\nCOPY --from='+base+' /data /copy\nRUN true').encode(),files)
+assert base.encode() not in recipe and b'FROM scratch' in recipe and b'COPY --from=0' in recipe
+assert list(files.values())==[b'layer']
+`,
+    ],
+    { encoding: 'utf8' },
+  );
+  expect(result.stderr).toBe('');
+  expect(result.status).toBe(0);
+});
+it('stages the verified uncompressed diff only and refuses digest drift', () => {
+  const check = spawnSync(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      `
+import json,gzip
+def require(value):
+    if not value: raise ValueError()
+def decode(data,array=False):return json.loads(data)
+` +
+        buildFunctions +
+        `
+def pack(files):
+    sink=io.BytesIO()
+    with tarfile.open(fileobj=sink,mode='w') as archive:
+        for key,content in files.items():
+            entry=tarfile.TarInfo(key)
+            entry.size=len(content)
+            archive.addfile(entry,io.BytesIO(content))
+    return sink.getvalue()
+ident='sha256:'+'b'*64
+layer=pack({'data':b'hello'})
+archive=pack({'manifest.json':b'[{"Layers":["blob"]}]','blob':gzip.compress(layer)})
+diff='sha256:'+hashlib.sha256(layer).hexdigest()
+def read_engine(path):
+    if path.endswith(b'/get'): return archive
+    return dict(Id=ident,Os='linux',Config={},RootFS=dict(Layers=[diff]))
+assert local_image(ident)==layer
+diff=ident
+try: local_image(ident)
+except ValueError: pass
+else: raise AssertionError('digest')
+`,
+    ],
+    { encoding: 'utf8' },
   );
   expect(check.stderr).toBe('');
   expect(check.status).toBe(0);

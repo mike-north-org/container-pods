@@ -344,7 +344,6 @@ export interface DockerBuildOptions {
         readonly local: true;
         readonly exclusive: true;
         readonly quiescent: true;
-        readonly network: true;
         readonly dependencies: true;
     };
     readonly configDirectory: string;

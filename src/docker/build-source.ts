@@ -48,6 +48,110 @@ def mount_number(fd):
         number,=[row.split()[1] for row in info if row.startswith(b'mnt_id:')]
     return int(number)
 
+# A digest in a FROM instruction can still cause registry resolution. Only
+# scratch stages reach the frontend. Rehydrate a bounded, plain local layer
+# whose entire usable filesystem and inherited configuration are provable.
+def local_image(ident):
+    import gzip
+    path=b'/v1.47/images/'+ident.encode()
+    image=read_engine(path+b'/json')
+    require(image['Id']==ident and image['Os']=='linux')
+    config=image['Config']
+    require(type(config) is dict)
+    for field in ('OnBuild','Volumes','Labels','Cmd','Entrypoint','Shell','User','Healthcheck','ExposedPorts','StopSignal'):
+        require(not config.get(field))
+    require(config.get('WorkingDir','') in ('','/'))
+    require(not config.get('Env') or config['Env']==['PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'])
+    diff,=image['RootFS']['Layers']
+    data=read_engine(path+b'/get')
+    with tarfile.open(fileobj=io.BytesIO(data),mode='r:') as archive:
+        entries={}
+        for entry in archive:
+            require(len(entries)<16384 and entry.name not in entries and not entry.issparse())
+            entries[entry.name]=entry
+        def content(key):
+            entry=entries[key]
+            require(entry.type in (tarfile.REGTYPE,tarfile.AREGTYPE))
+            return archive.extractfile(entry).read()
+        manifest,=decode(content('manifest.json'),True)
+        layer,=manifest['Layers']
+        blob=content(layer)
+    if blob.startswith(b'\x1f\x8b'):
+        with gzip.GzipFile(fileobj=io.BytesIO(blob)) as stream:
+            blob=stream.read(64*1024**2+1)
+    require(len(blob)<=64*1024**2 and 'sha256:'+hashlib.sha256(blob).hexdigest()==diff)
+    with tarfile.open(fileobj=io.BytesIO(blob),mode='r:') as archive:
+        seen=set()
+        for member in archive:
+            name=member.name
+            require(len(seen)<16384 and name not in seen and re.fullmatch('[a-zA-Z0-9_.+/-]+',name))
+            require(all(p not in ('','.','..') and not p.startswith('.wh.') for p in name.split('/')))
+            require(member.type in (tarfile.REGTYPE,tarfile.AREGTYPE,tarfile.DIRTYPE))
+            require(not member.issparse() and not member.mode & 0o7000)
+            require(set(member.pax_headers)<=set(('mtime','atime','ctime')))
+            seen.add(name)
+        require(seen)
+    return blob
+
+def offline(recipe,files):
+    # Emit a closed grammar instead of passing through unparsed Dockerfile
+    # syntax. No directives, continuation, substitution, implicit frontend,
+    # RUN flags, inherited triggers or user-controlled ADD are possible.
+    sources={}
+    stages=[]
+    def dependency(ref):
+        require(re.fullmatch('sha256:[0-9a-f]{64}',ref))
+        if ref not in sources:
+            require(len(sources)<8)
+            name='.cp-layer-'+ref[7:]+'.tar'
+            files[name]=local_image(ref)
+            require(sum(map(len,files.values()))<=64*1024**2)
+            sources[ref]=name
+        return sources[ref]
+    main=[]
+    for raw in recipe.decode('ascii').split('\n'):
+        line=raw.strip(' \t\r')
+        if not line: continue
+        require(re.fullmatch('[ -~]+',line) and not any(c in line for c in ('\\', '$','<','#')))
+        op,_,args=line.partition(' ')
+        op=op.upper()
+        args=args.strip()
+        if not main:
+            require(op=='FROM')
+            main.append('FROM scratch')
+            if args!='scratch': main.append('ADD '+dependency(args)+' /')
+        elif op=='COPY':
+            fields=args.split()
+            flag=''
+            if fields and fields[0].startswith('--from='):
+                name=dependency(fields.pop(0)[7:])
+                if name not in stages: stages.append(name)
+                flag='--from='+str(stages.index(name))+' '
+            require(len(fields)==2)
+            for value in fields:
+                require(re.fullmatch('[a-zA-Z0-9_.+/-]+',value) and not value.startswith('-'))
+                require('..' not in value.split('/'))
+            if not flag:
+                src=os.path.normpath('/'+fields[0].lstrip('/'))
+                require(src!='/' and not src.startswith('/.cp-layer-'))
+            main.append('COPY '+flag+' '.join(fields))
+        elif op=='RUN':
+            require(re.match('[a-zA-Z0-9_/]',args))
+            main.append('RUN '+args)
+        elif op=='LABEL':
+            require(re.fullmatch('[a-zA-Z0-9_.-]+=[a-zA-Z0-9_.-]+',args))
+            key=args.split('=')[0]
+            require(key!='devcontainer.metadata' and not key.startswith('org.container-pods.'))
+            main.append('LABEL '+args)
+        else:
+            raise ValueError()
+    require(main)
+    # Keep approval sensitive to the exact original bytes as well as the
+    # generated recipe and every verified local dependency.
+    lines=['# source '+hashlib.sha256(recipe).hexdigest()]
+    for name in stages: lines.extend(['FROM scratch','ADD '+name+' /'])
+    return ('\n'.join(lines+main)+'\n').encode()
+
 def snapshot(spec):
     # Descriptor-relative traversal, including every ancestor of the grant.
     # O_PATH permits classifying special files without opening them for I/O.
@@ -78,6 +182,7 @@ def snapshot(spec):
                 os.close(folder)
             for name in sorted(names):
                 path=prefix+name
+                require(not name.startswith('.cp-layer-'))
                 require(len(path)<=99 and re.fullmatch('[a-zA-Z0-9_.+-]+',name))
                 require(not name.lower().endswith('.dockerignore'))
                 fd=os.open(name,os.O_PATH|os.O_NOFOLLOW,dir_fd=parent)
@@ -101,16 +206,19 @@ def snapshot(spec):
                             if path==spec['dockerfile']:
                                 recipe=stream.read(item.size)
                                 require(len(recipe)==item.size)
-                                stream=io.BytesIO(recipe)
+                                continue
                             archive.addfile(item,stream)
                 finally:
                     os.close(fd)
         with tarfile.open(fileobj=sink,mode='w',format=tarfile.USTAR_FORMAT) as archive:
             visit(root,'')
-        require(recipe is not None)
-        # Reject explicit reserved metadata early. Inheritance and expansion
-        # are only knowable on the exported image, before publication.
-        require(not any(key in recipe for key in (b'devcontainer.metadata',b'org.container-pods.')))
+            require(recipe is not None)
+            files={}
+            files[spec['dockerfile']]=offline(recipe,files)
+            for name,content in files.items():
+                item=tarfile.TarInfo(name)
+                item.size=len(content)
+                archive.addfile(item,io.BytesIO(content))
         return sink.getvalue()
     finally:
         os.close(root)
@@ -125,6 +233,10 @@ def build():
     global dispatched, diagnostic
     spec=request['build']
     require(action in ('build-preview','build'))
+    version,_=read_engine(b'/version')
+    commit=version['GitCommit']
+    require(engine['version']==version['Version']=='29.10.1' and valid(commit) and len(commit)>=7)
+    require('54cd494d0b39abfc7a958fcc876f706271f8b909'.startswith(commit))
     archive=snapshot(spec)
     digest='sha256:'+hashlib.sha256(archive).hexdigest()
     with connected() as client,client.makefile('rb') as stream:
@@ -133,7 +245,7 @@ def build():
     if action=='build-preview':
         return dict(daemonId=engine['id'],version=engine['version'],digest=digest)
     require(spec['digest']==digest and spec['version']==engine['version'])
-    path=b'/v1.47/build?version=2&dockerfile='+quote(spec['dockerfile'],safe='').encode()
+    path=b'/v1.47/build?version=2&networkmode=none&nocache=1&dockerfile='+quote(spec['dockerfile'],safe='').encode()
     with connected() as client,client.makefile('rb') as stream:
         dispatched=True
         client.sendall(b'POST '+path+b' HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-tar\r\nContent-Length: '+str(len(archive)).encode()+b'\r\n\r\n')

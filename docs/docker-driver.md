@@ -52,21 +52,32 @@ Relative names use ASCII letters, digits, dots, underscores, plus and minus
 and fit in 99 bytes. The helper builds a sorted USTAR archive in node memory,
 with numeric owner and group zero, permission bits and whole-second mtimes.
 
-The synchronous `authorize` callback receives the archive digest, Dockerfile,
-context path, daemon ID and Engine version. Return false unless the exact
-snapshot and **all** build dependencies are trusted. The grant explicitly
-covers local exclusive control, quiescence, network access, external frontends,
-remote sources, mutable tags and inherited ONBUILD actions. The digest pins
-local inputs only. There is no client session, credential forwarding, host
-workspace fallback or implicit build on create. A fresh snapshot must match
-before submission to the same BuildKit-capable Engine.
+**Beta builds are offline.** Obtain images separately. Use `scratch` or a full
+local Engine image ID (`sha256:` plus 64 lowercase hex digits) for the single
+FROM and a full local ID for image COPY --from. Tags, registry references,
+remote frontends, ADD, ONBUILD, VOLUME, RUN flags (including cache mounts),
+directives, comments, substitutions, continuations and heredocs are refused.
+The supported ASCII subset includes simple shell RUN, two-path COPY with
+explicit sources and literal single key=value LABEL with portable tokens.
+Use a dedicated subdirectory instead of COPY of the entire context.
 
-Literal reserved metadata names in the Dockerfile are refused even in comments.
-Inherited or computed labels and volumes are checked on the exported image
-before returning a plan. Progress must fit the 4 MiB response budget and
-contain a unique image digest matching local inspect. Stream errors fail the
-build even on HTTP 200. Cache or images can remain after failure. Reconcile
-uncertainty before granting another build.
+The pinned built-in frontend receives scratch stages only, with networking
+disabled for RUN and no registry resolver inputs. Each named local image is
+inspected and exported by ID before approval. To avoid registry fallback,
+the helper stages verified filesystem bytes as local tar inputs. The beta
+supports plain single-layer Linux images without inherited commands,
+custom environment, labels, volumes, triggers, special files or links.
+Up to eight dependencies may contribute 64 MiB combined. Context names
+starting with `.cp-layer-` are reserved.
+
+The synchronous `authorize` callback receives the exact staged archive digest,
+Dockerfile path, context path, daemon ID and Engine version. Approval covers
+local exclusive control, quiescence and all named dependencies. The archive
+includes the generated recipe, original recipe hash and verified local layers.
+A fresh snapshot must match before submission. Progress must fit the 4 MiB
+response budget. The driver verifies the exported ID and checks metadata
+again. A stream error even under HTTP 200 leaves the outcome indeterminate
+because cache or an image may already exist. Reconcile before another build.
 
 ## Creating a stopped pod from a template
 
