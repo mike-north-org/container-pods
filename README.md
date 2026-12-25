@@ -26,7 +26,9 @@ npm run build
 
 You need an initialized LXD daemon, an accessible `lxc` client, a storage pool,
 permission to apply instance settings, and guest-visible cgroup v2 memory
-control. Choose a local daemon socket and pool, then import a container image
+control. Conditional instance writes require LXD 5.18 or newer, or 5.0.3 or
+newer in the 5.0 series. CI exercises LXD LTS and the latest stable channel.
+Choose a local daemon socket and pool, then import a container image
 into the default project. Substitute your own socket and pool below:
 
 ```sh
