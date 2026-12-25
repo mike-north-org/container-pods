@@ -13,6 +13,7 @@ import {
   checkReadmeRecipes,
   checkReleasePins,
   stableRelease,
+  checkQuickstart,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 import { hasRelease } from '../../scripts/check-changelog.mjs';
@@ -82,10 +83,26 @@ describe('documentation sample checks', () => {
       extractTypeScript('<!-- <pre><code>hidden</code></pre> -->', 'README.md'),
     ).not.toThrow();
     expect(() => {
+      extractTypeScript('<!-- start\n--> <pre>echo unchecked</pre><!-- end -->', 'README.md');
+    }).toThrow();
+    expect(() => {
       extractTypeScript('<pre><code>echo unchecked</code></pre>\n', 'README.md');
     }).toThrow();
     expect(() => {
       extractTypeScript('Inline <code>echo unchecked</code>.', 'README.md');
+    }).toThrow();
+  });
+  it('rejects a second checkout even when the recipe and script match', () => {
+    const source = readFileSync('examples/bare/quickstart.sh', 'utf8');
+    const altered = source.replace(
+      'cd container-pods\n',
+      'cd container-pods\ngit checkout --detach HEAD~1\n',
+    );
+    expect(() => {
+      checkQuickstart(source, 'bare', '0.1.0');
+    }).not.toThrow();
+    expect(() => {
+      checkQuickstart(altered, 'bare', '0.1.0');
     }).toThrow();
   });
   it('requires each exact recipe even when a fence is removed or relabelled', () => {

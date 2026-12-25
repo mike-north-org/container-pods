@@ -48,6 +48,16 @@ export function stableRelease(changelog: string): string {
 }
 
 /** Keep release install and checkout pins aligned with the stable release. */
+export function checkQuickstart(script: string, kind: 'bare' | 'lxd', version: string): void {
+  const tail =
+    kind === 'bare'
+      ? 'node --experimental-strip-types examples/bare.ts'
+      : 'LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"\nnode --experimental-strip-types examples/lxd.ts';
+  const expected = `#!/usr/bin/env bash\nset -euo pipefail\ngit clone --branch v${version} https://github.com/mike-north-org/container-pods.git container-pods\ncd container-pods\nnpm ci\nnpm run build\n${tail}\n`;
+  if (script !== expected) throw new Error(`Quickstart ${kind} checkout does not match release`);
+}
+
+/** Keep release install and checkout pins aligned with the stable release. */
 export function checkReleasePins(text: string, version: string): void {
   const parts = markdown
     .parse(text, {})
@@ -60,16 +70,9 @@ export function checkReleasePins(text: string, version: string): void {
   const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
   if (!installs.length || installs.some((pin) => pin !== version))
     throw new Error('README release pins do not match package version');
-  for (const kind of ['bare', 'lxd']) {
+  for (const kind of ['bare', 'lxd'] as const) {
     const script = readFileSync(resolve(`examples/${kind}/quickstart.sh`), 'utf8');
-    if (
-      !script
-        .split('\n')
-        .includes(
-          `git clone --branch v${version} https://github.com/mike-north-org/container-pods.git container-pods`,
-        )
-    )
-      throw new Error(`Quickstart ${kind} checkout does not match release`);
+    checkQuickstart(script, kind, version);
   }
 }
 
@@ -126,7 +129,10 @@ export function extractTypeScript(text: string, file: string): Sample[] {
       [token, ...(token.children ?? [])].some(
         (part) =>
           (part.type === 'html_block' || part.type === 'html_inline') &&
-          !(part.content.trim().startsWith('<!--') && part.content.trim().endsWith('-->')) &&
+          !(
+            part.content.trim().startsWith('<!--') &&
+            part.content.trim().indexOf('-->') === part.content.trim().length - 3
+          ) &&
           /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content),
       )
     )
