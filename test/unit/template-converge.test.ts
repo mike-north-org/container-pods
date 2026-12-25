@@ -1094,3 +1094,29 @@ it('reports declared keys and resolves explicit template execution without repla
   ]);
   expect(events.filter((event) => event === 'guest')).toHaveLength(1);
 });
+
+it('preserves explicit step order without replaying JSONC lifecycle commands', async () => {
+  const { driver, writes } = fixture();
+  const parsed = parseTemplate(`{
+    // Reverse property order must not reorder the lifecycle report.
+    "image":"example:image", "postStartCommand":"never",
+    "onCreateCommand":{"setup":["echo","never"]}, "name":"ignored",
+  }`);
+  if (!parsed.ok) throw new Error(parsed.error);
+  expect(Object.isFrozen(parsed.value.onCreateCommand)).toBe(true);
+  const second = { ...numeric, argv: ['/bin/echo', 'second'] };
+  expect(
+    await convergeTemplate(driver, parsed.value, 'guest', {
+      ...options,
+      steps: [numeric, second],
+    }),
+  ).toMatchObject({
+    status: 'completed',
+    ignoredKeys: ['name'],
+    lifecycleOnly: ['onCreateCommand', 'postStartCommand'],
+  });
+  expect(writes).toMatchObject([
+    { steps: [{ argv: numeric.argv }] },
+    { steps: [{ argv: second.argv }] },
+  ]);
+});

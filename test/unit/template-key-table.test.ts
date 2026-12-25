@@ -61,3 +61,14 @@ it.each(cases)('classifies %s from the property reference', (key, value, classif
       expect(result.value.ignoredKeys.includes(key)).toBe(classification === 'ignored');
   }
 });
+
+it.each([
+  ['{"image":"a","containerEnv":{"X":"1","X":"2"}}', 'Invalid containerEnv: duplicate key X'],
+  ['{"build":{"dockerfile":"Dockerfile"}}', 'Unsupported template key: build (changes the image)'],
+  [
+    '{"image":"a","postStartCommand":["a=b"]}',
+    'Invalid postStartCommand: argv[0] contains = and would be parsed as an environment assignment',
+  ],
+])('preserves LXD parser diagnostics for %s', (source, error) => {
+  expect(parseTemplate(source)).toEqual({ ok: false, error });
+});
