@@ -4,6 +4,7 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man2/rename.2.html
  */
+import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -79,7 +80,7 @@ function fixture() {
     // Audit even same-value writes and compensating changes. Trace each
     // helper independently so missing instrumentation cannot pass silently.
     const trace: Exec = async (request) => {
-      const args = request.args?.map((source) =>
+      const args = inject(request, 'observation audit', (source) =>
         source
           .replace(
             'def exchange(',
@@ -149,7 +150,7 @@ function interrupt(target: string, transform: (source: string) => string) {
     ) as { action: string; verb?: string };
     if ((frame.action === 'lifecycle' ? frame.verb : frame.action) !== target)
       return local(request);
-    const args = request.args?.map(transform);
+    const args = inject(request, target, transform);
     const result = await local({ ...request, args });
     traces.push(result.stderr);
     return result;

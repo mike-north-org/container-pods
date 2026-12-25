@@ -4,6 +4,7 @@
  * @see https://man7.org/linux/man-pages/man2/pidfd_open.2.html
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/stats.go
  */
+import { inject } from '../support/docker-injection.js';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -102,7 +103,7 @@ it
         exec: (req) =>
           local({
             ...req,
-            args: req.args?.map((a) =>
+            args: inject(req, scenario, (a) =>
               a
                 .replace(
                   '        require(not writing)\n        yield True',

@@ -5,6 +5,7 @@
  * @see https://docs.docker.com/engine/containers/resource_constraints/
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { inject } from '../support/docker-injection.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
@@ -98,8 +99,8 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
     // peer verification, Engine write and all other independent evidence.
     function fault(anchor: string, replace: string): Exec {
       return (req) => {
-        const args = req.args?.map((a) => a.replace(anchor, replace)) ?? [];
-        if (!args.some((a) => a.includes(replace))) throw Error('Missing fault point');
+        const args = inject(req, anchor + replace, (a) => a.replace(anchor, replace));
+
         return exec({ ...req, args });
       };
     }
@@ -112,8 +113,11 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           // A write attempt must surface independently of the mapped outcome.
           const result = await run({
             ...req,
-            args: req.args?.map((a) =>
-              a.replace('        dispatched = True', '        os._exit(93)'),
+            args: inject(req, 'post guard', (a) =>
+              a.replace(
+                "    if method!=b'GET':\n        dispatched = True",
+                "    if b'GET'!=method:\n        os._exit(93)",
+              ),
             ),
           });
           expect(result.exitCode).not.toBe(93);
@@ -188,7 +192,7 @@ ${fdinfo}`,
         // Check helper exits outside apply, which converts executor failures to outcomes.
         const exits: (number | null)[] = [];
         const noPost: Exec = async (req) => {
-          const result = await fault('        dispatched = True', '        os._exit(93)')(req);
+          const result = await postGuard(exec)(req);
           exits.push(result.exitCode);
           return result;
         };
@@ -358,7 +362,7 @@ ${entry}`,
             const result = await apply(64 * mib, (req) =>
               trace({
                 ...req,
-                args: req.args?.map((a) => {
+                args: inject(req, 'read boundary counter', (a) => {
                   const counted = a.replace(
                     '        dispatched = True',
                     `        with open('${log}','a') as out: print('POST',file=out)
@@ -424,7 +428,7 @@ ${entry}`,
             postGuard((req) =>
               vanished({
                 ...req,
-                args: req.args?.map((a) =>
+                args: inject(req, 'missing swap', (a) =>
                   a.replace(
                     controllerRead,
                     "        if key=='memory.swap.max': raise FileNotFoundError()\n" +
@@ -548,7 +552,7 @@ ${namespaceCheck}`,
           const traced: Exec = (req) =>
             lost({
               ...req,
-              args: req.args?.map((a) =>
+              args: inject(req, 'write trace', (a) =>
                 a
                   .replace(
                     '        dispatched = True',
@@ -627,7 +631,9 @@ ${send}`,
         const invalidated: Exec = (req) =>
           lost({
             ...req,
-            args: req.args?.map((a) => a.replace(post, post + '\n        final=(final[0],(0,0))')),
+            args: inject(req, 'stored pair', (a) =>
+              a.replace(post, post + '\n        final=(final[0],(0,0))'),
+            ),
           });
         expect(await apply(48 * mib, invalidated)).toMatchObject({
           status: 'failed',
@@ -664,7 +670,7 @@ ${send}`,
                 ? (req) =>
                     delayedBase({
                       ...req,
-                      args: req.args?.map((a) =>
+                      args: inject(req, 'parent delegation', (a) =>
                         a.replace(delegation, '            pair=pair[0],None\n' + delegation),
                       ),
                     })
@@ -672,7 +678,7 @@ ${send}`,
             const traced: Exec = (req) =>
               delayed({
                 ...req,
-                args: req.args?.map((a) =>
+                args: inject(req, 'post proof', (a) =>
                   a
                     .replace(
                       'def live_pair(ident,pid):',

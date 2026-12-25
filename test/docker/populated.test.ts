@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
+import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import {
   stat,
@@ -28,7 +29,7 @@ import {
 function instrument(from: string, to: string): Exec {
   const local = createLocalExec();
   return (request) =>
-    local({ ...request, args: request.args?.map((arg) => arg.replace(from, to)) ?? [] });
+    local({ ...request, args: inject(request, from, (arg) => arg.replace(from, to)) });
 }
 async function wait(path: string) {
   for (let i = 0; i < 300; i++) {

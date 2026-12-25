@@ -5,6 +5,7 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
+import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
@@ -108,7 +109,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           const body = JSON.stringify({ message: failure });
           const wire = `HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
           const anchor = '    client.sendall(method+';
-          const args = req.args?.map((source) =>
+          const args = inject(req, 'stop refusal', (source) =>
             source.replace(
               anchor,
               `    if method!=b'GET':
@@ -129,9 +130,15 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
         // Fabricate only the input observation, retaining the packaged helper's decoding.
         if (scenario && ['pending', 'get'].includes(frame.action)) {
           const state = scenario;
+          if (
+            state.kind !== 'malformed-inventory' &&
+            state.kind !== 'state' &&
+            !(state.kind === 'operation' && state.outcome.startsWith('pending'))
+          )
+            return connection.exec(req);
           return connection.exec({
             ...req,
-            args: req.args?.map((source) => {
+            args: inject(req, 'inventory scenario', (source) => {
               if (state.kind === 'malformed-inventory')
                 return source.replace(
                   '        if item is None:',
@@ -139,15 +146,13 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
                 );
               if (state.kind === 'state')
                 return source.replace("status = state['Status']", "status = 'Unknown'");
-              if (state.kind === 'operation' && state.outcome.startsWith('pending'))
-                return source.replace(
-                  "status = state['Status']",
-                  `status = state['Status']
+              return source.replace(
+                "status = state['Status']",
+                `status = state['Status']
         if name=='${state.outcome === 'pending-sibling' ? 'workspace-other' : 'workspace'}':
             status='restarting'
             state.update(Running=True,Restarting=True)`,
-                );
-              return source;
+              );
             }),
           });
         }
@@ -158,7 +163,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
         if (!directory) throw Error('Unexpected setting dispatch');
         return connection.exec({
           ...req,
-          args: req.args?.map((a) =>
+          args: inject(req, 'memory requests', (a) =>
             a.replace(
               '        dispatched = True',
               `        with open('${directory}/requests','a') as log:
@@ -203,7 +208,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           exec: (req) =>
             connection.exec({
               ...req,
-              args: req.args?.map((a) =>
+              args: inject(req, 'large labels', (a) =>
                 a.replace(
                   "    config = image['Config']",
                   "    config = image['Config']\n    config['Labels']={'large':'x'*2800000}",
@@ -238,7 +243,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
             if (++probes !== 1) throw Error('Unexpected create dispatch');
             return connection.exec({
               ...req,
-              args: req.args?.map((a) =>
+              args: inject(req, 'exposed ports', (a) =>
                 a
                   .replace(
                     "    config = image['Config']",
@@ -263,7 +268,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           exec: (req) =>
             connection.exec({
               ...req,
-              args: req.args?.map((a) =>
+              args: inject(req, 'inventory limit', (a) =>
                 a.replace('    remaining = LIMIT', '    remaining = 8 if array else LIMIT'),
               ),
             }),
@@ -279,7 +284,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           exec: async (req) => {
             const result = await connection.exec({
               ...req,
-              args: req.args?.map((a) => a.replace("    ident = result['Id']", '    os._exit(94)')),
+              args: inject(req, 'lost create', (a) =>
+                a.replace("    ident = result['Id']", '    os._exit(94)'),
+              ),
             });
             lost = result.exitCode === 94;
             return result;
@@ -388,7 +395,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
             exec: (req) =>
               connection.exec({
                 ...req,
-                args: req.args?.map((a) => a.replace(anchor, insert + anchor)),
+                args: inject(req, insert, (a) => a.replace(anchor, insert + anchor)),
               }),
           }).samples(name);
         const decode = '    return counters(stats,ident,name,token)';
@@ -493,7 +500,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
             exec: (req) =>
               connection.exec({
                 ...req,
-                args: req.args?.map((a) => a.replace(anchor, insert + anchor)) ?? [],
+                args: inject(req, 'creator barrier ' + anchor, (a) =>
+                  a.replace(anchor, insert + anchor),
+                ),
               }),
           });
         const holder = creator(
@@ -657,10 +666,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
         const unreadable: typeof connection.exec = (req) =>
           connection.exec({
             ...req,
-            args:
-              req.args?.map((arg) =>
-                arg.replace('def overrides(path):', 'def overrides(path):\n    raise ValueError()'),
-              ) ?? [],
+            args: inject(req, 'metadata unreadable', (arg) =>
+              arg.replace('def overrides(path):', 'def overrides(path):\n    raise ValueError()'),
+            ),
           });
         const withoutMetadata = createDockerDriver({ ...config, exec: unreadable });
         await expect(withoutMetadata.get(name)).rejects.toThrow();

@@ -4,6 +4,7 @@
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
+import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -30,9 +31,8 @@ async function partial(call: Promise<unknown>) {
 function instrument(anchor: string, replacement: string): Exec {
   const local = createLocalExec();
   return (request) => {
-    const args = request.args?.map((arg) => arg.replace(anchor, replacement)) ?? [];
-    if (!args.some((arg) => arg.includes(replacement)))
-      throw Error('Missing instrumentation point');
+    const args = inject(request, anchor, (arg) => arg.replace(anchor, replacement));
+
     return local({ ...request, args });
   };
 }
@@ -174,7 +174,7 @@ it
       const observed: Exec = (req) =>
         exec({
           ...req,
-          args: req.args?.map((arg) =>
+          args: inject(req, 'ordered evidence', (arg) =>
             arg
               .replace(
                 'def inspect_exec(',
@@ -329,7 +329,10 @@ def inspect_exec(`,
         subscription.settimeout`,
       );
       const exec: Exec = (req) =>
-        delayed({ ...req, args: req.args?.map((arg) => arg.replace(open, 'pass')) });
+        delayed({
+          ...req,
+          args: inject(req, 'defer subscription', (arg) => arg.replace(open, 'pass')),
+        });
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 7']),
       ).resolves.toMatchObject({ exitCode: 7 });
@@ -441,7 +444,7 @@ def inspect_exec(`,
       const echo: Exec = (req) =>
         exec({
           ...req,
-          args: req.args?.map((a) =>
+          args: inject(req, 'registration body', (a) =>
             a.replace(
               '        error = HttpError(code)',
               `        open('${dir}/body','wb').write(body)
@@ -511,7 +514,17 @@ def inspect_exec(`,
       exec:
         scenario === 'unresolved'
           ? (req) =>
-              exec({ ...req, args: req.args?.map((a) => a.replace('+body)', '+body[:-1])')) })
+              exec({
+                ...req,
+                args: inject(req, 'truncate start', (a) =>
+                  a
+                    .replace(
+                      "    client.sendall(b'POST /v1.47/exec/",
+                      "    # Truncate the payload after computing its length.\n    client.sendall(b'POST /v1.47/exec/",
+                    )
+                    .replace('+body)', '+body[:-1])'),
+                ),
+              })
           : exec,
       timeoutMs: scenario === 'missing process' ? 3500 : 15000,
     })(name, run, argv);

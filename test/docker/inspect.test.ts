@@ -6,6 +6,7 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://www.rfc-editor.org/rfc/rfc9112#section-6.3
  */
+import { inject } from '../support/docker-injection.js';
 import { spawn } from 'node:child_process';
 import { writeFile, chmod, mkdir, mkdtemp, readdir, realpath, rm, symlink } from 'node:fs/promises';
 import { createServer } from 'node:net';
@@ -338,8 +339,9 @@ it.skipIf(process.platform !== 'linux')(
         exec: (req) =>
           input.exec({
             ...req,
-            args:
-              req.args?.map((arg) => arg.replace('/sys/fs/cgroup/cgroup.controllers', path)) ?? [],
+            args: inject(req, path, (arg) =>
+              arg.replace('/sys/fs/cgroup/cgroup.controllers', path),
+            ),
           }),
       });
       expect(result).toMatchObject({ controllers: null });
