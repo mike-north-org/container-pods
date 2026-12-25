@@ -55,7 +55,7 @@ def create():
     image = read_engine(b'/v1.47/images/'+ref.encode()+b'/json')
     digest = image['Id']
     require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
-    if ref.startswith('sha256:'):
+    if ref.startswith('sha256:') and '/' not in ref:
         require(ref==digest)
     config = image['Config']
     require(not config.get('Volumes'))
