@@ -190,3 +190,4 @@ export {
 } from './docker/scope.js';
 export { DockerTransportError } from './docker/transport.js';
 export { DockerUncertainExecError, type DockerExecOptions } from './docker/admission.js';
+export { parseDockerTemplate, type DockerTemplatePlan } from './docker/template.js';

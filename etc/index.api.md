@@ -461,6 +461,31 @@ export type DockerNodeInspection = {
 };
 
 // @beta
+export interface DockerTemplatePlan {
+    readonly containerEnv: Readonly<Record<string, string>>;
+    readonly containerUser?: string;
+    readonly honouredKeys: readonly string[];
+    readonly hooks: Readonly<Partial<Record<'onCreateCommand' | 'updateContentCommand' | 'postCreateCommand' | 'postStartCommand' | 'postAttachCommand', TemplateCommand>>>;
+    readonly ignoredKeys: readonly string[];
+    readonly init: boolean;
+    readonly mounts: readonly TemplateMount[];
+    readonly overrideCommand: true;
+    readonly remoteEnv: Readonly<Record<string, string>>;
+    readonly remoteUser?: string;
+    readonly settings?: ParsedApplyRequest;
+    readonly source: {
+        readonly kind: 'image';
+        readonly image: string;
+    } | {
+        readonly kind: 'build';
+        readonly dockerfile: string;
+        readonly context: string;
+    };
+    readonly updateRemoteUserUID: false;
+    readonly userEnvProbe: UserEnvProbe;
+}
+
+// @beta
 export class DockerTransportError extends Error {
     constructor();
 }
@@ -1022,6 +1047,9 @@ export type ParsedApplyResult = ApplyResult & {
 export type ParsedNodeProfile = NodeProfile & {
     readonly [profileBrand]: true;
 };
+
+// @beta
+export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePlan>;
 
 // @public
 export interface ParsedTemplate extends RemoteOptions {

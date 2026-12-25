@@ -1,4 +1,5 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { isLocalImage } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -211,13 +212,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     throw new DockerTransportError();
   }
   async function create(image: string, name: string, { id, entries }: ReturnType<typeof creation>) {
-    check(
-      typeof image === 'string' &&
-        image.length <= 255 &&
-        /^(?:sha256:[a-f0-9]{64}|(?:[a-z0-9]+(?:[._-][a-z0-9]+)*\/)*[a-z0-9]+(?:[._-][a-z0-9]+)*:[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127})$/.test(
-          image,
-        ),
-    );
+    check(isLocalImage(image));
     // Pin the exact image inspected for inherited configuration before
     // dispatching a mutation. The writer repeats the check before POST.
     authorize(name);

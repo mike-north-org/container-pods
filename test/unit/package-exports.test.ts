@@ -215,6 +215,8 @@ it('constructs the beta Docker provider from the package alone and fences exec b
 it('keeps the Docker surface beta and synthetic fixtures private', async () => {
   const report = await readFile(new URL('../../etc/index.api.md', import.meta.url), 'utf8');
   for (const name of [
+    'parseDockerTemplate',
+    'DockerTemplatePlan',
     'createDockerDriver',
     'inspectDockerNode',
     'DockerDriver',

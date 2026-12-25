@@ -249,6 +249,7 @@ All of these names are available from the package root and tagged `@beta`.
 
 | Export                                                                 | Purpose                                                                                   |
 | ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `parseDockerTemplate`, `DockerTemplatePlan`                            | Plan Docker effects from JSONC without contacting the node.                               |
 | `inspectDockerNode`, `DockerInspectionOptions`, `DockerNodeInspection` | Observe the caller-selected node and daemon without granting authority.                   |
 | `createDockerDriver`, `DockerDriverOptions`, `DockerDriver`            | Bind a driver to explicit node, namespace and ownership choices.                          |
 | `DockerCreateOptions`, `DockerForceOptions`                            | Publish immutable labels and opt into discarding unresolved registrations on force paths. |
