@@ -1,6 +1,6 @@
 /** Documentation snippets are isolated consumers of the package exports. */
 import { describe, expect, it } from 'vitest';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
@@ -14,6 +14,24 @@ import {
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('records release pins, tested LXD scope and published capabilities', () => {
+    const readme = readFileSync('README.md', 'utf8');
+    expect(readme).toContain('container-pods@0.1.0');
+    expect(readme).toContain('`v0.1.0`');
+    expect(readme).toContain('`5.21/stable`');
+    expect(readme).toContain('`latest/stable`');
+    expect(readme).toContain('`6.10-rc1`');
+    const changes = readFileSync('CHANGELOG.md', 'utf8');
+    expect(changes).toContain('Bootstrap local LXD');
+    expect(changes).toContain('converge supported templates');
+    expect(changes).toContain('interactive terminal');
+  });
+  it('states the limits of ambient recovery', () => {
+    const guide = readFileSync('docs/failure-outcomes.md', 'utf8');
+    expect(guide).toContain('`pendingOperations` is unsupported');
+    expect(guide).toContain('inventory omits `instanceId`');
+    expect(guide).toContain('cannot establish an incarnation identity');
+  });
   it('rejects shell fences that are not verified quickstart scripts', () => {
     expect(() => extractTypeScript('```sh\necho unchecked\n```\n', 'README.md')).toThrow();
     expect(() => extractTypeScript('```sh reference\necho x\n```\n', 'docs/other.md')).toThrow();
