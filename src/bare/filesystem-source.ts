@@ -460,6 +460,9 @@ def recover_retired(force=False, expected=None):
                 erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
             elif entry(pod) is not None:
+                if name not in os.listdir(root):
+                    raise ValueError('Invalid pending retirement name')
+                directory(pod)
                 current = os.lstat(pod)
                 if identity != [current.st_dev, current.st_ino]:
                     raise ValueError('Invalid pending retirement identity')
@@ -480,6 +483,9 @@ def recover_retired(force=False, expected=None):
 
 def check_recovery_identity(place, token, expected):
     """Fence explicit recovery against a different or unverifiable incarnation."""
+    if place == pod and name not in os.listdir(root):
+        raise ValueError('Invalid recovery name')
+    directory(place)
     if expected is None:
         return
     workspace = os.path.join(place, '.quarantine-' + token)

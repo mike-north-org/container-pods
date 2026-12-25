@@ -388,8 +388,66 @@ export function runBareIntegration(
       });
       await expect(interrupted.remove('work')).rejects.toBeDefined();
       await rm(join(root, '.container-pods-work.lock'));
+      const receipt = (await readdir(root)).find(
+        (item) => item.startsWith('.container-pods-work.retired-') && item.endsWith('.receipt'),
+      );
+      if (!receipt) throw new Error('Missing retirement receipt');
       await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
+      await access(join(root, receipt));
     });
+
+    it('refuses force recovery through a symlinked pod slot', async () => {
+      await driver.create(image, 'work');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            os.replace(next_marker, marker)',
+                  '            os.replace(next_marker, marker)\n            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      await symlink('work', join(root, 'alias'));
+      await expect(driver.forceRemove('alias')).rejects.toBeDefined();
+      await access(join(root, 'work', '.remove-journal'));
+      await rm(join(root, 'alias'));
+      await driver.forceRemove('work');
+    });
+
+    it.skipIf(platform !== 'darwin')(
+      'refuses force recovery through a differently cased name',
+      async () => {
+        await driver.create(image, 'work');
+        const interrupted = create({
+          python,
+          root,
+          startFence: () => true,
+          exec: (request) =>
+            exec(
+              request.args?.[5] === 'remove'
+                ? injectBareSource(
+                    request,
+                    '            os.replace(next_marker, marker)',
+                    '            os.replace(next_marker, marker)\n            os._exit(9)',
+                  )
+                : request,
+            ),
+        });
+        await expect(interrupted.remove('work')).rejects.toBeDefined();
+        await rm(join(root, '.container-pods-work.lock'));
+        await expect(driver.forceRemove('WORK')).rejects.toBeDefined();
+        await access(join(root, 'work', '.remove-journal'));
+        await driver.forceRemove('work');
+      },
+    );
 
     it('recovers a retired slot after its internal journal is deleted', async () => {
       await driver.create(image, 'work');
