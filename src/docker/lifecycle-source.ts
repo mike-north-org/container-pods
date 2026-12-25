@@ -1,9 +1,13 @@
 /** Single-attempt Engine mutations inside the scope lock. */
+import { cgroupSource } from './cgroup-source.js';
+import { templateCreateSource } from './template-create-source.js';
 import { scopePrelude } from './scope-source.js';
 
 /** Every transition reselects by name and verifies the full ID before writing. @internal */
 export const lifecycleSource =
   scopePrelude +
+  cgroupSource +
+  templateCreateSource +
   String.raw`
 import time, secrets
 require(action in ('lifecycle','image-budget'))
@@ -62,14 +66,15 @@ def create():
                    label+'generation':secrets.token_hex(16),label+'metadata':json.dumps(strings(dict(request['entries'])),ensure_ascii=False,separators=(',',':'))})
     if 'memorySwap' in request:
         labels[label+'memory-swap'] = str(request['memorySwap'])
-    sig = 'SIG'+request['signal']
+    plan=request.get('template')
+    sig = 'SIGTERM' if plan else 'SIG'+request['signal']
     require(sig in signals)
     body = dict(Image=digest, Labels=labels, StopSignal=sig,
                 HostConfig=dict(AutoRemove=False,RestartPolicy=dict(Name='no')))
     if 'cgroupParent' in request:
         require(engine['cgroupDriver']=='systemd' and request['cgroupParent']=='system.slice')
         body['HostConfig']['CgroupParent'] = request['cgroupParent']
-    argv = request['argv']
+    argv = template_config(plan,config,body) if plan else request['argv']
     if argv=='image':
         argv = (config.get('Entrypoint') or [])+(config.get('Cmd') or [])
     else:
@@ -94,6 +99,8 @@ def create():
     item = inspect(ident,labels)
     require(item['Image']==digest and item['State']['Status']=='created')
     require(item['Config']['StopSignal']==sig and [item['Path']]+(item['Args'] or [])==argv)
+    if plan:
+        verify_template(item,body,plan)
     return ident
 
 def transition():
@@ -135,6 +142,8 @@ def transition():
         endpoint,goal = b'/pause','paused'
     elif verb in ('resume','start'):
         require(status=='paused' or (verb=='start' and status in ('created','exited')))
+        if label+'binds' in labels:
+            check_binds(item['HostConfig'],labels,request.get('bindGrants',[]))
         endpoint,goal = (b'/unpause' if status=='paused' else b'/start'),'running'
     else:
         raise ValueError()

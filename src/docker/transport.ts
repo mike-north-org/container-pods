@@ -125,6 +125,8 @@ export async function dispatch(
     readonly cgroupParent?: string;
     readonly memory?: number;
     readonly memorySwap?: number | string;
+    readonly template?: object;
+    readonly bindGrants?: readonly object[];
     readonly image?: string;
     readonly signal?: string;
     readonly argv?: string[] | 'image';
@@ -172,6 +174,8 @@ export async function dispatch(
     memory: request.memory,
     memorySwap: request.memorySwap,
     image: request.image,
+    template: request.template,
+    bindGrants: request.bindGrants,
     signal: request.signal,
     argv: request.argv,
     initPid: request.initPid,

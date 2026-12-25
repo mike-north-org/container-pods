@@ -9,6 +9,7 @@ import {
   DockerIndeterminateError,
   DockerUnsupportedError,
 } from '../../src/docker/scope.js';
+import { parseDockerTemplate } from '../../src/docker/template.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { DockerTransportError } from '../../src/docker/transport.js';
 import { inspect } from 'node:util';
@@ -501,4 +502,67 @@ it('preserves a fence rejection even when its prototype chain throws', async () 
   expect((error as { outcome: string }).outcome).toBe('not-applied');
   expect((error as Error).cause === cause).toBe(true);
   expect(exec).not.toHaveBeenCalled();
+});
+
+it('admits only parser-owned image plans with fully supported settings and independent grants', async () => {
+  const exec = vi.fn(() => receipt(null));
+  const driver = dockerLifecycle({
+    ...config,
+    exec,
+    memorySwap: 134217728,
+    cgroupParent: 'system.slice',
+  });
+  for (const fields of [
+    { forwardPorts: [80] },
+    { appPort: 80 },
+    { mounts: ['type=bind,source=/x,target=/y'] },
+    { mounts: ['type=bind,source=/x,target=/y,bind-recursive=disabled'] },
+    ...[
+      { cpuWeight: { action: 'set', value: 5 } },
+      { nice: { action: 'clear' } },
+      { memoryMax: { action: 'clear' } },
+      { memoryMax: { action: 'set', value: 268435456 } },
+      { memoryMax: { action: 'set', value: 67108864 }, nice: { action: 'set', value: 1 } },
+    ].map((settings) => ({ customizations: { 'container-pods': { settings } } })),
+  ]) {
+    const parsed = parseDockerTemplate(JSON.stringify({ image: 'example:test', ...fields }));
+    if (!parsed.ok) {
+      expect(Object.keys(fields)[0]).not.toBe('customizations');
+      continue;
+    }
+    await expect(driver.createTemplate(parsed.value, 'pod')).rejects.toMatchObject({
+      outcome: 'not-applied',
+    });
+  }
+  const p = parseDockerTemplate('{"image":"example:test"}');
+  if (!p.ok) throw Error(p.error);
+  await expect(driver.createTemplate({ ...p.value }, 'pod')).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(exec).not.toHaveBeenCalled();
+});
+
+it('requires authority before the identity fence and stops on denial before node work', async () => {
+  const events: string[] = [];
+  const parsed = parseDockerTemplate('{"image":"example:test"}');
+  if (!parsed.ok) throw Error(parsed.error);
+  const driver = dockerLifecycle({
+    ...config,
+    authorize: () => {
+      events.push('grant');
+      return config.authorize();
+    },
+    canStartIdentity: ({ name }) => {
+      events.push(name);
+      return false;
+    },
+    exec: () => {
+      events.push('exec');
+      return receipt(null);
+    },
+  });
+  await expect(driver.createTemplate(parsed.value, 'pod')).rejects.toBeInstanceOf(
+    StartRefusedError,
+  );
+  expect(events).toEqual(['grant', 'pod']);
 });

@@ -31,6 +31,37 @@ Descendants holding streams open can cause cutoff even on normal exit.
 `DockerUncertainExecError.untrustedOutput()` returns copies of unverified
 partial bytes that may contain secrets. Avoid logging or persisting them whole.
 
+## Creating a stopped pod from a template
+
+Pass a successful planner result's `value` to `driver.createTemplate(plan, name, { metadata })`.
+Supply a unique non-secret creation token in metadata. The driver checks authority,
+then the name fence before node access, resolves a preloaded image and publishes
+the token and immutable configuration in one create request. It verifies the
+stopped publication and returns its full `instanceId` and parsed `settings`
+outcomes. Use `resolveCreation` after an uncertain result. No automatic cleanup
+or retry occurs.
+
+Only image plans are executable here. The image must supply `/bin/sh` and
+`sleep` for the template idle command, which handles TERM independently of the
+plain driver command and signal. The driver does not run the container or any
+hook during creation. Remote user, probe and remote environment apply to hooks
+only. Ordinary starts do not run template hooks.
+
+Only a memoryMax set with explicit system.slice placement, delegated controls
+and a compatible combined total can change settings. Unsupported changes reject
+the whole request before publication. The verified stored pair is configured-only.
+No live enforcement can be established until the pod runs.
+
+For binds, supply `authorizeBinds(name)` independently of template input. Return
+approved source, target and readonly tuples. Grant only dedicated data directories,
+never control paths, sockets or credentials. The helper and daemon must share
+the mount namespace. All parent directories must be root-owned and protected
+from group and other writes. Keep sources stable, including across other grants,
+and prevent guests from modifying ancestors for the entire lifetime. The driver
+checks grants before image lookup and publication, records directory identities
+in visible labels, and verifies grants, identities and nonrecursive mount options
+on start, restart and resume. Denial during restart may leave the pod stopped.
+
 ## Planning a devcontainer
 
 Use `parseDockerTemplate(json)` from the package root for Docker. The separate
@@ -42,7 +73,7 @@ top-level keys are refused in object key enumeration order before active values
 are validated. Array-index keys come first in ascending numeric order.
 Empty hooks, environment maps, mount lists and empty settings declarations are
 reported as ignored. The planner has no executor and never reads
-the node. Docker template execution is unavailable. A plan grants no authority
+the node. Docker template builds and hook execution are unavailable. A plan grants no authority
 to read a context, build an image, mount a directory or run a hook.
 
 | Input                                                                                                   | Docker plan                                                                                                                                                                                                                                                              |

@@ -1,4 +1,7 @@
 /** Admission callbacks run outside locks and never select a replacement. */
+import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
+import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
+import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
 import { isLocalImage } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
@@ -23,11 +26,12 @@ import {
   type Scope,
 } from './scope.js';
 import { dispatch, option, DockerTransportError } from './transport.js';
-import { structuredRefusal, observeExecutor } from '../invocation-boundary.js';
+import { structuredRefusal, observeExecutor, observeInput } from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 
 interface Options extends Scope {
+  authorizeBinds?: DockerDriverOptions['authorizeBinds'];
   /** Bind a combined total at creation. Omission leaves the pod ineligible for memory updates. */
   memorySwap?: MemorySwap;
   /** Explicit systemd parent for verifiable stopped updates. Omit to inherit daemon placement. */
@@ -93,7 +97,7 @@ function creation(options?: CreationOptions) {
   return { id, entries };
 }
 
-type Methods = {
+type Methods = Pick<DockerDriver, 'createTemplate'> & {
   /** Publish initial metadata atomically. Launch starts only the resulting full ID. Never write the creation token key with setMetadata. */
   [K in 'create' | 'launch']: (image: string, name: string, o?: CreationOptions) => Promise<void>;
 } & {
@@ -104,7 +108,7 @@ function canonical(value: unknown): value is string {
   return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value);
 }
 /** Keep shared fence and replacement error identities for callers using instanceof. */
-function mutation<A extends unknown[]>(name: string, perform: (...args: A) => Promise<void>) {
+function mutation<A extends unknown[], T>(name: string, perform: (...args: A) => Promise<T>) {
   return dockerMutation(
     `docker.${name}`,
     (_boundary, ...args: A) => perform(...args),
@@ -143,6 +147,24 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   check(
     typeof signal === 'string' && ['TERM', 'INT', 'HUP', 'QUIT', 'USR1', 'USR2'].includes(signal),
   );
+  const grants = Object.hasOwn(input, 'authorizeBinds')
+    ? (option(input, 'authorizeBinds') as Options['authorizeBinds'])
+    : undefined;
+  /** Copy only explicit data properties. A grant never supplies an Engine option. */
+  function bindGrants(name: string) {
+    const list = grants ? observeInput(() => grants(name)) : [];
+    check(Array.isArray(list) && !types.isProxy(list));
+    return Array.from({ length: list.length }, (_, i) => {
+      const item = option(list, String(i)),
+        source = option(item, 'source'),
+        target = option(item, 'target');
+      const readonly = Object.hasOwn(item as object, 'readonly') ? option(item, 'readonly') : false;
+      check(
+        typeof source === 'string' && typeof target === 'string' && typeof readonly === 'boolean',
+      );
+      return { source, target, readonly };
+    });
+  }
   const legacy = option(input, 'canStart') as Options['canStart'];
   const identity = Object.hasOwn(input, 'canStartIdentity')
     ? (option(input, 'canStartIdentity') as Options['canStartIdentity'])
@@ -176,7 +198,8 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   async function write(name: string, verb: string, id?: string, extra: object = {}) {
     authorize(name);
     requireAuthority(grant, name, base.dockerd);
-    const request = { ...base, action: 'lifecycle', name, verb, expected: id, ...extra };
+    const binds = verb === 'start' || verb === 'resume' ? { bindGrants: bindGrants(name) } : {};
+    const request = { ...base, ...binds, action: 'lifecycle', name, verb, expected: id, ...extra };
     const result = await dispatch(connection, request);
     // An invalid receipt provides no evidence about whether the write ran.
     if (typeof result === 'object' && result !== null && Object.hasOwn(result, 'phase')) {
@@ -211,8 +234,27 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     }
     throw new DockerTransportError();
   }
-  async function create(image: string, name: string, { id, entries }: ReturnType<typeof creation>) {
+  async function create(
+    image: string,
+    name: string,
+    { id, entries }: ReturnType<typeof creation>,
+    template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
+  ) {
     check(isLocalImage(image));
+    function checkBinds() {
+      if (!template?.mounts.length) return;
+      const approved = bindGrants(name);
+      if (
+        template.mounts.some(
+          (m) =>
+            !approved.some(
+              (g) => g.source === m.source && g.target === m.target && g.readonly === m.readonly,
+            ),
+        )
+      )
+        throw markLibraryError(new DockerUnsupportedError());
+    }
+    checkBinds();
     // Pin the exact image inspected for inherited configuration before
     // dispatching a mutation. The writer repeats the check before POST.
     authorize(name);
@@ -221,6 +263,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     const digest = await dispatch(connection, {
       ...base,
       action: 'image-budget',
+      ...(template ? { template } : {}),
       verb: 'create',
       name,
       image,
@@ -235,8 +278,10 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       throw new RangeError('Docker configuration exceeds the response budget');
     check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
     if (image.startsWith('sha256:')) check(image === digest);
+    checkBinds();
     return write(name, 'create', id, {
       image: digest,
+      ...(template ? { template } : {}),
       argv,
       signal,
       memorySwap,
@@ -269,6 +314,49 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     await admit(name, 'start', id);
   }
   const methods: Methods = {
+    async createTemplate(plan: DockerTemplatePlan, name, o) {
+      check(isDockerTemplate(plan));
+      const target = creation(o);
+      authorize(name);
+      const unsupported = (): never => {
+        throw markLibraryError(new DockerUnsupportedError());
+      };
+      if (plan.source.kind !== 'image') return unsupported();
+      const change = plan.settings?.memoryMax;
+      const memory = change?.action === 'set' ? change.value : undefined;
+      if (
+        memory !== undefined &&
+        (memory < 6 * 1024 ** 2 ||
+          memorySwap === undefined ||
+          memorySwap === 'disabled' ||
+          (typeof memorySwap === 'number' && memorySwap < memory) ||
+          !cgroupParent)
+      )
+        unsupported();
+      // Exact coverage rejects mixed requests before even an image lookup.
+      const result = parseApplyResult(
+        memory === undefined
+          ? {}
+          : {
+              memoryMax: {
+                status: 'configured-only',
+                reason: 'Memory and swap verified on a stopped container',
+              },
+            },
+      );
+      check(result.ok);
+      if (plan.settings && !isApplyResultForRequest(result.value, plan.settings)) unsupported();
+      requireAuthority(grant, name, base.dockerd);
+      await fence(name);
+      const instanceId = await create(plan.source.image, name, target, {
+        memory,
+        env: plan.containerEnv,
+        user: plan.containerUser,
+        init: plan.init,
+        mounts: plan.mounts,
+      });
+      return { instanceId, settings: result.value };
+    },
     async create(image, name, o) {
       await create(image, name, creation(o));
     },
@@ -306,6 +394,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
   };
   return {
     ...scope,
+    createTemplate: mutation('createTemplate', methods.createTemplate),
     create: mutation('create', methods.create),
     launch: mutation('launch', methods.launch),
     start: mutation('start', methods.start),

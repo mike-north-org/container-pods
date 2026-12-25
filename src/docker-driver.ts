@@ -1,4 +1,6 @@
 /** Beta Docker Engine composition. Each writer owns one invocation boundary. */
+import type { DockerTemplatePlan } from './docker/template.js';
+import type { TemplateMount } from './template.js';
 import type { DockerInspectionOptions } from './docker/inspect.js';
 import type { ParsedApplyResult, ParsedApplyRequest } from './settings.js';
 import type {
@@ -57,6 +59,10 @@ export interface DockerDriverOptions extends DockerInspectionOptions {
         /** Prior work has settled or been reconciled. */
         quiescent: boolean;
       };
+  /** Fresh exact bind tuples for creation and subsequent starts. Return an empty
+   * list to deny. Guarantee stable dedicated data sources, trusted contents and
+   * no guest-writable ancestors across all grants for the publication lifetime. */
+  authorizeBinds?: (name: string) => readonly TemplateMount[];
   /** Combined memory and swap bytes, unlimited swap or disabled updates. */
   memorySwap: number | 'unlimited' | 'disabled';
 }
@@ -83,6 +89,20 @@ export interface DockerDriver extends PodDriver {
   readonly kind: 'docker';
   /** Publish immutable creation metadata atomically. Never set the token key later. */
   create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
+  /** Publish a stopped pod from a parser-owned local image plan. Checks authority
+   * then the name fence before node access. Hooks and remote options are deferred.
+   * Only a verified stored memory pair can produce a configured-only outcome.
+   * Use a unique non-secret creation token and never overwrite it. */
+  createTemplate(
+    plan: DockerTemplatePlan,
+    name: string,
+    options?: DockerCreateOptions,
+  ): Promise<{
+    /** Full ID of the verified stopped publication. */
+    readonly instanceId: string;
+    /** Exact outcomes for requested changes, empty when none were requested. */
+    readonly settings: ParsedApplyResult;
+  }>;
   /** Create with immutable keys and start only the resulting publication. */
   launch(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Discard unresolved registrations only by explicit request. */

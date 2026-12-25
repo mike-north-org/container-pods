@@ -36,6 +36,7 @@ it('registers every public mutation when the drivers are constructed', () => {
   createDockerDriver({ ...dockerOptions, memorySwap: 'disabled' });
   expect(mutationBoundaryRegistry.has('docker.exec')).toBe(true);
   for (const method of [
+    'createTemplate',
     'apply',
     'create',
     'launch',
