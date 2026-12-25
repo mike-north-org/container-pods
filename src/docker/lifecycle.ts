@@ -2,7 +2,7 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import { imageSelector } from './image-reference.js';
+import { imageSelector, matchesReportedImage } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -299,7 +299,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       const aliases = option(proof, selector.kind === 'tag' ? 'RepoTags' : 'RepoDigests');
       check(
         Array.isArray(aliases) &&
-          aliases.some((alias) => imageSelector(alias)?.canonical === selector.canonical),
+          aliases.some((alias) => matchesReportedImage(alias, selector.canonical)),
       );
     }
     checkBinds();

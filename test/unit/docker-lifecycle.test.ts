@@ -599,7 +599,11 @@ it('preserves a locked create refusal after successful image budgeting', async (
 /** @see https://github.com/distribution/reference/blob/v0.6.0/regexp.go */
 import { references } from '../support/docker-references.js';
 import { lifecycleOperations } from '../../src/docker/lifecycle-source.js';
-import { classifyImage, imageClassifierSource } from '../../src/docker/image-reference.js';
+import {
+  classifyImage,
+  imageClassifierSource,
+  imageSelector,
+} from '../../src/docker/image-reference.js';
 import { spawnSync as runClassifier } from 'node:child_process';
 import { parseDockerTemplate as parseReference } from '../../src/index.js';
 it('agrees on local image kinds and pins only full IDs before create', async () => {
@@ -614,7 +618,7 @@ it('agrees on local image kinds and pins only full IDs before create', async () 
         String.raw`
 import tempfile, contextlib, fcntl
 vectors=json.load(sys.stdin)
-for ref,expected in vectors: assert image_kind(ref)==expected,ref
+for ref,expected,*_ in vectors: assert image_kind(ref)==expected,ref
 # Supply the node interfaces around the actual lifecycle program. The Engine
 # double records publication even if subsequent verification fails.
 def require(ok):
@@ -649,15 +653,15 @@ request=dict(name='pod',verb='create',entries=[],argv=['sleep'],signal='TERM')
 ` +
         lifecycleOperations +
         String.raw`
-for ref,kind in vectors:
+for ref,kind,*pair in vectors:
     if not kind: continue
     digest='sha256:'+'f'*64
     for mismatch in (False,True):
         held=dispatched=acknowledged=False
         posts,lookups=[],[]
         request['image']=ref
-        alias='tool:dev' if ref=='index.docker.io/tool:dev' else ref
-        image=dict(Id=digest,Config={},RepoTags=[alias],RepoDigests=[ref.replace(':tag@','@')])
+        alias=pair[0] if pair else ref.replace(':tag@','@')
+        image=dict(Id=digest,Config={},RepoTags=[alias],RepoDigests=[alias])
         if mismatch:
             image.update(Id='sha256:'+'abcd'*16,RepoTags=['other:tag'],RepoDigests=['wrong@'+digest])
         # Verify admission separately so a rejected preview cannot mask a
@@ -667,6 +671,7 @@ for ref,kind in vectors:
         except ValueError: assert mismatch,ref
         else: assert not mismatch and evidence['Id']==digest,ref
         assert not posts and len(lookups)==1
+        if pair: assert lookups==[b'/v1.47/images/'+pair[1].encode()+b'/json'],ref
         lookups.clear()
         action='lifecycle'
         result=outcome()
@@ -679,9 +684,10 @@ for ref,kind in vectors:
   );
   expect(python.stderr).toBe('');
   expect(python.status).toBe(0);
-  for (const [ref, kind] of references) {
+  for (const [ref, kind, reported, canonical] of references) {
     if (typeof ref !== 'string') throw Error('fixture');
     expect(classifyImage(ref), ref).toBe(kind);
+    if (canonical) expect(imageSelector(ref)?.canonical, ref).toBe(canonical);
     expect(parseReference(JSON.stringify({ image: ref })).ok, ref).toBe(kind !== null);
     let calls = 0;
     const driver = dockerLifecycle({
@@ -691,8 +697,8 @@ for ref,kind in vectors:
           ++calls === 1
             ? {
                 Id: 'sha256:' + 'f'.repeat(64),
-                RepoTags: [ref === 'index.docker.io/tool:dev' ? 'tool:dev' : ref],
-                RepoDigests: [ref.replace(':tag@', '@')],
+                RepoTags: [reported ?? ref],
+                RepoDigests: [reported ?? ref.replace(':tag@', '@')],
               }
             : { phase: 'verified', id },
         ),

@@ -50,8 +50,9 @@ def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
     kind,canonical=image_selector(ref)
-    if kind=='id': ref=canonical
-    image = read_engine(b'/v1.47/images/'+ref.encode()+b'/json')
+    # Always address the full repository. Familiar names lose the distinction
+    # between a dotted Hub namespace and a registry of the same spelling.
+    image = read_engine(b'/v1.47/images/'+canonical.encode()+b'/json')
     digest = image['Id']
     require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
     # Inspect may silently fall back to an abbreviated ID. Return only
@@ -63,7 +64,7 @@ def create():
         field='RepoTags' if kind=='tag' else 'RepoDigests'
         aliases=image.get(field)
         require(type(aliases) is list)
-        entry=next((a for a in aliases if image_selector(a)==(kind,canonical)),None)
+        entry=next((a for a in aliases if matches_reported_image(a,(kind,canonical))),None)
         require(entry is not None)
         evidence[field]=[entry]
     config = image['Config']

@@ -33,6 +33,18 @@ export function imageSelector(value: unknown) {
   return match[3] ? ({ kind: 'tag', canonical: name + ':' + match[3] } as const) : null;
 }
 
+/** Inspection removes the Hub domain even for a dotted namespace. Recover
+ * that context only for a canonical Hub lookup. An identical display string
+ * can describe a different registry when used as a request. */
+export function matchesReportedImage(alias: unknown, canonical: string): boolean {
+  if (typeof alias !== 'string') return false;
+  return (
+    imageSelector(alias)?.canonical === canonical ||
+    (canonical.startsWith('docker.io/') &&
+      imageSelector('docker.io/' + alias)?.canonical === canonical)
+  );
+}
+
 /** Explicit selector kind, excluding bare names without a tag or digest. */
 export function classifyImage(value: unknown) {
   return imageSelector(value)?.kind ?? null;
@@ -53,6 +65,11 @@ def image_selector(value):
     name=domain+'/'+match[2]
     if match[4]: return ('digest',name+'@'+match[4])
     return ('tag',name+':'+match[3]) if match[3] else None
+
+def matches_reported_image(alias,selected):
+    # Restore the domain lost in Docker Hub's familiar display spelling.
+    return isinstance(alias,str) and (image_selector(alias)==selected or
+        (selected[1].startswith('docker.io/') and image_selector('docker.io/'+alias)==selected))
 
 def image_kind(value):
     selected=image_selector(value)
