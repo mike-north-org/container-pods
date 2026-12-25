@@ -210,12 +210,13 @@ the subpath reports record where those shared types are used.
 
 The shared `PodDriver` accepts `expectedInstanceId` on lifecycle operations,
 but does not expose it on `get`, `exec`, `apply`, `setMetadata`, `samples`,
-`pendingOperations`, or `export`. The internal Docker implementation accepts
+`pendingOperations`, or `export`. The beta `DockerDriver` accepts
 identity options through its shared selection check for lifecycle, lookup,
 pending operations, metadata, settings, and samples. Its archive export and
 import are unsupported because archive completeness cannot be established.
-Command admission uses a previously selected run identity, including its
-instance ID and process lifetime, rather than the shared `GuestExecOptions`.
+Callers can set `DockerExecOptions.expectedInstanceId` to require a specific
+publication before exec admission. Docker checks the full container ID before
+requesting authority and rechecks the selected run under the name lock.
 Bare uses
 its own identity checks and state transactions for lifecycle operations. LXD
 checks identity before lifecycle requests; that check cannot prevent a

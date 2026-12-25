@@ -122,14 +122,14 @@ type ScopedMethods = {
 } & Pick<PodDriver, 'list'>;
 
 /** Pairs preserve arbitrary metadata keys through the compact JSON receipt. */
-function pod(value: unknown, expected?: string): PodInfo {
+function pod(value: unknown, expectedName?: string, expectedId?: string): PodInfo {
   const name = option(value, 'name'),
     instanceId = option(value, 'instanceId'),
     rawStatus = option(value, 'rawStatus'),
     pairs = option(value, 'metadata');
   check(
     isPodName(name) &&
-      (!expected || expected === name) &&
+      (!expectedName || expectedName === name) &&
       typeof instanceId === 'string' &&
       /^[a-f0-9]{64}$/.test(instanceId) &&
       typeof rawStatus === 'string' &&
@@ -147,6 +147,9 @@ function pod(value: unknown, expected?: string): PodInfo {
     );
     metadata[pair[0]] = pair[1];
   }
+  // A valid observation cannot supersede the caller's publication fence.
+  if (expectedId !== undefined && expectedId !== instanceId)
+    throw markLibraryError(new PodReplacedError(expectedId, instanceId));
   const status =
     rawStatus === 'running'
       ? 'running'
@@ -222,7 +225,7 @@ export function dockerScope(input: Scope): ScopedMethods {
     const id = expected(o);
     const result = await run(action, name, undefined, id);
     checkSelection(result, id);
-    return result === null ? undefined : pod(result, name);
+    return result === null ? undefined : pod(result, name, id);
   }
   return {
     kind: 'docker',
@@ -263,9 +266,7 @@ export function dockerScope(input: Scope): ScopedMethods {
           const baseline = await run('creation', name, pairs, id);
           checkSelection(baseline, id);
           if (baseline === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
-          const initial = pod(baseline, name);
-          if (id !== undefined && id !== initial.instanceId)
-            throw markLibraryError(new PodReplacedError(id, initial.instanceId));
+          const initial = pod(baseline, name, id);
           target = id ?? initial.instanceId;
           const count = option(baseline, 'creationCount');
           const raw = option(baseline, 'metadata');
