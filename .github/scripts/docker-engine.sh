@@ -82,3 +82,21 @@ tar -C guest -cf fixture.tar .
 image=$(docker --host "unix://$DOCKER_TEST_SOCKET" import --change 'CMD ["/fixture","ignore"]' --change 'STOPSIGNAL SIGKILL' fixture.tar)
 [[ "$image" =~ ^sha256:[a-f0-9]{64}$ ]]
 echo "DOCKER_TEST_IMAGE=$image" >> "$GITHUB_ENV"
+# A separate image keeps the CLI's guest utilities out of the minimal fixture.
+mkdir -p guest/etc guest/usr/bin guest/root guest/home/dev guest/tmp
+chmod 1777 guest/tmp
+printf 'root:x:0:0::/root:/bin/sh\ndev:x:1000:1000::/home/dev:/bin/sh\n' >guest/etc/passwd
+printf 'root:x:0:\ndev:x:1000:\nextra:x:1001:dev\n' >guest/etc/group
+# Bash reads the global rc file for interactive non-login shells.
+printf '%s\n' 'export PROBE_UID=$UID' 'case $- in *i*) export INTERACTIVE=yes;; esac' 'example() { echo fixture; }' 'export -f example' >guest/etc/bash.bashrc
+printf '%s\n' '. /etc/bash.bashrc' 'export LOGIN=yes PATH=/bin:/shell:/usr/bin PWD=/probed' >guest/etc/profile
+gcc -static -O2 "$GITHUB_WORKSPACE/.github/scripts/docker-hook.c" -o guest/observe
+for tool in bash grep mkdir date uname getent touch printenv sed tr head cut cat ls rm dd basename dirname sort tail wc; do
+  cp "/usr/bin/$tool" guest/usr/bin/
+  ldd "/usr/bin/$tool" | awk '/=> \// {print $3} $1 ~ /^\// {print $1}' | xargs -r cp -L --parents -t guest/
+done
+# Record guest ownership in the archive independently of the runner account.
+tar --owner=0 --group=0 --exclude=./home/dev -C guest -cf hooks.tar .
+tar --owner=1000 --group=1000 -C guest -rf hooks.tar ./home/dev
+hooks=$(docker --host "unix://$DOCKER_TEST_SOCKET" import hooks.tar)
+echo "DOCKER_HOOK_IMAGE=$hooks" >> "$GITHUB_ENV"

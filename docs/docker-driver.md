@@ -27,6 +27,11 @@ update, explicitly reapply the same pair after renewing authority. Only
 
 Exec buffers input and output. Base64 input shares a 4 MiB frame with command
 and control data. Combined output is limited to 3 MiB minus 4096 bytes.
+After upgrade, the Engine can append a late attachment diagnostic to stdout
+even when the process exit is verified. The driver preserves those bytes.
+It cannot distinguish them from guest text. HTTP errors, broken framing,
+detected I/O failures and missing or conflicting exit evidence still prevent
+a definite result. Never treat output as a trusted control signal.
 Descendants holding streams open can cause cutoff even on normal exit.
 `DockerUncertainExecError.untrustedOutput()` returns copies of unverified
 partial bytes that may contain secrets. Avoid logging or persisting them whole.
@@ -47,6 +52,31 @@ plain driver command and signal. Creation disables inherited image health checks
 and requires a private cgroup namespace. The driver verifies both before returning. The driver does not run the container or any
 hook during creation. Remote user, probe and remote environment apply to hooks
 only. Ordinary starts do not run template hooks.
+
+After starting the returned ID, call `driver.runTemplateHooks(plan, name, instanceId)`
+once with the original plan. This explicit call authorizes the declared commands
+again on every invocation. Keep the image, shell startup files, guest accounts
+and run stable. No workspace mount or UID synchronization is inferred.
+Engine exec selects the user and groups. Preparation requires a unique passwd
+entry, accessible absolute home, /bin/cat and procfs. A configured HOME for a
+non-root account must be usable or the account home is selected. Shell probing
+supports sh, bash, dash, ash, ksh and zsh with cat or printenv on PATH.
+Probe commands have a ten-second ceiling and failures stop preparation.
+The configured environment is overlaid with the probe (excluding PWD and
+merging PATH), then remoteEnv. The merge follows the CLI's no-system-change
+branch. Unlike the CLI with a root shell and system changes enabled, it
+reinserts missing container entries, skipping missing /sbin components for
+non-root users. Template variables require portable names. Probe output can
+also carry Bash exported functions.
+
+Hook terminals have 24 rows and 80 columns. Stdin stays attached without
+forwarding caller input. Interactive reads can reach the exec timeout.
+Strings use /bin/sh -c and arrays go directly to terminal exec. Named peers
+run concurrently and results preserve their names and stage order. Exit 130
+allows later stages. Other nonzero exits stop the sequence. A null exit means
+there is no verified status. Check the step's outcome and non-enumerable
+cause for admission failures. Caller callbacks may include private data. Withhold further grants until reconciled. Hook
+output is discarded and the normal buffered exec limits apply.
 
 Only a memoryMax set with explicit system.slice placement, delegated controls
 and a compatible combined total can change settings. Unsupported changes reject
@@ -83,7 +113,7 @@ top-level keys are refused in object key enumeration order before active values
 are validated. Array-index keys come first in ascending numeric order.
 Empty hooks, environment maps, mount lists and empty settings declarations are
 reported as ignored. The planner has no executor and never reads
-the node. Docker template builds and hook execution are unavailable. A plan grants no authority
+the node. Docker template builds are unavailable. A plan grants no authority
 to read a context, build an image, mount a directory or run a hook.
 
 | Input                                                                                                   | Docker plan                                                                                                                                                                                                                                                              |

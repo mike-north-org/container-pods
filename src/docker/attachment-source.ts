@@ -31,13 +31,8 @@ def drain(stream,tty,outputs):
         remaining -= len(data)
         require(remaining>=0)
         outputs[channel].extend(data)
-    # The pinned router uses a background context. After successful task
-    # creation the only non-detach error is wrapped with this diagnostic.
-    # Even a guest imitation or a truncated prefix makes attribution unsafe.
-    diagnostic = b'exec attach failed'
-    for data in outputs:
-        require(diagnostic not in data and
-                not any(data.endswith(diagnostic[:i]) for i in range(1,len(diagnostic))))
+    # The upgraded router shares stdout with guest bytes. Only framing and
+    # transport failures provide attachment evidence independent of payload.
 
 def witness(stream,ident,exec_id,client=None):
     # Chunk boundaries and event boundaries are independent. A stream can

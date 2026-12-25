@@ -4,7 +4,7 @@ import { scopePrelude } from './scope-source.js';
 
 /**
  * Hold the lock through live admission or verified fast exit. Only
- * independent terminal evidence and attributable output yield a guest result.
+ * independent terminal evidence and a structurally valid stream yield a guest result.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @internal
  */
@@ -17,7 +17,7 @@ require(action in ('admission','run'))
 outputs = [bytearray(),bytearray()]
 name = request['name']
 
-def running(selected):
+def running(selected, context=None):
     # The publication ID survives restart. The init process and start timestamp
     # distinguish its runs, and canonical inspect rechecks the immutable labels.
     ident, labels = selected
@@ -28,6 +28,10 @@ def running(selected):
     require(all(state[key] is False for key in ('Dead','Restarting','Paused')))
     pid, stamp = state['Pid'], state['StartedAt']
     require(type(pid) is int and pid>0 and valid(stamp) and not stamp.startswith('0001-'))
+    # Only hook preparation needs image defaults. Ordinary exec never receives them.
+    if context is not None:
+        config = item['Config']
+        context.update(user=config['User'],env=config['Env'] or [])
     return pid, stamp
 
 def replay_start():
@@ -54,7 +58,11 @@ def subscribe(stack, ident, since):
 def start_exec(stack,exec_id):
     client = stack.enter_context(connected())
     stream = stack.enter_context(client.makefile('rb'))
-    body = json.dumps(dict(Detach=False,Tty=request['tty'])).encode()
+    options = dict(Detach=False,Tty=request['tty'])
+    if request.get('verb')=='hook':
+        # Native node-pty defaults in the pinned CLI, in Engine row/column order.
+        options['ConsoleSize'] = [24,80]
+    body = json.dumps(options).encode()
     client.sendall(b'POST /v1.47/exec/'+exec_id.encode()+b'/start HTTP/1.1\r\n'
                    b'Host: localhost\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n'
                    b'Content-Type: application/json\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
@@ -87,8 +95,11 @@ def register(stack,selected,ended):
     subscription,events = subscribe(stack,ident,since)
     require(running(selected)==run)
     body = dict(Cmd=request['argv'],AttachStdout=True,AttachStderr=True,
-                AttachStdin='input' in request,Tty=request['tty'],Env=request['env'],
+                AttachStdin=('input' in request or request.get('verb')=='hook'),Tty=request['tty'],Env=request['env'],
                 WorkingDir=request['cwd'],User=request['user'])
+    if request.get('verb')=='hook':
+        require(body['Tty'] and 'input' not in request)
+        body['ConsoleSize'] = [24,80]
     try:
         created = read_engine(b'/v1.47/containers/'+ident.encode()+b'/exec',
                               b'POST',json.dumps(body).encode(),201)
@@ -168,8 +179,9 @@ try:
     if action=='run':
         with locked(name):
             selected = inventory(name)[name]
-            pid,stamp = running(selected)
-            result = dict(instanceId=selected[0],initPid=pid,startedAt=stamp)
+            result = {}
+            pid,stamp = running(selected,result if request.get('verb')=='hooks' else None)
+            result.update(instanceId=selected[0],initPid=pid,startedAt=stamp)
     else:
         result = admit()
 except Exception:

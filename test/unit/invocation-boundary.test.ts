@@ -37,6 +37,7 @@ it('registers every public mutation when the drivers are constructed', () => {
   expect(mutationBoundaryRegistry.has('docker.exec')).toBe(true);
   for (const method of [
     'createTemplate',
+    'runTemplateHooks',
     'apply',
     'create',
     'launch',

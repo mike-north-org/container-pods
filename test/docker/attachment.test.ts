@@ -41,10 +41,10 @@ assert observe(b'\xff\0',True)==[b'\xff\0',b'']
 for data in (frame(0,b''),frame(3,b'err'),frame(1,b'a')[:-1],b'\1',b'\1\1'+bytes(6)):
     reject(observe,data)
 for ch in (1,2):
-    reject(observe,frame(ch,b'exec att')+frame(ch,b'ach failed'))
-    reject(observe,frame(ch,b'exec atta'))
-reject(observe,b'exec attach failed: broken',True)
-reject(observe,b'exec atta',True)
+    assert observe(frame(ch,b'exec att')+frame(ch,b'ach failed'))[ch-1]==b'exec attach failed'
+    assert observe(frame(ch,b'exec atta'))[ch-1]==b'exec atta'
+assert observe(b'exec attach failed: broken',True)[0]==b'exec attach failed: broken'
+assert observe(b'exec atta',True)[0]==b'exec atta'
 def chunk(data):
     return b'%x\r\n'%len(data)+data+b'\r\n'
 def event(code,action='exec_die',ident='container',key='exec'):
