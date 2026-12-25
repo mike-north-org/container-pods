@@ -64,7 +64,9 @@ A crashed holder can leave the lock
 behind. Remove that lock only after confirming the holder and any in-flight
 node command are gone.
 
-Stopped describes admission, not process drainage. Guest admission records the
+Stopped describes admission, not process drainage. Ordinary removal refuses if
+live processes are observed or drainage cannot be established; force removal
+does not require a drained workspace. Guest admission records the
 PID, process group and start time; a matching PID and start time identifies the
 recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
 `/proc/<pid>/task/<tid>/status` and `cwd`. macOS reads start time with `ps` and

@@ -142,9 +142,12 @@ See [LXD](docs/lxd-driver.md), [bare drivers](docs/bare-drivers.md),
 [templates](docs/templates.md), [settings](docs/settings.md),
 [readers](docs/readers.md), [process launcher](docs/process-launcher.md),
 [node runtime](docs/node-runtime.md), [conformance](docs/conformance.md), and
-[development and release](docs/overview.md). Post-launch process
-control ([#8](https://github.com/mike-north-org/container-pods/issues/8)) and
-devcontainer templates on bare hosts are not supported.
+[development and release](docs/overview.md).
+
+## What is not supported yet
+
+Post-launch process control ([#8](https://github.com/mike-north-org/container-pods/issues/8))
+and devcontainer templates on bare hosts are not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 [MIT License](LICENSE).
