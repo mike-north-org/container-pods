@@ -65,12 +65,12 @@ def write_exclusive(path, data):
         os.unlink(path)
         raise
 
-def read_state(place):
+def read_state(place, workspace=None):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
         raise FileNotFoundError('Bare pod does not exist: ' + name)
     directory(place)
-    directory(os.path.join(place, 'workspace'))
+    directory(os.path.join(place, 'workspace') if workspace is None else workspace)
     data = json.loads(read_private(os.path.join(place, 'state.json')))
     if (not isinstance(data, dict)
         or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId', 'processes'}
@@ -133,8 +133,8 @@ def recorded_processes(state):
             os.kill(pid, 0)
         except ProcessLookupError:
             continue
-        except PermissionError:
-            return None
+        except PermissionError as error:
+            raise ValueError('Cannot inspect pid ' + str(pid) + ' with kill: errno ' + str(error.errno)) from error
         try:
             if platform == 'linux' and linux_process_status(pid)[1] == 'Z':
                 tasks = os.listdir('/proc/' + str(pid) + '/task')
@@ -142,14 +142,14 @@ def recorded_processes(state):
                     continue
             if process_start(pid) == item['start']:
                 live.add(pid)
-        except (OSError, ValueError):
+        except (OSError, ValueError) as error:
             try:
                 os.kill(pid, 0)
             except ProcessLookupError:
                 continue
-            except PermissionError:
-                return None
-            return None
+            except PermissionError as permission:
+                raise ValueError('Cannot inspect pid ' + str(pid) + ' with kill: errno ' + str(permission.errno)) from permission
+            raise ValueError('Cannot inspect pid ' + str(pid) + ' start or task state: errno ' + str(getattr(error, 'errno', 'invalid'))) from error
     return live
 
 def linux_process_status(pid, task=None):
@@ -165,45 +165,54 @@ def linux_process_status(pid, task=None):
 
 def linux_workspace_processes(workspace):
     """Observe workspace working directories visible in the process filesystem."""
+    import errno
     live = set()
     base = os.path.realpath(workspace)
-    for name in os.listdir('/proc'):
+    try:
+        processes = os.listdir('/proc')
+    except OSError as error:
+        raise ValueError('Cannot inspect /proc: errno ' + str(error.errno)) from error
+    for name in processes:
         if not name.isdigit():
             continue
         try:
-            uid, state = linux_process_status(int(name))
-            if uid != os.geteuid():
-                continue
-            if state == 'Z':
-                tasks = os.listdir('/proc/' + name + '/task')
-                for task in tasks:
-                    if not task.isdigit():
-                        continue
-                    _, task_state = linux_process_status(int(name), int(task))
-                    if task_state == 'Z':
-                        continue
-                    target = os.readlink('/proc/' + name + '/task/' + task + '/cwd')
-                    if target == base or target.startswith(base + '/'):
-                        live.add(int(name))
-                continue
-            target = os.readlink('/proc/' + name + '/cwd')
+            tasks = os.listdir('/proc/' + name + '/task')
         except FileNotFoundError:
-            if not os.path.exists('/proc/' + name):
+            continue
+        except (OSError, ValueError, UnicodeError) as error:
+            if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ESRCH):
                 continue
-            return None
-        except (OSError, ValueError, UnicodeError):
-            return None
-        if target == base or target.startswith(base + '/'):
-            live.add(int(name))
+            raise ValueError('Cannot inspect /proc/' + name + '/task: errno ' + str(getattr(error, 'errno', 'invalid'))) from error
+        for task in tasks:
+            if not task.isdigit():
+                continue
+            path = '/proc/' + name + '/task/' + task + '/status'
+            try:
+                uid, state = linux_process_status(int(name), int(task))
+                if uid != os.geteuid() or state == 'Z':
+                    continue
+                path = '/proc/' + name + '/task/' + task + '/cwd'
+                target = os.readlink(path)
+            except (FileNotFoundError, ProcessLookupError):
+                continue
+            except (OSError, ValueError, UnicodeError) as error:
+                if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ESRCH):
+                    continue
+                raise ValueError('Cannot inspect ' + path + ': errno ' + str(getattr(error, 'errno', 'invalid'))) from error
+            if target == base or target.startswith(base + '/'):
+                live.add(int(name))
     return live
 
 def macos_workspace_processes(workspace):
     """Read lsof's process fields for working directories under the workspace."""
     import subprocess
-    result = subprocess.run(['/usr/sbin/lsof', '+w', '-a', '-u', str(os.geteuid()), '-d', 'cwd', '-Fpn', '+D', workspace],
-                            capture_output=True, text=True)
+    try:
+        result = subprocess.run(['/usr/sbin/lsof', '+w', '-a', '-u', str(os.geteuid()), '-d', 'cwd', '-Fpn', '+D', workspace],
+                                capture_output=True, text=True)
+    except OSError as error:
+        raise ValueError('Cannot run /usr/sbin/lsof: errno ' + str(error.errno)) from error
     if result.returncode not in (0, 1) or result.stderr:
-        return None
+        raise ValueError('Cannot complete /usr/sbin/lsof scan: exit ' + str(result.returncode))
     live = set()
     pid = None
     field = None
@@ -232,14 +241,16 @@ def observe_drain(state, workspace=None):
             workspace = os.path.join(pod, 'workspace')
         try:
             observed = linux_workspace_processes(workspace) if platform == 'linux' else macos_workspace_processes(workspace)
-        except (OSError, ValueError):
-            observed = None
+        except (OSError, ValueError) as error:
+            return {'status': 'undetermined', 'reason': str(error)}
         if recorded is None or observed is None:
             return {'status': 'undetermined', 'reason': 'Process inspection unavailable or incomplete'}
         pids = sorted(recorded | observed)
         return {'status': 'not-drained', 'pids': pids} if pids else {'status': 'drained'}
-    except (OSError, ValueError):
-        return {'status': 'undetermined', 'reason': 'Process inspection failed'}
+    except OSError as error:
+        return {'status': 'undetermined', 'reason': 'Process inspection failed: errno ' + str(error.errno)}
+    except ValueError as error:
+        return {'status': 'undetermined', 'reason': str(error)}
 
 def acquire_lock():
     """Claim the pod on the node, even when the caller loses its connection."""
@@ -430,16 +441,29 @@ def recover_retired():
             if saved is not None:
                 if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
                     raise ValueError('Invalid retired identity')
+                recheck_retired(retired, token)
+                erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
             elif entry(pod) is not None:
                 current = os.lstat(pod)
                 if identity != [current.st_dev, current.st_ino]:
                     raise ValueError('Invalid pending retirement identity')
+                recheck_retired(pod, token)
                 os.rename(pod, retired)
+                erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
             os.unlink(receipt)
         except (OSError, ValueError, TypeError) as error:
             raise JournalError() from error
+
+def recheck_retired(place, token):
+    """Require a fresh drain observation before deleting surviving workspace data."""
+    workspace = os.path.join(place, '.quarantine-' + token)
+    if entry(workspace) is None:
+        return
+    state = read_state(place, workspace)
+    if observe_drain(state, workspace)['status'] != 'drained':
+        raise JournalError()
 
 def recover_quarantine():
     """Restore an interrupted removal only when the recorded workspace identity matches."""
@@ -465,6 +489,7 @@ def recover_quarantine():
                 raise ValueError('Unexpected workspace during deletion')
             if saved is not None and [saved.st_dev, saved.st_ino] != record['identity']:
                 raise ValueError('Invalid quarantine identity')
+            recheck_retired(pod, token)
             retire_pod(token)
             return
         if saved is not None:
@@ -490,6 +515,7 @@ def retire_pod(token):
     write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino]).encode('ascii'))
     os.rename(temporary, receipt)
     os.rename(pod, retired)
+    erase(os.path.join(retired, '.quarantine-' + token))
     erase(retired)
     os.unlink(receipt)
 
