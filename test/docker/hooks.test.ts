@@ -2,13 +2,14 @@
  * @see https://github.com/devcontainers/cli/blob/v0.93.0/src/spec-common/injectHeadless.ts
  */
 import { it, expect } from 'vitest';
-import { execFileSync } from 'node:child_process';
-import { mkdtemp, writeFile, rm } from 'node:fs/promises';
+import { inject, frameOf } from '../support/docker-injection.js';
+import { spawnSync } from 'node:child_process';
+import { mkdtemp, readFile, writeFile, rm } from 'node:fs/promises';
 import { createDockerDriver, createLocalExec, parseDockerTemplate } from 'container-pods';
 
 it.skipIf(process.platform !== 'linux')(
   'matches the pinned CLI without workspace mounting or UID synchronization',
-  { timeout: 120000 },
+  { timeout: 220000 },
   async () => {
     const {
       DOCKER_TEST_SOCKET: socket,
@@ -18,8 +19,24 @@ it.skipIf(process.platform !== 'linux')(
     } = process.env;
     if (process.env.GITHUB_ACTIONS !== 'true' || !socket || !image || !python || !daemonId)
       throw Error('Hosted Engine required');
+    const local = createLocalExec();
     const driver = createDockerDriver({
-      exec: createLocalExec(),
+      // A PTY can still look idle when stdin isn't attached. Require independent
+      // evidence from the Engine registration in addition to the guest poll.
+      exec: (request) => {
+        const frame = frameOf(request) as { action: string; tty?: boolean };
+        if (frame.action !== 'admission' || !frame.tty) return local(request);
+        const anchor = "    require(registration['OpenStdin'] is body['AttachStdin'])";
+        return local({
+          ...request,
+          args: inject(request, 'hook terminal input', (source) =>
+            source.replace(
+              anchor,
+              "    __hit__(); require(registration['OpenStdin'] is True)\n" + anchor,
+            ),
+          ),
+        });
+      },
       socket,
       python,
       daemonId,
@@ -36,82 +53,119 @@ it.skipIf(process.platform !== 'linux')(
     });
     const dir = await mkdtemp('/run/pod-private/hooks-');
     try {
-      for (const [i, userEnvProbe] of [
+      // The CLI exposes this choice to embedders but hardcodes it in the binary.
+      // Change only that switch in a private copy, leaving the reference merge intact.
+      const bundle = await readFile(
+        String(process.env.NODE_PATH?.split(':')[0]) +
+          '/@devcontainers/cli/dist/spec-node/devContainersSpecCLI.js',
+        'utf8',
+      );
+      const toggle = 'allowSystemConfigChange:!0';
+      expect(bundle.split(toggle)).toHaveLength(2);
+      const reference = dir + '/reference.cjs';
+      await writeFile(reference, bundle.replace(toggle, 'allowSystemConfigChange:!1'));
+      const file = dir + '/devcontainer.json';
+      for (const [i, mode] of [
         'loginInteractiveShell',
         'loginShell',
         'interactiveShell',
         'none',
+        'override',
+        'interrupt',
+        'failure',
       ].entries()) {
-        const name = 'hook' + String(i);
+        const root = i === 0;
+        const failure = mode === 'failure';
+        const interrupt = mode === 'interrupt';
         const config = {
           image,
           updateRemoteUserUID: false,
-          remoteUser: i === 0 ? 'root' : 'dev',
-          userEnvProbe,
-          containerEnv: { PATH: '/extra:/sbin:/bin:/usr/bin', PWD: '/configured' },
-          remoteEnv: i === 2 ? { PATH: '/override:/bin:/usr/bin' } : {},
+          containerUser: i === 1 ? 'dev' : 'root',
+          ...(i === 1 ? {} : { remoteUser: root ? 'root' : 'dev' }),
+          userEnvProbe: i < 4 ? mode : i === 4 ? 'loginShell' : 'none',
+          containerEnv: {
+            SHELL: '/usr/bin/bash',
+            PATH: '/bin:/extra:/sbin:/usr/bin',
+            PWD: '/configured',
+          },
+          remoteEnv: i === 4 ? { PATH: '/override:/bin:/usr/bin' } : {},
           onCreateCommand: ['/observe', 'literal $HOME'],
-          postCreateCommand:
-            'test -t 1 && id -u >> observation && pwd >> observation && echo "$PATH" >> observation || exit 9',
+          updateContentCommand: 'echo update >> observation',
+          postCreateCommand: failure
+            ? { bad: 'exit 7', peer: 'sleep 1 && echo peer >> observation' }
+            : 'pwd >> observation' + (interrupt ? '; exit 130' : ''),
           postStartCommand: ['/bin/sh', '-c', 'echo "$1" >> observation', 'sh', '$literal'],
+          postAttachCommand: 'echo attached >> observation',
         };
         const parsed = parseDockerTemplate(JSON.stringify(config));
         if (!parsed.ok) throw Error('invalid fixture');
-        const { instanceId } = await driver.createTemplate(parsed.value, name);
-        const fence = { expectedInstanceId: instanceId };
-        try {
-          await driver.start(name, fence);
-          const results = await driver.runTemplateHooks(parsed.value, name, instanceId);
-          expect(results.map((x) => x.exitCode)).toEqual([0, 0, 0]);
-          const home = i === 0 ? '/root' : '/home/dev';
-          const read = async () =>
-            (await driver.exec(name, ['/bin/cat', home + '/observation'], fence)).stdout;
-          const before = await read();
-          const expectedPath =
-            i === 2
-              ? '/override:/bin:/usr/bin'
-              : (i < 2 ? '/shell:' : '') + config.containerEnv.PATH;
-          expect(before.split('\n')[0]).toBe(
-            [
-              i === 0 ? '0:0' : '1000:1000',
-              expectedPath,
-              i < 2 ? 'login' : '-',
+        await writeFile(file, JSON.stringify(config));
+        const traces: string[] = [];
+        for (const implementation of ['driver', 'cli']) {
+          const name = implementation + String(i);
+          const { instanceId } = await driver.createTemplate(parsed.value, name);
+          const fence = { expectedInstanceId: instanceId };
+          try {
+            await driver.start(name, fence);
+            if (implementation === 'driver') {
+              await expect(
+                driver.runTemplateHooks(parsed.value, name, 'a'.repeat(64)),
+              ).rejects.toMatchObject({ outcome: 'not-applied' });
+              const steps = await driver.runTemplateHooks(parsed.value, name, instanceId);
+              if (failure)
+                expect(steps.slice(2)).toEqual([
+                  { hook: 'postCreateCommand', member: 'bad', exitCode: 7 },
+                  { hook: 'postCreateCommand', member: 'peer', exitCode: 0 },
+                ]);
+              else expect(steps.map((x) => x.exitCode)).toEqual([0, 0, interrupt ? 130 : 0, 0, 0]);
+            } else {
+              const result = spawnSync(
+                process.execPath,
+                [reference, 'run-user-commands', '--container-id', instanceId, '--config', file],
+                {
+                  env: { ...process.env, DOCKER_HOST: 'unix://' + socket },
+                  timeout: 25000,
+                  encoding: 'utf8',
+                },
+              );
+              expect(result.status, result.stderr).toBe(failure ? 1 : 0);
+              if (failure)
+                expect(result.stdout + result.stderr).toContain('bad of postCreateCommand');
+            }
+            const home = root ? '/root' : '/home/dev';
+            const trace = (await driver.exec(name, ['/bin/cat', home + '/observation'], fence))
+              .stdout;
+            traces.push(trace);
+            const [first, ...later] = trace.trimEnd().split('\n');
+            const fields = first?.split('|') ?? [];
+            const login = i < 2 || i === 4,
+              interactive = i === 0 || i === 2;
+            expect(fields.slice(0, 9)).toEqual([
+              root ? '0:0' : '1000:1000',
+              i === 4
+                ? '/override:/bin:/usr/bin'
+                : login
+                  ? root
+                    ? '/bin:/extra:/sbin:/shell:/usr/bin'
+                    : '/bin:/extra:/shell:/usr/bin'
+                  : config.containerEnv.PATH,
+              login ? 'yes' : '-',
+              interactive ? 'yes' : '-',
+              login || interactive ? (root ? '0' : '1000') : '-',
               '/configured',
               'literal $HOME',
-            ].join('|'),
-          );
-          expect(before).toContain(home + '\n');
-          expect(before).toContain('$literal');
-          const file = dir + '/devcontainer.json';
-          await writeFile(file, JSON.stringify(config));
-          execFileSync(
-            'devcontainer',
-            ['run-user-commands', '--container-id', instanceId, '--config', file],
-            { env: { ...process.env, DOCKER_HOST: 'unix://' + socket }, timeout: 20000 },
-          );
-          expect(await read()).toBe(before + before);
-          await expect(
-            driver.runTemplateHooks(parsed.value, name, 'a'.repeat(64)),
-          ).rejects.toMatchObject({ outcome: 'not-applied' });
-          expect(await read()).toBe(before + before);
-          const failure = parseDockerTemplate(
-            JSON.stringify({
-              image,
-              remoteUser: config.remoteUser,
-              userEnvProbe: 'none',
-              postCreateCommand: { bad: 'exit 7', peer: 'exit 0' },
-              postStartCommand: 'echo forbidden >> observation',
-            }),
-          );
-          if (!failure.ok) throw Error('invalid failure fixture');
-          expect(await driver.runTemplateHooks(failure.value, name, instanceId)).toEqual([
-            { hook: 'postCreateCommand', member: 'bad', exitCode: 7 },
-            { hook: 'postCreateCommand', member: 'peer', exitCode: 0 },
-          ]);
-          expect(await read()).toBe(before + before);
-        } finally {
-          await driver.forceRemove(name, fence);
+              '24x80',
+              login || interactive ? '1' : '0',
+            ]);
+            if (!root) expect(fields[9]?.split(',')).toContain('1001');
+            expect(later).toEqual(
+              failure ? ['update', 'peer'] : ['update', home, '$literal', 'attached'],
+            );
+          } finally {
+            await driver.forceRemove(name, fence);
+          }
         }
+        expect(traces[1]).toBe(traces[0]);
       }
     } finally {
       await rm(dir, { recursive: true, force: true });
