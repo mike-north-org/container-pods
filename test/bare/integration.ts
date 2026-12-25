@@ -325,6 +325,72 @@ export function runBareIntegration(
       expect(await driver.get('work')).toBeUndefined();
     });
 
+    it('force removes a pending quarantine when recovery cannot scan', async () => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '            os.replace(next_marker, marker)',
+                  '            os.replace(next_marker, marker)\n            os._exit(9)',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      const unavailable = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            injectBareSource(
+              request,
+              'def observe_drain(state, workspace=None):',
+              "def observe_drain(state, workspace=None):\n    return {'status': 'undetermined', 'reason': 'injected'}\n\ndef unused_observe_drain(state, workspace=None):",
+            ),
+          ),
+      });
+      await expect(unavailable.get('work')).rejects.toBeDefined();
+      await expect(
+        unavailable.forceRemove('work', { expectedInstanceId: 'different' }),
+      ).rejects.toBeInstanceOf(PodReplacedError);
+      await unavailable.forceRemove('work', { expectedInstanceId: id });
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it('does not discard a retirement receipt when the expected incarnation cannot be verified', async () => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      const interrupted = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) =>
+          exec(
+            request.args?.[5] === 'remove'
+              ? injectBareSource(
+                  request,
+                  '    os.unlink(receipt)\n\ndef report_control_error',
+                  '    os._exit(9)\n    os.unlink(receipt)\n\ndef report_control_error',
+                )
+              : request,
+          ),
+      });
+      await expect(interrupted.remove('work')).rejects.toBeDefined();
+      await rm(join(root, '.container-pods-work.lock'));
+      await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
+    });
+
     it('recovers a retired slot after its internal journal is deleted', async () => {
       await driver.create(image, 'work');
       const interrupted = create({
@@ -351,6 +417,8 @@ export function runBareIntegration(
 
     it('does not resume retired deletion under a newly entered process', async () => {
       await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
       const interrupted = create({
         python,
         root,
@@ -384,6 +452,11 @@ export function runBareIntegration(
         await once(child.stdout, 'data');
         await expect(driver.get('work')).rejects.toBeDefined();
         await access(join(slot, workspace));
+        await expect(
+          driver.forceRemove('work', { expectedInstanceId: 'different' }),
+        ).rejects.toBeInstanceOf(PodReplacedError);
+        await access(join(slot, workspace));
+        await driver.forceRemove('work', { expectedInstanceId: id });
       } finally {
         child.kill();
         await once(child, 'exit');
@@ -1858,9 +1931,9 @@ raise SystemExit(42)
             request.args?.[5] === 'export'
               ? injectBareSource(
                   request,
-                  'def clean_stage():',
+                  'def clean_stage(force=False, expected=None):',
                   [
-                    'def clean_stage():',
+                    'def clean_stage(force=False, expected=None):',
                     '    if entry(journal) is not None:',
                     '        raise OSError("injected cleanup failure")',
                   ].join('\n'),

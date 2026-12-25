@@ -410,12 +410,12 @@ def owned_stage(expected=None):
     except (OSError, ValueError, TypeError) as error:
         raise JournalError() from error
 
-def clean_stage():
+def clean_stage(force=False, expected=None):
     """Recover only the verified payload and its reserved control entries."""
-    recover_retired()
-    recover_quarantine()
+    completed = recover_retired(force, expected)
+    completed = recover_quarantine(force, expected) or completed
     if entry(journal) is None:
-        return
+        return completed
     stage, payload, kind, proof = owned_stage()
     if proof is not None:
         if kind != 'export':
@@ -430,10 +430,12 @@ def clean_stage():
             write_exclusive(marker, proof.encode('ascii'))
             raise
     os.unlink(journal)
+    return completed
 
-def recover_retired():
+def recover_retired(force=False, expected=None):
     """Finish deletion of retired slots in this pod's reserved namespace."""
     reserved = prefix + 'retired-'
+    completed = False
     for candidate in os.listdir(root):
         if not candidate.startswith(reserved) or not candidate.endswith('.receipt'):
             continue
@@ -451,20 +453,40 @@ def recover_retired():
             if saved is not None:
                 if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
                     raise ValueError('Invalid retired identity')
-                recheck_retired(retired, token)
+                if force:
+                    check_recovery_identity(retired, token, expected)
+                else:
+                    recheck_retired(retired, token)
                 erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
             elif entry(pod) is not None:
                 current = os.lstat(pod)
                 if identity != [current.st_dev, current.st_ino]:
                     raise ValueError('Invalid pending retirement identity')
-                recheck_retired(pod, token)
+                if force:
+                    check_recovery_identity(pod, token, expected)
+                else:
+                    recheck_retired(pod, token)
                 os.rename(pod, retired)
                 erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
+            elif force and expected is not None:
+                raise ValueError('Cannot verify retired incarnation')
             os.unlink(receipt)
+            completed = True
         except (OSError, ValueError, TypeError) as error:
             raise JournalError() from error
+    return completed
+
+def check_recovery_identity(place, token, expected):
+    """Fence explicit recovery against a different or unverifiable incarnation."""
+    if expected is None:
+        return
+    workspace = os.path.join(place, '.quarantine-' + token)
+    actual = read_state(place, workspace).get('instanceId')
+    if actual != expected:
+        print('replaced:' + json.dumps([expected, actual]), flush=True)
+        sys.exit(2)
 
 def recheck_retired(place, token):
     """Require a fresh drain observation before deleting surviving workspace data."""
@@ -475,7 +497,7 @@ def recheck_retired(place, token):
     if observe_drain(state, workspace)['status'] != 'drained':
         raise JournalError()
 
-def recover_quarantine():
+def recover_quarantine(force=False, expected=None):
     """Restore an interrupted removal only when the recorded workspace identity matches."""
     marker = os.path.join(pod, '.remove-journal')
     if entry(marker) is None:
@@ -499,9 +521,12 @@ def recover_quarantine():
                 raise ValueError('Unexpected workspace during deletion')
             if saved is not None and [saved.st_dev, saved.st_ino] != record['identity']:
                 raise ValueError('Invalid quarantine identity')
-            recheck_retired(pod, token)
+            if force:
+                check_recovery_identity(pod, token, expected)
+            else:
+                recheck_retired(pod, token)
             retire_pod(token)
-            return
+            return True
         if saved is not None:
             if entry(workspace) is not None or [saved.st_dev, saved.st_ino] != record['identity']:
                 raise ValueError('Invalid quarantine identity')
@@ -978,7 +1003,11 @@ def run_management():
     retained = False
     try:
         if not continuation:
-            clean_stage()
+            force = operation == 'remove' and operands and operands[-1] == 'force'
+            expected = operands[0][len('expected:'):] if force and operands[0].startswith('expected:') else None
+            completed = clean_stage(force, expected)
+            if force and completed:
+                return
         retained = manage()
     finally:
         if not retained:

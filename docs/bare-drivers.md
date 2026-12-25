@@ -67,9 +67,9 @@ node command are gone.
 Stopped describes admission, not process drainage. Guest admission records the
 PID, process group and start time; a matching PID and start time identifies the
 recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
-`/proc/*/cwd`. macOS reads start time with `ps` and scans working directories
-with `lsof`. An inaccessible process, unavailable tool or failed scan leaves
-the observation undetermined. Working-directory scans cover processes owned by
+`/proc/<pid>/task/<tid>/status` and `cwd`. macOS reads start time with `ps` and
+scans working directories with `lsof`. A failed scan or an unavailable recorded
+identity leaves the observation undetermined. Working-directory scans cover processes owned by
 the current user whose working directories the caller can inspect; other users'
 processes and same-user processes denied by the kernel are outside that scope.
 The observation counts denied cwd checks in `uninspectable`. Recorded guest
