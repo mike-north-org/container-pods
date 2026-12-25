@@ -1,7 +1,7 @@
 # container-pods
 
 container-pods helps developers building workspace platforms create and run
-**pods**: development workspaces in LXD containers or directories on bare
+**pods**: development workspaces in LXD containers, Docker Engine containers (beta), or directories on bare
 macOS and Linux hosts. Your program chooses where pods run and what resources
 they receive; the library provides the operations and observations. Bare pods
 run with the host user's access and provide no isolation or resource limits.
@@ -148,3 +148,39 @@ devcontainer templates on bare hosts are not supported.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 [MIT License](LICENSE).
+
+## Docker Engine (beta)
+
+Use `inspectDockerNode` and `createDockerDriver` from `container-pods`. Support covers
+rootful Linux Engine with cgroup v2. Docker Desktop is unverified. Hosted tests
+exercise classic and containerd image stores. Exec requires the audited Engine
+29.10.1 build. The node needs Python 3.10+, a direct trusted Unix socket and
+permission to verify the root daemon through procfs.
+
+Pass the probe your `exec`, absolute `python`, `socket` and `stateDirectory` paths
+and `timeoutMs` per helper. Verify the observed Engine ID before using it as
+`daemonId`. Supply the trusted `dockerd` path, a namespace, an existing private
+0700 state directory under protected ancestors, a local image at creation,
+`command` (argv or `'image'`), `stopSignal`, restart grace `timeoutSeconds`,
+`memorySwap`, a `canStart` fence and a synchronous `authorize` callback.
+Keep the socket, directory identity and locks stable. Grant local, exclusive,
+quiescent control only after reconciling previous operations. Pending checks
+alone cannot establish quiescence. Each container runs the chosen command as PID 1.
+
+- Pass a unique non-secret token in create or launch metadata. Creation keys are
+  immutable and visible in labels. Never write the token with `setMetadata`.
+  After failure use `resolveCreation` and guard subsequent calls with the full
+  `expectedInstanceId`. List observes rows separately and rejects oversized
+  inventory (4 MiB) without returning partial rows.
+- Capabilities are pause and memory-cap. Only setting `memoryMax` can write.
+  Choose `memorySwap` as combined bytes, `'unlimited'` or `'disabled'`. Updates
+  require explicit `cgroupParent: 'system.slice'` and delegated controls.
+  After ambiguity, establish quiescence and renew authority before reapplying
+  the same pair to the same ID. This is a new write. Only `enforced` confirms
+  both Engine and live limits. Zero-write outcome labels are best effort under
+  forbidden outside changes.
+- Exec returns Engine-delivered bytes. Background writers holding output open
+  more than two seconds after exit may cause lost bytes despite normal status.
+  Withhold start, restart and resume grants after uncertain exec until reconciled.
+- No archive import/export, IP pinning, TUN, runtime tmpfs or Docker template
+  launch. CPU weight, nice and memory clear are unsupported.

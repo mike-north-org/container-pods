@@ -64,7 +64,7 @@ try {
     .map((entry, index) => `import * as entry${index} from '${entry}';`)
     .join('\n');
   const named =
-    "import { createLocalExec, LxdWrongInstanceTypeError } from 'container-pods';\nimport { podDriverConformance } from 'container-pods/conformance';\nimport { parseProcStat, parseMacosCpuTicks, readMacosNode } from 'container-pods/readers';\nimport { launchSystemdProcess } from 'container-pods/process';\n";
+    "import { createDockerDriver, inspectDockerNode, createLocalExec, LxdWrongInstanceTypeError } from 'container-pods';\nimport { podDriverConformance } from 'container-pods/conformance';\nimport { parseProcStat, parseMacosCpuTicks, readMacosNode } from 'container-pods/readers';\nimport { launchSystemdProcess } from 'container-pods/process';\n";
   writeFileSync(join(temp, 'consumer.mjs'), `${named}\n${source}`);
   run(process.execPath, ['consumer.mjs']);
 

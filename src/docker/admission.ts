@@ -43,7 +43,8 @@ interface Run {
   initPid: number;
   startedAt: string;
 }
-interface Settings extends GuestExecOptions {
+/** Docker guest options, including an optional publication fence. @beta */
+export interface DockerExecOptions extends GuestExecOptions, PodIdentityOptions {
   /** Raw merged terminal output for hooks without piped input. */
   tty?: boolean;
   /** Linux user or UID with optional group or GID. */
@@ -77,7 +78,7 @@ export async function dockerRun(input: Scope, name: string, o?: PodIdentityOptio
 }
 
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
-function options(value: Settings) {
+function options(value: DockerExecOptions) {
   const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);
   const stdin = get('stdin'),
     raw = get('env'),
@@ -134,7 +135,7 @@ function bytes(value: unknown) {
   return data.toString('base64') === value ? data : undefined;
 }
 
-/** Partial output can include daemon diagnostics and is never a guest result. @internal */
+/** Partial output can include daemon diagnostics and is never a guest result. @beta */
 export class UncertainExec extends Error {
   // Private storage keeps captured bytes out of default inspection and serialization.
   readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
@@ -194,26 +195,41 @@ export class UncertainExec extends Error {
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @internal
  */
-export function dockerAdmission(input: Scope) {
+export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 'admission') {
   const { base, connection, authorize } = bindScope(input);
   return dockerMutation(
-    'docker.admission',
+    `docker.${operation}`,
     async (
       _boundary,
       name: string,
-      selected: Run,
+      selected: Run | undefined,
       command: readonly string[],
-      settings: Settings = {},
+      settings: DockerExecOptions = {},
     ) => {
       let result: unknown, run: Run, tty: boolean;
       const checkpoint = mutationCheckpoint();
       let publication: string | undefined;
       try {
         if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
-        run = selection(selected);
-        publication = run.instanceId;
         const argv = snapshot(command);
         const io = options(settings);
+        // Snapshot guest input before the first await. Both calls use the
+        // same bound endpoint and the helper rechecks the run under lock.
+        if (operation === 'exec') {
+          const id = expectedId(settings);
+          const observed = await dispatch(connection, {
+            ...base,
+            name,
+            action: 'run',
+            expected: id,
+          });
+          checkSelection(observed, id);
+          run = selection(observed);
+        } else {
+          if (!selected) throw TypeError('Missing Docker run');
+          run = selection(selected);
+        }
+        publication = run.instanceId;
         tty = io.tty;
         requireAuthority(authorize, name, base.dockerd);
         result = await dispatch(connection, {

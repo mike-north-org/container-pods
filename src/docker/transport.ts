@@ -25,7 +25,7 @@ export interface DockerConnection {
   readonly timeoutMs: number;
 }
 
-/** The executor did not supply an attributable, complete control receipt. @internal */
+/** The executor did not supply an attributable, complete control receipt. @beta */
 export class DockerTransportError extends Error {
   constructor() {
     super('Docker node transport failed or returned an invalid receipt');
@@ -251,7 +251,8 @@ export async function dispatch(
   } catch (cause) {
     if (
       executorRejections.some((error) => Object.is(cause, error)) &&
-      (((request.action === 'identity' ||
+      (((request.action === 'run' ||
+        request.action === 'identity' ||
         request.action === 'image-budget' ||
         request.action === 'creation') &&
         mutationInProgress()) ||

@@ -90,7 +90,7 @@ export function metadataPairs(entries: unknown): [string, string][] {
   });
 }
 
-/** The complete namespace cannot fit in one bounded Engine or helper response. @internal */
+/** The complete namespace cannot fit in one bounded Engine or helper response. @beta */
 export class DockerInventoryLimitError extends Error {
   constructor() {
     super('Docker inventory exceeds the response limit');
@@ -158,9 +158,9 @@ function pod(value: unknown, expected?: string): PodInfo {
   return { name, instanceId, creationInstanceId: instanceId, rawStatus, status, metadata };
 }
 
-/** No current authority or node proof permits this operation. @internal */
+/** No current authority or node proof permits this operation. @beta */
 export class DockerUnsupportedError extends Error {}
-/** Publication may have completed. Observe and reconcile before granting another write. @internal */
+/** Publication may have completed. Observe and reconcile before granting another write. @beta */
 export class DockerIndeterminateError extends Error {}
 /** Require a fresh synchronous decision after any asynchronous admission. @internal */
 export function requireAuthority(authorize: Scope['authorize'], name: string, dockerd?: string) {

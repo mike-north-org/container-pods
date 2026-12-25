@@ -2,7 +2,7 @@
 import { dispatch, DockerTransportError, nodePath } from './transport.js';
 import type { DockerConnection } from './transport.js';
 
-/** Caller-selected locations on the same node as the socket. @internal */
+/** Caller-selected locations on the same node as the socket. @beta */
 export interface DockerInspectionOptions extends DockerConnection {
   /** Private coordination directory for the provider. */
   readonly stateDirectory: string;
@@ -54,7 +54,7 @@ type Unavailable = { readonly status: 'unavailable'; readonly stage: 'version' |
   | { readonly reason: 'unsupported-api'; readonly minimumApi: string; readonly maximumApi: string }
 );
 
-/** Node observations preceding any choice of runtime or workspace. @internal */
+/** Node observations preceding any choice of runtime or workspace. @beta */
 export type DockerNodeInspection =
   | { readonly python: string; readonly status: 'unsupported-python' }
   | {
@@ -170,7 +170,7 @@ function engine(value: unknown): value is Engine | Unavailable {
  * sending unsolicited responses, even though the probe rejects detectable queued data.
  * State inspection may return unknown on macOS when a search-only ancestor
  * permits traversal but cannot be opened for reading during the no-follow walk.
- * @internal
+ * @beta
  */
 export async function inspectDockerNode(
   input: DockerInspectionOptions,

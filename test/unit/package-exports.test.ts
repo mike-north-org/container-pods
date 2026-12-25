@@ -102,3 +102,56 @@ it('exports both bare providers, their refusals and the background setting from 
   expect(bareMacosBackground).toBe('darwinBackground');
   expect(BareLockError).toBeTypeOf('function');
 });
+it('constructs the beta Docker provider from the package alone and fences exec before registration', async () => {
+  const calls: string[] = [];
+  const driver: rootReaders.DockerDriver = rootReaders.createDockerDriver({
+    exec: (req) => {
+      const frame = JSON.parse(
+        Buffer.from(req.stdin ?? '')
+          .subarray(4)
+          .toString(),
+      ) as { action: string; expected: string };
+      calls.push(frame.action, frame.expected);
+      const body = Buffer.from(
+        JSON.stringify({ protocol: 1, result: { replaced: 'b'.repeat(64) } }),
+      );
+      const header = Buffer.alloc(4);
+      header.writeUInt32BE(body.length);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: '',
+        stderr: '',
+        stdoutBytes: Buffer.concat([header, body]),
+      });
+    },
+    python: '/python',
+    socket: '/socket',
+    daemonId: 'daemon',
+    dockerd: '/dockerd',
+    stateDirectory: '/state',
+    namespace: 'test',
+    timeoutMs: 1000,
+    timeoutSeconds: 1,
+    command: 'image',
+    stopSignal: 'TERM',
+    memorySwap: 'disabled',
+    authorize: () => false,
+    canStart: () => false,
+  });
+  const shared: rootReaders.PodDriver = driver;
+  expect(shared.kind).toBe('docker');
+  expect(shared.capabilities()).toEqual(['pause', 'memory-cap']);
+  expect(rootReaders.inspectDockerNode).toBeTypeOf('function');
+  await expect(shared.export('pod', 'archive')).rejects.toBeInstanceOf(
+    rootReaders.DockerUnsupportedError,
+  );
+  await expect(shared.import('archive', 'pod', 'storage')).rejects.toBeInstanceOf(
+    rootReaders.DockerUnsupportedError,
+  );
+  const expectedInstanceId = 'a'.repeat(64);
+  await expect(driver.exec('pod', ['true'], { expectedInstanceId })).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(calls).toEqual(['run', expectedInstanceId]);
+});
