@@ -21,18 +21,17 @@ import {
   PodReplacedError,
   StartRefusedError,
 } from 'container-pods';
-import {
-  podDriverConformance,
-  conformanceSkipReason,
-  type ConformanceScenario,
-} from 'container-pods/conformance';
+import { podDriverConformance, conformanceSkipReason } from 'container-pods/conformance';
 
+import {
+  fabricatedConformance,
+  type Scenario as ConformanceScenario,
+} from '../support/fabricated-conformance.js';
 const fabricated = [7, 14, 15, 19];
 const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 27, 28, 29, 30];
 it('accounts for every shared case exactly once', () => {
-  // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
-  // C31 needs a proven force-stop refusal. Docker cannot prove that a failed kill had no effect.
-  const unsupported = [17, 18, 21, 22, 26, 31];
+  // No pinned IPv4, TUN, runtime tmpfs or bare admission-only stop.
+  const unsupported = [17, 18, 21, 22, 32];
   expect(
     podDriverConformance
       .filter((c) =>
@@ -49,15 +48,13 @@ it('accounts for every shared case exactly once', () => {
       .sort(),
   ).toEqual(unsupported.map((n) => 'C' + String(n)).sort());
 
-  expect([...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
+  expect([...cases, ...unsupported].map((n) => 'C' + String(n)).sort()).toEqual(
     podDriverConformance.map((c) => c.id).sort(),
   );
-  expect(
-    podDriverConformance
-      .filter((c) => c.fabricated)
-      .map((c) => c.id)
-      .sort(),
-  ).toEqual([...fabricated, 31].map((n) => 'C' + String(n)).sort());
+  // Only the internal archive fault case needs a mechanism Docker lacks.
+  expect(fabricatedConformance.map((c) => c.id).sort()).toEqual(
+    [...fabricated, 26].map((n) => 'C' + String(n)).sort(),
+  );
 });
 it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2, -3, -4])(
   'lifecycle case %i',
@@ -575,7 +572,9 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           }
         }
       } else if (number) {
-        const test = podDriverConformance.find((c) => c.id === 'C' + String(number));
+        const test = [...podDriverConformance, ...fabricatedConformance].find(
+          (c) => c.id === 'C' + String(number),
+        );
         if (!test) throw Error('Missing case');
         if (number === 15) {
           await driver.launch(image, name);

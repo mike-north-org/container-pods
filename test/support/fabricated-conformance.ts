@@ -6,7 +6,13 @@ export type Scenario =
   | { kind: 'state'; state: 'running' | 'stopped' | 'frozen' | 'other' }
   | { kind: 'operation'; outcome: string }
   | { kind: 'graceful-stop-fails' };
-type Context = Omit<ConformanceContext, 'prepare'> & {
+// Synthetic cases use only these operations. Settings parser brands are
+// intentionally distinct between the source tree and installed package.
+type Context = Pick<ConformanceContext, 'name' | 'image' | 'timeoutSeconds'> & {
+  driver: Pick<
+    ConformanceContext['driver'],
+    'get' | 'launch' | 'stop' | 'pendingOperations' | 'export'
+  >;
   prepare?: (scenario: Scenario, name: string) => void | Promise<void>;
   forceStopAttempts?: () => number;
   isInjectedStopFailure?: (error: unknown) => boolean;
