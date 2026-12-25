@@ -38,7 +38,8 @@ Use `parseDockerTemplate(json)` from the package root for Docker. The separate
 planner reads JSONC with comments and trailing commas and rejects duplicate keys.
 On success, inspect `value.honouredKeys` and `value.ignoredKeys`. On failure,
 `error` reports the first problem encountered. After JSONC decoding, unsupported
-top-level keys are refused in declaration order before active values are validated.
+top-level keys are refused in object key enumeration order before active values
+are validated. Array-index keys come first in ascending numeric order.
 Empty hooks, environment maps, mount lists and empty settings declarations are
 reported as ignored. The planner has no executor and never reads
 the node. Docker template execution is unavailable. A plan grants no authority

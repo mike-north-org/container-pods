@@ -303,3 +303,19 @@ it('locates an invalid extension without losing the settings diagnostic', () => 
       'Unsupported template key: customizations.container-pods.settings.extensions.bad (invalid extension bad)',
   });
 });
+
+it('identifies NUL in a named hook before command normalization', () => {
+  const postCreateCommand = { setup: ['echo', 'a\0b'] };
+  expect(parseDockerTemplate(JSON.stringify({ image, postCreateCommand }))).toEqual({
+    ok: false,
+    error:
+      'Unsupported template key: postCreateCommand.setup[1] (expected Unicode text without NUL)',
+  });
+});
+
+it('refuses array-index keys first in object key enumeration order', () => {
+  expect(parseDockerTemplate('{"forwardPorts":[],"10":true,"2":true}')).toEqual({
+    ok: false,
+    error: 'Unsupported template key: 2 (unknown property)',
+  });
+});

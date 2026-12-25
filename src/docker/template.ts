@@ -312,7 +312,8 @@ function requestedSettings(value: unknown) {
 }
 
 /** Plan a single Docker container from JSONC without contacting an Engine or reading files.
- * After JSONC decoding, refused top-level keys take precedence over value validation.
+ * After JSONC decoding, unsupported top-level keys are refused in object key
+ * enumeration order before active values are validated.
  * Returns the first problem encountered in that order. Success records active
  * and ignored keys, without validating image contents, host grants or build snapshots.
  * @beta
@@ -323,6 +324,8 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
     for (const key of Object.keys(input))
       if (key !== 'customizations' && !ignoredKeys.includes(key) && !active.includes(key))
         refuse(key, refusals.get(key) ?? 'unknown property');
+    // Preserve the offending path before shared command normalization can mask it.
+    for (const key of active) if (key in input) literal(input[key], key);
     for (const key of templateHooks) if (key in input) hookArguments(input[key], key);
     const hooks = parseHooks(input);
     const honoured: string[] = [],
@@ -343,7 +346,6 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
         } else if (!Object.keys(tools).length) ignored.push(key);
         continue;
       }
-      literal(value, key);
       const empty =
         templateHooks.some((stage) => stage === key && !(stage in hooks)) ||
         (['containerEnv', 'remoteEnv', 'mounts'].includes(key) &&
