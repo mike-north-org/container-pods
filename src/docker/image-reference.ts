@@ -9,27 +9,52 @@ const tag = '[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}';
 const digest = '(?:sha256:[a-f0-9]{64}|sha384:[a-f0-9]{96}|sha512:[a-f0-9]{128})';
 // The length limit applies to the repository path, excluding domain and suffix.
 const named =
-  '(?:' + host + '/)?(' + part + '(?:/' + part + ')*)(?::(' + tag + '))?(?:@(' + digest + '))?';
+  '(' + host + ')/(' + part + '(?:/' + part + ')*)(?::(' + tag + '))?(?:@(' + digest + '))?';
 const identifier = '(?:sha256:)?[0-9a-f]{64}';
 const fullId = new RegExp('^' + identifier + '$');
 const reference = new RegExp('^' + named + '$');
 
-/** Full IDs pin the configuration directly. Tags and manifest digests must
- * first resolve to a local configuration ID. Bare names cannot select latest. */
-export function classifyImage(value: unknown): 'id' | 'tag' | 'digest' | null {
+/** Normalize familiar names before applying the path limit, as in
+ * distribution/reference v0.6.0 splitDockerDomain. A digest takes precedence
+ * over an accompanying tag. Engine inspection can return familiar names too. */
+export function imageSelector(value: unknown) {
   if (typeof value !== 'string') return null;
-  if (fullId.test(value)) return 'id';
-  const match = reference.exec(value);
-  if (!match?.[1] || match[1].length > 255) return null;
-  return match[3] ? 'digest' : match[2] ? 'tag' : null;
+  if (fullId.test(value)) return { kind: 'id', canonical: 'sha256:' + value.slice(-64) } as const;
+  const slash = value.indexOf('/');
+  const first = value.slice(0, slash);
+  const explicit = slash >= 0 && (first === 'localhost' || /[.:A-Z]/.test(first));
+  const domain = explicit && first !== 'index.docker.io' ? first : 'docker.io';
+  let path = explicit ? value.slice(slash + 1) : value;
+  if (domain === 'docker.io' && !path.includes('/')) path = 'library/' + path;
+  const match = reference.exec(domain + '/' + path);
+  if (!match?.[2] || match[2].length > 255) return null;
+  const name = domain + '/' + match[2];
+  if (match[4]) return { kind: 'digest', canonical: name + '@' + match[4] } as const;
+  return match[3] ? ({ kind: 'tag', canonical: name + ':' + match[3] } as const) : null;
+}
+
+/** Explicit selector kind, excluding bare names without a tag or digest. */
+export function classifyImage(value: unknown) {
+  return imageSelector(value)?.kind ?? null;
 }
 
 /** The helper validates the same grammar before interpolating any URL path. */
 export const imageClassifierSource = String.raw`
-def image_kind(value):
+def image_selector(value):
     if not isinstance(value,str): return None
-    if re.fullmatch(r'${identifier}',value): return 'id'
-    match=re.fullmatch(r'${named}',value)
-    if not match or len(match[1])>255: return None
-    return 'digest' if match[3] else 'tag' if match[2] else None
+    if re.fullmatch(r'${identifier}',value): return ('id','sha256:'+value[-64:])
+    first,slash,rest=value.partition('/')
+    explicit=slash and (first=='localhost' or re.search('[.:A-Z]',first))
+    domain=first if explicit and first!='index.docker.io' else 'docker.io'
+    path=rest if explicit else value
+    if domain=='docker.io' and '/' not in path: path='library/'+path
+    match=re.fullmatch(r'${named}',domain+'/'+path)
+    if not match or len(match[2])>255: return None
+    name=domain+'/'+match[2]
+    if match[4]: return ('digest',name+'@'+match[4])
+    return ('tag',name+':'+match[3]) if match[3] else None
+
+def image_kind(value):
+    selected=image_selector(value)
+    return selected[0] if selected else None
 `;

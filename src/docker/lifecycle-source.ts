@@ -4,13 +4,8 @@ import { cgroupSource } from './cgroup-source.js';
 import { templateCreateSource } from './template-create-source.js';
 import { scopePrelude } from './scope-source.js';
 
-/** Every transition reselects by name and verifies the full ID before writing. @internal */
-export const lifecycleSource =
-  scopePrelude +
-  imageClassifierSource +
-  cgroupSource +
-  templateCreateSource +
-  String.raw`
+/** Lifecycle program with scope, transport and locking supplied by the node prelude. @internal */
+export const lifecycleOperations = String.raw`
 import time, secrets
 require(action in ('lifecycle','image-budget'))
 name, verb = request['name'], request['verb']
@@ -54,14 +49,23 @@ port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
 def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
-    kind=image_kind(ref)
-    require(kind is not None)
-    if kind=='id' and len(ref)==64: ref='sha256:'+ref
+    kind,canonical=image_selector(ref)
+    if kind=='id': ref=canonical
     image = read_engine(b'/v1.47/images/'+ref.encode()+b'/json')
     digest = image['Id']
     require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
+    # Inspect may silently fall back to an abbreviated ID. Return only
+    # matching evidence so aliases cannot overflow the receipt.
+    evidence=dict(Id=digest)
     if kind=='id':
-        require(ref==digest)
+        require(canonical==digest)
+    else:
+        field='RepoTags' if kind=='tag' else 'RepoDigests'
+        aliases=image.get(field)
+        require(type(aliases) is list)
+        entry=next((a for a in aliases if image_selector(a)==(kind,canonical)),None)
+        require(entry is not None)
+        evidence[field]=[entry]
     config = image['Config']
     require(not config.get('Volumes'))
     labels = strings(config.get('Labels') or {})
@@ -101,7 +105,7 @@ def create():
     summary_bytes += len(exposed)*port_row_bytes
     fits = fits_metadata(dict(request['entries'])) and max(inspect_bytes,summary_bytes)<=LIMIT//2
     if action=='image-budget':
-        return digest if fits else 'too-large'
+        return evidence if fits else 'too-large'
     require(fits)
     result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)
@@ -224,5 +228,15 @@ def outcome():
         phase = 'acknowledged' if acknowledged else 'sent' if dispatched else 'preflight'
         return dict(phase=phase,reason='timeout' if isinstance(error,GraceExpired) else 'operation')
 
+`;
+
+/** Every transition reselects by name and verifies the full ID before writing. @internal */
+export const lifecycleSource =
+  scopePrelude +
+  imageClassifierSource +
+  cgroupSource +
+  templateCreateSource +
+  lifecycleOperations +
+  String.raw`
 reply(create() if action=='image-budget' else outcome())
 `;

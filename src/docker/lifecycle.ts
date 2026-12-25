@@ -2,7 +2,7 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import { classifyImage } from './image-reference.js';
+import { imageSelector } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -255,8 +255,8 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     { id, entries }: ReturnType<typeof creation>,
     template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
   ) {
-    const kind = classifyImage(image);
-    check(kind !== null);
+    const selector = imageSelector(image);
+    check(selector !== null);
     function checkBinds() {
       if (!template?.mounts.length) return;
       const approved = bindGrants(name);
@@ -276,7 +276,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     authorize(name);
     requireAuthority(grant, name, base.dockerd);
     check(typeof signal === 'string');
-    const digest = await dispatch(connection, {
+    const proof = await dispatch(connection, {
       ...base,
       action: 'image-budget',
       ...(template ? { template } : {}),
@@ -289,11 +289,19 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       ...(memorySwap === undefined ? {} : { memorySwap }),
       entries,
     });
-    if (digest === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
-    if (digest === 'too-large')
+    if (proof === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+    if (proof === 'too-large')
       throw new RangeError('Docker configuration exceeds the response budget');
+    const digest = option(proof, 'Id');
     check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
-    if (kind === 'id') check(image === digest || 'sha256:' + image === digest);
+    if (selector.kind === 'id') check(selector.canonical === digest);
+    else {
+      const aliases = option(proof, selector.kind === 'tag' ? 'RepoTags' : 'RepoDigests');
+      check(
+        Array.isArray(aliases) &&
+          aliases.some((alias) => imageSelector(alias)?.canonical === selector.canonical),
+      );
+    }
     checkBinds();
     return write(name, 'create', id, {
       image: digest,
