@@ -566,3 +566,17 @@ it('requires authority before the identity fence and stops on denial before node
   );
   expect(events).toEqual(['grant', 'pod']);
 });
+
+it('attributes a bind refusal only to the start it prevented', async () => {
+  const denial = { phase: 'preflight', reason: 'bind' };
+  const driver = dockerLifecycle({ ...config, exec: () => receipt(denial) });
+  await expect(driver.start('pod')).rejects.toMatchObject({ outcome: 'not-applied' });
+  const restart = dockerLifecycle({
+    ...config,
+    exec: vi
+      .fn()
+      .mockImplementationOnce(() => receipt({ phase: 'verified', id }))
+      .mockImplementationOnce(() => receipt(denial)),
+  });
+  await expect(restart.restart('pod')).rejects.toMatchObject({ outcome: 'indeterminate' });
+});

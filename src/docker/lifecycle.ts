@@ -26,7 +26,12 @@ import {
   type Scope,
 } from './scope.js';
 import { dispatch, option, DockerTransportError } from './transport.js';
-import { structuredRefusal, observeExecutor, observeInput } from '../invocation-boundary.js';
+import {
+  preEffectRefusal,
+  structuredRefusal,
+  observeExecutor,
+  observeInput,
+} from '../invocation-boundary.js';
 import { dockerMutation } from './mutation.js';
 import { markLibraryError } from '../error-ownership.js';
 
@@ -214,6 +219,11 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
             throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
         } else {
+          if (
+            receipt.reason === 'bind' &&
+            (verb === 'start' || verb === 'resume' || verb === 'create')
+          )
+            throw preEffectRefusal(markLibraryError(new DockerUnsupportedError()));
           if (receipt.reason === 'pending-exec') throw Error('Pending Docker exec');
           if (receipt.reason === 'unsupported')
             throw markLibraryError(new DockerUnsupportedError());

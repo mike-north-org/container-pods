@@ -12,6 +12,7 @@ import { expect, it } from 'vitest';
 import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
 import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerApply } from '../../src/docker/memory.js';
+import { parseDockerTemplate } from '../../src/docker/template.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 import { PodReplacedError } from '../../src/pod-driver.js';
@@ -227,7 +228,10 @@ ${fdinfo}`,
           const replacement = (await driver.get(name))?.instanceId;
           expect(replacement).toBeTruthy();
           expect(replacement).not.toBe(expectedInstanceId);
+          const plan = parseDockerTemplate(JSON.stringify({ image }));
+          if (!plan.ok) throw Error(plan.error);
           const calls = {
+            createTemplate: () => d.createTemplate(plan.value, name, opt),
             create: () => d.create(image, name, opt),
             launch: () => d.launch(image, name, opt),
             get: () => d.get(name, opt),
