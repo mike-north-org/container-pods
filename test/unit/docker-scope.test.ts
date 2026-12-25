@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
 import { resolveCreation } from '../../src/creation-resolution.js';
+import { PodReplacedError } from '../../src/pod-driver.js';
 import { expect, it, vi } from 'vitest';
 import {
   DockerInventoryLimitError,
@@ -47,6 +48,24 @@ function fake(result: unknown) {
     });
   });
 }
+it.each(['get', 'observeCreation'] as const)(
+  '%s rejects a successful receipt for a different publication',
+  async (method) => {
+    const actualInstanceId = 'b'.repeat(64);
+    const exec = fake({ ...pod, instanceId: actualInstanceId });
+    const scope = dockerScope({ ...config, exec });
+    const read = scope[method](pod.name, { expectedInstanceId: pod.instanceId });
+    await expect(read).rejects.toBeInstanceOf(PodReplacedError);
+    await expect(read).rejects.toMatchObject({
+      expectedInstanceId: pod.instanceId,
+      actualInstanceId,
+    });
+    expect(exec).toHaveBeenCalledTimes(1);
+    await expect(
+      scope[method](pod.name, { expectedInstanceId: actualInstanceId }),
+    ).resolves.toMatchObject({ instanceId: actualInstanceId });
+  },
+);
 it('keeps metadata keys literal and normalizes only known states', async () => {
   const scope = dockerScope({
     ...config,

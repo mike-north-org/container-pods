@@ -1,5 +1,15 @@
 /** Representative public contracts checked against the installed declarations. */
-import { createLocalExec, LxdWrongInstanceTypeError, type Exec } from 'container-pods';
+import {
+  createDockerDriver,
+  inspectDockerNode,
+  type DockerDriverOptions,
+  type DockerDriver,
+  type DockerNodeInspection,
+  type PodDriver,
+  createLocalExec,
+  LxdWrongInstanceTypeError,
+  type Exec,
+} from 'container-pods';
 import { podDriverConformance, type ConformanceCase } from 'container-pods/conformance';
 import {
   parseProcStat,
@@ -34,3 +44,10 @@ export const readMacos: (
 /** The process entry accepts launch options and returns a handle. */
 export const launch: (options: SystemdProcessOptions) => Promise<SystemdProcessHandle> =
   launchSystemdProcess;
+/** The installed root supplies every type needed to probe and compose Docker. */
+export function dockerConsumer(
+  options: DockerDriverOptions,
+): [PodDriver, Promise<DockerNodeInspection>] {
+  const driver: DockerDriver = createDockerDriver(options);
+  return [driver, inspectDockerNode(options)];
+}

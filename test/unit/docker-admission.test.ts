@@ -4,7 +4,7 @@
  */
 import { inspect, format } from 'node:util';
 import { expect, it, vi } from 'vitest';
-import { UncertainExec, dockerAdmission } from '../../src/docker/admission.js';
+import { DockerUncertainExecError, dockerAdmission } from '../../src/docker/admission.js';
 import { DockerTransportError } from '../../src/docker/transport.js';
 import type { ExecRequest } from '../../src/exec.js';
 
@@ -127,7 +127,7 @@ it('bounds the caller even if the executor ignores cancellation', async () => {
   });
 });
 /** Reject extra fields even when inspection encodes bytes as numeric properties. */
-function checkDefaultError(error: UncertainExec, rejection?: Error) {
+function checkDefaultError(error: DockerUncertainExecError, rejection?: Error) {
   const fields = {
     instanceId: id,
     quiescent: false,
@@ -171,7 +171,7 @@ it.each(['reject', 'malformed'])('limits library diagnostics on %s', async (scen
           }),
   });
   const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
-  if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
+  if (!(error instanceof DockerUncertainExecError)) throw Error('Expected rejection');
   checkDefaultError(error, scenario === 'reject' ? failure : undefined);
   expect(error.untrustedOutput()).toBeUndefined();
   expect(inspect(error)).not.toContain('guest-secret');
@@ -221,7 +221,7 @@ it('keeps partial guest and daemon bytes out of default error representations', 
       }),
   });
   const error: unknown = await admit('pod', run, ['run']).catch((e: unknown) => e);
-  if (!(error instanceof UncertainExec)) throw Error('Expected rejection');
+  if (!(error instanceof DockerUncertainExecError)) throw Error('Expected rejection');
   checkDefaultError(error);
   for (const printed of [
     inspect(error),

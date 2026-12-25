@@ -170,3 +170,23 @@ export {
   parseApplyRequest,
   parseApplyResult,
 } from './settings.js';
+export {
+  createDockerDriver,
+  type DockerDriver,
+  type DockerDriverOptions,
+  type DockerCreateOptions,
+  type DockerForceOptions,
+  type DockerExecResult,
+} from './docker-driver.js';
+export {
+  inspectDockerNode,
+  type DockerInspectionOptions,
+  type DockerNodeInspection,
+} from './docker/inspect.js';
+export {
+  DockerUnsupportedError,
+  DockerInventoryLimitError,
+  DockerIndeterminateError,
+} from './docker/scope.js';
+export { DockerTransportError } from './docker/transport.js';
+export { DockerUncertainExecError, type DockerExecOptions } from './docker/admission.js';

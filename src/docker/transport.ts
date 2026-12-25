@@ -8,7 +8,7 @@ import { scopeSource } from './scope-source.js';
 import { inspectSource } from './inspect-source.js';
 /** Maximum control frame size, matching the node helper's Engine response cap. @internal */
 export const dockerFrameLimit = 4 * 1024 * 1024;
-import { types } from 'node:util';
+import { inspect, types } from 'node:util';
 
 import type { Exec, ExecResult } from '../exec.js';
 import { dispatchMutation, mutationInProgress, observeExecutor } from '../invocation-boundary.js';
@@ -25,8 +25,9 @@ export interface DockerConnection {
   readonly timeoutMs: number;
 }
 
-/** The executor did not supply an attributable, complete control receipt. @internal */
+/** The executor did not supply an attributable, complete control receipt. @beta */
 export class DockerTransportError extends Error {
+  /** Report an unavailable or invalid helper receipt without exposing its contents. */
   constructor() {
     super('Docker node transport failed or returned an invalid receipt');
     this.name = 'DockerTransportError';
@@ -249,9 +250,18 @@ export async function dispatch(
     if (performance.now() >= deadline) throw new DockerTransportError();
     return value;
   } catch (cause) {
+    const rejected = executorRejections.some((error) => Object.is(cause, error));
+    if (rejected && request.operation === 'inspect') {
+      // Retain caller evidence without including it in default inspection.
+      const error = new DockerTransportError();
+      Object.defineProperty(error, 'cause', { value: cause });
+      Object.defineProperty(error, inspect.custom, { value: () => error.stack ?? error.message });
+      throw error;
+    }
     if (
-      executorRejections.some((error) => Object.is(cause, error)) &&
-      (((request.action === 'identity' ||
+      rejected &&
+      (((request.action === 'run' ||
+        request.action === 'identity' ||
         request.action === 'image-budget' ||
         request.action === 'creation') &&
         mutationInProgress()) ||

@@ -90,8 +90,9 @@ export function metadataPairs(entries: unknown): [string, string][] {
   });
 }
 
-/** The complete namespace cannot fit in one bounded Engine or helper response. @internal */
+/** The complete namespace cannot fit in one bounded Engine or helper response. @beta */
 export class DockerInventoryLimitError extends Error {
+  /** Report an oversized inventory without publishing a partial list. */
   constructor() {
     super('Docker inventory exceeds the response limit');
     this.name = 'DockerInventoryLimitError';
@@ -121,14 +122,14 @@ type ScopedMethods = {
 } & Pick<PodDriver, 'list'>;
 
 /** Pairs preserve arbitrary metadata keys through the compact JSON receipt. */
-function pod(value: unknown, expected?: string): PodInfo {
+function pod(value: unknown, expectedName?: string, expectedId?: string): PodInfo {
   const name = option(value, 'name'),
     instanceId = option(value, 'instanceId'),
     rawStatus = option(value, 'rawStatus'),
     pairs = option(value, 'metadata');
   check(
     isPodName(name) &&
-      (!expected || expected === name) &&
+      (!expectedName || expectedName === name) &&
       typeof instanceId === 'string' &&
       /^[a-f0-9]{64}$/.test(instanceId) &&
       typeof rawStatus === 'string' &&
@@ -146,6 +147,9 @@ function pod(value: unknown, expected?: string): PodInfo {
     );
     metadata[pair[0]] = pair[1];
   }
+  // A valid observation cannot supersede the caller's publication fence.
+  if (expectedId !== undefined && expectedId !== instanceId)
+    throw markLibraryError(new PodReplacedError(expectedId, instanceId));
   const status =
     rawStatus === 'running'
       ? 'running'
@@ -158,9 +162,9 @@ function pod(value: unknown, expected?: string): PodInfo {
   return { name, instanceId, creationInstanceId: instanceId, rawStatus, status, metadata };
 }
 
-/** No current authority or node proof permits this operation. @internal */
+/** No current authority or node proof permits this operation. @beta */
 export class DockerUnsupportedError extends Error {}
-/** Publication may have completed. Observe and reconcile before granting another write. @internal */
+/** Publication may have completed. Observe and reconcile before granting another write. @beta */
 export class DockerIndeterminateError extends Error {}
 /** Require a fresh synchronous decision after any asynchronous admission. @internal */
 export function requireAuthority(authorize: Scope['authorize'], name: string, dockerd?: string) {
@@ -221,7 +225,7 @@ export function dockerScope(input: Scope): ScopedMethods {
     const id = expected(o);
     const result = await run(action, name, undefined, id);
     checkSelection(result, id);
-    return result === null ? undefined : pod(result, name);
+    return result === null ? undefined : pod(result, name, id);
   }
   return {
     kind: 'docker',
@@ -262,9 +266,7 @@ export function dockerScope(input: Scope): ScopedMethods {
           const baseline = await run('creation', name, pairs, id);
           checkSelection(baseline, id);
           if (baseline === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
-          const initial = pod(baseline, name);
-          if (id !== undefined && id !== initial.instanceId)
-            throw markLibraryError(new PodReplacedError(id, initial.instanceId));
+          const initial = pod(baseline, name, id);
           target = id ?? initial.instanceId;
           const count = option(baseline, 'creationCount');
           const raw = option(baseline, 'metadata');

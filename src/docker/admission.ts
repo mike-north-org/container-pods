@@ -43,7 +43,8 @@ interface Run {
   initPid: number;
   startedAt: string;
 }
-interface Settings extends GuestExecOptions {
+/** Docker guest options, including an optional publication fence. @beta */
+export interface DockerExecOptions extends GuestExecOptions, PodIdentityOptions {
   /** Raw merged terminal output for hooks without piped input. */
   tty?: boolean;
   /** Linux user or UID with optional group or GID. */
@@ -52,7 +53,7 @@ interface Settings extends GuestExecOptions {
   cwd?: string;
 }
 
-function selection(value: unknown): Run {
+function selection(value: unknown, expected?: string): Run {
   const instanceId = option(value, 'instanceId'),
     initPid = option(value, 'initPid'),
     startedAt = option(value, 'startedAt');
@@ -64,6 +65,9 @@ function selection(value: unknown): Run {
     !Number.isFinite(Date.parse(startedAt))
   )
     throw TypeError('Invalid Docker run');
+  // A successful receipt must respect the same fence as a replacement receipt.
+  if (expected !== undefined && instanceId !== expected)
+    throw markLibraryError(new PodReplacedError(expected, instanceId));
   return { instanceId, initPid, startedAt };
 }
 /** Observe the run under the name lock, rejecting a missing or replaced expected publication. @internal */
@@ -73,11 +77,11 @@ export async function dockerRun(input: Scope, name: string, o?: PodIdentityOptio
   const id = expectedId(o);
   const result = await dispatch(connection, { ...base, name, action: 'run', expected: id });
   checkSelection(result, id);
-  return selection(result);
+  return selection(result, id);
 }
 
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
-function options(value: Settings) {
+function options(value: DockerExecOptions) {
   const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);
   const stdin = get('stdin'),
     raw = get('env'),
@@ -134,20 +138,32 @@ function bytes(value: unknown) {
   return data.toString('base64') === value ? data : undefined;
 }
 
-/** Partial output can include daemon diagnostics and is never a guest result. @internal */
-export class UncertainExec extends Error {
+/** Partial output can include daemon diagnostics and is never a guest result. @beta */
+export class DockerUncertainExecError extends Error {
   // Private storage keeps captured bytes out of default inspection and serialization.
   readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
   /** This publication requires reconciliation before any new run grant. */
   readonly quiescent = false;
+  /** Full publication ID requiring reconciliation. */
+  readonly instanceId: string;
+  /** Record uncertain admission and retain optional evidence privately. */
   constructor(
-    readonly instanceId: string,
-    output?: { stdout: Buffer; stderr: Buffer },
-    rejection?: { cause: unknown },
+    instanceId: string,
+    output?: {
+      /** Unverified standard output, potentially including daemon text. */
+      stdout: Buffer;
+      /** Unverified standard error, potentially including secrets. */
+      stderr: Buffer;
+    },
+    rejection?: {
+      /** Original executor rejection. */
+      cause: unknown;
+    },
   ) {
     super('Docker exec outcome is uncertain', {
       cause: rejection ? rejection.cause : new DockerTransportError(),
     });
+    this.instanceId = instanceId;
     this.#output = output;
   }
   /**
@@ -155,7 +171,14 @@ export class UncertainExec extends Error {
    * when no bytes were reported. They may contain daemon text and anything
    * the guest printed, including secrets. Do not log or persist them whole.
    */
-  untrustedOutput() {
+  untrustedOutput():
+    | {
+        /** Unverified standard output, potentially including daemon text. */
+        stdout: Buffer;
+        /** Unverified standard error, potentially including secrets. */
+        stderr: Buffer;
+      }
+    | undefined {
     if (!this.#output) return undefined;
     // Pooled copies can expose other streams through the backing ArrayBuffer.
     const { stdout, stderr } = this.#output;
@@ -194,26 +217,41 @@ export class UncertainExec extends Error {
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @internal
  */
-export function dockerAdmission(input: Scope) {
+export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 'admission') {
   const { base, connection, authorize } = bindScope(input);
   return dockerMutation(
-    'docker.admission',
+    `docker.${operation}`,
     async (
       _boundary,
       name: string,
-      selected: Run,
+      selected: Run | undefined,
       command: readonly string[],
-      settings: Settings = {},
+      settings: DockerExecOptions = {},
     ) => {
       let result: unknown, run: Run, tty: boolean;
       const checkpoint = mutationCheckpoint();
       let publication: string | undefined;
       try {
         if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
-        run = selection(selected);
-        publication = run.instanceId;
         const argv = snapshot(command);
         const io = options(settings);
+        // Snapshot guest input before the first await. Both calls use the
+        // same bound endpoint and the helper rechecks the run under lock.
+        if (operation === 'exec') {
+          const id = expectedId(settings);
+          const observed = await dispatch(connection, {
+            ...base,
+            name,
+            action: 'run',
+            expected: id,
+          });
+          checkSelection(observed, id);
+          run = selection(observed, id);
+        } else {
+          if (!selected) throw TypeError('Missing Docker run');
+          run = selection(selected);
+        }
+        publication = run.instanceId;
         tty = io.tty;
         requireAuthority(authorize, name, base.dockerd);
         result = await dispatch(connection, {
@@ -229,7 +267,7 @@ export function dockerAdmission(input: Scope) {
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)
           throw markLibraryError(
-            new UncertainExec(
+            new DockerUncertainExecError(
               publication,
               undefined,
               isExecutorRejection(error) ? { cause: error } : undefined,
@@ -270,7 +308,7 @@ export function dockerAdmission(input: Scope) {
             };
           }
           throw markLibraryError(
-            new UncertainExec(expected, {
+            new DockerUncertainExecError(expected, {
               stdout: stdoutBytes,
               stderr: stderrBytes,
             }),
@@ -287,10 +325,10 @@ export function dockerAdmission(input: Scope) {
             throw structuredRefusal(Error('Engine refused exec registration'));
         }
       }
-      throw markLibraryError(new UncertainExec(run.instanceId));
+      throw markLibraryError(new DockerUncertainExecError(run.instanceId));
     },
     (error): error is Error =>
-      error instanceof UncertainExec ||
+      error instanceof DockerUncertainExecError ||
       error instanceof DockerUnsupportedError ||
       error instanceof PodReplacedError,
   );

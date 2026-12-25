@@ -9,13 +9,17 @@ import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
 import { setTimeout as delay } from 'node:timers/promises';
 import { it, expect } from 'vitest';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
-import { UncertainExec, dockerRun, dockerAdmission } from '../../src/docker/admission.js';
+import {
+  DockerUncertainExecError,
+  dockerRun,
+  dockerAdmission,
+} from '../../src/docker/admission.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 
 /** Require a helper receipt, since transport loss has no captured streams. */
 async function partial(call: Promise<unknown>) {
   const error: unknown = await call.catch((e: unknown) => e);
-  if (!(error instanceof UncertainExec)) throw Error('Expected uncertain exec');
+  if (!(error instanceof DockerUncertainExecError)) throw Error('Expected uncertain exec');
   expect(error).toHaveProperty('outcome', 'indeterminate');
   const output = error.untrustedOutput();
   if (!output) throw Error('Expected partial output');
@@ -143,7 +147,7 @@ it
       const error = await dockerAdmission({ ...config, exec })(name, run, argv).catch(
         (e: unknown) => e,
       );
-      expect(error).toBeInstanceOf(UncertainExec);
+      expect(error).toBeInstanceOf(DockerUncertainExecError);
       expect(error).toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
       expect(Object.getOwnPropertyDescriptor(error, 'providerDiagnostic')).toMatchObject({
         value: 'engine detail',

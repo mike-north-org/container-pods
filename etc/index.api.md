@@ -300,6 +300,9 @@ export function createBareLinuxDriver(options: BareDriverOptions): BareDriver;
 // @public
 export function createBareMacosDriver(options: BareDriverOptions): BareDriver;
 
+// @beta
+export function createDockerDriver(input: DockerDriverOptions): DockerDriver;
+
 // @public
 export function createLocalExec(): Exec;
 
@@ -328,6 +331,159 @@ export function decodeRequestLine(chunks: Iterable<Buffer>): IRequest | null;
 
 // @beta
 export function decodeStream(chunks: Iterable<Buffer>, opening: IOpening, onSample?: (sample: IDecodedSample) => void): readonly IFrame[];
+
+// @beta
+export interface DockerCreateOptions extends PodIdentityOptions {
+    readonly metadata?: Readonly<Record<string, string>>;
+}
+
+// @beta
+export interface DockerDriver extends PodDriver {
+    apply(name: string, request: ParsedApplyRequest, options?: PodIdentityOptions): Promise<ParsedApplyResult>;
+    create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
+    exec(name: string, argv: readonly string[], settings?: DockerExecOptions): Promise<DockerExecResult>;
+    forceRemove(name: string, options?: DockerForceOptions): Promise<void>;
+    forceStop(name: string, options?: DockerForceOptions): Promise<void>;
+    get: (name: string, options?: PodIdentityOptions) => Promise<PodInfo | undefined>;
+    readonly kind: 'docker';
+    launch(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
+    list(): Promise<PodInfo[]>;
+    observeCreation(name: string, options?: PodIdentityOptions): Promise<PodInfo | undefined>;
+    pendingOperations(name: string, options?: PodIdentityOptions): Promise<PodPendingOperations>;
+    samples(name: string, options?: PodIdentityOptions): Promise<PodSample>;
+    setMetadata(name: string, entries: Readonly<Record<string, string>>, options?: PodIdentityOptions): Promise<void>;
+}
+
+// @beta
+export interface DockerDriverOptions extends DockerInspectionOptions {
+    authorize: (name: string) => false | {
+        local: boolean;
+        exclusive: boolean;
+        quiescent: boolean;
+    };
+    canStart: (name: string) => boolean | Promise<boolean>;
+    canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
+    cgroupParent?: 'system.slice';
+    command: 'image' | readonly string[];
+    daemonId: string;
+    dockerd: string;
+    memorySwap: number | 'unlimited' | 'disabled';
+    namespace: string;
+    stopSignal: 'TERM' | 'INT' | 'HUP' | 'QUIT' | 'USR1' | 'USR2';
+    timeoutSeconds: number;
+}
+
+// @beta
+export interface DockerExecOptions extends GuestExecOptions, PodIdentityOptions {
+    cwd?: string;
+    tty?: boolean;
+    user?: string;
+}
+
+// @beta
+export interface DockerExecResult {
+    readonly exitCode: number;
+    readonly signal: null;
+    readonly stderr: string;
+    readonly stderrBytes: Uint8Array;
+    readonly stdout: string;
+    readonly stdoutBytes: Uint8Array;
+}
+
+// @beta
+export interface DockerForceOptions extends PodIdentityOptions {
+    discardPendingExecs?: boolean;
+}
+
+// @beta
+export class DockerIndeterminateError extends Error {
+}
+
+// @beta
+export interface DockerInspectionOptions {
+    readonly exec: Exec;
+    readonly python: string;
+    readonly socket: string;
+    readonly stateDirectory: string;
+    readonly timeoutMs: number;
+}
+
+// @beta
+export class DockerInventoryLimitError extends Error {
+    constructor();
+}
+
+// @beta
+export type DockerNodeInspection = {
+    readonly python: string;
+    readonly status: 'unsupported-python';
+} | {
+    readonly python: string;
+    readonly host: string;
+    readonly architecture: string;
+    readonly controllers: readonly string[] | null;
+    readonly state: {
+        readonly kind: 'directory';
+        readonly owned: boolean;
+        readonly mode: number;
+    } | {
+        readonly kind: 'missing' | 'symlink' | 'other' | 'unknown';
+    };
+    readonly engine: {
+        readonly status: 'observed';
+        readonly id: string;
+        readonly version: string;
+        readonly minimumApi: string;
+        readonly maximumApi: string;
+        readonly os: string;
+        readonly architecture: string;
+        readonly cgroupVersion: string | null;
+        readonly cgroupDriver: string | null;
+        readonly runtime: string | null;
+        readonly runcCommit: string | null;
+        readonly securityOptions: readonly string[] | null;
+        readonly cpuShares: boolean | null;
+        readonly memoryLimit: boolean | null;
+        readonly swapLimit: boolean | null;
+    } | ({
+        readonly status: 'unavailable';
+        readonly stage: 'version' | 'info';
+    } & ({
+        readonly reason: 'socket' | 'invalid-response';
+    } | {
+        readonly reason: 'http';
+        readonly httpStatus: number;
+    } | {
+        readonly reason: 'unsupported-api';
+        readonly minimumApi: string;
+        readonly maximumApi: string;
+    }));
+};
+
+// @beta
+export class DockerTransportError extends Error {
+    constructor();
+}
+
+// @beta
+export class DockerUncertainExecError extends Error {
+    constructor(instanceId: string, output?: {
+        stdout: Buffer;
+        stderr: Buffer;
+    }, rejection?: {
+        cause: unknown;
+    });
+    readonly instanceId: string;
+    readonly quiescent = false;
+    untrustedOutput(): {
+        stdout: Buffer;
+        stderr: Buffer;
+    } | undefined;
+}
+
+// @beta
+export class DockerUnsupportedError extends Error {
+}
 
 // @public
 export type Exec = (request: ExecRequest) => Promise<ExecResult>;
@@ -521,6 +677,9 @@ export interface ImplicitResource {
 
 // @public
 export function inspectBareNode(input: BareInspectOptions): Promise<BareInspection>;
+
+// @beta
+export function inspectDockerNode(input: DockerInspectionOptions): Promise<DockerNodeInspection>;
 
 // @beta
 export interface IOpening {
