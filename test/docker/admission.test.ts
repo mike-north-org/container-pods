@@ -136,7 +136,7 @@ it
       // Keep the real registration and substitute a non-upgrade response before sending Start.
       const body = JSON.stringify({ message: 'engine detail', other: 'unrelated' });
       const wire = `HTTP/1.1 500 Internal Server Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
-      const anchor = "    body = json.dumps(dict(Detach=False,Tty=request['tty'])).encode()";
+      const anchor = '    body = json.dumps(options).encode()';
       const exec = instrument(
         anchor,
         `${anchor}

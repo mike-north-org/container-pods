@@ -108,7 +108,7 @@ export async function hookRun(input: Scope, name: string, instanceId: string) {
 }
 
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
-function options(value: DockerExecOptions) {
+function options(value: DockerExecOptions, hook: boolean) {
   const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);
   const stdin = get('stdin'),
     raw = get('env'),
@@ -142,7 +142,10 @@ function options(value: DockerExecOptions) {
     )
       throw TypeError('Invalid Docker environment');
     for (const key of Reflect.ownKeys(raw)) {
-      if (typeof key !== 'string' || !/^[A-Za-z_][A-Za-z_0-9]*$/.test(key))
+      if (
+        typeof key !== 'string' ||
+        (!/^[A-Za-z_][A-Za-z_0-9]*$/.test(key) && !(hook && /^BASH_FUNC_[^\0=]+%%$/.test(key)))
+      )
         throw TypeError('Invalid Docker variable');
       const v = option(raw, key);
       if (typeof v !== 'string' || /[\0\p{Cs}]/u.test(v)) throw TypeError('Invalid Docker value');
@@ -244,7 +247,10 @@ export class DockerUncertainExecError extends Error {
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @internal
  */
-export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 'admission') {
+export function dockerAdmission(
+  input: Scope,
+  operation: 'admission' | 'exec' | 'hook' = 'admission',
+) {
   const { base, connection, authorize } = bindScope(input);
   return dockerMutation(
     `docker.${operation}`,
@@ -261,7 +267,7 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
       try {
         if (!isPodName(name)) throw TypeError('Invalid Docker exec identity');
         const argv = snapshot(command);
-        const io = options(settings);
+        const io = options(settings, operation === 'hook');
         // Snapshot guest input before the first await. Both calls use the
         // same bound endpoint and the helper rechecks the run under lock.
         if (operation === 'exec') {
@@ -290,6 +296,7 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
           ...io,
           argv,
           action: 'admission',
+          ...(operation === 'hook' ? { verb: 'hook' } : {}),
         });
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)

@@ -58,7 +58,11 @@ def subscribe(stack, ident, since):
 def start_exec(stack,exec_id):
     client = stack.enter_context(connected())
     stream = stack.enter_context(client.makefile('rb'))
-    body = json.dumps(dict(Detach=False,Tty=request['tty'])).encode()
+    options = dict(Detach=False,Tty=request['tty'])
+    if request.get('verb')=='hook':
+        # Native node-pty defaults in the pinned CLI, in Engine row/column order.
+        options['ConsoleSize'] = [24,80]
+    body = json.dumps(options).encode()
     client.sendall(b'POST /v1.47/exec/'+exec_id.encode()+b'/start HTTP/1.1\r\n'
                    b'Host: localhost\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n'
                    b'Content-Type: application/json\r\nContent-Length: '+str(len(body)).encode()+b'\r\n\r\n'+body)
@@ -91,8 +95,11 @@ def register(stack,selected,ended):
     subscription,events = subscribe(stack,ident,since)
     require(running(selected)==run)
     body = dict(Cmd=request['argv'],AttachStdout=True,AttachStderr=True,
-                AttachStdin='input' in request,Tty=request['tty'],Env=request['env'],
+                AttachStdin=('input' in request or request.get('verb')=='hook'),Tty=request['tty'],Env=request['env'],
                 WorkingDir=request['cwd'],User=request['user'])
+    if request.get('verb')=='hook':
+        require(body['Tty'] and 'input' not in request)
+        body['ConsoleSize'] = [24,80]
     try:
         created = read_engine(b'/v1.47/containers/'+ident.encode()+b'/exec',
                               b'POST',json.dumps(body).encode(),201)

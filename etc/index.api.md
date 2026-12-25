@@ -403,6 +403,7 @@ export interface DockerForceOptions extends PodIdentityOptions {
 
 // @beta
 export interface DockerHookStep {
+    readonly cause?: unknown;
     readonly exitCode: number | null;
     readonly hook: string;
     readonly member?: string;

@@ -39,12 +39,15 @@ it('pins every credential check, probe and command to one run with separate gran
     run = { instanceId: id, initPid: 5, startedAt: '2025-01-01T00:00:00Z' };
   const calls: { action: string; argv?: string[]; env: string[]; user: string }[] = [];
   let grants = 0;
+  let deny = true;
+  const cause = Error('private grant detail');
   const parsed = parseDockerTemplate(
     JSON.stringify({
       image: 'example:latest',
+      remoteUser: '00042',
       remoteEnv: { A: 'explicit' },
       postStartCommand: ['literal', 'a b'],
-      postAttachCommand: 'never',
+      postAttachCommand: { bad: 'never', peer: 'true' },
     }),
   );
   if (!parsed.ok) throw Error('fixture');
@@ -56,7 +59,11 @@ it('pins every credential check, probe and command to one run with separate gran
     socket: '/socket',
     python: '/python',
     timeoutMs: 30000,
-    authorize: () => ({ local: true, exclusive: true, quiescent: ++grants < 5 }),
+    authorize: () => {
+      if (deny) return false;
+      if (++grants === 5) throw cause;
+      return { local: true, exclusive: true, quiescent: true };
+    },
     exec: (req) => {
       const frame = JSON.parse(
         Buffer.from(req.stdin ?? '')
@@ -70,7 +77,7 @@ it('pins every credential check, probe and command to one run with separate gran
           '',
           'dev:x:42:42::/home/dev:/bin/sh',
           'Uid:\t42\t42',
-          marker + 'PATH=/bin\0PWD=/bad\0A=probe\0' + marker,
+          marker + 'PATH=/bin\0PWD=/bad\0A=probe\0BASH_FUNC_x%%=() { echo ok; }\0' + marker,
         ][calls.length - 1] ?? '';
       const result =
         frame.action === 'run'
@@ -96,20 +103,34 @@ it('pins every credential check, probe and command to one run with separate gran
       });
     },
   });
-  expect(await execute(parsed.value, 'pod', id)).toEqual([
+  await expect(execute(parsed.value, 'pod', id)).rejects.toMatchObject({ outcome: 'not-applied' });
+  expect(calls.map((x) => x.action)).toEqual(['run']);
+  calls.length = 0;
+  deny = false;
+  const steps = await execute(parsed.value, 'pod', id);
+  expect(Reflect.get(steps[1] ?? {}, 'cause')).toBe(cause);
+  expect(JSON.stringify(steps)).not.toContain('private grant detail');
+  expect(steps).toEqual([
     { hook: 'postStartCommand', exitCode: 0 },
-    { hook: 'postAttachCommand', exitCode: null, outcome: 'not-applied' },
+    { hook: 'postAttachCommand', member: 'bad', exitCode: null, outcome: 'not-applied' },
+    { hook: 'postAttachCommand', member: 'peer', exitCode: 0 },
   ]);
-  expect(grants).toBe(5);
-  expect(calls).toHaveLength(5);
+  expect(grants).toBe(6);
+  expect(calls).toHaveLength(6);
   for (const call of calls.slice(1))
-    expect(call).toMatchObject({ expected: id, initPid: 5, startedAt: run.startedAt, user: 'dev' });
+    expect(call).toMatchObject({
+      expected: id,
+      initPid: 5,
+      startedAt: run.startedAt,
+      user: '00042',
+    });
   expect(calls[3]).toMatchObject({ tty: false, env: [], timeoutMs: 10000 });
   expect(calls[4]).toMatchObject({
     tty: true,
+    verb: 'hook',
     cwd: '/home/dev',
     argv: ['literal', 'a b'],
-    env: ['PATH=/custom:/bin', 'A=explicit'],
+    env: ['PATH=/custom:/bin', 'A=explicit', 'BASH_FUNC_x%%=() { echo ok; }'],
   });
 });
 
@@ -125,4 +146,12 @@ it('ignores inherited lifecycle properties even beside a declared command', asyn
   expect(await stages({ ...parsed.value, hooks }, () => Promise.resolve(0))).toEqual([
     { hook: 'postStartCommand', exitCode: 0 },
   ]);
+});
+it('keeps exported function names out of template-authored environments', () => {
+  for (const key of ['remoteEnv', 'containerEnv'])
+    expect(
+      parseDockerTemplate(
+        JSON.stringify({ image: 'example:latest', [key]: { 'BASH_FUNC_x%%': '() { echo ok; }' } }),
+      ).ok,
+    ).toBe(false);
 });

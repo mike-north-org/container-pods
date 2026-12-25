@@ -19,6 +19,8 @@ export interface DockerHookStep {
   readonly exitCode: number | null;
   /** Admission failure classification, present only without exit evidence. */
   readonly outcome?: MutationOutcome;
+  /** Non-enumerable failure cause. Caller callbacks may include private data. */
+  readonly cause?: unknown;
 }
 
 /** Preserve shell order and insert missing container entries at the CLI cursor. @internal */
@@ -60,7 +62,11 @@ export async function stages(
           const value = error instanceof Error && 'outcome' in error ? error.outcome : undefined;
           const outcome: MutationOutcome =
             value === 'not-applied' || value === 'failed' ? value : 'indeterminate';
-          return { ...position, exitCode: null, outcome };
+          const failure = { ...position, exitCode: null, outcome };
+          Object.defineProperty(failure, 'cause', {
+            value: error instanceof Error && 'cause' in error ? error.cause : error,
+          });
+          return failure;
         }
       }),
     );
@@ -83,13 +89,23 @@ export function dockerHooks(input: Scope) {
     dockerd: base.dockerd,
     ...(authorize ? { authorize } : {}),
   };
-  const admit = dockerAdmission(snapshot);
-  const probe = dockerAdmission({ ...snapshot, timeoutMs: Math.min(connection.timeoutMs, 10000) });
   return dockerMutation(
     'docker.runTemplateHooks',
     async (boundary, plan: DockerTemplatePlan, name: string, id: string) => {
       if (!isDockerTemplate(plan)) throw TypeError('Invalid Docker hook plan');
       const { run, user: configured, env } = await hookRun(snapshot, name, id);
+      // Count only real mutating executor calls in the enclosing invocation.
+      // The run lookup above is read-only. Nested admission owns its own grant.
+      const target: Scope = {
+        ...snapshot,
+        exec: (request) => boundary.dispatch(() => connection.exec(request)),
+      };
+      const admit = dockerAdmission(target);
+      const hook = dockerAdmission(target, 'hook');
+      const probe = dockerAdmission({
+        ...target,
+        timeoutMs: Math.min(connection.timeoutMs, 10000),
+      });
       const remote = Object.hasOwn(plan, 'remoteUser') ? plan.remoteUser : undefined;
       const user = remote ?? configured;
       const selector = user.split(':')[0];
@@ -97,15 +113,18 @@ export function dockerHooks(input: Scope) {
       if (!Object.keys(plan.hooks).length && !remote && !Object.hasOwn(plan, 'containerUser'))
         return [];
       const read = async (argv: string[], cwd?: string, shell = false) => {
-        const result = await boundary.dispatch(() =>
-          (shell ? probe : admit)(name, run, argv, { user, ...(cwd ? { cwd } : {}) }),
-        );
+        const result = await (shell ? probe : admit)(name, run, argv, {
+          user,
+          ...(cwd ? { cwd } : {}),
+        });
         if (result.exitCode !== 0) throw Error('Docker hook preparation failed');
         return new TextDecoder('utf-8', { fatal: true }).decode(result.stdoutBytes);
       };
       const lines = (await read(['/bin/cat', '/etc/passwd'])).split('\n').filter((line) => {
         const fields = line.split(':');
-        return /^\d+$/.test(selector) ? fields[2] === selector : fields[0] === selector;
+        return /^\d+$/.test(selector)
+          ? /^\d+$/.test(fields[2] ?? '') && Number(fields[2]) === Number(selector)
+          : fields[0] === selector;
       });
       if (lines.length !== 1) throw Error('Ambiguous Docker hook account');
       const account = parseGuestPasswd(lines[0] ?? '');
@@ -113,13 +132,11 @@ export function dockerHooks(input: Scope) {
       if (env.HOME && env.HOME !== cwd) {
         if (account.uid === 0) cwd = env.HOME;
         else {
-          const access = await boundary.dispatch(() =>
-            admit(
-              name,
-              run,
-              ['/bin/sh', '-c', '[ ! -e "$1" ] || [ -w "$1" ]', 'sh', env.HOME ?? ''],
-              { user },
-            ),
+          const access = await admit(
+            name,
+            run,
+            ['/bin/sh', '-c', '[ ! -e "$1" ] || [ -w "$1" ]', 'sh', env.HOME],
+            { user },
           );
           if (access.exitCode === 0) cwd = env.HOME;
           else if (access.exitCode !== 1) throw Error('Docker home check failed');
@@ -157,7 +174,7 @@ export function dockerHooks(input: Scope) {
       }
       // Engine supplies the configured base including any explicit PWD.
       const options = { user, cwd, tty: true, env: { ...overlay, ...plan.remoteEnv } };
-      return stages(plan, async (argv) => (await admit(name, run, argv, options)).exitCode);
+      return stages(plan, async (argv) => (await hook(name, run, argv, options)).exitCode);
     },
   );
 }

@@ -61,12 +61,16 @@ The configured environment is overlaid with the probe (excluding PWD and
 merging PATH), then remoteEnv. The merge follows the CLI's no-system-change
 branch. Unlike the CLI with a root shell and system changes enabled, it
 reinserts missing container entries, skipping missing /sbin components for
-non-root users. Use portable variable names.
+non-root users. Template variables require portable names. Probe output can
+also carry Bash exported functions.
 
+Hook terminals have 24 rows and 80 columns. Stdin stays attached without
+forwarding caller input. Interactive reads can reach the exec timeout.
 Strings use /bin/sh -c and arrays go directly to terminal exec. Named peers
 run concurrently and results preserve their names and stage order. Exit 130
 allows later stages. Other nonzero exits stop the sequence. A null exit means
-there is no verified status. Withhold further grants until reconciled. Hook
+there is no verified status. Check the step's outcome and non-enumerable
+cause for admission failures. Caller callbacks may include private data. Withhold further grants until reconciled. Hook
 output is discarded and the normal buffered exec limits apply.
 
 Only a memoryMax set with explicit system.slice placement, delegated controls
