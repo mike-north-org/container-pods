@@ -2,7 +2,7 @@
 import { posix } from 'node:path';
 import type { TemplateCommand, TemplateMount } from '../template.js';
 import type { UserEnvProbe } from '../template-probe.js';
-import type { ParsedApplyRequest, ParseResult } from '../settings.js';
+import { parseApplyRequest, type ParsedApplyRequest, type ParseResult } from '../settings.js';
 import {
   ignoredKeys,
   mountObject,
@@ -11,7 +11,6 @@ import {
   rejectSubstitutions,
   templateHooks,
   templateInput,
-  templateSettings,
 } from '../template-syntax.js';
 import { isLocalImage } from './image-reference.js';
 
@@ -120,12 +119,14 @@ function refuse(key: string, reason: string): never {
 
 /** Reject strings whose bytes would change or truncate at the Engine boundary. */
 function literal(value: unknown, key: string): void {
+  if (typeof value === 'string') rejectSubstitutions(value, key);
   if (typeof value === 'string' && (value.includes('\0') || /\p{Cs}/u.test(value)))
     refuse(key, 'expected Unicode text without NUL');
   if (value && typeof value === 'object')
     for (const [name, entry] of Object.entries(value)) {
-      literal(name, key);
-      literal(entry, key);
+      const path = Array.isArray(value) ? `${key}[${name}]` : `${key}.${name}`;
+      literal(name, path);
+      literal(entry, path);
     }
 }
 
@@ -198,7 +199,7 @@ function environment(value: unknown, key: string) {
   if (value !== undefined)
     for (const [name, v] of Object.entries(object(value, key))) {
       if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name) || typeof v !== 'string')
-        refuse(key, 'expected portable names and literal strings without unsets');
+        refuse(key + '.' + name, 'expected portable names and literal strings without unsets');
       env[name] = v;
     }
   return Object.freeze(env);
@@ -224,13 +225,19 @@ function user(value: unknown, key: string) {
 function mounts(value: unknown) {
   const targets = new Map<string, TemplateMount>();
   if (value !== undefined && !Array.isArray(value)) refuse('mounts', 'expected an array');
-  for (const entry of value ?? []) {
-    if (typeof entry !== 'string') refuse('mounts', 'expected explicit bind strings');
-    const m = mountObject(entry);
+  for (const [index, entry] of (value ?? []).entries()) {
+    const location = `mounts[${String(index)}]`;
+    if (typeof entry !== 'string') refuse(location, 'expected explicit bind strings');
+    let m;
+    try {
+      m = mountObject(entry);
+    } catch (error) {
+      refuse(location, error instanceof Error ? error.message : 'invalid bind');
+    }
     for (const key of Object.keys(m))
       if (!['type', 'source', 'target', 'readonly', 'bind-recursive'].includes(key))
-        refuse('mounts.' + key, 'unsupported bind option');
-    if (m['bind-recursive'] !== 'disabled') refuse('mounts', 'require bind-recursive=disabled');
+        refuse(location + '.' + key, 'unsupported bind option');
+    if (m['bind-recursive'] !== 'disabled') refuse(location, 'require bind-recursive=disabled');
     const path = (p: unknown): p is string =>
       typeof p === 'string' &&
       p.startsWith('/') &&
@@ -238,7 +245,7 @@ function mounts(value: unknown) {
       !/\p{Cc}/u.test(p) &&
       posix.normalize(p) === p;
     if (!path(m.source) || !path(m.target))
-      refuse('mounts', 'expected canonical absolute non-root paths');
+      refuse(location, 'expected canonical absolute non-root paths');
     targets.delete(m.target);
     targets.set(
       m.target,
@@ -256,14 +263,68 @@ function mounts(value: unknown) {
   return Object.freeze(result);
 }
 
+/** Locate malformed named commands and individual argv entries before normalization. */
+function hookArguments(value: unknown, path: string, named = false): void {
+  if (Array.isArray(value)) {
+    if (named && !value.length) refuse(path, 'expected a nonempty argv');
+    for (const [i, arg] of value.entries()) {
+      if (typeof arg !== 'string')
+        refuse(path + '[' + String(i) + ']', 'expected a string argument');
+      if (i === 0 && !arg) refuse(path + '[0]', 'expected a nonempty executable');
+    }
+  } else if (!named && value && typeof value === 'object') {
+    for (const [name, entry] of Object.entries(value))
+      hookArguments(entry, path + '.' + name, true);
+  } else if (typeof value !== 'string') refuse(path, 'expected shell text or argv');
+}
+
+/** Preserve the settings parser's validation while identifying the offending request. */
+function requestedSettings(value: unknown) {
+  const path = 'customizations.container-pods';
+  const ours = object(value, path);
+  literal(ours, path);
+  for (const key of Object.keys(ours))
+    if (key !== 'settings') refuse(path + '.' + key, 'unknown property');
+  if (!('settings' in ours)) return undefined;
+  const settings = object(ours.settings, path + '.settings');
+  const parsed = parseApplyRequest(settings);
+  if (!parsed.ok) {
+    for (const [name, entry] of Object.entries(settings)) {
+      const single = parseApplyRequest({ [name]: entry });
+      if (!single.ok) {
+        const field = path + '.settings.' + name;
+        if (name === 'extensions') {
+          for (const [key, item] of Object.entries(object(entry, field))) {
+            const extension = parseApplyRequest({ extensions: { [key]: item } });
+            if (!extension.ok) refuse(field + '.' + key, extension.error);
+          }
+        }
+        refuse(field, single.error);
+      }
+    }
+    refuse(path + '.settings', parsed.error);
+  }
+  return Object.keys(settings).some(
+    (k) => k !== 'extensions' || Object.keys(parsed.value.extensions ?? {}).length,
+  )
+    ? parsed.value
+    : undefined;
+}
+
 /** Plan a single Docker container from JSONC without contacting an Engine or reading files.
- * Returns the first invalid or unsupported property with its reason. Success records active
+ * After JSONC decoding, refused top-level keys take precedence over value validation.
+ * Returns the first problem encountered in that order. Success records active
  * and ignored keys, without validating image contents, host grants or build snapshots.
  * @beta
  */
 export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePlan> {
   try {
     const input = templateInput(json);
+    for (const key of Object.keys(input))
+      if (key !== 'customizations' && !ignoredKeys.includes(key) && !active.includes(key))
+        refuse(key, refusals.get(key) ?? 'unknown property');
+    for (const key of templateHooks) if (key in input) hookArguments(input[key], key);
+    const hooks = parseHooks(input);
     const honoured: string[] = [],
       ignored: string[] = [];
     let settings: ParsedApplyRequest | undefined;
@@ -277,16 +338,19 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
         for (const name of Object.keys(tools))
           if (name !== 'container-pods') ignored.push('customizations.' + name);
         if ('container-pods' in tools) {
-          literal(tools['container-pods'], key);
-          settings = templateSettings(tools);
-          honoured.push(key);
+          settings = requestedSettings(tools['container-pods']);
+          (settings ? honoured : ignored).push(key);
         } else if (!Object.keys(tools).length) ignored.push(key);
         continue;
       }
-      if (!active.includes(key)) refuse(key, refusals.get(key) ?? 'unknown property');
-      rejectSubstitutions(value, key);
       literal(value, key);
-      honoured.push(key);
+      const empty =
+        templateHooks.some((stage) => stage === key && !(stage in hooks)) ||
+        (['containerEnv', 'remoteEnv', 'mounts'].includes(key) &&
+          value &&
+          typeof value === 'object' &&
+          !Object.keys(value).length);
+      (empty ? ignored : honoured).push(key);
     }
     if ('overrideCommand' in input && input.overrideCommand !== true)
       refuse('overrideCommand', 'only true guarantees the idle command');
@@ -314,7 +378,7 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
       overrideCommand: true,
       init: input.init === true,
       mounts: mounts(input.mounts),
-      hooks: parseHooks(input),
+      hooks,
       ...(settings ? { settings } : {}),
       honouredKeys: Object.freeze(honoured),
       ignoredKeys: Object.freeze(ignored),

@@ -93,8 +93,31 @@ it('accepts JSONC and derives only devcontainer defaults', () => {
   });
   expect(parseDockerTemplate('{"image":"a:b","image":"c:d"}')).toMatchObject({ ok: false });
   expect(
-    plan({ image, init: false, postStartCommand: [], postCreateCommand: ' ', onCreateCommand: {} }),
-  ).toMatchObject({ hooks: {}, init: false });
+    plan({
+      image,
+      init: false,
+      postStartCommand: [],
+      postCreateCommand: ' ',
+      onCreateCommand: {},
+      customizations: { 'container-pods': {} },
+      containerEnv: {},
+      remoteEnv: {},
+      mounts: [],
+    }),
+  ).toMatchObject({
+    hooks: {},
+    init: false,
+    honouredKeys: ['image', 'init'],
+    ignoredKeys: [
+      'postStartCommand',
+      'postCreateCommand',
+      'onCreateCommand',
+      'customizations',
+      'containerEnv',
+      'remoteEnv',
+      'mounts',
+    ],
+  });
 });
 it.each(['interactiveShell', 'loginShell', 'loginInteractiveShell', 'none'])(
   'retains probe %s',
@@ -234,4 +257,49 @@ it('keeps active values literal while ignoring substitutions in other tools', ()
     parseDockerTemplate(JSON.stringify({ image, postCreateCommand: { '${localEnv:X}': 'echo' } }))
       .ok,
   ).toBe(false);
+});
+
+it.each([
+  [
+    { remoteEnv: { GOOD: 'x', BAD: null } },
+    'remoteEnv.BAD',
+    'expected portable names and literal strings without unsets',
+  ],
+  [
+    { customizations: { 'container-pods': { other: true } } },
+    'customizations.container-pods.other',
+    'unknown property',
+  ],
+  [{ mounts: [bind, {}] }, 'mounts[1]', 'expected explicit bind strings'],
+  [
+    { postCreateCommand: { setup: ['echo', 42] } },
+    'postCreateCommand.setup[1]',
+    'expected a string argument',
+  ],
+  [
+    { postCreateCommand: { setup: ['echo', '${localEnv:X}'] } },
+    'postCreateCommand.setup[1]',
+    'substitutions require context not supplied by this library',
+  ],
+] as const)('identifies nested faults in %j', (fields, path, reason) => {
+  expect(parseDockerTemplate(JSON.stringify({ image, ...fields }))).toEqual({
+    ok: false,
+    error: `Unsupported template key: ${path} (${reason})`,
+  });
+});
+it('refuses unsupported declarations before validating active values', () => {
+  expect(parseDockerTemplate('{"image":"bad image","forwardPorts":[]}')).toEqual({
+    ok: false,
+    error:
+      'Unsupported template key: forwardPorts (port publishing cannot tunnel to guest loopback)',
+  });
+});
+
+it('locates an invalid extension without losing the settings diagnostic', () => {
+  const customizations = { 'container-pods': { settings: { extensions: { bad: null } } } };
+  expect(parseDockerTemplate(JSON.stringify({ image, customizations }))).toEqual({
+    ok: false,
+    error:
+      'Unsupported template key: customizations.container-pods.settings.extensions.bad (invalid extension bad)',
+  });
 });

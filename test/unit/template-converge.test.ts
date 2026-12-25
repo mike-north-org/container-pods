@@ -1103,7 +1103,12 @@ it('preserves explicit step order without replaying JSONC lifecycle commands', a
     "onCreateCommand":{"setup":["echo","never"]}, "name":"ignored",
   }`);
   if (!parsed.ok) throw new Error(parsed.error);
-  expect(Object.isFrozen(parsed.value.onCreateCommand)).toBe(true);
+  const command = parsed.value.onCreateCommand;
+  expect(command).toEqual({ setup: ['echo', 'never'] });
+  expect(Object.isFrozen(command)).toBe(true);
+  if (!command || typeof command !== 'object' || !('setup' in command))
+    throw Error('Expected named setup');
+  expect(Object.isFrozen(command.setup)).toBe(true);
   const second = { ...numeric, argv: ['/bin/echo', 'second'] };
   expect(
     await convergeTemplate(driver, parsed.value, 'guest', {
@@ -1114,6 +1119,10 @@ it('preserves explicit step order without replaying JSONC lifecycle commands', a
     status: 'completed',
     ignoredKeys: ['name'],
     lifecycleOnly: ['onCreateCommand', 'postStartCommand'],
+    steps: [
+      { step: [0], status: 'completed' },
+      { step: [1], status: 'completed' },
+    ],
   });
   expect(writes).toMatchObject([
     { steps: [{ argv: numeric.argv }] },
