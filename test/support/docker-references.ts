@@ -1,8 +1,8 @@
-/** Image configuration IDs are distinct from registry manifest digests.
+/** Use the full local image ID (.Id), even when it is a manifest or index digest.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/#tag/Image/operation/ImageInspect
  */
 const hex = 'f'.repeat(64);
-/** Only an exact Engine configuration ID can authorize image lookup. */
+/** Only the full local image ID (.Id) can authorize image lookup. */
 export const imageId = 'sha256:' + hex;
 /** Both stores must reject every name and partial or alternate digest before lookup. */
 export const refusedImages = [

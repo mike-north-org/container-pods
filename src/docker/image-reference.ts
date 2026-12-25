@@ -1,4 +1,5 @@
-/** Creation accepts immutable local configuration IDs. Engine name lookup
+/** Creation accepts the full local image ID (.Id), which can be a
+ * manifest or index digest on the containerd store. Engine name lookup
  * can alias different registries or fall back to abbreviated IDs. */
 const pattern = 'sha256:[0-9a-f]{64}';
 const fullId = new RegExp('^' + pattern + '$');
@@ -7,7 +8,7 @@ const fullId = new RegExp('^' + pattern + '$');
 export const imageIdMessage =
   'Resolve the image name to a full image ID first (sha256: followed by 64 lowercase hex digits).';
 
-/** Only canonical configuration IDs may enter either image inspection. */
+/** Only full local image IDs (.Id) may enter either image inspection. */
 export function isImageId(value: unknown): value is string {
   return typeof value === 'string' && fullId.test(value);
 }

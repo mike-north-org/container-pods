@@ -119,7 +119,7 @@ support(
   'image',
   { image },
   {},
-  'Full local image ID only (sha256: plus 64 lowercase hex digits). The caller resolves names.',
+  'Full local image ID (`.Id`) only (sha256: plus 64 lowercase hex digits). The caller resolves names. Tags and `name@digest` are refused.',
 );
 const dockerfile = 'tree/sub/Recipe';
 const paths =

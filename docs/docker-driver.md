@@ -11,7 +11,7 @@ protected ancestors and lock files stable throughout each container's lifetime.
 The probe does not authorize writes.
 
 Use `createDockerDriver` with a caller-controlled start fence and fresh grants.
-Provide a full local image ID, an explicit workspace command or image defaults, and a
+Provide a full local image ID (`.Id`), an explicit workspace command or image defaults, and a
 graceful signal handled by PID 1. A start can fail after creation succeeds.
 Publish a unique non-secret token in the initial metadata and use
 `resolveCreation` after failure. Preserve the full container ID returned by
@@ -98,8 +98,10 @@ because cache or an image may already exist. Reconcile before another build.
 
 Pass a successful planner result's `value` to `driver.createTemplate(plan, name, { metadata })`.
 Supply a unique non-secret creation token in metadata. The driver checks authority,
-then the name fence before node access, resolves a preloaded image and publishes
-the token and immutable configuration in one create request. It verifies the
+then the name fence before node access. It inspects the supplied full local
+image ID (`.Id`) before creation and again under the name lock. Both
+inspections must return that exact ID. It publishes the token and immutable
+configuration in one create request. It verifies the
 stopped publication and returns its full `instanceId` and parsed `settings`
 outcomes. Use `resolveCreation` after an uncertain result. No automatic cleanup
 or retry occurs.
@@ -175,8 +177,9 @@ account requirements above. On the intended Engine, resolve it yourself with
 `docker image inspect --format '{{.Id}}' example:dev` and verify the result
 against the image you intended. Paste the entire ID into `image`.
 The driver accepts only `sha256:` followed by 64 lowercase hex digits.
-Tags and registry manifest digests cannot identify the local configuration
-unambiguously. The driver never resolves names or pulls images.
+Use the full local image ID (`.Id`). On the containerd store this can be a
+manifest or index digest. The driver refuses tags, `name@digest` and
+abbreviated IDs. It never resolves names or pulls images.
 
 ```json examples/docker/devcontainer.json
 {
@@ -230,7 +233,7 @@ The [pinned schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe
 
 | Property                      | Outcome   | Contract                                                                                                                                                                                                                                                            |
 | ----------------------------- | --------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `image`                       | Supported | Full local image ID only (sha256: plus 64 lowercase hex digits). The caller resolves names.                                                                                                                                                                         |
+| `image`                       | Supported | Full local image ID (`.Id`) only (sha256: plus 64 lowercase hex digits). The caller resolves names. Tags and `name@digest` are refused.                                                                                                                             |
 | `dockerFile`                  | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
 | `context`                     | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |
 | `build`                       | Supported | Relative to config. Planning can accept leading .. but build refuses parent traversal before node access. Context defaults to the recipe directory and must contain it. Use one source form.                                                                        |

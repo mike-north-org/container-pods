@@ -1,5 +1,4 @@
 /** Single-attempt Engine mutations inside the scope lock. */
-import { imageClassifierSource } from './image-reference.js';
 import { cgroupSource } from './cgroup-source.js';
 import { templateCreateSource } from './template-create-source.js';
 import { scopePrelude } from './scope-source.js';
@@ -219,7 +218,6 @@ def outcome():
 /** Every transition reselects by name and verifies the full ID before writing. @internal */
 export const lifecycleSource =
   scopePrelude +
-  imageClassifierSource +
   cgroupSource +
   templateCreateSource +
   lifecycleOperations +

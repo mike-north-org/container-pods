@@ -597,10 +597,67 @@ it('preserves a locked create refusal after successful image budgeting', async (
   expect(calls).toBe(2);
 });
 import { imageId, refusedImages } from '../support/docker-references.js';
-import { lifecycleOperations } from '../../src/docker/lifecycle-source.js';
+import { lifecycleOperations, lifecycleSource } from '../../src/docker/lifecycle-source.js';
 import { imageClassifierSource } from '../../src/docker/image-reference.js';
 import { spawnSync as runClassifier } from 'node:child_process';
 import { parseDockerTemplate as parseReference } from '../../src/index.js';
+/** A direct protocol caller bypasses the JavaScript admission checks. A real
+ * listener distinguishes an early refusal from a failed daemon peer check.
+ * @see https://docs.python.org/3/library/socket.html#socket.socket.accept
+ */
+const helperPython = process.env.DOCKER_TEST_PYTHON ?? 'python3';
+// Older interpreters stop at the protocol version gate before any preflight.
+const supportedPython = runClassifier(helperPython, [
+  '-I',
+  '-S',
+  '-c',
+  'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)',
+]);
+it.skipIf(supportedPython.status === 1).each(['image-budget', 'lifecycle'])(
+  'rejects a direct %s name frame before connecting',
+  (action) => {
+    const test = runClassifier(
+      helperPython,
+      [
+        '-I',
+        '-S',
+        '-c',
+        String.raw`
+import json, socket, subprocess, sys, tempfile
+source=sys.stdin.read()
+action=sys.argv[1]
+with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
+    path=directory+'/engine'
+    server.bind(path)
+    server.listen()
+    server.setblocking(False)
+    for image,expected in [('sha256:'+'a'*64, True), ('tool:dev',False)]:
+        data=json.dumps(dict(protocol=1,operation='scope',namespace='test',
+            stateDirectory='/state',action=action,verb='create',name='pod',
+            socket=path,image=image,dockerd='/dockerd',daemonId='fixture')).encode()
+        result=subprocess.run([sys.executable,'-I','-S','-c',source,'3000'],
+            input=len(data).to_bytes(4,'big')+data,capture_output=True,timeout=5)
+        assert result.returncode==0,result.stderr
+        try:
+            client,_=server.accept()
+        except BlockingIOError:
+            connected=False
+        else:
+            client.close()
+            connected=True
+        assert connected==expected,(action,image,connected)
+        if not expected:
+            refusal='unsupported' if action=='image-budget' else dict(phase='preflight',reason='unsupported')
+            assert json.loads(result.stdout[4:])['result']==refusal
+`,
+        action,
+      ],
+      { input: lifecycleSource, encoding: 'utf8', timeout: 12000 },
+    );
+    expect(test.stderr).toBe('');
+    expect(test.status).toBe(0);
+  },
+);
 it('requires identical full IDs at preview and locked lookup before create', async () => {
   const python = runClassifier(
     'python3',
