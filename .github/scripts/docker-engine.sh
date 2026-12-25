@@ -100,3 +100,5 @@ tar --owner=0 --group=0 --exclude=./home/dev -C guest -cf hooks.tar .
 tar --owner=1000 --group=1000 -C guest -rf hooks.tar ./home/dev
 hooks=$(docker --host "unix://$DOCKER_TEST_SOCKET" import hooks.tar)
 echo "DOCKER_HOOK_IMAGE=$hooks" >> "$GITHUB_ENV"
+# An inherited executable dependency must never be resolved without build consent.
+docker --host "unix://$DOCKER_TEST_SOCKET" import --change 'ONBUILD RUN /bin/sh -c "exit 9"' fixture.tar local/parent-with-onbuild:test

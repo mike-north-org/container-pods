@@ -36,6 +36,63 @@ Descendants holding streams open can cause cutoff even on normal exit.
 `DockerUncertainExecError.untrustedOutput()` returns copies of unverified
 partial bytes that may contain secrets. Avoid logging or persisting them whole.
 
+## Building a template image
+
+For a build plan, call `driver.buildTemplate(plan, options)` first. Pass its
+returned image plan to `createTemplate`. A build never publishes a pod.
+Use `DockerBuildOptions` to grant read access to a dedicated, stable node
+directory. Set `configDirectory` and `contextDirectory` to absolute paths.
+The latter must exactly match the resolved context. Neither path can contain
+parent traversal. Keep untrusted writers out of the tree and its ancestors.
+
+Set `maxBytes` for total regular file bytes (up to 64 MiB) and `maxMembers`
+for all entries (up to 16,384). The helper includes every file. It refuses
+ignore files, links, special files, mounted contexts and nested mounts.
+Relative names use ASCII letters, digits, dots, underscores, plus and minus
+and fit in 99 bytes. The helper builds a sorted USTAR archive in node memory,
+with numeric owner and group zero, permission bits and whole-second mtimes.
+
+**Beta builds are offline.** Obtain images separately. Use `scratch` or a full
+local Engine image ID (`sha256:` plus 64 lowercase hex digits) for the single
+FROM and a full local ID for image COPY --from. Tags, registry references,
+remote frontends, ADD, ONBUILD, VOLUME, RUN flags (including cache mounts),
+directives, comments, substitutions, continuations and heredocs are refused.
+The supported ASCII subset includes simple shell RUN, two-path COPY with
+explicit sources and literal single key=value LABEL with portable tokens.
+Use a dedicated subdirectory instead of COPY of the entire context.
+
+The pinned built-in frontend receives scratch stages only, with networking
+disabled for RUN and no registry resolver inputs. Each named local image is
+inspected and exported by ID before approval. To avoid registry fallback,
+the helper stages verified filesystem bytes as local tar inputs. The beta
+supports plain single-layer Linux images without inherited commands,
+custom environment, labels, volumes, triggers, special files or links.
+Up to eight dependencies may contribute 64 MiB combined. Context names
+starting with `.cp-layer-` are reserved for the compiled recipe and staged
+layers. COPY sees the original Dockerfile bytes. Each Engine export must fit
+64 MiB including the enclosing archive and HTTP framing, independently of
+the combined uncompressed layer budget. The base must match the Engine's
+Linux architecture. Its OS, architecture and variant select the explicit
+build target and must match the exported image after BuildKit normalization.
+For example, `linux/amd64/v1` and `linux/amd64` are equivalent.
+
+RUN uses standard Engine container isolation with no network, host file or
+socket mounts, daemon credentials or prior build cache. Steps can read and
+persist kernel information exposed through uname, procfs and sysfs, including
+the boot ID, CPU and memory information. BuildKit's generated
+`/etc/resolv.conf` exposes host DNS resolver configuration and may be reused
+across builds. These inputs are outside the approval digest. Avoid RUN if
+their disclosure is unacceptable.
+
+The synchronous `authorize` callback receives the exact staged archive digest,
+Dockerfile path, context path, daemon ID and Engine version. Approval covers
+local exclusive control, quiescence and all named dependencies. The archive
+includes the compiled recipe and target, original recipe and verified local layers.
+A fresh snapshot must match before submission. Progress must fit the 4 MiB
+response budget. The driver verifies the exported ID and checks metadata
+again. A stream error even under HTTP 200 leaves the outcome indeterminate
+because cache or an image may already exist. Reconcile before another build.
+
 ## Creating a stopped pod from a template
 
 Pass a successful planner result's `value` to `driver.createTemplate(plan, name, { metadata })`.
@@ -113,7 +170,7 @@ top-level keys are refused in object key enumeration order before active values
 are validated. Array-index keys come first in ascending numeric order.
 Empty hooks, environment maps, mount lists and empty settings declarations are
 reported as ignored. The planner has no executor and never reads
-the node. Docker template builds are unavailable. A plan grants no authority
+the node. A plan grants no authority
 to read a context, build an image, mount a directory or run a hook.
 
 | Input                                                                                                   | Docker plan                                                                                                                                                                                                                                                              |

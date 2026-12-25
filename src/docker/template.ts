@@ -391,3 +391,13 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
     return { ok: false, error: error instanceof Error ? error.message : 'Invalid Docker template' };
   }
 }
+
+/** Replace only the source after the authorized build has been inspected. @internal */
+export function builtTemplate(plan: DockerTemplatePlan, image: string): DockerTemplatePlan {
+  const resolved = Object.freeze({
+    ...plan,
+    source: Object.freeze({ kind: 'image' as const, image }),
+  });
+  plans.add(resolved);
+  return resolved;
+}

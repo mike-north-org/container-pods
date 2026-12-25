@@ -1,5 +1,6 @@
 /** Byte-preserving, single-attempt dispatch to the isolated node interpreter. */
 import { recordEngineMessage } from './mutation.js';
+import { buildSource } from './build-source.js';
 import { admissionSource } from './admission-source.js';
 import { sampleSource } from './sample-source.js';
 import { memorySource } from './memory-source.js';
@@ -125,6 +126,7 @@ export async function dispatch(
     readonly cgroupParent?: string;
     readonly memory?: number;
     readonly memorySwap?: number | string;
+    readonly build?: object;
     readonly template?: object;
     readonly bindGrants?: readonly object[];
     readonly image?: string;
@@ -174,6 +176,7 @@ export async function dispatch(
     memory: request.memory,
     memorySwap: request.memorySwap,
     image: request.image,
+    build: request.build,
     template: request.template,
     bindGrants: request.bindGrants,
     signal: request.signal,
@@ -216,15 +219,17 @@ export async function dispatch(
             '-c',
             request.operation === 'inspect'
               ? inspectSource
-              : request.action === 'admission' || request.action === 'run'
-                ? admissionSource
-                : request.action === 'samples'
-                  ? sampleSource
-                  : request.action === 'memory'
-                    ? memorySource
-                    : request.action === 'lifecycle' || request.action === 'image-budget'
-                      ? lifecycleSource
-                      : scopeSource,
+              : request.action === 'build' || request.action === 'build-preview'
+                ? buildSource
+                : request.action === 'admission' || request.action === 'run'
+                  ? admissionSource
+                  : request.action === 'samples'
+                    ? sampleSource
+                    : request.action === 'memory'
+                      ? memorySource
+                      : request.action === 'lifecycle' || request.action === 'image-budget'
+                        ? lifecycleSource
+                        : scopeSource,
             String(timeoutMs),
           ],
           cwd: '/',
@@ -241,6 +246,7 @@ export async function dispatch(
       });
     const result = await Promise.race([
       expired,
+      request.action === 'build' ||
       request.action === 'lifecycle' ||
       request.action === 'memory' ||
       request.action === 'metadata' ||
@@ -264,13 +270,15 @@ export async function dispatch(
     }
     if (
       rejected &&
-      (((request.action === 'run' ||
+      (((request.action === 'build-preview' ||
+        request.action === 'run' ||
         request.action === 'identity' ||
         request.action === 'image-budget' ||
         request.action === 'creation') &&
         mutationInProgress()) ||
         request.action === 'lifecycle' ||
         request.action === 'memory' ||
+        request.action === 'build' ||
         request.action === 'metadata' ||
         request.action === 'admission')
     )

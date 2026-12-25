@@ -217,6 +217,7 @@ it('keeps the Docker surface beta and synthetic fixtures private', async () => {
   for (const name of [
     'parseDockerTemplate',
     'DockerTemplatePlan',
+    'DockerBuildOptions',
     'DockerHookStep',
     'createDockerDriver',
     'inspectDockerNode',

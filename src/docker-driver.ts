@@ -1,4 +1,5 @@
 /** Beta Docker Engine composition. Each writer owns one invocation boundary. */
+import { dockerBuild, type DockerBuildOptions } from './docker/build.js';
 import { dockerHooks, type DockerHookStep } from './docker/hooks.js';
 import type { DockerTemplatePlan } from './docker/template.js';
 import type { TemplateMount } from './template.js';
@@ -90,6 +91,16 @@ export interface DockerDriver extends PodDriver {
   readonly kind: 'docker';
   /** Publish immutable creation metadata atomically. Never set the token key later. */
   create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
+  /** Build an approved local context with BuildKit. Returns an image plan pinned
+   * to the verified export for createTemplate. No pod is created. Cache and
+   * images can remain on failure. Never retry an uncertain build implicitly.
+   * RUN uses standard Engine container isolation with no network, host file
+   * or socket mounts, daemon credentials or prior build cache. Steps can read
+   * and persist the generated DNS resolver file and kernel information such
+   * as uname, boot ID, CPU and memory data via system calls, procfs and sysfs
+   * outside the approved digest. The normalized base platform must survive export.
+   * Each image export including archive and HTTP framing must fit 64 MiB. */
+  buildTemplate(plan: DockerTemplatePlan, options: DockerBuildOptions): Promise<DockerTemplatePlan>;
   /** Publish a stopped pod from a parser-owned local image plan. Checks authority
    * then the name fence before node access. Hooks and remote options are deferred.
    * Only a verified stored memory pair can produce a configured-only outcome.
@@ -173,6 +184,7 @@ export function createDockerDriver(input: DockerDriverOptions): DockerDriver {
   return {
     ...dockerLifecycle(input),
     ...dockerObservations(input),
+    buildTemplate: dockerBuild(input),
     runTemplateHooks: dockerHooks(input),
     apply: dockerApply(input),
     async exec(name, argv, settings) {
