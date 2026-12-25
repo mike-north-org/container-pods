@@ -69,6 +69,8 @@ export function rejectLineAnchors(text: string, file: string): void {
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
+  // API reports contain declaration excerpts, not standalone consumer examples.
+  if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
   return markdown.parse(text, {}).flatMap((token) => {
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);

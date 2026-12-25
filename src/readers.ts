@@ -160,8 +160,14 @@ export interface CpuRowObservation {
   readonly name: string;
   /** Kernel column positions are retained even for invalid tokens. */
   readonly counters: readonly (
-    | { /** Parsed cumulative kernel ticks. */ readonly ticks: bigint }
-    | { /** Original token that could not be parsed. */ readonly invalid: string }
+    | {
+        /** Parsed cumulative kernel ticks. */
+        readonly ticks: bigint;
+      }
+    | {
+        /** Original token that could not be parsed. */
+        readonly invalid: string;
+      }
   )[];
   /** Reasons the row may be unsuitable for a delta. */
   readonly issues: readonly ('invalid-name' | 'duplicate-name' | 'short-row' | 'invalid-counter')[];
@@ -420,7 +426,12 @@ const macosPageNames = [
  */
 export async function readMacosNode(
   exec: Exec,
-  options: { python: string; clock: () => number },
+  options: {
+    /** Absolute path to the selected Python interpreter. */
+    python: string;
+    /** Caller-supplied observation clock. */
+    clock: () => number;
+  },
 ): Promise<MacosNodeReading> {
   const cpuCount = await observe(exec, {
     command: '/usr/sbin/sysctl',
@@ -472,7 +483,13 @@ export async function readMacosNode(
   });
 }
 /** Read Linux sources separately, then sample the caller's clock after the last read. @public */
-export async function readNode(exec: Exec, options: { clock: () => number }): Promise<NodeReading> {
+export async function readNode(
+  exec: Exec,
+  options: {
+    /** Caller-supplied observation clock. */
+    clock: () => number;
+  },
+): Promise<NodeReading> {
   const stat = await observe(exec, { command: 'cat', args: ['--', '/proc/stat'] });
   const mem = await observe(exec, { command: 'cat', args: ['--', '/proc/meminfo'] });
   const boot = await observe(exec, {
@@ -504,7 +521,12 @@ export async function readNode(exec: Exec, options: { clock: () => number }): Pr
 export function cpuDeltas(
   previous: NodeReading,
   current: NodeReading,
-): { aggregate?: readonly bigint[]; perCpu: Readonly<Partial<Record<string, readonly bigint[]>>> } {
+): {
+  /** Aggregate delta when the observations are comparable. */
+  aggregate?: readonly bigint[];
+  /** Comparable per-CPU deltas keyed by source row. */
+  perCpu: Readonly<Partial<Record<string, readonly bigint[]>>>;
+} {
   const before = new Map(previous.cpu.map((row) => [row.name, row]));
   const perCpu: Record<string, readonly bigint[]> = {};
   let aggregate: readonly bigint[] | undefined;
@@ -536,8 +558,11 @@ export function cpuDeltas(
 }
 /** Report markers and cgroup lines; sentinel absence requires a successful parent listing. @public */
 export async function readContainerMarkers(exec: Exec): Promise<{
+  /** Markers observed on the node. */
   markers: readonly string[];
+  /** Sources that could not be observed. */
   unknowns: readonly string[];
+  /** Observed cgroup lines. */
   cgroups: readonly string[];
 }> {
   const markers: string[] = [];
@@ -612,8 +637,11 @@ export type ContainerMarkerEvidence =
 export async function readContainerEvidence(
   exec: Exec,
   options: {
+    /** Positive process IDs whose environments are inspected. */
     readonly environmentPids: readonly bigint[];
+    /** Process mount namespace to inspect, or omitted to skip it. */
     readonly mountInfoPid?: 'self' | bigint;
+    /** Cancellation for the observation. */
     readonly signal?: AbortSignal;
   },
 ): Promise<readonly ContainerMarkerEvidence[]> {

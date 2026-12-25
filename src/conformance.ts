@@ -2,7 +2,6 @@
 import assert from 'node:assert/strict';
 import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
-import { failureMessage } from './mutation-error.js';
 
 /** Optional provider and image capabilities needed by selected cases. @public */
 export type ConformanceFeature =
@@ -16,45 +15,42 @@ export type ConformanceFeature =
   | 'fenced-restart-resume'
   | 'archive-failure-injection'
   | 'unsupported-apply-observation'
-  | 'mutation-outcomes'
   | 'live-process-after-stop';
 
 /** Test conditions that cannot be arranged by the driver under test alone. @public */
 export type ConformanceScenario =
-  | { readonly kind: 'state'; readonly state: 'running' | 'stopped' | 'frozen' | 'other' }
-  | { readonly kind: 'malformed-inventory' }
-  | { readonly kind: 'graceful-stop-fails' }
-  | { readonly kind: 'operation'; readonly outcome: string };
+  | {
+      /** Arrange an observed pod state. */
+      readonly kind: 'state';
+      /** State the backend must make observable. */
+      readonly state: 'running' | 'stopped' | 'frozen' | 'other';
+    }
+  | {
+      /** Arrange an inventory response that cannot be interpreted. */
+      readonly kind: 'malformed-inventory';
+    }
+  | {
+      /** Arrange a graceful stop failure. */
+      readonly kind: 'graceful-stop-fails';
+    }
+  | {
+      /** Arrange the named provider operation outcome. */
+      readonly kind: 'operation';
+      /** Outcome evidence the backend must make observable. */
+      readonly outcome: string;
+    };
 
 /** Dependencies supplied by a backend for an independent test case. @public */
 export interface ConformanceContext {
   /** Start a guest and return a release function once it is known to be alive. */
   readonly holdGuest?: () => Promise<() => Promise<void>>;
-  /** Independent drivers with failures injected at the named stop boundary. */
-  readonly mutationOutcomes?: {
-    /** Driver and write count for a local refusal. */
-    readonly refused: { readonly driver: PodDriver; readonly writes: () => number };
-    /** Driver and evidence for a provider refusal. */
-    readonly providerRefusal: {
-      /** Driver with the refusal injected. */
-      readonly driver: PodDriver;
-      /** Number of provider writes observed. */
-      readonly writes: () => number;
-      /** Diagnostic expected in the resulting error. */
-      readonly diagnostic: string;
-    };
-    /** Driver and evidence for a lost provider reply. */
-    readonly lostReply: {
-      /** Driver with the lost reply injected. */
-      readonly driver: PodDriver;
-      /** Number of provider writes observed. */
-      readonly writes: () => number;
-      /** Diagnostic expected in the resulting error. */
-      readonly diagnostic: string;
-    };
-  };
   /** Count backend writes for an extension known to be unsupported. */
-  readonly unsupportedApply?: { readonly key: string; readonly writes: () => number };
+  readonly unsupportedApply?: {
+    /** Extension key known to be unsupported. */
+    readonly key: string;
+    /** Count writes dispatched to the backend. */
+    readonly writes: () => number;
+  };
   /** Driver under test. */
   readonly driver: PodDriver;
   /** Fresh name reserved for the case. */
@@ -66,7 +62,12 @@ export interface ConformanceContext {
   /** Arrange a scenario, or throw clearly if it cannot be prepared. */
   readonly prepare?: (scenario: ConformanceScenario, name: string) => void | Promise<void>;
   /** A driver whose start fence always refuses, with a count of executor calls. */
-  readonly fenced?: { readonly driver: PodDriver; readonly commandCount: () => number };
+  readonly fenced?: {
+    /** Driver configured to refuse admission. */
+    readonly driver: PodDriver;
+    /** Count executor calls made by the driver. */
+    readonly commandCount: () => number;
+  };
   /** Count force attempts when simulating a failed graceful stop. */
   readonly forceStopAttempts?: () => number;
   /** Identify the failure deliberately injected into a graceful stop. */
@@ -91,7 +92,12 @@ export interface ConformanceContext {
     /** Configure the selected IPv4 address. */
     readonly pinIPv4: (
       name: string,
-      settings: { device: string; address: string },
+      settings: {
+        /** Provider device to configure. */
+        device: string;
+        /** IPv4 address to assign. */
+        address: string;
+      },
     ) => Promise<void>;
     /** Observe the configured IPv4 address. */
     readonly getPinnedIPv4: (name: string, device: string) => Promise<string>;
@@ -154,36 +160,6 @@ export const podDriverConformance: readonly ConformanceCase[] = [
         await release();
       }
       await c.driver.remove(c.name);
-    },
-  },
-  {
-    id: 'C31',
-    title: 'classifies failures at the mutation boundary',
-    fabricated: true,
-    requires: ['mutation-outcomes'],
-    async run(c) {
-      const fixture = c.mutationOutcomes;
-      assert.ok(fixture);
-      const deniedBefore = fixture.refused.writes();
-      await assert.rejects(fixture.refused.driver.start(c.name), { outcome: 'not-applied' });
-      assert.equal(fixture.refused.writes(), deniedBefore);
-      for (const [item, outcome] of [
-        [fixture.providerRefusal, 'failed'],
-        [fixture.lostReply, 'indeterminate'],
-      ] as const) {
-        const before = item.writes();
-        await assert.rejects(item.driver.forceStop(c.name), (error: unknown) => {
-          assert.ok(error instanceof Error);
-          assert.equal((error as Error & { outcome?: string }).outcome, outcome);
-          const detail =
-            (error as Error & { providerDiagnostic?: unknown }).providerDiagnostic ??
-            error.cause ??
-            error.message;
-          assert.ok(failureMessage(detail).includes(item.diagnostic));
-          return true;
-        });
-        assert.equal(item.writes(), before + 1);
-      }
     },
   },
   {

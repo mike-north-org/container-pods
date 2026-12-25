@@ -90,6 +90,7 @@ export { StartRefusedError } from './pod-driver.js';
 
 /** An instance changed after it was read, so the conditional write was refused. @public */
 export class LxdConflictError extends Error {
+  /** Report a refused conditional write. */
   constructor() {
     super('LXD instance changed since it was read');
     this.name = 'LxdConflictError';
@@ -98,6 +99,7 @@ export class LxdConflictError extends Error {
 
 /** Removal failed after this call successfully stopped the instance. @public */
 export class LxdForceRemovePartialError extends Error {
+  /** Preserve the failure after a successful stop. */
   constructor(
     /** Instance stopped before the removal failed. */
     readonly instanceName: string,
@@ -125,6 +127,7 @@ export interface LxdCreateOptions {
 export class LxdCreateIndeterminateError extends Error {
   /** Dispatch evidence assigned by the public mutation boundary. */
   declare readonly outcome: 'indeterminate';
+  /** Preserve evidence of an unconfirmed creation request. */
   constructor(
     /** Creation operation whose outcome is uncertain. */
     readonly operation: 'create' | 'launch',
@@ -155,6 +158,7 @@ function creationInput(config: Record<string, string> | undefined): string | und
 
 /** A successful exact inventory observation found no instance. @public */
 export class LxdInstanceNotFoundError extends Error {
+  /** Identify the instance absent from the selected project. */
   constructor(
     /** Name absent from the exact inventory observation. */
     readonly instanceName: string,
@@ -168,6 +172,7 @@ export class LxdInstanceNotFoundError extends Error {
 
 /** The selected daemon does not contain the requested image. @public */
 export class LxdImageNotFoundError extends Error {
+  /** Identify the image absent from the selected daemon. */
   constructor(
     /** Image reference absent from the selected daemon. */
     readonly image: string,
@@ -266,11 +271,13 @@ export interface ScopedLxdDriverOptions {
     /** Authenticated endpoint on the executor's node. */
     readonly endpoint:
       | {
+          /** Select a local Unix socket. */
           readonly kind: 'unix';
           /** Absolute path to the daemon socket. */
           readonly socketPath: string;
         }
       | {
+          /** Select an authenticated HTTPS endpoint. */
           readonly kind: 'https';
           /** HTTPS endpoint of the selected daemon. */
           readonly url: string;
@@ -2118,7 +2125,7 @@ export interface LxdDriver {
   listDevices(name: string): Promise<string[]>;
   /** Read effective instance and profile environment configuration. */
   getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
-  /** Persist literal guest environment values through the project-scoped API. */
+  /** Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context. */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   /** Set LXD configuration entries without interpreting their values. */
   setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;

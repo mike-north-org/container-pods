@@ -176,14 +176,14 @@ export class BareUnsupportedError extends Error {
 
 // @public
 export type BootstrapEvidence = {
-    readonly kind: 'snapd'; /** Observed snapd version. */
+    readonly kind: 'snapd';
     readonly version: string;
 } | {
     readonly kind: 'snap';
     readonly channel: string;
     readonly revision: string;
 } | {
-    readonly kind: 'daemon'; /** Observed daemon version. */
+    readonly kind: 'daemon';
     readonly version: string;
 } | {
     readonly kind: 'initialization';
@@ -502,7 +502,7 @@ export type IFrame = {
     elapsed: string;
     values: Values;
 } | {
-    kind: 'replay-end'; /** Sequence at the replay boundary. */
+    kind: 'replay-end';
     seq: string;
 } | {
     kind: 'gap';
@@ -841,9 +841,6 @@ export interface NodeStoragePool extends NodeProject {
 export function observeProcStat(text: string): readonly CpuRowObservation[];
 
 // @public
-export function outcomeOf(result: ParsedApplyResult, key: string): SettingResult | undefined;
-
-// @public
 export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyRequest>;
 
 // @public
@@ -896,10 +893,10 @@ export function parseProcStat(text: string): readonly CpuCounter[];
 
 // @public
 export type ParseResult<T> = {
-    readonly ok: true; /** Detached value accepted by the parser. */
+    readonly ok: true;
     readonly value: T;
 } | {
-    readonly ok: false; /** Description of the rejected input. */
+    readonly ok: false;
     readonly error: string;
 };
 

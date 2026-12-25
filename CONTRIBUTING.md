@@ -17,6 +17,8 @@ with `--local` for each affected configuration, for example
 `npx api-extractor run --local --config api-extractor.index.json`. Review and
 commit the report changes. `npm run check:api` checks the reports without
 updating them; it builds the declarations first.
+When the package export map changes intentionally, review and update
+`etc/exports.api.json` alongside the declarations and runtime targets.
 
 Integration projects run separately:
 

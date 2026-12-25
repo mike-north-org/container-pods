@@ -89,6 +89,7 @@ export interface NodeRuntimeOptions {
 /** Protocol observations independent of subject sample reports. @beta */
 export type RuntimeEvent =
   | {
+      /** A collector generation was observed. */
       readonly kind: 'timeline';
       /** Previous collector generation, if known. */
       readonly previous: string | null;
@@ -96,6 +97,7 @@ export type RuntimeEvent =
       readonly timeline: string;
     }
   | {
+      /** A retained sequence interval is missing. */
       readonly kind: 'gap';
       /** Generation containing the missing interval. */
       readonly timeline: string;
@@ -105,6 +107,7 @@ export type RuntimeEvent =
       readonly last: string;
     }
   | {
+      /** The collector stream ended. */
       readonly kind: 'end';
       /** Generation whose stream ended. */
       readonly timeline: string;
@@ -117,6 +120,7 @@ export type RegisterCleanup = (cleanup: () => void | Promise<void>) => void;
 
 /** The runtime has stopped and cannot accept another read. @beta */
 export class RuntimeStoppedError extends Error {
+  /** Report that the runtime no longer accepts reads. */
   constructor() {
     super('Runtime stopped');
     this.name = 'RuntimeStoppedError';
@@ -125,6 +129,7 @@ export class RuntimeStoppedError extends Error {
 
 /** A caller-selected admission bound has been reached. @beta */
 export class RuntimeCapacityError extends Error {
+  /** Report that the caller-selected admission bound was reached. */
   constructor() {
     super('Runtime capacity reached');
     this.name = 'RuntimeCapacityError';

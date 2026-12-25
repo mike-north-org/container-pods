@@ -461,13 +461,21 @@ export interface TemplateDriver {
   exec(
     name: string,
     argv: readonly string[],
-    options?: { signal?: AbortSignal; cwd?: string },
+    options?: {
+      /** Cancel the guest command observation. */
+      signal?: AbortSignal;
+      /** Guest working directory. */
+      cwd?: string;
+    },
   ): Promise<ExecResult>;
   /** Execute a guest command with a terminal when supported. */
   execTerminal?(
     name: string,
     argv: readonly string[],
-    options?: { cwd?: string },
+    options?: {
+      /** Guest working directory. */
+      cwd?: string;
+    },
   ): Promise<ExecResult>;
 }
 /** Options affecting the stopped creation step only. @public */
@@ -492,6 +500,7 @@ export type TemplateStep =
       readonly applyResult?: ParsedApplyResult;
     }
   | {
+      /** Records a completed hook command. */
       readonly kind: 'hook';
       /** Template hook that ran. */
       readonly hook: string;
@@ -509,6 +518,7 @@ export type TemplateStep =
       readonly stderr: string;
     }
   | {
+      /** Records a hook that could not execute. */
       readonly kind: 'hook';
       /** Template hook that failed to execute. */
       readonly hook: string;

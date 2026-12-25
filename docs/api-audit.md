@@ -5,11 +5,14 @@
 The collector runtime and wire decoder are tagged `@beta` because their
 counterpart is not published as a package. The other reviewed exports are
 tagged `@public` for the documented 0.x contract. No exported names were
-renamed or removed. The wire signature types were added as named beta exports
+renamed. `outcomeOf` was removed from the root because consumers can read
+parsed outcomes directly. The wire signature types were added as named beta exports
 so their shapes appear in the API report. The existing scoped and ambient LXD
 option types and remote template options were also named as public exports for
 the same reason. `LxdDriver` now has an explicit interface matching the concrete
 implementation, so its methods are recorded directly in the report.
+The synthetic C31 mutation-boundary case and its fixture were moved to internal
+tests because real provider authors cannot supply those injected failures.
 
 The subpath reports refer to shared `Exec`, settings, and `PodDriver` types
 without re-exporting them. Their definitions are reviewed in the root report;
@@ -109,7 +112,6 @@ the subpath reports record where those shared types are used.
 | `parseApplyRequest`                | `.`              | `@public` | Validates and detaches a settings request.                        |
 | `parseApplyResult`                 | `.`              | `@public` | Validates and detaches settings outcomes.                         |
 | `isApplyResultForRequest`          | `.`              | `@public` | Checks outcomes against requested changes.                        |
-| `outcomeOf`                        | `.`              | `@public` | Reads a built-in setting outcome.                                 |
 | `NodeConfig`                       | `.`              | `@public` | Represents string-valued provider configuration.                  |
 | `NodeProject`                      | `.`              | `@public` | Describes a project to prepare.                                   |
 | `NodeStoragePool`                  | `.`              | `@public` | Describes a storage pool to prepare.                              |
@@ -227,5 +229,10 @@ opt-in fence only when every driver can enforce the promised property; do not
 add it as a universal 0.1.0 guarantee today. It is not required in 0.1.0 solely
 for caller compatibility: adding an optional field to an existing options
 object later is additive for callers. Operations without options would need a
-new optional parameter or another signature design; their compatibility must be
-evaluated separately, including implementations of `PodDriver`.
+new optional parameter or another signature design. An optional parameter keeps
+old callers and implementations compiling, but an older driver may silently
+ignore it and return an unchecked result. That is not behavioral compatibility
+for a caller relying on the fence. Any future shared fence must provide an
+explicit provider capability that callers check, or a new checked entry point;
+it must not depend on a silently ignorable option. No shared fence is added in
+0.1.0.

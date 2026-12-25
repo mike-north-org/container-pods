@@ -5,11 +5,13 @@ import {
   parseApplyRequest,
   parseApplyResult,
   isApplyResultForRequest,
-  outcomeOf,
 } from '../../src/index.js';
-import { isParsedSettings } from '../../src/settings.js';
+import { isParsedSettings, outcomeOf } from '../../src/settings.js';
 
 describe('settings data', () => {
+  it('does not expose the internal outcome helper from the root', () => {
+    expect('outcomeOf' in api).toBe(false);
+  });
   it('retains explicitly separated provider diagnostics in apply outcomes', () => {
     const parsed = parseApplyResult({
       nice: { status: 'failed', error: 'Setting failed', providerDiagnostic: 'provider-sentinel' },

@@ -32,6 +32,7 @@ export interface ConformanceContext {
         readonly addTunDevice: (name: string) => Promise<void>;
         readonly listDevices: (name: string) => Promise<string[]>;
     };
+    // Warning: (ae-forgotten-export) The symbol "PodDriver" needs to be exported by the entry point conformance.d.ts
     readonly driver: PodDriver;
     readonly fenced?: {
         readonly driver: PodDriver;
@@ -41,22 +42,6 @@ export interface ConformanceContext {
     readonly holdGuest?: () => Promise<() => Promise<void>>;
     readonly image: string;
     readonly isInjectedStopFailure?: (error: unknown) => boolean;
-    readonly mutationOutcomes?: {
-        readonly refused: {
-            readonly driver: PodDriver;
-            readonly writes: () => number;
-        };
-        readonly providerRefusal: {
-            readonly driver: PodDriver;
-            readonly writes: () => number;
-            readonly diagnostic: string;
-        };
-        readonly lostReply: {
-            readonly driver: PodDriver;
-            readonly writes: () => number;
-            readonly diagnostic: string;
-        };
-    };
     readonly name: string;
     readonly prepare?: (scenario: ConformanceScenario, name: string) => void | Promise<void>;
     readonly timeoutSeconds: number;
@@ -67,7 +52,7 @@ export interface ConformanceContext {
 }
 
 // @public
-export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs' | 'fenced-restart-resume' | 'archive-failure-injection' | 'unsupported-apply-observation' | 'mutation-outcomes' | 'live-process-after-stop';
+export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs' | 'fenced-restart-resume' | 'archive-failure-injection' | 'unsupported-apply-observation' | 'live-process-after-stop';
 
 // @public
 export type ConformanceScenario = {
@@ -87,10 +72,6 @@ export function conformanceSkipReason(testCase: ConformanceCase, features: reado
 
 // @public
 export const podDriverConformance: readonly ConformanceCase[];
-
-// Warnings were encountered during analysis:
-//
-// dist/conformance.d.ts:24:13 - (ae-forgotten-export) The symbol "PodDriver" needs to be exported by the entry point conformance.d.ts
 
 // (No @packageDocumentation comment for this package)
 

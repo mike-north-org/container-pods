@@ -6,23 +6,37 @@ export type BootstrapStep =
 
 /** Safe read-back establishing the state observed for a successful stage. @public */
 export type BootstrapEvidence =
-  | { readonly kind: 'snapd'; /** Observed snapd version. */ readonly version: string }
   | {
+      /** Evidence from the snap daemon. */
+      readonly kind: 'snapd';
+      /** Observed snapd version. */
+      readonly version: string;
+    }
+  | {
+      /** Evidence from the installed package. */
       readonly kind: 'snap';
       /** Observed tracking channel. */ readonly channel: string;
       /** Observed snap revision. */ readonly revision: string;
     }
-  | { readonly kind: 'daemon'; /** Observed daemon version. */ readonly version: string }
   | {
+      /** Evidence from the LXD daemon. */
+      readonly kind: 'daemon';
+      /** Observed daemon version. */
+      readonly version: string;
+    }
+  | {
+      /** Evidence from initialized resources. */
       readonly kind: 'initialization';
       /** Resources verified after initialization. */ readonly verifiedResources: readonly string[];
     }
   | {
+      /** Evidence from the account's group membership. */
       readonly kind: 'membership';
       /** Account checked for membership. */ readonly account: string;
       /** Group checked for membership. */ readonly group: string;
     }
   | {
+      /** Evidence from an access check. */
       readonly kind: 'access';
       /** Account used for access verification. */ readonly account: string;
       /** Group governing access. */ readonly group: string;
@@ -78,7 +92,9 @@ export type BootstrapOutcome =
       readonly mayHaveChanged: boolean;
       /** Present for initialization conflicts; values are represented by shape only. */
       readonly evidence?: {
+        /** Identifies a mismatch with the expected pristine state. */
         readonly kind: 'pristine-mismatch';
+        /** Redacted paths and types that differed. */
         readonly differences: readonly BootstrapPristineDifference[];
       };
     }

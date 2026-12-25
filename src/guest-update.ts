@@ -31,8 +31,14 @@ export interface GuestFileInstall {
   readonly gid: number;
   /** Optional presence or byte comparison under the same serialization as publication. */
   readonly expected?:
-    | { /** Require that the destination not exist. */ readonly absent: true }
-    | { /** Require exact current destination bytes. */ readonly bytes: Uint8Array };
+    | {
+        /** Require that the destination not exist. */
+        readonly absent: true;
+      }
+    | {
+        /** Require exact current destination bytes. */
+        readonly bytes: Uint8Array;
+      };
 }
 
 /** Exact numeric credentials for a synchronous guest command. @public */
@@ -70,8 +76,14 @@ export interface GuestRunStep<
 
 /** An explicit action on the guest system manager, outside any updater lock. @public */
 export type GuestSystemdStep =
-  | { readonly kind: 'systemd'; readonly action: 'daemon-reload' }
   | {
+      /** Selects an action on the guest system manager. */
+      readonly kind: 'systemd';
+      /** Reload the manager's unit definitions. */
+      readonly action: 'daemon-reload';
+    }
+  | {
+      /** Selects an action on the guest system manager. */
       readonly kind: 'systemd';
       /** Requested operation on the named unit. */
       readonly action: 'enable' | 'disable' | 'start' | 'stop' | 'restart';
@@ -146,7 +158,10 @@ export type GuestUpdateOutcome = {
   /** Untrusted provider output; it can contain submitted configuration. */
   readonly providerDiagnostic?: unknown;
 } & (
-  | { readonly status: 'changed' | 'already-satisfied' | 'completed' }
+  | {
+      /** Acknowledged effect or completion of the step. */
+      readonly status: 'changed' | 'already-satisfied' | 'completed';
+    }
   | {
       /** The replacement is visible and a staging cleanup error stopped the plan. */
       readonly status: 'changed-with-cleanup-failure';
@@ -154,6 +169,7 @@ export type GuestUpdateOutcome = {
       readonly reason: string;
     }
   | {
+      /** Failure, refusal, uncertainty, or an unattempted step. */
       readonly status: 'lock-busy' | 'precondition-failed' | 'failed' | 'indeterminate' | 'skipped';
       /** Explanation of the step outcome. */
       readonly reason: string;
@@ -164,8 +180,14 @@ export type GuestUpdateOutcome = {
 
 /** Preflight refusal or the ordered execution evidence from an attempted plan. @public */
 export type GuestUpdateResult =
-  | { readonly status: 'refused'; readonly blockers: readonly GuestUpdateBlocker[] }
   | {
+      /** Preflight prevented dispatch. */
+      readonly status: 'refused';
+      /** Observations that prevented dispatch. */
+      readonly blockers: readonly GuestUpdateBlocker[];
+    }
+  | {
+      /** Overall evidence from the attempted plan. */
       readonly status: 'completed' | 'partial' | 'indeterminate';
       /** Ordered step outcomes observed during execution. */
       readonly steps: readonly GuestUpdateOutcome[];

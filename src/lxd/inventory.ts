@@ -94,6 +94,7 @@ export function parseAmbientExactInventory(output: string, name: string): PodInf
 
 /** The inventory did not establish a trustworthy observation. @public */
 export class LxdInventoryError extends Error {
+  /** Preserve evidence that inventory could not be trusted. */
   constructor(
     /** Why the inventory could not be trusted. */ readonly reason:
       'invalid-response' | 'ambiguous',
@@ -105,6 +106,7 @@ export class LxdInventoryError extends Error {
 
 /** An exact instance exists but is not a container. @public */
 export class LxdWrongInstanceTypeError extends Error {
+  /** Identify the instance and its observed type. */
   constructor(
     /** Name of the instance found. */
     readonly instanceName: string,
@@ -120,6 +122,7 @@ export class LxdWrongInstanceTypeError extends Error {
 
 /** An ambient observation found a non-container without establishing project context. @public */
 export class LxdAmbientWrongInstanceTypeError extends Error {
+  /** Identify the ambient instance and its observed type. */
   constructor(
     /** Name of the instance found. */
     readonly instanceName: string,

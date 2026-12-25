@@ -50,6 +50,7 @@ export function parseProviderJson(text: string): unknown {
 
 /** A mutation failure with dispatch evidence and its original cause. Provider-specific errors may instead retain their own class; use {@link isMutationError} to recognize both. @public */
 export class MutationError extends Error {
+  /** Preserve dispatch evidence and the underlying failure. */
   constructor(
     /** What the library observed at the mutation boundary. */
     readonly outcome: MutationOutcome,

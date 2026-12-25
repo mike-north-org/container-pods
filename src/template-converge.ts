@@ -65,6 +65,7 @@ export type TemplateConfiguredKey = 'containerEnv' | 'mounts' | 'forwardPorts';
 export type ConvergeBlocker =
   | GuestUpdateBlocker
   | {
+      /** Category of change or observation preventing convergence. */
       readonly kind: 'requires-recreate' | 'requires-offline-change' | 'unverified';
       /** Template declaration whose state prevented convergence. */
       readonly key: 'image' | TemplateConfiguredKey;
@@ -74,8 +75,14 @@ export type ConvergeBlocker =
 
 /** Preflight refusal or the evidence from applying settings and executing an ordered guest plan. @public */
 export type TemplateConvergeResult =
-  | { readonly status: 'refused'; readonly blockers: readonly ConvergeBlocker[] }
   | {
+      /** Preflight prevented convergence. */
+      readonly status: 'refused';
+      /** Observations that prevented dispatch. */
+      readonly blockers: readonly ConvergeBlocker[];
+    }
+  | {
+      /** Overall evidence from the attempted convergence. */
       readonly status: 'completed' | 'partial' | 'indeterminate';
       /** Ordered guest step outcomes. */
       readonly steps: readonly GuestUpdateOutcome[];

@@ -5,6 +5,7 @@ import type { ExecResult } from '../exec.js';
 export class BareQuarantineError extends Error {
   /** Node path retaining the quarantined workspace. */
   readonly path: string;
+  /** Identify the workspace retained for recovery. */
   constructor(path: string) {
     super(`Bare workspace restoration requires attention: ${path}`);
     this.name = 'BareQuarantineError';
@@ -19,6 +20,7 @@ export class BareDrainRefusedError extends Error {
   /** Explanation supplied by the node when observation is incomplete. */
   readonly detail: string | undefined;
 
+  /** Preserve the drain observation and any diagnostic detail. */
   constructor(reason: 'live' | 'unknown', detail?: string) {
     super('Bare pod removal requires a drained workspace');
     this.name = 'BareDrainRefusedError';
@@ -34,6 +36,7 @@ export class BareExecutorError extends Error {
   /** Text received from the executor, including any admission trailer. */
   readonly stderr: string;
 
+  /** Preserve the executor output that could not be interpreted safely. */
   constructor(result: ExecResult) {
     super('Bare executor does not capture bytes');
     this.name = 'BareExecutorError';
@@ -51,6 +54,7 @@ export class BarePythonVersionError extends Error {
   /** Interpreter version reported by the node. */
   readonly version: string;
 
+  /** Identify the interpreter and its reported version. */
   constructor(path: string, version: string) {
     super(`Bare node requires Python 3.12 or later at ${path}`);
     this.name = 'BarePythonVersionError';
@@ -65,6 +69,7 @@ export class BareLockError extends Error {
   /** Node-side lock. Only clear it after confirming its holder is gone. */
   readonly path: string;
 
+  /** Identify the lock and retain the underlying cause when available. */
   constructor(path: string, options?: ErrorOptions) {
     super(`Bare pod lock ownership requires confirmation: ${path}`, options);
     this.name = 'BareLockError';
@@ -77,6 +82,7 @@ export class BareJournalError extends Error {
   /** Node-side journal retained for inspection. */
   readonly path: string;
 
+  /** Identify the journal requiring inspection. */
   constructor(path: string) {
     super(`Could not verify bare stage journal: ${path}`);
     this.name = 'BareJournalError';
@@ -103,6 +109,7 @@ export class BareAdmissionError extends Error {
   /** Received stderr when the executor provided the original bytes, excluding the trailer. */
   readonly stderrBytes: Uint8Array | undefined;
 
+  /** Preserve the pod identity and available command evidence. */
   constructor(
     pod: string,
     options?: ErrorOptions &
@@ -123,6 +130,7 @@ export class BareSettingError extends Error {
   /** Setting whose application prevented the command from starting. */
   readonly setting: string;
 
+  /** Identify the setting and retain its underlying failure. */
   constructor(setting: string, options?: ErrorOptions) {
     super(`Could not apply setting: ${setting}`, options);
     this.name = 'BareSettingError';
@@ -135,6 +143,7 @@ export class BareUnsupportedError extends Error {
   /** Operation that the provider cannot perform. */
   readonly operation: string;
 
+  /** Identify the unsupported operation. */
   constructor(operation: string) {
     super(`Unsupported operation: ${operation}`);
     this.name = 'BareUnsupportedError';
@@ -144,6 +153,7 @@ export class BareUnsupportedError extends Error {
 
 /** Import storage selects a different directory from the configured bare root. @public */
 export class BareStorageError extends Error {
+  /** Report the incompatible import storage selection. */
   constructor() {
     super('Bare import storage must equal the configured root');
     this.name = 'BareStorageError';

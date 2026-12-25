@@ -14,6 +14,7 @@ export type LxdAmbientUnsupportedReason =
 
 /** An ambient operation was refused before submitting an executor request. @public */
 export class LxdAmbientUnsupportedError extends Error {
+  /** Preserve the refused operation and its reason. */
   constructor(
     /** The public operation that could not be performed. */
     readonly operation: LxdAmbientOperation,

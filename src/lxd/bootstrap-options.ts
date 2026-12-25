@@ -8,8 +8,12 @@ export interface LxdBootstrapOptions {
   readonly rootExec: Exec;
   /** Whether to require snapd or permit installing it with apt. */
   readonly snapd:
-    | { readonly kind: 'require-present' }
     | {
+        /** Refuse when snapd is absent. */
+        readonly kind: 'require-present';
+      }
+    | {
+        /** Permit installation through apt. */
         readonly kind: 'apt';
         /** Whether apt refreshes its package index before installation. */
         readonly updatePackageIndex: boolean;

@@ -117,7 +117,13 @@ export interface BareDriver extends PodDriver {
   /** Bare pods have no frozen state to resume. Reject with {@link BareUnsupportedError} before dispatch. */
   resume(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission without signalling or waiting. Requires a positive integer timeout. */
-  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
+  stop(
+    name: string,
+    settings: {
+      /** Positive timeout accepted by the shared stop contract. */
+      timeoutSeconds: number;
+    } & PodIdentityOptions,
+  ): Promise<void>;
   /** Close admission without signalling or waiting. */
   forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Close admission, then attempt the fenced reopen. Existing processes continue. */

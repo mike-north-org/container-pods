@@ -31,6 +31,7 @@ export type Values = readonly (string | null)[];
 /** Decoded payloads retain tick differences and checkpoint bit positions on the wire. @beta */
 export type IFrame =
   | {
+      /** Identifies the opening frame. */
       kind: 'hello';
       /** Collector host identity. */
       host: string;
@@ -44,6 +45,7 @@ export type IFrame =
       opening: 'cold' | 'warm';
     }
   | {
+      /** Identifies a schema definition. */
       kind: 'schema';
       /** Revision identifying this schema. */
       revision: string;
@@ -51,6 +53,7 @@ export type IFrame =
       series: readonly ISeries[];
     }
   | {
+      /** Identifies an absolute baseline. */
       kind: 'checkpoint';
       /** Schema revision used for these values. */
       revision: string;
@@ -66,6 +69,7 @@ export type IFrame =
       values: Values;
     }
   | {
+      /** Identifies an incremental sample. */
       kind: 'tick';
       /** Schema revision used for the tick. */
       revision: string;
@@ -76,8 +80,14 @@ export type IFrame =
       /** Wire values in schema order. */
       values: Values;
     }
-  | { kind: 'replay-end'; /** Sequence at the replay boundary. */ seq: string }
   | {
+      /** Identifies the end of retained replay. */
+      kind: 'replay-end';
+      /** Sequence at the replay boundary. */
+      seq: string;
+    }
+  | {
+      /** Identifies a missing sequence range. */
       kind: 'gap';
       /** First missing sequence. */
       first: string;
@@ -85,6 +95,7 @@ export type IFrame =
       last: string;
     }
   | {
+      /** Identifies stream termination. */
       kind: 'end';
       /** Collector-reported termination reason. */
       reason: 'timeline-changed' | 'evicted' | 'shutdown';

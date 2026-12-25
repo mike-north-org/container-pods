@@ -166,7 +166,6 @@ export type {
 } from './settings.js';
 export {
   isApplyResultForRequest,
-  outcomeOf,
   parseSettings,
   parseApplyRequest,
   parseApplyResult,

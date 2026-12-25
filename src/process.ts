@@ -253,8 +253,12 @@ export async function launchSystemdProcess(
  * @public
  */
 export type SystemdProcessObservation =
-  | { readonly status: 'running' }
   | {
+      /** The selected invocation is running. */
+      readonly status: 'running';
+    }
+  | {
+      /** The selected invocation has exited. */
       readonly status: 'exited';
       /** CLD discriminator describing how the main process ended. */
       readonly code: number;
@@ -262,6 +266,7 @@ export type SystemdProcessObservation =
       readonly exitStatus: number;
     }
   | {
+      /** The selected invocation could not be classified. */
       readonly status: 'unknown';
       /** Why the invocation's state could not be established. */
       readonly reason: string;

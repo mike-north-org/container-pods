@@ -7,6 +7,44 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import process from 'node:process';
+import ts from 'typescript';
+
+test('the committed export map detects changed runtime mappings and aliases', async () => {
+  const { checkExportMap } = await import('./check-export-map.mjs');
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const contract = JSON.parse(readFileSync('etc/exports.api.json', 'utf8'));
+  assert.doesNotThrow(() => checkExportMap(pkg.exports, contract));
+  const changed = JSON.parse(JSON.stringify(pkg.exports));
+  changed['./conformance'].default = './dist/process.js';
+  assert.throws(() => checkExportMap(changed, contract));
+  const alias = JSON.parse(JSON.stringify(pkg.exports));
+  alias['./alias'] = alias['./conformance'];
+  assert.throws(() => checkExportMap(alias, contract));
+});
+
+test('runtime entry points provide every declared value export', async () => {
+  const pkg = JSON.parse(readFileSync('package.json', 'utf8'));
+  const entries = Object.values(pkg.exports).filter((entry) => typeof entry === 'object');
+  const program = ts.createProgram(
+    entries.map((entry) => entry.types),
+    {
+      module: ts.ModuleKind.NodeNext,
+      moduleResolution: ts.ModuleResolutionKind.NodeNext,
+      skipLibCheck: true,
+    },
+  );
+  const checker = program.getTypeChecker();
+  for (const entry of entries) {
+    const source = program.getSourceFile(entry.types);
+    const runtime = await import(resolve(entry.default));
+    for (const exported of checker.getExportsOfModule(checker.getSymbolAtLocation(source))) {
+      const symbol =
+        exported.flags & ts.SymbolFlags.Alias ? checker.getAliasedSymbol(exported) : exported;
+      if (symbol.flags & ts.SymbolFlags.Value)
+        assert.ok(exported.name in runtime, `${entry.default} lacks ${exported.name}`);
+    }
+  }
+});
 
 test('each published declaration entry has an API Extractor report configuration', () => {
   const pkg = JSON.parse(readFileSync('package.json', 'utf8'));

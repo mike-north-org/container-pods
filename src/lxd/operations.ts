@@ -15,6 +15,7 @@ export interface LxdPendingOperationOptions {
 
 /** An operation observation could not establish whether the instance is affected. @public */
 export class LxdOperationObservationError extends Error {
+  /** Preserve the reason operation evidence was inconclusive. */
   constructor(
     /** Reason the observation could not establish the operation's scope. */
     readonly reason: 'invalid-response' | 'invalid-resource' | 'untrusted-origin' | 'read-failed',

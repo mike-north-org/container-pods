@@ -8,6 +8,7 @@ export class PodReplacedError extends Error {
   readonly expectedInstanceId: string;
   /** Observed identity, or undefined when the provider has none. */
   readonly actualInstanceId: string | undefined;
+  /** Preserve the expected and observed incarnation identities. */
   constructor(expectedInstanceId: string, actualInstanceId: string | undefined) {
     super('Pod incarnation differs from the expected identity');
     this.name = 'PodReplacedError';
@@ -32,6 +33,7 @@ export interface PodStartIdentity {
 
 /** The caller's start fence refused an operation that could start a pod. @public */
 export class StartRefusedError extends Error {
+  /** Identify the pod whose admission was refused. */
   constructor(name: string) {
     super(`Start refused for ${name}`);
     this.name = 'StartRefusedError';
@@ -60,6 +62,7 @@ export interface PodInfo {
   /** Snapshot of inspectable current-user processes and recorded guests; uninspectable counts excluded cwd checks. Independent of lifecycle status. */
   readonly drain?:
     | {
+        /** No attributable live processes were observed. */
         readonly status: 'drained';
         /** Process observation scope. */
         readonly scope: 'current-user';
@@ -67,6 +70,7 @@ export interface PodInfo {
         readonly uninspectable: number;
       }
     | {
+        /** Attributable live processes remain. */
         readonly status: 'not-drained';
         /** Process observation scope. */
         readonly scope: 'current-user';
@@ -76,6 +80,7 @@ export interface PodInfo {
         readonly uninspectable: number;
       }
     | {
+        /** The observation could not establish drain state. */
         readonly status: 'undetermined';
         /** Process observation scope. */
         readonly scope: 'current-user';
@@ -170,7 +175,13 @@ export interface PodDriver {
   /** Start a stopped place; a frozen place is resumed. */
   start(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Gracefully stop without forcing after the caller's timeout. Bare stop closes admission without waiting for existing processes. */
-  stop(name: string, settings: { timeoutSeconds: number } & PodIdentityOptions): Promise<void>;
+  stop(
+    name: string,
+    settings: {
+      /** Maximum graceful stop wait in seconds. */
+      timeoutSeconds: number;
+    } & PodIdentityOptions,
+  ): Promise<void>;
   /** Stop forcibly. */
   forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
   /** Freeze execution while preserving memory. */

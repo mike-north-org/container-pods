@@ -64,6 +64,7 @@ function rejected(
 
 /** An ambient lookup found no matching instance. @public */
 export class LxdAmbientInstanceNotFoundError extends Error {
+  /** Identify the missing instance in the ambient context. */
   constructor(
     /** Name absent from the ambient lookup. */
     readonly instanceName: string,

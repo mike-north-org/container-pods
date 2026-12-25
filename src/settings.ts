@@ -16,28 +16,50 @@ export interface Settings {
 }
 /** Set carries a defined value; clear and leave carry none. @public */
 export type SettingRequest<T = unknown> =
-  // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type
-  | { readonly action: 'set'; readonly value: T & (NonNullable<unknown> | null) }
-  | { readonly action: 'clear'; readonly value?: never }
-  | { readonly action: 'leave'; readonly value?: never };
+  | {
+      /** Apply the supplied value. */
+      readonly action: 'set';
+      /** Concrete value to apply. */
+      // eslint-disable-next-line @typescript-eslint/no-generated-empty-object-type
+      readonly value: T & (NonNullable<unknown> | null);
+    }
+  | {
+      /** Remove the configured value. */
+      readonly action: 'clear';
+      /** Clear carries no value. */
+      readonly value?: never;
+    }
+  | {
+      /** Keep the current value unchanged. */
+      readonly action: 'leave';
+      /** Leave carries no value. */
+      readonly value?: never;
+    };
 /** Outcome of an independent change. A conflict means the observed version changed before the write. @public */
 export type SettingResult =
-  | { readonly status: 'enforced' }
   | {
+      /** The requested value was observed in effect. */
+      readonly status: 'enforced';
+    }
+  | {
+      /** Configuration was written without confirmed enforcement. */
       readonly status: 'configured-only';
       /** Why enforcement could not be observed. */
       readonly reason: string;
       /** Untrusted provider output, possibly including configuration. */ readonly providerDiagnostic?: string;
     }
   | {
+      /** The provider does not support the requested change. */
       readonly status: 'unsupported';
       /** Why the requested change is unsupported. */ readonly reason: string;
     }
   | {
+      /** The observed version changed before the write. */
       readonly status: 'conflict';
       /** Why the observed version could not be used. */ readonly reason: string;
     }
   | {
+      /** The change or its observation failed. */
       readonly status: 'failed';
       /** Description of the failed observation or write. */
       readonly error: string;
@@ -73,8 +95,18 @@ export type ParsedApplyRequest = ApplyRequest & { readonly [requestBrand]: true 
 export type ParsedApplyResult = ApplyResult & { readonly [resultBrand]: true };
 /** Parser success or a description of the rejected data. @public */
 export type ParseResult<T> =
-  | { readonly ok: true; /** Detached value accepted by the parser. */ readonly value: T }
-  | { readonly ok: false; /** Description of the rejected input. */ readonly error: string };
+  | {
+      /** The input was accepted. */
+      readonly ok: true;
+      /** Detached value accepted by the parser. */
+      readonly value: T;
+    }
+  | {
+      /** The input was rejected. */
+      readonly ok: false;
+      /** Description of the rejected input. */
+      readonly error: string;
+    };
 
 /** Identity establishes that helpers only inspect parser-owned immutable records. */
 const parsedRequests = new WeakSet<object>();
