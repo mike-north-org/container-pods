@@ -15,6 +15,7 @@ import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import ts from 'typescript';
 import { markdownFiles } from '../scripts/markdown-list.mjs';
+import { hasRelease } from '../scripts/check-changelog.mjs';
 
 /** A standalone example and the location of its opening fence. */
 export interface Sample {
@@ -50,7 +51,8 @@ export function stableRelease(changelog: string): string {
       token.tag === 'h2' &&
       token.level === 0 &&
       heading?.type === 'inline' &&
-      /^\d+\.\d+\.\d+$/.test(heading.content)
+      /^\d+\.\d+\.\d+$/.test(heading.content) &&
+      hasRelease(changelog, heading.content)
     )
       return heading.content;
   }
@@ -59,17 +61,19 @@ export function stableRelease(changelog: string): string {
 
 /** Keep release install and checkout pins aligned with the stable release. */
 export function checkReleasePins(text: string, version: string): void {
-  const content = markdown
+  const parts = markdown
     .parse(text, {})
     .flatMap((token) =>
       (token.children ?? [])
         .filter((child) => child.type === 'text' || child.type === 'code_inline')
-        .map((child) => child.content),
-    )
-    .join('\n');
+        .map((child) => ({ text: child.content, code: child.type === 'code_inline' })),
+    );
+  const content = parts.map((part) => part.text).join('\n');
   const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
-  const tags = [...content.matchAll(/\bv(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)/g)].map((match) =>
-    match[1]?.replace(/\.$/, ''),
+  const tags = parts.flatMap((part) =>
+    [...part.text.matchAll(/\bv(\d+\.\d+\.\d+[\w.+/-]*)/g)].map((match) =>
+      part.code ? match[1] : match[1]?.replace(/[.,;:!?]+$/, ''),
+    ),
   );
   if (!installs.length || !tags.length || [...installs, ...tags].some((pin) => pin !== version))
     throw new Error('README release pins do not match package version');
@@ -128,7 +132,7 @@ export function extractTypeScript(text: string, file: string): Sample[] {
       [token, ...(token.children ?? [])].some(
         (part) =>
           (part.type === 'html_block' || part.type === 'html_inline') &&
-          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content),
+          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content.replace(/<!--[\s\S]*?-->/g, '')),
       )
     )
       throw new Error(`${file}: raw HTML code is not classified`);

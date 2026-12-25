@@ -15,29 +15,59 @@ import {
   stableRelease,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
+import { hasRelease } from '../../scripts/check-changelog.mjs';
 
 describe('documentation sample checks', () => {
   it('installs the exact version passed to the release verification script', () => {
     const root = mkdtempSync(resolve(tmpdir(), 'release-recipe-'));
     try {
-      writeFileSync(resolve(root, 'npm'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${root}/calls"\n`, {
-        mode: 0o755,
-      });
-      const result = spawnSync('/bin/bash', [resolve('scripts/verify-release.sh'), '8.7.6-rc.2'], {
-        cwd: root,
-        env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ''}`, PYTHON: '/usr/bin/true' },
-      });
-      expect(result.status).toBe(0);
-      expect(readFileSync(resolve(root, 'calls'), 'utf8')).toContain(
-        'install container-pods@8.7.6-rc.2',
+      mkdirSync(resolve(root, 'checkout/scripts'), { recursive: true });
+      writeFileSync(
+        resolve(root, 'checkout/scripts/verify-release.sh'),
+        readFileSync('scripts/verify-release.sh'),
       );
+      writeFileSync(
+        resolve(root, 'npm'),
+        `#!/bin/sh\nprintf '<%s>' "$@" >> "${root}/calls"\nprintf '\\n' >> "${root}/calls"\n`,
+        {
+          mode: 0o755,
+        },
+      );
+      const result = spawnSync(
+        '/bin/bash',
+        [resolve(root, 'checkout/scripts/verify-release.sh'), '8.7.6-rc.2'],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env.PATH ?? ''}`,
+            PYTHON: '/usr/bin/true',
+          },
+        },
+      );
+      expect(result.status).toBe(0);
+      expect(readFileSync(resolve(root, 'calls'), 'utf8')).toBe(
+        '<init><-y>\n<install><container-pods@8.7.6-rc.2>\n',
+      );
+      expect(existsSync(resolve(root, 'checkout/release-check'))).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
   });
   it('ignores hidden changelog headings and rejects whole-tag mismatches', () => {
-    expect(stableRelease('<!--\n## 9.9.9\n-->\n## 0.1.0\n')).toBe('0.1.0');
-    for (const tag of ['v0.1.0+other', 'v0.1.01', 'v0.1.0-foo']) {
+    expect(stableRelease('<!--\n## 9.9.9\n-->\n## 0.1.0\n- release\n')).toBe('0.1.0');
+    const changelog = '## 9.9.9 ##\n- notes\n## 0.1.0\n- notes\n';
+    expect(hasRelease(changelog, '9.9.9')).toBe(false);
+    expect(hasRelease(changelog, '0.1.0')).toBe(true);
+    expect(stableRelease(changelog)).toBe('0.1.0');
+    for (const tag of [
+      'v0.1.0+other',
+      'v0.1.01',
+      'v0.1.0-foo',
+      'v0.1.0/hotfix',
+      'v0.1.0hotfix',
+      'v0.1.0.1',
+    ]) {
       expect(() => {
         checkReleasePins(`container-pods@0.1.0 ${tag}`, '0.1.0');
       }).toThrow();
@@ -47,6 +77,9 @@ describe('documentation sample checks', () => {
     }).not.toThrow();
   });
   it('rejects rendered HTML code blocks', () => {
+    expect(() =>
+      extractTypeScript('<!-- <pre><code>hidden</code></pre> -->', 'README.md'),
+    ).not.toThrow();
     expect(() => {
       extractTypeScript('<pre><code>echo unchecked</code></pre>\n', 'README.md');
     }).toThrow();

@@ -28,11 +28,12 @@ topmost stable release in the changelog, which the docs check uses.
    packed archive, and publishes that archive with provenance. Prereleases go
    to `next`; versions without a prerelease suffix go to `latest`.
 4. Confirm the workflow succeeded, the expected version and provenance appear
-   on npm, and `next` points to the candidate. In a new empty directory on
-   macOS or Linux, install the exact candidate and run the bare example below.
+   on npm, and `next` points to the candidate. On macOS or Linux, install the
+   exact candidate and run the bare example below.
    Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
-   Export the interpreter path as `PYTHON`, then run
+   Export the interpreter path as `PYTHON`, then run from the checkout root
    `bash scripts/verify-release.sh <version>` with the exact candidate version.
+   The script creates a clean `release-check` directory in the checkout root.
    The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
