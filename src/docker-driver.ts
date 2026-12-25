@@ -1,22 +1,55 @@
 /** Beta Docker Engine composition. Each writer owns one invocation boundary. */
-import type { PodDriver } from './pod-driver.js';
+import type { DockerInspectionOptions } from './docker/inspect.js';
+import type { ParsedApplyResult, ParsedApplyRequest } from './settings.js';
+import type {
+  PodDriver,
+  PodIdentityOptions,
+  PodInfo,
+  PodPendingOperations,
+  PodSample,
+  PodStartIdentity,
+} from './pod-driver.js';
 import { dockerAdmission, type DockerExecOptions } from './docker/admission.js';
 import { dockerLifecycle } from './docker/lifecycle.js';
 import { dockerObservations } from './docker/observations.js';
-import { dockerApply, type MemorySwap } from './docker/memory.js';
+import { dockerApply } from './docker/memory.js';
 import { option } from './docker/transport.js';
 
-type Lifecycle = ReturnType<typeof dockerLifecycle>;
-type Configuration = Parameters<typeof dockerLifecycle>[0];
-
-/** Explicit node, ownership, process and resource choices. @beta */
-export interface DockerDriverOptions extends Configuration {
+/** Metadata published atomically in visible Engine labels. @beta */
+export interface DockerCreateOptions extends PodIdentityOptions {
+  /** Immutable initial values. Use a unique non-secret creation token. */
+  readonly metadata?: Readonly<Record<string, string>>;
+}
+/** Force paths still require the selected publication. @beta */
+export interface DockerForceOptions extends PodIdentityOptions {
+  /** Discard pending registrations without cancelling daemon work. Reconcile before reuse. */
+  discardPendingExecs?: boolean;
+}
+/** Explicit node, ownership, process and resource choices. The helper must share
+ * PID and user namespaces with rootful Linux dockerd using cgroup v2 and default runc. @beta */
+export interface DockerDriverOptions extends DockerInspectionOptions {
+  /** Logical partition of physical container names. */
+  namespace: string;
+  /** Expected daemon identity confirmed by inspection. */
+  daemonId: string;
+  /** Explicit systemd placement required for memory updates. */
+  cgroupParent?: 'system.slice';
+  /** Preserve image defaults or supply the entire workspace argv. */
+  command: 'image' | readonly string[];
+  /** Signal for graceful shutdown. */
+  stopSignal: 'TERM' | 'INT' | 'HUP' | 'QUIT' | 'USR1' | 'USR2';
+  /** Restart grace period in positive whole seconds. */
+  timeoutSeconds: number;
+  /** Decide before admission. Thrown errors are preserved as causes. */
+  canStart: (name: string) => boolean | Promise<boolean>;
+  /** Optional identity-aware fence in place of canStart. Launch checks name first, then ID. */
+  canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
   /** Trusted absolute path to the local root daemon executable. */
   dockerd: string;
   /** Fresh local, exclusive and quiescent grant per dispatch. Withhold after uncertainty until reconciled. */
-  authorize: NonNullable<Configuration['authorize']>;
+  authorize: (name: string) => false | { local: boolean; exclusive: boolean; quiescent: boolean };
   /** Combined memory and swap bytes, unlimited swap or disabled updates. */
-  memorySwap: MemorySwap;
+  memorySwap: number | 'unlimited' | 'disabled';
 }
 
 /** Buffered Engine delivery. Descendants can cause output loss even on normal exit. @beta */
@@ -40,30 +73,41 @@ export interface DockerDriver extends PodDriver {
   /** Provider discriminator. */
   readonly kind: 'docker';
   /** Publish immutable creation metadata atomically. Never set the token key later. */
-  create: Lifecycle['create'];
+  create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Create with immutable keys and start only the resulting publication. */
-  launch: Lifecycle['launch'];
+  launch(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Discard unresolved registrations only by explicit request. */
-  forceStop: Lifecycle['forceStop'];
+  forceStop(name: string, options?: DockerForceOptions): Promise<void>;
   /** Explicit discard permits deletion despite pending execs. */
-  forceRemove: Lifecycle['forceRemove'];
+  forceRemove(name: string, options?: DockerForceOptions): Promise<void>;
   /** Read immutable creation labels with the full container ID. */
-  observeCreation: Lifecycle['observeCreation'];
+  observeCreation(name: string, options?: PodIdentityOptions): Promise<PodInfo | undefined>;
   /** Read merged metadata, optionally requiring the full container ID. */
-  get: Lifecycle['get'];
+  get: (name: string, options?: PodIdentityOptions) => Promise<PodInfo | undefined>;
   /** Mutable overrides cannot change creation keys. */
-  setMetadata: Lifecycle['setMetadata'];
+  setMetadata(
+    name: string,
+    entries: Readonly<Record<string, string>>,
+    options?: PodIdentityOptions,
+  ): Promise<void>;
   /** Each row is independent. Inventory exceeding the 4 MiB reader limit rejects without partial results. */
-  list: Lifecycle['list'];
+  list(): Promise<PodInfo[]>;
   /** Negative observations cannot prove quiescence. */
-  pendingOperations: Lifecycle['pendingOperations'];
+  pendingOperations(name: string, options?: PodIdentityOptions): Promise<PodPendingOperations>;
   /** Cumulative CPU and charged memory only when run continuity is proven. */
-  samples: ReturnType<typeof dockerObservations>['samples'];
+  samples(name: string, options?: PodIdentityOptions): Promise<PodSample>;
   /** Only memoryMax set can write. Zero-write labels under forbidden outside change are best effort.
    * After ambiguity reconcile and renew authority, then reapply the same pair against the full ID.
    * This is another write. Only enforced verifies both stored and live limits. */
-  apply: ReturnType<typeof dockerApply>;
-  /** A background process holding output open more than two seconds after exit can
+  apply(
+    name: string,
+    request: ParsedApplyRequest,
+    options?: PodIdentityOptions,
+  ): Promise<ParsedApplyResult>;
+  /** Base64 stdin, argv, environment and control data must fit a 4 MiB JSON frame.
+   * TTY excludes stdin. Combined output is limited to 3 MiB minus 4096 bytes.
+   * Overflow after dispatch leaves the outcome indeterminate.
+   * A background process holding output open more than two seconds after exit can
    * cause Engine cutoff and lost bytes even with normal exit. After an indeterminate
    * exec withhold new start, restart and resume grants until reconciled. */
   exec(
@@ -88,6 +132,23 @@ export function createDockerDriver(input: DockerDriverOptions): DockerDriver {
     ...dockerLifecycle(input),
     ...dockerObservations(input),
     apply: dockerApply(input),
-    exec: (name, argv, settings) => execute(name, undefined, argv, settings),
+    async exec(name, argv, settings) {
+      // Registration evidence stays private. Each transferable backing store
+      // must contain only its own stream, never a slice of a pooled Buffer.
+      const { exitCode, signal, stdout, stderr, stdoutBytes, stderrBytes } = await execute(
+        name,
+        undefined,
+        argv,
+        settings,
+      );
+      return {
+        exitCode,
+        signal,
+        stdout,
+        stderr,
+        stdoutBytes: new Uint8Array(stdoutBytes),
+        stderrBytes: new Uint8Array(stderrBytes),
+      };
+    },
   };
 }

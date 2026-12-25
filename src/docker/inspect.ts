@@ -1,9 +1,17 @@
 /** Read-only Docker node observations, separate from resource configuration or preparation. */
 import { dispatch, DockerTransportError, nodePath } from './transport.js';
-import type { DockerConnection } from './transport.js';
+import type { Exec } from '../exec.js';
 
 /** Caller-selected locations on the same node as the socket. @beta */
-export interface DockerInspectionOptions extends DockerConnection {
+export interface DockerInspectionOptions {
+  /** Sole node execution boundary, with byte capture and cancellation. */
+  readonly exec: Exec;
+  /** Absolute path to node Python 3.10 or newer. */
+  readonly python: string;
+  /** Trusted absolute Unix socket path. */
+  readonly socket: string;
+  /** Deadline per helper invocation including interpreter startup. */
+  readonly timeoutMs: number;
   /** Private coordination directory for the provider. */
   readonly stateDirectory: string;
 }

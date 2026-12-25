@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import { readFile } from 'node:fs/promises';
 import { expect, it } from 'vitest';
 import * as rootReaders from 'container-pods';
@@ -104,7 +105,8 @@ it('exports both bare providers, their refusals and the background setting from 
 });
 it('constructs the beta Docker provider from the package alone and fences exec before registration', async () => {
   const calls: string[] = [];
-  const driver: rootReaders.DockerDriver = rootReaders.createDockerDriver({
+  let grants = 0;
+  const options: rootReaders.DockerDriverOptions = {
     exec: (req) => {
       const frame = JSON.parse(
         Buffer.from(req.stdin ?? '')
@@ -113,7 +115,23 @@ it('constructs the beta Docker provider from the package alone and fences exec b
       ) as { action: string; expected: string };
       calls.push(frame.action, frame.expected);
       const body = Buffer.from(
-        JSON.stringify({ protocol: 1, result: { replaced: 'b'.repeat(64) } }),
+        JSON.stringify({
+          protocol: 1,
+          result:
+            frame.action === 'run'
+              ? { instanceId: 'b'.repeat(64), initPid: 10, startedAt: '2026-01-01T00:00:00Z' }
+              : {
+                  phase: 'exited',
+                  instanceId: 'b'.repeat(64),
+                  initPid: 10,
+                  execId: 'c'.repeat(64),
+                  pid: 11,
+                  startedAt: '2026-01-01T00:00:00Z',
+                  exitCode: 0,
+                  stdout: 'YQ==',
+                  stderr: 'Yg==',
+                },
+        }),
       );
       const header = Buffer.alloc(4);
       header.writeUInt32BE(body.length);
@@ -136,9 +154,13 @@ it('constructs the beta Docker provider from the package alone and fences exec b
     command: 'image',
     stopSignal: 'TERM',
     memorySwap: 'disabled',
-    authorize: () => false,
+    authorize: () => {
+      grants++;
+      return { local: true, exclusive: true, quiescent: true };
+    },
     canStart: () => false,
-  });
+  };
+  const driver: rootReaders.DockerDriver = rootReaders.createDockerDriver(options);
   const shared: rootReaders.PodDriver = driver;
   expect(shared.kind).toBe('docker');
   expect(shared.capabilities()).toEqual(['pause', 'memory-cap']);
@@ -152,6 +174,41 @@ it('constructs the beta Docker provider from the package alone and fences exec b
   const expectedInstanceId = 'a'.repeat(64);
   await expect(driver.exec('pod', ['true'], { expectedInstanceId })).rejects.toMatchObject({
     outcome: 'not-applied',
+    expectedInstanceId,
+    actualInstanceId: 'b'.repeat(64),
   });
   expect(calls).toEqual(['run', expectedInstanceId]);
+  expect(grants).toBe(0);
+  const result = await driver.exec('pod', ['true']);
+  expect(result).toStrictEqual({
+    exitCode: 0,
+    signal: null,
+    stdout: 'a',
+    stderr: 'b',
+    stdoutBytes: new Uint8Array([97]),
+    stderrBytes: new Uint8Array([98]),
+  });
+  expect(result.stdoutBytes.buffer).not.toBe(result.stderrBytes.buffer);
+  for (const bytes of [result.stdoutBytes, result.stderrBytes])
+    expect(bytes.buffer.byteLength).toBe(1);
+  expect(rootReaders.DockerUncertainExecError.name).toBe('DockerUncertainExecError');
+  const cause = Error('private executor text');
+  const failure = await rootReaders
+    .inspectDockerNode({ ...options, exec: () => Promise.reject(cause) })
+    .catch((error: unknown) => error);
+  expect(failure).toBeInstanceOf(rootReaders.DockerTransportError);
+  expect((failure as Error).cause).toBe(cause);
+  expect((failure as Error).message).toBe(
+    'Docker node transport failed or returned an invalid receipt',
+  );
+  expect([inspect(failure), String(failure), JSON.stringify(failure)].join('')).not.toContain(
+    cause.message,
+  );
+  const declarations = await readFile(
+    new URL('../../dist/docker-driver.d.ts', import.meta.url),
+    'utf8',
+  );
+  expect(declarations).not.toMatch(
+    /dockerLifecycle|dockerObservations|dockerApply|MemorySwap|ReturnType|Parameters/,
+  );
 });

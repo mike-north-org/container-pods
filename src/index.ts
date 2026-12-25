@@ -174,6 +174,8 @@ export {
   createDockerDriver,
   type DockerDriver,
   type DockerDriverOptions,
+  type DockerCreateOptions,
+  type DockerForceOptions,
   type DockerExecResult,
 } from './docker-driver.js';
 export {
@@ -187,7 +189,4 @@ export {
   DockerIndeterminateError,
 } from './docker/scope.js';
 export { DockerTransportError } from './docker/transport.js';
-export {
-  UncertainExec as DockerUncertainExecError,
-  type DockerExecOptions,
-} from './docker/admission.js';
+export { DockerUncertainExecError, type DockerExecOptions } from './docker/admission.js';

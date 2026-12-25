@@ -142,7 +142,7 @@ See [LXD](docs/lxd-driver.md), [bare drivers](docs/bare-drivers.md),
 [templates](docs/templates.md), [settings](docs/settings.md),
 [readers](docs/readers.md), [process launcher](docs/process-launcher.md),
 [node runtime](docs/node-runtime.md), [conformance](docs/conformance.md), and
-[development and release](docs/overview.md). Docker, post-launch process
+[development and release](docs/overview.md). Post-launch process
 control ([#8](https://github.com/mike-north-org/container-pods/issues/8)) and
 devcontainer templates on bare hosts are not supported.
 
@@ -152,8 +152,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 ## Docker Engine (beta)
 
 Use `inspectDockerNode` and `createDockerDriver` from `container-pods`. Support covers
-rootful Linux Engine with cgroup v2. Docker Desktop is unverified. Hosted tests
-exercise classic and containerd image stores. Exec requires the audited Engine
+rootful Linux Engine with cgroup v2 and default runtime `runc`. The helper must
+share the daemon’s PID and user namespaces. Docker Desktop is unverified.
+Exec requires the audited Engine
 29.10.1 build. The node needs Python 3.10+, a direct trusted Unix socket and
 permission to verify the root daemon through procfs.
 

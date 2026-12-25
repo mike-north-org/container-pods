@@ -53,7 +53,7 @@ export interface DockerExecOptions extends GuestExecOptions, PodIdentityOptions 
   cwd?: string;
 }
 
-function selection(value: unknown): Run {
+function selection(value: unknown, expected?: string): Run {
   const instanceId = option(value, 'instanceId'),
     initPid = option(value, 'initPid'),
     startedAt = option(value, 'startedAt');
@@ -65,6 +65,9 @@ function selection(value: unknown): Run {
     !Number.isFinite(Date.parse(startedAt))
   )
     throw TypeError('Invalid Docker run');
+  // A successful receipt must respect the same fence as a replacement receipt.
+  if (expected !== undefined && instanceId !== expected)
+    throw markLibraryError(new PodReplacedError(expected, instanceId));
   return { instanceId, initPid, startedAt };
 }
 /** Observe the run under the name lock, rejecting a missing or replaced expected publication. @internal */
@@ -74,7 +77,7 @@ export async function dockerRun(input: Scope, name: string, o?: PodIdentityOptio
   const id = expectedId(o);
   const result = await dispatch(connection, { ...base, name, action: 'run', expected: id });
   checkSelection(result, id);
-  return selection(result);
+  return selection(result, id);
 }
 
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
@@ -136,7 +139,7 @@ function bytes(value: unknown) {
 }
 
 /** Partial output can include daemon diagnostics and is never a guest result. @beta */
-export class UncertainExec extends Error {
+export class DockerUncertainExecError extends Error {
   // Private storage keeps captured bytes out of default inspection and serialization.
   readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
   /** This publication requires reconciliation before any new run grant. */
@@ -224,7 +227,7 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
             expected: id,
           });
           checkSelection(observed, id);
-          run = selection(observed);
+          run = selection(observed, id);
         } else {
           if (!selected) throw TypeError('Missing Docker run');
           run = selection(selected);
@@ -245,7 +248,7 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
       } catch (error) {
         if (publication && mutationCheckpoint() !== checkpoint)
           throw markLibraryError(
-            new UncertainExec(
+            new DockerUncertainExecError(
               publication,
               undefined,
               isExecutorRejection(error) ? { cause: error } : undefined,
@@ -286,7 +289,7 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
             };
           }
           throw markLibraryError(
-            new UncertainExec(expected, {
+            new DockerUncertainExecError(expected, {
               stdout: stdoutBytes,
               stderr: stderrBytes,
             }),
@@ -303,10 +306,10 @@ export function dockerAdmission(input: Scope, operation: 'admission' | 'exec' = 
             throw structuredRefusal(Error('Engine refused exec registration'));
         }
       }
-      throw markLibraryError(new UncertainExec(run.instanceId));
+      throw markLibraryError(new DockerUncertainExecError(run.instanceId));
     },
     (error): error is Error =>
-      error instanceof UncertainExec ||
+      error instanceof DockerUncertainExecError ||
       error instanceof DockerUnsupportedError ||
       error instanceof PodReplacedError,
   );
