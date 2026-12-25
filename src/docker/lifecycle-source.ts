@@ -1,4 +1,5 @@
 /** Single-attempt Engine mutations inside the scope lock. */
+import { imageClassifierSource } from './image-reference.js';
 import { cgroupSource } from './cgroup-source.js';
 import { templateCreateSource } from './template-create-source.js';
 import { scopePrelude } from './scope-source.js';
@@ -6,6 +7,7 @@ import { scopePrelude } from './scope-source.js';
 /** Every transition reselects by name and verifies the full ID before writing. @internal */
 export const lifecycleSource =
   scopePrelude +
+  imageClassifierSource +
   cgroupSource +
   templateCreateSource +
   String.raw`
@@ -52,10 +54,13 @@ port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
 def create():
     # Resolve the local reference exactly once. Never inherit anonymous storage.
     ref = request['image']
+    kind=image_kind(ref)
+    require(kind is not None)
+    if kind=='id' and len(ref)==64: ref='sha256:'+ref
     image = read_engine(b'/v1.47/images/'+ref.encode()+b'/json')
     digest = image['Id']
     require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
-    if ref.startswith('sha256:') and '/' not in ref:
+    if kind=='id':
         require(ref==digest)
     config = image['Config']
     require(not config.get('Volumes'))

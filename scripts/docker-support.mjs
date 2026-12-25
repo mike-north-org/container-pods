@@ -9,71 +9,84 @@ import { parseDockerTemplate } from 'container-pods';
 
 const pin = 'c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421';
 const schema = JSON.parse(readFileSync(process.argv[2], 'utf8'));
-const keys = new Set();
-// Unknown schema keywords may conceal properties. Only skip scalar validation
-// and annotations whose values cannot introduce another schema.
-const known = new Set(
-  '$schema description allowComments allowTrailingCommas definitions oneOf unevaluatedProperties type properties format additionalProperties deprecated deprecationMessage items patternProperties maximum minimum pattern markdownDescription defaultSnippets default enum enumDescriptions anyOf $ref examples required allOf'.split(
-    ' ',
-  ),
+// A reference inside a union must impose the same fixture as an inline type.
+assert.deepEqual(
+  obligations({
+    definitions: { extra: { type: 'object' } },
+    properties: { appPort: { anyOf: [{ $ref: '#/definitions/extra' }] } },
+  }).required.get('appPort'),
+  new Set(['object']),
 );
-const required = new Map();
-const patterns = new Set();
-const referenced = new Set();
-function demand(path, kind) {
-  if (!required.has(path)) required.set(path, new Set());
-  required.get(path).add(kind);
-}
-// Follow alternatives, collections and map values, retaining named descendants.
-function visit(node, path = '', alternative = false) {
-  if (node === undefined || typeof node === 'boolean') return;
-  assert(node && typeof node === 'object' && !Array.isArray(node), path);
-  for (const keyword of Object.keys(node))
-    assert(known.has(keyword), path + ' unsupported schema keyword ' + keyword);
-  assert(typeof node.unevaluatedProperties !== 'object');
-  if (node.definitions) assert(node === schema, 'Nested definitions need explicit traversal');
-  if (node.$ref) referenced.add(node.$ref.slice(14));
-  if (node.$ref)
-    assert(
-      node.$ref.startsWith('#/definitions/') &&
-        Object.hasOwn(schema.definitions, node.$ref.slice(14)),
-    );
-  for (const value of node.enum ?? []) demand(path, JSON.stringify(value));
-  for (const type of [node.type ?? []].flat()) {
-    if (type === 'boolean') {
-      demand(path, 'true');
-      demand(path, 'false');
+const { keys, patterns, required } = obligations(schema);
+function obligations(schema) {
+  const keys = new Set();
+  // Unknown schema keywords may conceal properties. Only skip scalar validation
+  // and annotations whose values cannot introduce another schema.
+  const known = new Set(
+    '$schema description allowComments allowTrailingCommas definitions oneOf unevaluatedProperties type properties format additionalProperties deprecated deprecationMessage items patternProperties maximum minimum pattern markdownDescription defaultSnippets default enum enumDescriptions anyOf $ref examples required allOf'.split(
+      ' ',
+    ),
+  );
+  const required = new Map();
+  const patterns = new Set();
+  const referenced = new Set();
+  function demand(path, kind) {
+    if (!required.has(path)) required.set(path, new Set());
+    required.get(path).add(kind);
+  }
+  // Follow alternatives, collections and map values, retaining named descendants.
+  function visit(node, path = '', alternative = false) {
+    if (node === undefined || typeof node === 'boolean') return;
+    assert(node && typeof node === 'object' && !Array.isArray(node), path);
+    for (const keyword of Object.keys(node))
+      assert(known.has(keyword), path + ' unsupported schema keyword ' + keyword);
+    assert(typeof node.unevaluatedProperties !== 'object');
+    if (node.definitions) assert(node === schema, 'Nested definitions need explicit traversal');
+    if (node.$ref) referenced.add(node.$ref.slice(14));
+    if (node.$ref)
+      assert(
+        node.$ref.startsWith('#/definitions/') &&
+          Object.hasOwn(schema.definitions, node.$ref.slice(14)),
+      );
+    for (const value of node.enum ?? []) demand(path, JSON.stringify(value));
+    for (const type of [node.type ?? []].flat()) {
+      if (type === 'boolean') {
+        demand(path, 'true');
+        demand(path, 'false');
+      }
+      if (
+        Array.isArray(node.type) ||
+        path.endsWith('[]') ||
+        path.endsWith('{}') ||
+        (alternative && path)
+      )
+        demand(path, type);
     }
-    if (
-      Array.isArray(node.type) ||
-      path.endsWith('[]') ||
-      path.endsWith('{}') ||
-      (alternative && path)
-    )
-      demand(path, type);
+    if (node.patternProperties) patterns.add(path);
+    if (node.$ref)
+      visit(
+        node.$ref
+          .slice(2)
+          .split('/')
+          .reduce((obj, key) => obj[key], schema),
+        path,
+        alternative,
+      );
+    for (const group of ['oneOf', 'anyOf', 'allOf'])
+      for (const branch of node[group] ?? []) visit(branch, path, alternative || group !== 'allOf');
+    for (const [key, child] of Object.entries(node.properties ?? {})) {
+      const name = path ? path + '.' + key : key;
+      keys.add(name);
+      visit(child, name);
+    }
+    visit(node.items, path + '[]');
+    for (const child of Object.values(node.patternProperties ?? {})) visit(child, path + '[]');
+    visit(node.additionalProperties, path + '{}');
   }
-  if (node.patternProperties) patterns.add(path);
-  if (node.$ref)
-    visit(
-      node.$ref
-        .slice(2)
-        .split('/')
-        .reduce((obj, key) => obj[key], schema),
-      path,
-    );
-  for (const group of ['oneOf', 'anyOf', 'allOf'])
-    for (const branch of node[group] ?? []) visit(branch, path, group !== 'allOf');
-  for (const [key, child] of Object.entries(node.properties ?? {})) {
-    const name = path ? path + '.' + key : key;
-    keys.add(name);
-    visit(child, name);
-  }
-  visit(node.items, path + '[]');
-  for (const child of Object.values(node.patternProperties ?? {})) visit(child, path + '[]');
-  visit(node.additionalProperties, path + '{}');
+  visit(schema);
+  assert.deepEqual(referenced, new Set(Object.keys(schema.definitions)));
+  return { keys, patterns, required };
 }
-visit(schema);
-assert.deepEqual(referenced, new Set(Object.keys(schema.definitions)));
 
 const image = 'example:dev';
 const defaults = {
@@ -106,7 +119,7 @@ support(
   'image',
   { image },
   {},
-  'Local tagged reference (including lowercase registry host and decimal port) or full image ID.',
+  'Local explicit tag, named digest or full image ID. Registry hosts may include a decimal port. No implicit latest or pull.',
 );
 const dockerfile = 'tree/sub/Recipe';
 const paths =

@@ -12,7 +12,7 @@ import {
   templateHooks,
   templateInput,
 } from '../template-syntax.js';
-import { isLocalImage } from './image-reference.js';
+import { classifyImage } from './image-reference.js';
 
 /** Frozen Docker launch intent. Parsing grants no access to the node, binds or build inputs.
  * @beta
@@ -23,7 +23,7 @@ export interface DockerTemplatePlan {
     | {
         /** Select a preloaded image. */
         readonly kind: 'image';
-        /** Explicit tagged reference or full image ID. */
+        /** Explicit local tag, named digest or full image ID. No implicit pull. */
         readonly image: string;
       }
     | {
@@ -166,8 +166,8 @@ function source(input: Record<string, unknown>): DockerTemplatePlan['source'] {
   if ('image' in input) {
     for (const key of ['build', 'dockerFile', 'context'])
       if (key in input) refuse(key, 'cannot combine with image');
-    if (!isLocalImage(input.image))
-      refuse('image', 'expected a local tagged reference or full image ID');
+    if (typeof input.image !== 'string' || !classifyImage(input.image))
+      refuse('image', 'expected a local tagged reference, named digest or full image ID');
     return Object.freeze({ kind: 'image', image: input.image });
   }
   const modern = 'build' in input;

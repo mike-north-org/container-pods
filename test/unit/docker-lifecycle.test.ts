@@ -595,3 +595,44 @@ it('preserves a locked create refusal after successful image budgeting', async (
   });
   expect(calls).toBe(2);
 });
+/** @see https://github.com/distribution/reference/blob/v0.6.0/regexp.go */
+import { references } from '../support/docker-references.js';
+import { classifyImage, imageClassifierSource } from '../../src/docker/image-reference.js';
+import { spawnSync as runClassifier } from 'node:child_process';
+import { parseDockerTemplate as parseReference } from '../../src/index.js';
+it('agrees on local image kinds and pins only full IDs before create', async () => {
+  const python = runClassifier(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      'import re, json, sys\n' +
+        imageClassifierSource +
+        '\nfor ref,expected in json.load(sys.stdin): assert image_kind(ref)==expected,ref',
+    ],
+    { input: JSON.stringify(references), encoding: 'utf8' },
+  );
+  expect(python.stderr).toBe('');
+  expect(python.status).toBe(0);
+  for (const [ref, kind] of references) {
+    if (typeof ref !== 'string') throw Error('fixture');
+    expect(classifyImage(ref), ref).toBe(kind);
+    expect(parseReference(JSON.stringify({ image: ref })).ok, ref).toBe(kind !== null);
+    let calls = 0;
+    const driver = dockerLifecycle({
+      ...config,
+      exec: () => receipt(++calls === 1 ? 'sha256:' + 'f'.repeat(64) : { phase: 'verified', id }),
+    });
+    if (kind === null) await expect(driver.create(ref, 'pod')).rejects.toBeDefined();
+    else await driver.create(ref, 'pod');
+    expect(calls, ref).toBe(kind === null ? 0 : 2);
+    if (kind === 'id') {
+      const lookup = vi.fn(() => receipt('sha256:' + 'a'.repeat(64)));
+      await expect(
+        dockerLifecycle({ ...config, exec: lookup }).create(ref, 'pod'),
+      ).rejects.toBeDefined();
+      expect(lookup).toHaveBeenCalledTimes(1);
+    }
+  }
+});

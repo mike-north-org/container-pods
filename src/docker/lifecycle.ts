@@ -2,7 +2,7 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import { isLocalImage } from './image-reference.js';
+import { classifyImage } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -255,7 +255,8 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     { id, entries }: ReturnType<typeof creation>,
     template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
   ) {
-    check(isLocalImage(image));
+    const kind = classifyImage(image);
+    check(kind !== null);
     function checkBinds() {
       if (!template?.mounts.length) return;
       const approved = bindGrants(name);
@@ -292,7 +293,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     if (digest === 'too-large')
       throw new RangeError('Docker configuration exceeds the response budget');
     check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
-    if (image.startsWith('sha256:')) check(image === digest);
+    if (kind === 'id') check(image === digest || 'sha256:' + image === digest);
     checkBinds();
     return write(name, 'create', id, {
       image: digest,
