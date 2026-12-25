@@ -1,6 +1,7 @@
 /** Validate the public archive's required and forbidden material. */
 export function validateContents(files, expected) {
   const allowed = new Set([
+    'examples/docker.mjs',
     'package.json',
     'LICENSE',
     'README.md',

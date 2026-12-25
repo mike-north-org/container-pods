@@ -32,7 +32,8 @@ even when the process exit is verified. The driver preserves those bytes.
 It cannot distinguish them from guest text. HTTP errors, broken framing,
 detected I/O failures and missing or conflicting exit evidence still prevent
 a definite result. Never treat output as a trusted control signal.
-Descendants holding streams open can cause cutoff even on normal exit.
+If a background process keeps a stream open for more than two seconds after
+the command exits, the Engine can cut off output despite a normal exit status.
 `DockerUncertainExecError.untrustedOutput()` returns copies of unverified
 partial bytes that may contain secrets. Avoid logging or persisting them whole.
 
@@ -159,6 +160,33 @@ compression prevent admission. Each archive response including framing and the
 combined uncompressed image layers must fit within 64 MiB each. These limits
 apply only to templates with binds.
 
+## Run the installed example
+
+Use a package build containing the Docker beta, outside the 0.1.0 support set.
+Install its tarball with `npm install ./container-pods.tgz` in a fresh Node.js
+22.14+ project. Save the [sample configuration](../examples/docker/devcontainer.json)
+as `devcontainer.json`, replacing the example tag
+with a trusted local Linux image meeting the shell and account requirements above.
+
+Run `node node_modules/container-pods/examples/docker.mjs --plan` to check
+the plan without contacting the Engine. Review the reported keys and every
+command. The [example](../examples/docker.mjs) accepts image plans without
+binds or settings. For a build plan, first call `driver.buildTemplate` with
+the explicit grants above and use its returned image plan.
+
+Set `POD_SOCKET`, `POD_PYTHON`, `POD_DOCKERD` and `POD_STATE` to the absolute
+paths of the Engine socket, Python interpreter, daemon executable and private
+state directory. Set `POD_ENGINE` to the independently verified daemon ID.
+Only proceed on the local host with exclusive control of the unused
+`tutorial` namespace and no pending operations. The example grants start
+and mutation authority for that single invocation.
+
+Run `node node_modules/container-pods/examples/docker.mjs --run-exclusive`.
+It creates a stopped `workspace`, prints its ID, starts that exact publication,
+runs the hooks and checks for running status. It leaves the pod running.
+Keep the ID for fenced stop and removal. On failure inspect the publication
+and reconcile uncertainty before granting more work. Do not replay blindly.
+
 ## Planning a devcontainer
 
 Use `parseDockerTemplate(json)` from the package root for Docker. The separate
@@ -189,3 +217,58 @@ to read a context, build an image, mount a directory or run a hook.
 | `appPort`, `forwardPorts`                                                                               | Refused. Direct routing isolation is unverified and publishing cannot tunnel to guest loopback.                                                                                                                                                                          |
 | `privileged`, `capAdd`, `securityOpt`, `runArgs`                                                        | Refused. No privilege overrides or arbitrary runtime flags.                                                                                                                                                                                                              |
 | Unknown properties, unknown library customizations and substitutions in active fields                   | Refused to avoid dropping effects or reading ambient values.                                                                                                                                                                                                             |
+
+## Property coverage
+
+The [pinned base schema](https://github.com/devcontainers/spec/blob/c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421/schemas/devContainer.base.schema.json) defines these top-level and build properties. Supported forms are limited to the table above. Refusals return `ok: false` with `error` equal to `Unsupported template key: KEY (REASON)`. Replace KEY with the exact path and REASON with the final column. Ignored keys have no effect.
+
+| Property                      | Outcome   | Refusal reason                                      |
+| ----------------------------- | --------- | --------------------------------------------------- |
+| `image`                       | Supported | —                                                   |
+| `dockerFile`                  | Supported | —                                                   |
+| `context`                     | Supported | —                                                   |
+| `build`                       | Supported | —                                                   |
+| `build.dockerfile`            | Supported | —                                                   |
+| `build.context`               | Supported | —                                                   |
+| `containerEnv`                | Supported | —                                                   |
+| `remoteEnv`                   | Supported | —                                                   |
+| `containerUser`               | Supported | —                                                   |
+| `remoteUser`                  | Supported | —                                                   |
+| `userEnvProbe`                | Supported | —                                                   |
+| `updateRemoteUserUID`         | Supported | —                                                   |
+| `overrideCommand`             | Supported | —                                                   |
+| `init`                        | Supported | —                                                   |
+| `mounts`                      | Supported | —                                                   |
+| `onCreateCommand`             | Supported | —                                                   |
+| `updateContentCommand`        | Supported | —                                                   |
+| `postCreateCommand`           | Supported | —                                                   |
+| `postStartCommand`            | Supported | —                                                   |
+| `postAttachCommand`           | Supported | —                                                   |
+| `customizations`              | Supported | —                                                   |
+| `name`                        | Ignored   | —                                                   |
+| `shutdownAction`              | Ignored   | —                                                   |
+| `portsAttributes`             | Ignored   | —                                                   |
+| `otherPortsAttributes`        | Ignored   | —                                                   |
+| `waitFor`                     | Ignored   | —                                                   |
+| `secrets`                     | Ignored   | —                                                   |
+| `$schema`                     | Ignored   | —                                                   |
+| `features`                    | Refused   | Feature resolution and installation are unavailable |
+| `overrideFeatureInstallOrder` | Refused   | Feature installation is unavailable                 |
+| `dockerComposeFile`           | Refused   | only a single container is supported                |
+| `service`                     | Refused   | Compose services are unavailable                    |
+| `runServices`                 | Refused   | Compose services are unavailable                    |
+| `workspaceMount`              | Refused   | no local workspace is available                     |
+| `workspaceFolder`             | Refused   | no local workspace is available                     |
+| `appPort`                     | Refused   | direct routing isolation cannot be verified         |
+| `forwardPorts`                | Refused   | port publishing cannot tunnel to guest loopback     |
+| `initializeCommand`           | Refused   | host execution is unavailable                       |
+| `privileged`                  | Refused   | privileged execution is unavailable                 |
+| `capAdd`                      | Refused   | additional capabilities are unavailable             |
+| `securityOpt`                 | Refused   | security overrides are unavailable                  |
+| `runArgs`                     | Refused   | arbitrary runtime arguments are unavailable         |
+| `hostRequirements`            | Refused   | hardware admission is unavailable                   |
+| `additionalProperties`        | Refused   | unknown property                                    |
+| `build.args`                  | Refused   | only dockerfile and context are supported           |
+| `build.cacheFrom`             | Refused   | only dockerfile and context are supported           |
+| `build.options`               | Refused   | only dockerfile and context are supported           |
+| `build.target`                | Refused   | only dockerfile and context are supported           |

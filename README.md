@@ -12,7 +12,7 @@ it, and remove it before exiting.
 
 ## Get a pod running
 
-The runnable examples live in the repository, not the npm package. The commands
+The LXD and bare examples live in the repository, not the npm package. The commands
 below clone the release and build it in a new `container-pods` directory.
 
 ### LXD
@@ -171,6 +171,8 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 
 The [Docker provider](docs/docker-driver.md) is a separate beta outside the 0.1.0 support set.
 Its API may change independently of the supported drivers.
+The [installed template example](docs/docker-driver.md#run-the-installed-example)
+reads a devcontainer.json and starts a fenced workspace.
 
 Use `inspectDockerNode` and `createDockerDriver` from `container-pods`. Support covers
 rootful Linux Engine with cgroup v2 and default runtime `runc`. The helper must
@@ -208,5 +210,5 @@ alone cannot establish quiescence. Each container runs the chosen command as PID
   dependencies. Pass the resulting digest-pinned image plan to `createTemplate`.
 - After a fenced start, `runTemplateHooks(plan, name, instanceId)` explicitly
   runs lifecycle commands on that running publication. Starts never replay them.
-- No archive import/export, IP pinning, TUN, runtime tmpfs or Docker template
-  launch. CPU weight, nice and memory clear are unsupported.
+- Template creation, start and hooks are separate calls. Archive import/export,
+  IP pinning, TUN, runtime tmpfs, CPU weight, nice and memory clear are unsupported.

@@ -1,6 +1,10 @@
 /** Representative public contracts checked against the installed declarations. */
 import {
   createDockerDriver,
+  parseDockerTemplate,
+  type DockerTemplatePlan,
+  type DockerHookStep,
+  type DockerBuildOptions,
   inspectDockerNode,
   type DockerDriverOptions,
   type DockerDriver,
@@ -50,4 +54,21 @@ export function dockerConsumer(
 ): [PodDriver, Promise<DockerNodeInspection>] {
   const driver: DockerDriver = createDockerDriver(options);
   return [driver, inspectDockerNode(options)];
+}
+
+/** The beta template sequence requires only installed root declarations. */
+export async function dockerTemplateConsumer(
+  driver: DockerDriver,
+  json: string,
+  build: DockerBuildOptions,
+): Promise<readonly DockerHookStep[]> {
+  const parsed = parseDockerTemplate(json);
+  if (!parsed.ok) throw Error(parsed.error);
+  const plan: DockerTemplatePlan =
+    parsed.value.source.kind === 'build'
+      ? await driver.buildTemplate(parsed.value, build)
+      : parsed.value;
+  const { instanceId } = await driver.createTemplate(plan, 'workspace');
+  await driver.start('workspace', { expectedInstanceId: instanceId });
+  return driver.runTemplateHooks(plan, 'workspace', instanceId);
 }
