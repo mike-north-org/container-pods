@@ -64,8 +64,14 @@ def image_directories(image,targets):
         require(remaining>=0 and 'sha256:'+hashlib.sha256(blob).hexdigest()==expected.pop(path[1:]))
         for _,member,name in members(blob):
             parent,base=os.path.split(name)
-            if base.startswith('.wh.') and (parent=='/' or parent in wanted):
-                require(base!='.wh..wh..opq' and os.path.join(parent,base[4:]) not in wanted)
+            # Whiteouts describe removals, never filesystem entries. A directory
+            # flag cannot turn a deletion marker into positive path evidence.
+            require(not any(part.startswith('.wh.') for part in parent.split('/')))
+            if base.startswith('.wh.'):
+                require(member.isfile() and member.size==0 and base[4:] not in ('','.','..'))
+                if parent=='/' or parent in wanted:
+                    require(base!='.wh..wh..opq' and os.path.join(parent,base[4:]) not in wanted)
+                continue
             if name in wanted:
                 require(member.isdir())
                 found.add(name)

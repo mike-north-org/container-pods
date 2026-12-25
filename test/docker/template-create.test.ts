@@ -3,6 +3,8 @@
  * @see https://docs.docker.com/engine/storage/bind-mounts/
  * @see https://containers.dev/implementors/json_reference/
  */
+import { readbackChange, readbackFaults } from '../support/docker-readback.js';
+import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, rename, mkdir, writeFile } from 'node:fs/promises';
 import { it, expect } from 'vitest';
@@ -59,16 +61,15 @@ it.skipIf(process.platform !== 'linux')(
         const anchor = '        dispatched = True';
         return exec({
           ...req,
-          args:
-            req.args?.map((arg) =>
-              arg.replace(
-                anchor,
-                anchor +
-                  '\n        with open(' +
-                  JSON.stringify(trace) +
-                  ',"a") as out: print(json.dumps([method.decode(),path.decode(),json.loads(payload) if payload else None]),file=out)',
-              ),
-            ) ?? [],
+          args: inject(req, 'request trace', (arg) =>
+            arg.replace(
+              anchor,
+              anchor +
+                '\n        with open(' +
+                JSON.stringify(trace) +
+                ',"a") as out: print(json.dumps([method.decode(),path.decode(),json.loads(payload) if payload else None]),file=out)',
+            ),
+          ),
         });
       },
       authorize: () => {
@@ -139,6 +140,62 @@ it.skipIf(process.platform !== 'linux')(
           outcome: 'not-applied',
         });
       }
+      // A directory flag cannot certify a whiteout. For malformed and deleting
+      // markers retain the original /data evidence so absence alone cannot pass.
+      for (const [mode, edit] of [
+        ['directory whiteout', "name='/.wh.data'"],
+        ['malformed whiteout', "member.type=tarfile.REGTYPE; member.size=0; name='/.wh.'"],
+        ['deleted directory', "member.type=tarfile.REGTYPE; member.size=0; name='/.wh.data'"],
+      ] as const) {
+        const dst = mode === 'directory whiteout' ? '/.wh.data' : target;
+        const candidate = parseDockerTemplate(
+          JSON.stringify({
+            ...fields,
+            mounts: [`type=bind,source=${source},target=${dst},bind-recursive=disabled,readonly`],
+          }),
+        );
+        if (!candidate.ok) throw Error(candidate.error);
+        const altered = createDockerDriver({
+          ...config,
+          authorizeBinds: () => [{ source, target: dst, readonly: true }],
+          exec: (req) =>
+            config.exec({
+              ...req,
+              args: inject(req, mode, (arg) =>
+                arg.replace(
+                  '            parent,base=os.path.split(name)',
+                  `            if name=='${mode === 'directory whiteout' ? '/data' : '/fixture'}': ${edit}
+            parent,base=os.path.split(name)`,
+                ),
+              ),
+            }),
+        });
+        await expect(altered.createTemplate(candidate.value, name)).rejects.toMatchObject({
+          outcome: 'not-applied',
+        });
+      }
+      const second = createDockerDriver({
+        ...config,
+        exec: (req) =>
+          config.exec({
+            ...req,
+            args: Buffer.from(req.stdin ?? '')
+              .subarray(4)
+              .toString()
+              .includes('"action":"lifecycle"')
+              ? inject(req, 'locked archive refusal', (arg) =>
+                  arg.replace(
+                    "    data=read_engine(b'/v1.47/images/",
+                    "    raise ValueError()\n    data=read_engine(b'/v1.47/images/",
+                  ),
+                )
+              : req.args,
+          }),
+      });
+      await expect(second.createTemplate(parsed.value, name)).rejects.toMatchObject({
+        outcome: 'not-applied',
+      });
+      expect(events).toContain('lifecycle');
       // Substitute a different root on the pinned process without changing its namespace.
       function differentRoot() {
         return createDockerDriver({
@@ -146,13 +203,14 @@ it.skipIf(process.platform !== 'linux')(
           exec: (req) =>
             config.exec({
               ...req,
-              args:
-                req.args?.map((arg) =>
-                  arg.replace(
-                    "os.open('root',directory_flags",
-                    "os.open('root/run',directory_flags",
+              args: !req.args?.some((a) => a.includes('def bind_identity('))
+                ? req.args
+                : inject(req, 'different root', (arg) =>
+                    arg.replace(
+                      "os.open('root',directory_flags",
+                      "os.open('root/run',directory_flags",
+                    ),
                   ),
-                ) ?? [],
             }),
         });
       }
@@ -248,64 +306,31 @@ it.skipIf(process.platform !== 'linux')(
         exec: (req) =>
           config.exec({
             ...req,
-            args:
-              req.args?.map((arg) =>
-                arg.replace(
-                  'verify_directories(snapshot,targets)',
-                  "verify_directories(snapshot,['/alias'])",
+            args: !req.args?.some((a) => a.includes('def bind_identity('))
+              ? req.args
+              : inject(req, 'destination alias', (arg) =>
+                  arg.replace(
+                    'verify_directories(snapshot,targets)',
+                    "verify_directories(snapshot,['/alias'])",
+                  ),
                 ),
-              ) ?? [],
           }),
       });
       await expect(changed.start(name)).rejects.toMatchObject({ outcome: 'not-applied' });
       await driver.remove(name);
-      for (const fault of [
-        "item['HostConfig']['CgroupnsMode']='host'",
-        "item['Config']['Healthcheck']['Test']=['CMD','/fixture']",
-      ]) {
+      // Each substitution executes after the actual create and full-ID inspect.
+      for (const [nameOfFault, statement] of Object.entries(readbackFaults)) {
         const altered = createDockerDriver({
           ...config,
           exec: (req) =>
-            exec({
-              ...req,
-              args:
-                req.args?.map((arg) =>
-                  arg.replace(
-                    '        verify_template(item,body,plan)',
-                    '        ' + fault + '\\n        verify_template(item,body,plan)',
-                  ),
-                ) ?? [],
-            }),
+            exec({ ...req, args: inject(req, nameOfFault, readbackChange(statement)) }),
         });
-        await expect(altered.createTemplate(parsed.value, name)).rejects.toMatchObject({
-          outcome: 'indeterminate',
-        });
-        await driver.remove(name);
+        await expect(
+          altered.createTemplate(parsed.value, name, { metadata: { token: 'recover' } }),
+        ).rejects.toMatchObject({ outcome: 'indeterminate' });
+        expect(await driver.get(name)).toMatchObject({ metadata: { token: 'recover' } });
+        if (nameOfFault !== 'memory') await driver.remove(name);
       }
-      // Corrupt only the daemon readback after a real successful publication.
-      let injected = false;
-      const mismatch = createDockerDriver({
-        ...config,
-        exec: (req) =>
-          exec({
-            ...req,
-            args:
-              req.args?.map((arg) => {
-                const anchor = '        verify_template(item,body,plan)';
-                if (!arg.includes(anchor)) return arg;
-                injected = true;
-                return arg.replace(
-                  anchor,
-                  "        item['HostConfig']['MemorySwap']=0\\n" + anchor,
-                );
-              }) ?? [],
-          }),
-      });
-      await expect(
-        mismatch.createTemplate(parsed.value, name, { metadata: { token: 'recover' } }),
-      ).rejects.toMatchObject({ outcome: 'indeterminate' });
-      expect(injected).toBe(true);
-      expect(await driver.get(name)).toMatchObject({ metadata: { token: 'recover' } });
       await rename(source, base + '/old');
       await mkdir(source);
       await expect(driver.start(name)).rejects.toMatchObject({ outcome: 'not-applied' });

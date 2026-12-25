@@ -225,8 +225,13 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
           )
             throw preEffectRefusal(markLibraryError(new DockerUnsupportedError()));
           if (receipt.reason === 'pending-exec') throw Error('Pending Docker exec');
-          if (receipt.reason === 'unsupported')
-            throw markLibraryError(new DockerUnsupportedError());
+          if (receipt.reason === 'unsupported') {
+            const cause = markLibraryError(new DockerUnsupportedError());
+            // The locked template checks run before the sole publication POST.
+            if (verb === 'create' && Object.hasOwn(extra, 'template'))
+              throw preEffectRefusal(cause);
+            throw cause;
+          }
           if (receipt.reason !== 'operation' && receipt.reason !== 'timeout')
             throw new DockerTransportError();
           throw Error('Docker lifecycle preflight rejected');

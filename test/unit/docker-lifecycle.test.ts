@@ -580,3 +580,18 @@ it('attributes a bind refusal only to the start it prevented', async () => {
   });
   await expect(restart.restart('pod')).rejects.toMatchObject({ outcome: 'indeterminate' });
 });
+
+it('preserves a locked create refusal after successful image budgeting', async () => {
+  const parsed = parseDockerTemplate('{"image":"example:test"}');
+  if (!parsed.ok) throw Error(parsed.error);
+  let calls = 0;
+  const driver = dockerLifecycle({
+    ...config,
+    exec: () =>
+      receipt(++calls === 1 ? 'sha256:' + id : { phase: 'preflight', reason: 'unsupported' }),
+  });
+  await expect(driver.createTemplate(parsed.value, 'pod')).rejects.toMatchObject({
+    outcome: 'not-applied',
+  });
+  expect(calls).toBe(2);
+});
