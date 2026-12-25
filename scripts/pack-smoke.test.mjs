@@ -142,7 +142,14 @@ test('audits every shipped module and rejects a missing declared subpath', () =>
 test('packed smoke rejects archive and consumer regressions', { timeout: 180000 }, () => {
   const temp = mkdtempSync(join(tmpdir(), 'pack-regression-'));
   try {
-    for (const name of ['src', 'dist', 'scripts', 'test/consumer']) {
+    for (const name of [
+      'src',
+      'dist',
+      'scripts',
+      'test/consumer',
+      'examples/docker.mjs',
+      'examples/docker/devcontainer.json',
+    ]) {
       cpSync(join(root, name), join(temp, name), { recursive: true });
     }
     for (const name of [

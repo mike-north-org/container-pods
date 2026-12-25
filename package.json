@@ -25,6 +25,8 @@
   },
   "types": "./dist/index.d.ts",
   "files": [
+    "examples/docker.mjs",
+    "examples/docker/devcontainer.json",
     "dist",
     "!dist/**/*.tsbuildinfo"
   ],

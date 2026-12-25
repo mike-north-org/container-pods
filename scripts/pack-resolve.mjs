@@ -24,13 +24,18 @@ validateModules(files, (file) => {
 for (const file of files.filter((name) => /\.(?:js|mjs|cjs)$/.test(name))) {
   const path = join(installed, file);
   const commonjs = createRequire(path).resolve;
-  auditSpecifiers(readFileSync(path, 'utf8'), dependencies, (name, kind) => {
+  // The installed tutorial imports the package itself through its exports map.
+  const imports =
+    file === 'examples/docker.mjs'
+      ? { ...dependencies, [manifest.name]: manifest.version }
+      : dependencies;
+  auditSpecifiers(readFileSync(path, 'utf8'), imports, (name, kind) => {
     if (isBuiltin(name)) return;
     const url =
       kind === 'require' ? commonjs(name) : import.meta.resolve(name, pathToFileURL(path).href);
     const target =
       kind === 'require' ? url : url.startsWith('file:') ? fileURLToPath(url) : undefined;
-    if (target && name.startsWith('.')) {
+    if (target && (name.startsWith('.') || name === manifest.name)) {
       const entry = relative(installed, target).split('\\').join('/');
       if (entry.startsWith('../') || !shipped.has(entry))
         throw new Error(`File outside package or not shipped: ${entry}`);

@@ -1,9 +1,11 @@
 /** Node-local critical sections for Docker inventory and private metadata. */
 import { engineSource } from './engine-source.js';
+import { imageClassifierSource } from './image-reference.js';
 
 /** Shared Engine preflight and stable locks for metadata, lifecycle and exec writes. @internal */
 export const scopePrelude =
   engineSource +
+  imageClassifierSource +
   String.raw`
 import fcntl, hashlib, secrets, struct, time
 from urllib.parse import quote
@@ -82,6 +84,11 @@ def private(fd, folder=False):
         require(stat.S_ISDIR(info.st_mode) and stat.S_IMODE(info.st_mode)==0o700)
     else:
         require(stat.S_ISREG(info.st_mode) and info.st_nlink==1 and stat.S_IMODE(info.st_mode)==0o600)
+# A direct frame must pass the same image boundary as the public API before
+# even opening the daemon socket. Other lifecycle verbs carry no image.
+if action=='image-budget' or (action=='lifecycle' and (request.get('verb')=='create' or 'image' in request)):
+    if not is_image_id(request.get('image')):
+        unsupported()
 engine = inspect_engine()
 if engine['status']!='observed':
     unsupported()

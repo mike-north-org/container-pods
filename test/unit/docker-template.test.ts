@@ -7,7 +7,7 @@ import { expect, it } from 'vitest';
 import { parseDockerTemplate, parseTemplate } from '../../src/index.js';
 import { isDockerTemplate } from '../../src/docker/template.js';
 
-const image = 'example:dev';
+const image = 'sha256:' + 'a'.repeat(64);
 const bind = 'type=bind,source=/data,target=/mnt,bind-recursive=disabled';
 const stages = [
   'onCreateCommand',
@@ -83,7 +83,7 @@ it('preserves each active effect, separates other tools and orders lifecycle sta
 });
 
 it('accepts JSONC and derives only devcontainer defaults', () => {
-  expect(parseDockerTemplate('{/* config */"image":"example:dev",}')).toMatchObject({
+  expect(parseDockerTemplate(`{/* config */"image":"${image}",}`)).toMatchObject({
     ok: true,
     value: {
       overrideCommand: true,

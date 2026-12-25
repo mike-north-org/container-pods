@@ -2,7 +2,7 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import { isLocalImage } from './image-reference.js';
+import { imageIdMessage, isImageId } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -255,7 +255,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     { id, entries }: ReturnType<typeof creation>,
     template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
   ) {
-    check(isLocalImage(image));
+    if (!isImageId(image)) throw markLibraryError(new DockerUnsupportedError(imageIdMessage));
     function checkBinds() {
       if (!template?.mounts.length) return;
       const approved = bindGrants(name);
@@ -275,7 +275,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     authorize(name);
     requireAuthority(grant, name, base.dockerd);
     check(typeof signal === 'string');
-    const digest = await dispatch(connection, {
+    const proof = await dispatch(connection, {
       ...base,
       action: 'image-budget',
       ...(template ? { template } : {}),
@@ -288,14 +288,14 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
       ...(memorySwap === undefined ? {} : { memorySwap }),
       entries,
     });
-    if (digest === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
-    if (digest === 'too-large')
+    if (proof === 'unsupported') throw markLibraryError(new DockerUnsupportedError());
+    if (proof === 'too-large')
       throw new RangeError('Docker configuration exceeds the response budget');
-    check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
-    if (image.startsWith('sha256:')) check(image === digest);
+    const digest = option(proof, 'Id');
+    check(digest === image);
     checkBinds();
     return write(name, 'create', id, {
-      image: digest,
+      image,
       ...(template ? { template } : {}),
       argv,
       signal,

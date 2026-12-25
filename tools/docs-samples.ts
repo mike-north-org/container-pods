@@ -153,6 +153,15 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
     if (language === 'ts' || language === 'typescript' || language === 'tsx')
       return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
+    // The installed tutorial and its executable fixture must stay identical.
+    if (
+      file === 'docs/docker-driver.md' &&
+      token.info.trim() === 'json examples/docker/devcontainer.json'
+    ) {
+      if (token.content !== readFileSync(resolve('examples/docker/devcontainer.json'), 'utf8'))
+        throw Error('Docker sample differs from installed configuration');
+      return [];
+    }
     if (language === 'sh' || language === 'bash') {
       if (
         file === 'README.md' &&

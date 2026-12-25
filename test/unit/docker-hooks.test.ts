@@ -40,7 +40,10 @@ drain(io.BytesIO(struct.pack('>II',1<<24,len(data))+data),False,[bytearray(),byt
 
 it('keeps admission diagnostics and waits for overlapping named peers', async () => {
   const parsed = parseDockerTemplate(
-    JSON.stringify({ image: 'example:latest', postCreateCommand: { bad: 'bad', peer: 'peer' } }),
+    JSON.stringify({
+      image: 'sha256:' + 'a'.repeat(64),
+      postCreateCommand: { bad: 'bad', peer: 'peer' },
+    }),
   );
   if (!parsed.ok) throw Error('fixture');
   const error = withProviderDiagnostic(
@@ -70,7 +73,7 @@ it('inserts at the first matching cursor and filters only missing sbin component
 it('waits for named peers, continues on interrupt and stops after failure', async () => {
   const plan = parseDockerTemplate(
     JSON.stringify({
-      image: 'example:latest',
+      image: 'sha256:' + 'a'.repeat(64),
       postAttachCommand: 'never',
       postStartCommand: { one: ['literal', '$HOME'], two: 'exit 2' },
       onCreateCommand: 'exit 130',
@@ -103,7 +106,7 @@ it('pins every credential check, probe and command to one run with separate gran
   const cause = Error('private grant detail');
   const parsed = parseDockerTemplate(
     JSON.stringify({
-      image: 'example:latest',
+      image: 'sha256:' + 'a'.repeat(64),
       remoteUser: '00042',
       remoteEnv: { A: 'explicit' },
       postStartCommand: ['literal', 'a b'],
@@ -200,7 +203,7 @@ it('pins every credential check, probe and command to one run with separate gran
 
 it('ignores inherited lifecycle properties even beside a declared command', async () => {
   const parsed = parseDockerTemplate(
-    JSON.stringify({ image: 'example:latest', postStartCommand: 'declared' }),
+    JSON.stringify({ image: 'sha256:' + 'a'.repeat(64), postStartCommand: 'declared' }),
   );
   if (!parsed.ok) throw Error('fixture');
   const hooks = Object.assign(
@@ -215,7 +218,10 @@ it('keeps exported function names out of template-authored environments', () => 
   for (const key of ['remoteEnv', 'containerEnv'])
     expect(
       parseDockerTemplate(
-        JSON.stringify({ image: 'example:latest', [key]: { 'BASH_FUNC_x%%': '() { echo ok; }' } }),
+        JSON.stringify({
+          image: 'sha256:' + 'a'.repeat(64),
+          [key]: { 'BASH_FUNC_x%%': '() { echo ok; }' },
+        }),
       ).ok,
     ).toBe(false);
 });

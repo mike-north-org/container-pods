@@ -94,7 +94,7 @@ jobs:
 
   pack-smoke:
     name: Packed consumer (Node ${{ matrix.node }})
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
@@ -112,7 +112,36 @@ jobs:
       - run: npm run build
       - run: node --test scripts/pack-contents.test.mjs scripts/pack-audit.test.mjs
       - run: node --test scripts/pack-smoke.test.mjs
-      - run: node scripts/pack-smoke.mjs
+      - run: node scripts/pack-smoke.mjs "$RUNNER_TEMP/consumer.tgz"
+      - name: Check beta Docker table against pinned devcontainer schema
+        run: |
+          curl -fsSL --retry 3 https://raw.githubusercontent.com/devcontainers/spec/c95ffeed1d059abfe9ffbe79762dc2fa4e7c2421/schemas/devContainer.base.schema.json -o "$RUNNER_TEMP/schema.json"
+          node scripts/docker-support.mjs "$RUNNER_TEMP/schema.json"
+      - name: Provision disposable beta Docker example Engine
+        env:
+          IMAGE_STORE: ${{ matrix.node == '26' && 'containerd' || 'classic' }}
+          DOCKER_TEST_SOCKET: /run/pod-engine.sock
+        run: bash .github/scripts/docker-engine.sh
+      - name: Run installed beta Docker example
+        run: |
+          mkdir "$RUNNER_TEMP/tutorial"
+          cd "$RUNNER_TEMP/tutorial"
+          npm install --ignore-scripts "$RUNNER_TEMP/consumer.tgz"
+          jq --arg image "$DOCKER_HOOK_IMAGE" '.image=$image' node_modules/container-pods/examples/docker/devcontainer.json > devcontainer.json
+          run_tutorial() {
+            sudo env POD_SOCKET=/run/pod-engine.sock POD_ENGINE="$DOCKER_TEST_ID" POD_PYTHON=/usr/bin/python3.12 \
+              POD_DOCKERD=/opt/pod-engine/usr/bin/dockerd POD_STATE=/run/pod-private/state \
+              "$(command -v node)" node_modules/container-pods/examples/docker.mjs --run-exclusive --verify-and-remove
+          }
+          run_tutorial > success.log
+          grep '^Removal confirmed ' success.log
+          jq '.postCreateCommand=["/bin/sh","-c","exit 7"]' devcontainer.json > failure.json
+          mv failure.json devcontainer.json
+          status=0
+          run_tutorial > failure.log 2>&1 || status=$?
+          test "$status" -eq 7
+          grep -Fx 'Hook postCreateCommand exited 7' failure.log
+          grep '^Removal confirmed ' failure.log
 
   docker:
     name: Docker (${{ matrix.store }}, Python ${{ matrix.python }})
@@ -149,7 +178,7 @@ jobs:
         if: runner.os == 'Linux'
         env:
           IMAGE_STORE: ${{ matrix.store }}
-          DOCKER_TEST_SOCKET: /run/pod-engine.sock
+          DOCKER_TEST_SOCKET: /run/pod-engine-${{ matrix.store }}.sock
         run: bash .github/scripts/docker-engine.sh
       # Reading the root daemon's procfs identity requires elevated access.
       - run: |
@@ -168,7 +197,7 @@ jobs:
           fi
         env:
           DOCKER_TEST_PYTHON: ${{ steps.python.outputs.python-path }}
-          DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && '/run/pod-engine.sock' || '' }}
+          DOCKER_TEST_SOCKET: ${{ runner.os == 'Linux' && format('/run/pod-engine-{0}.sock', matrix.store) || '' }}
 
   systemd:
     name: systemd launch

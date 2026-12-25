@@ -96,6 +96,12 @@ try {
       'consumer.ts',
     ]);
   }
+  // Plan from the installed example without granting node access.
+  copyFileSync(
+    join(installed, 'examples/docker/devcontainer.json'),
+    join(temp, 'devcontainer.json'),
+  );
+  run(process.execPath, [join(installed, 'examples/docker.mjs'), '--plan']);
   // Preserve exactly the archive that passed all consumer checks when requested by a release.
   if (process.argv[2]) copyFileSync(join(temp, packed.filename), resolve(process.argv[2]));
 } finally {

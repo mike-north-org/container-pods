@@ -216,11 +216,19 @@ int main(void) {
   char line[256];
   FILE *receipt = fopen("/receipt","r");
   return access("/etc/resolv.conf",R_OK) || !access("${dir}/private",F_OK)
-    || !access(endpoint,F_OK) || !receipt || !fgets(line,sizeof line,receipt)
+    || (access(endpoint,F_OK)==0)!=(access("/control",F_OK)==0) || !receipt || !fgets(line,sizeof line,receipt)
     || strcmp(line,"FROM scratch\\n");
 }`,
       });
       await writeFile(file, 'FROM scratch\nCOPY probe /bin/sh\nCOPY Recipe /receipt\nRUN check\n');
+      expect(
+        (await driver.buildTemplate(plan, { ...options, maxBytes: 4194304 })).source.kind,
+      ).toBe('image');
+      // A regular file at the actual endpoint must flip the same probe.
+      await writeFile(
+        file,
+        `FROM scratch\nCOPY probe /bin/sh\nCOPY Recipe /receipt\nCOPY data /control\nCOPY data ${socket}\nRUN check\n`,
+      );
       expect(
         (await driver.buildTemplate(plan, { ...options, maxBytes: 4194304 })).source.kind,
       ).toBe('image');

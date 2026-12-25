@@ -3,12 +3,8 @@ import { cgroupSource } from './cgroup-source.js';
 import { templateCreateSource } from './template-create-source.js';
 import { scopePrelude } from './scope-source.js';
 
-/** Every transition reselects by name and verifies the full ID before writing. @internal */
-export const lifecycleSource =
-  scopePrelude +
-  cgroupSource +
-  templateCreateSource +
-  String.raw`
+/** Lifecycle program with scope, transport and locking supplied by the node prelude. @internal */
+export const lifecycleOperations = String.raw`
 import time, secrets
 require(action in ('lifecycle','image-budget'))
 name, verb = request['name'], request['verb']
@@ -50,13 +46,11 @@ def mutate(path,method,payload=b'',expected=204):
 port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
 
 def create():
-    # Resolve the local reference exactly once. Never inherit anonymous storage.
-    ref = request['image']
-    image = read_engine(b'/v1.47/images/'+ref.encode()+b'/json')
-    digest = image['Id']
-    require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
-    if ref.startswith('sha256:'):
-        require(ref==digest)
+    # Never let a name or abbreviated ID enter Engine resolution.
+    digest=request['image']
+    require(is_image_id(digest))
+    image=read_engine(b'/v1.47/images/'+digest.encode()+b'/json')
+    require(image['Id']==digest)
     config = image['Config']
     require(not config.get('Volumes'))
     labels = strings(config.get('Labels') or {})
@@ -96,7 +90,7 @@ def create():
     summary_bytes += len(exposed)*port_row_bytes
     fits = fits_metadata(dict(request['entries'])) and max(inspect_bytes,summary_bytes)<=LIMIT//2
     if action=='image-budget':
-        return digest if fits else 'too-large'
+        return dict(Id=digest) if fits else 'too-large'
     require(fits)
     result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)
@@ -219,5 +213,14 @@ def outcome():
         phase = 'acknowledged' if acknowledged else 'sent' if dispatched else 'preflight'
         return dict(phase=phase,reason='timeout' if isinstance(error,GraceExpired) else 'operation')
 
+`;
+
+/** Every transition reselects by name and verifies the full ID before writing. @internal */
+export const lifecycleSource =
+  scopePrelude +
+  cgroupSource +
+  templateCreateSource +
+  lifecycleOperations +
+  String.raw`
 reply(create() if action=='image-budget' else outcome())
 `;

@@ -78,7 +78,7 @@ it('retains fixed timeout evidence after a dispatched stop', async () => {
 it('rejects unsafe create inputs and denied launch before Exec', async () => {
   const exec = vi.fn(() => receipt(false));
   const d = dockerLifecycle({ ...config, exec, canStart: () => false });
-  await expect(d.launch('example:tag', 'pod')).rejects.toBeInstanceOf(StartRefusedError);
+  await expect(d.launch(exampleImage.Id, 'pod')).rejects.toBeInstanceOf(StartRefusedError);
   await expect(d.create('../image', 'pod')).rejects.toThrow();
   expect(() => dockerLifecycle({ ...config, exec, stopSignal: 'KILL' as 'TERM' })).toThrow();
   expect(() => dockerLifecycle({ ...config, exec, command: ['', 'bad'] })).toThrow();
@@ -119,7 +119,7 @@ it('C19 attributes a failed graceful request without force', async () => {
       const frame = Buffer.from(request.stdin ?? '')
         .subarray(4)
         .toString();
-      if (frame.includes('"action":"image-budget"')) return receipt('sha256:' + id);
+      if (frame.includes('"action":"image-budget"')) return receipt(exampleImage);
       if (frame.includes('"action":"get"'))
         return receipt({
           name: 'pod',
@@ -139,7 +139,7 @@ it('C19 attributes a failed graceful request without force', async () => {
   await contract.run({
     driver: driver as typeof driver & PodDriver,
     name: 'pod',
-    image: 'example:tag',
+    image: exampleImage.Id,
     timeoutSeconds: 1,
     prepare: () => {
       prepared = true;
@@ -152,6 +152,7 @@ it('C19 attributes a failed graceful request without force', async () => {
       error.cause.message === 'lost',
   });
 });
+const exampleImage = { Id: 'sha256:' + id };
 it('validates grace before dispatch and sends legacy admission straight to the lock', async () => {
   const exec = vi.fn(() => receipt({ phase: 'verified', id }));
   const driver = dockerLifecycle({ ...config, exec });
@@ -233,10 +234,10 @@ it('preserves the second fence denial after publication', async () => {
     canStart: () => ++calls === 1,
     exec: vi
       .fn(() => receipt({ phase: 'verified', id }))
-      .mockImplementationOnce(() => receipt('sha256:' + id)),
+      .mockImplementationOnce(() => receipt(exampleImage)),
   });
   const failure: unknown = await driver
-    .launch('example:tag', 'pod')
+    .launch(exampleImage.Id, 'pod')
     .catch((error: unknown) => error);
   expect(failure).toBeInstanceOf(StartRefusedError);
   expect(failure).toMatchObject({ outcome: 'indeterminate' });
@@ -325,15 +326,15 @@ it('transmits explicit stopped-update placement only when selected', async () =>
         .subarray(4)
         .toString()
         .includes('"action":"image-budget"')
-        ? 'sha256:' + id
+        ? exampleImage
         : { phase: 'verified', id },
     ),
   );
   await dockerLifecycle({ ...config, exec, cgroupParent: 'system.slice' }).create(
-    'example:tag',
+    exampleImage.Id,
     'pod',
   );
-  await dockerLifecycle({ ...config, exec }).create('example:tag', 'other');
+  await dockerLifecycle({ ...config, exec }).create(exampleImage.Id, 'other');
   const frames = exec.mock.calls.map(([r]) =>
     Buffer.from(r.stdin ?? '')
       .subarray(4)
@@ -350,7 +351,7 @@ it.each(['create', 'launch'] as const)(
     const metadata = { token: 'original', ['__proto__']: '雪\n"\\' };
     const exec = vi
       .fn<(req: ExecRequest) => ReturnType<typeof receipt>>(() => Promise.reject(Error('lost')))
-      .mockImplementationOnce(() => receipt('sha256:' + id));
+      .mockImplementationOnce(() => receipt(exampleImage));
     const mutate = () => {
       metadata.token = 'changed';
       return true;
@@ -364,7 +365,7 @@ it.each(['create', 'launch'] as const)(
         return config.authorize();
       },
     });
-    await expect(driver[method]('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+    await expect(driver[method](exampleImage.Id, 'pod', { metadata })).rejects.toMatchObject({
       outcome: 'indeterminate',
     });
     expect(exec).toHaveBeenCalledTimes(2);
@@ -394,7 +395,7 @@ it('rejects unsafe initial metadata before the launch fence or dispatch', async 
     { token: '\ud800' },
     Object.defineProperty({}, 'token', { get: getter, enumerable: true }) as Record<string, string>,
   ]) {
-    await expect(driver.launch('example:tag', 'pod', { metadata })).rejects.toMatchObject({
+    await expect(driver.launch(exampleImage.Id, 'pod', { metadata })).rejects.toMatchObject({
       outcome: 'not-applied',
     });
   }
@@ -406,15 +407,15 @@ it('rejects unsafe initial metadata before the launch fence or dispatch', async 
 it('reserves half of inspect for other fields after JSON encodes the label twice', async () => {
   const exec = vi
     .fn(() => receipt({ phase: 'verified', id }))
-    .mockImplementationOnce(() => receipt('sha256:' + id));
+    .mockImplementationOnce(() => receipt(exampleImage));
   const d = dockerLifecycle({ ...config, exec });
   const empty = JSON.stringify(JSON.stringify({ token: 't', value: '' })).length;
   // Each quote becomes four bytes in the outer JSON string.
   const quotes = '"'.repeat(Math.floor((2 * 1024 ** 2 - empty) / 4));
-  await d.create('example:tag', 'pod', { metadata: { token: 't', value: quotes } });
+  await d.create(exampleImage.Id, 'pod', { metadata: { token: 't', value: quotes } });
   for (const value of [quotes + '"', '<'.repeat(360000), '"'.repeat(1100000)]) {
     await expect(
-      d.create('example:tag', 'pod', { metadata: { token: 't', value } }),
+      d.create(exampleImage.Id, 'pod', { metadata: { token: 't', value } }),
     ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   }
   expect(exec).toHaveBeenCalledTimes(2);
@@ -429,7 +430,7 @@ it.each(['executor', 'parser', 'receipt'])(
       ...config,
       canStartIdentity: () => true,
       exec: async () => {
-        if (++calls === 1) return receipt('sha256:' + id);
+        if (++calls === 1) return receipt(exampleImage);
         if (calls === 2) return receipt({ phase: 'verified', id });
         if (mode === 'executor') throw sentinel;
         if (mode === 'receipt') return receipt({ unexpected: 'private text' });
@@ -439,7 +440,7 @@ it.each(['executor', 'parser', 'receipt'])(
       },
     });
     const failure: unknown = await driver
-      .launch('example:tag', 'pod')
+      .launch(exampleImage.Id, 'pod')
       .catch((error: unknown) => error);
     expect(calls).toBe(3);
     expect(failure).toMatchObject({ outcome: 'indeterminate' });
@@ -452,7 +453,7 @@ it.each(['executor', 'parser', 'receipt'])(
 it('refuses inherited configuration overflow without a create dispatch', async () => {
   const exec = vi.fn(() => receipt('too-large'));
   await expect(
-    dockerLifecycle({ ...config, exec }).create('example:tag', 'pod'),
+    dockerLifecycle({ ...config, exec }).create(exampleImage.Id, 'pod'),
   ).rejects.toMatchObject({ outcome: 'not-applied', cause: expect.any(RangeError) as unknown });
   expect(exec).toHaveBeenCalledTimes(1);
 });
@@ -462,7 +463,7 @@ it.each(['create', 'launch'] as const)(
   async (method) => {
     const exec = vi.fn(() => receipt('unsupported'));
     const driver = dockerLifecycle({ ...config, exec });
-    const failure: unknown = await driver[method]('example:tag', 'pod').catch(
+    const failure: unknown = await driver[method](exampleImage.Id, 'pod').catch(
       (error: unknown) => error,
     );
     expect(failure).toBeInstanceOf(DockerUnsupportedError);
@@ -525,7 +526,7 @@ it('admits only parser-owned image plans with fully supported settings and indep
       { memoryMax: { action: 'set', value: 67108864 }, nice: { action: 'set', value: 1 } },
     ].map((settings) => ({ customizations: { 'container-pods': { settings } } })),
   ]) {
-    const parsed = parseDockerTemplate(JSON.stringify({ image: 'example:test', ...fields }));
+    const parsed = parseDockerTemplate(JSON.stringify({ image: exampleImage.Id, ...fields }));
     if (!parsed.ok) {
       expect(Object.keys(fields)[0]).not.toBe('customizations');
       continue;
@@ -534,7 +535,7 @@ it('admits only parser-owned image plans with fully supported settings and indep
       outcome: 'not-applied',
     });
   }
-  const p = parseDockerTemplate('{"image":"example:test"}');
+  const p = parseDockerTemplate(JSON.stringify({ image: exampleImage.Id }));
   if (!p.ok) throw Error(p.error);
   await expect(driver.createTemplate({ ...p.value }, 'pod')).rejects.toMatchObject({
     outcome: 'not-applied',
@@ -544,7 +545,7 @@ it('admits only parser-owned image plans with fully supported settings and indep
 
 it('requires authority before the identity fence and stops on denial before node work', async () => {
   const events: string[] = [];
-  const parsed = parseDockerTemplate('{"image":"example:test"}');
+  const parsed = parseDockerTemplate(JSON.stringify({ image: exampleImage.Id }));
   if (!parsed.ok) throw Error(parsed.error);
   const driver = dockerLifecycle({
     ...config,
@@ -582,16 +583,185 @@ it('attributes a bind refusal only to the start it prevented', async () => {
 });
 
 it('preserves a locked create refusal after successful image budgeting', async () => {
-  const parsed = parseDockerTemplate('{"image":"example:test"}');
+  const parsed = parseDockerTemplate(JSON.stringify({ image: exampleImage.Id }));
   if (!parsed.ok) throw Error(parsed.error);
   let calls = 0;
   const driver = dockerLifecycle({
     ...config,
     exec: () =>
-      receipt(++calls === 1 ? 'sha256:' + id : { phase: 'preflight', reason: 'unsupported' }),
+      receipt(++calls === 1 ? exampleImage : { phase: 'preflight', reason: 'unsupported' }),
   });
   await expect(driver.createTemplate(parsed.value, 'pod')).rejects.toMatchObject({
     outcome: 'not-applied',
   });
   expect(calls).toBe(2);
+});
+import { imageId, refusedImages } from '../support/docker-references.js';
+import { lifecycleOperations, lifecycleSource } from '../../src/docker/lifecycle-source.js';
+import { imageClassifierSource } from '../../src/docker/image-reference.js';
+import { spawnSync as runClassifier } from 'node:child_process';
+import { parseDockerTemplate as parseReference } from '../../src/index.js';
+/** A direct protocol caller bypasses the JavaScript admission checks. A real
+ * listener distinguishes an early refusal from a failed daemon peer check.
+ * @see https://docs.python.org/3/library/socket.html#socket.socket.accept
+ */
+const helperPython = process.env.DOCKER_TEST_PYTHON ?? 'python3';
+// Older interpreters stop at the protocol version gate before any preflight.
+const supportedPython = runClassifier(helperPython, [
+  '-I',
+  '-S',
+  '-c',
+  'import sys; sys.exit(0 if sys.version_info >= (3,10) else 1)',
+]);
+it.skipIf(supportedPython.status === 1).each(['image-budget', 'lifecycle'])(
+  'rejects a direct %s name frame before connecting',
+  (action) => {
+    const test = runClassifier(
+      helperPython,
+      [
+        '-I',
+        '-S',
+        '-c',
+        String.raw`
+import json, socket, subprocess, sys, tempfile
+source=sys.stdin.read()
+action=sys.argv[1]
+with tempfile.TemporaryDirectory() as directory, socket.socket(socket.AF_UNIX) as server:
+    path=directory+'/engine'
+    server.bind(path)
+    server.listen()
+    server.setblocking(False)
+    for image,expected in [('sha256:'+'a'*64, True), ('tool:dev',False)]:
+        data=json.dumps(dict(protocol=1,operation='scope',namespace='test',
+            stateDirectory='/state',action=action,verb='create',name='pod',
+            socket=path,image=image,dockerd='/dockerd',daemonId='fixture')).encode()
+        result=subprocess.run([sys.executable,'-I','-S','-c',source,'3000'],
+            input=len(data).to_bytes(4,'big')+data,capture_output=True,timeout=5)
+        assert result.returncode==0,result.stderr
+        try:
+            client,_=server.accept()
+        except BlockingIOError:
+            connected=False
+        else:
+            client.close()
+            connected=True
+        assert connected==expected,(action,image,connected)
+        if not expected:
+            refusal='unsupported' if action=='image-budget' else dict(phase='preflight',reason='unsupported')
+            assert json.loads(result.stdout[4:])['result']==refusal
+`,
+        action,
+      ],
+      { input: lifecycleSource, encoding: 'utf8', timeout: 12000 },
+    );
+    expect(test.stderr).toBe('');
+    expect(test.status).toBe(0);
+  },
+);
+it('requires identical full IDs at preview and locked lookup before create', async () => {
+  const python = runClassifier(
+    'python3',
+    [
+      '-I',
+      '-S',
+      '-c',
+      'import re, json, sys\n' +
+        imageClassifierSource +
+        String.raw`
+import tempfile, contextlib, fcntl
+vectors=json.load(sys.stdin)
+
+# Supply the node interfaces around the actual lifecycle program. The Engine
+# double records publication even if subsequent verification fails.
+def require(ok):
+    if not ok: raise ValueError()
+def inspect_size(value): return len(json.dumps(value))
+def inventory(name): return {}
+def root_identity(): return 'root'
+def strings(value): return value
+def fits_metadata(value): return True
+@contextlib.contextmanager
+def locked(name):
+    global held
+    with tempfile.TemporaryFile() as lock:
+        fcntl.flock(lock,fcntl.LOCK_EX)
+        held=True
+        try: yield
+        finally: held=False
+def read_engine(path,method=b'GET',payload=None,expected=200):
+    assert held or action=='image-budget'
+    if path.startswith(b'/v1.47/images/'):
+        lookups.append(path)
+        return image
+    if method==b'POST':
+        posts.append(json.loads(payload))
+        return dict(Id='c'*64)
+    body=posts[0]
+    return dict(Id='c'*64,Name=prefix+name,Config=body,Image=body['Image'],Path='sleep',Args=[],State=dict(Status='created',Running=False,Paused=False,Dead=False,Restarting=False))
+LIMIT=4194304
+prefix,label,namespace='/cp.ns.','org.test.','ns'
+action='lifecycle'
+request=dict(name='pod',verb='create',entries=[],argv=['sleep'],signal='TERM')
+` +
+        lifecycleOperations +
+        String.raw`
+for ref in vectors:
+    if ref!=vectors[0]:
+        held=dispatched=acknowledged=False
+        posts,lookups=[],[]
+        request['image']=ref
+        assert outcome()['phase']=='preflight' and not lookups and not posts,ref
+        continue
+    digest='sha256:'+'f'*64
+    for mismatch in (False,True):
+        held=dispatched=acknowledged=False
+        posts,lookups=[],[]
+        request['image']=ref
+        image=dict(Id='sha256:'+'abcd'*16 if mismatch else digest,Config={})
+        # Verify admission separately so a rejected preview cannot mask a
+        # missing check on the locked path.
+        action='image-budget'
+        try: evidence=create()
+        except ValueError: assert mismatch,ref
+        else: assert not mismatch and evidence['Id']==digest,ref
+        assert not posts and len(lookups)==1
+        assert lookups==[b'/v1.47/images/'+ref.encode()+b'/json'],ref
+        lookups.clear()
+        action='lifecycle'
+        result=outcome()
+        assert len(lookups)==1 and not held,ref
+        assert len(posts)==int(not mismatch),(ref,result)
+        if not mismatch: assert result['phase']=='verified',result
+`,
+    ],
+    { input: JSON.stringify([imageId, ...refusedImages]), encoding: 'utf8' },
+  );
+  expect(python.stderr).toBe('');
+  expect(python.status).toBe(0);
+  const parsed = parseDockerTemplate(JSON.stringify({ image: imageId }));
+  if (!parsed.ok) throw Error(parsed.error);
+  for (const template of [false, true]) {
+    const lookup = vi.fn(() => receipt(exampleImage));
+    const driver = dockerLifecycle({ ...config, exec: lookup });
+    await expect(
+      template ? driver.createTemplate(parsed.value, 'pod') : driver.create(imageId, 'pod'),
+    ).rejects.toMatchObject({ outcome: 'not-applied' });
+    expect(lookup).toHaveBeenCalledTimes(1);
+  }
+});
+it.each(refusedImages)('rejects non-ID %s before lookup', async (image) => {
+  const exec = vi.fn(() => receipt(exampleImage));
+  const driver = dockerLifecycle({ ...config, exec });
+  const message =
+    'Resolve the image name to a full image ID first (sha256: followed by 64 lowercase hex digits).';
+  expect(parseReference(JSON.stringify({ image }))).toEqual({
+    ok: false,
+    error: 'Unsupported template key: image (' + message + ')',
+  });
+  for (const method of ['create', 'launch'] as const)
+    await expect(driver[method](image, 'pod')).rejects.toMatchObject({
+      outcome: 'not-applied',
+      message,
+    });
+  expect(exec).not.toHaveBeenCalled();
 });
