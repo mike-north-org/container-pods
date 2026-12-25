@@ -5,8 +5,9 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 
 ## Checklist
 
-When preparing a release, update the package version and example checkout pins
-in the README quickstart to match the release.
+When preparing a release, update the package version and lockfile, then update
+the README install and example checkout pins to that same version. The docs
+check compares the pins with `package.json`.
 
 1. Confirm CI passes on the commit to release. For every release, add a
    `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md` using LF line endings; include the

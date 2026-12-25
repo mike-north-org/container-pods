@@ -17,7 +17,7 @@ and how much of the machine each pod may use.
 
 ## Install
 
-Install `container-pods@0.1.0` with npm.
+See the [README install step](../README.md) for the release pin.
 
 Requires Node.js 22.14 or later.
 

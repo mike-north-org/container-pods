@@ -25,6 +25,28 @@ export interface Sample {
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
 
+/** Require one verified recipe for each supported quickstart. */
+export function checkReadmeRecipes(text: string): void {
+  const fences = markdown.parse(text, {}).filter((token) => token.type === 'fence');
+  for (const kind of ['bare', 'lxd']) {
+    const label = `sh examples/${kind}/quickstart.sh`;
+    const matches = fences.filter((token) => token.info.trim() === label);
+    if (
+      matches.length !== 1 ||
+      matches[0]?.content !== readFileSync(resolve(`examples/${kind}/quickstart.sh`), 'utf8')
+    )
+      throw new Error(`README.md: expected exactly one matching ${kind} quickstart`);
+  }
+}
+
+/** Keep release install and checkout pins aligned with the package version. */
+export function checkReleasePins(text: string, version: string): void {
+  const installs = [...text.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
+  const tags = [...text.matchAll(/`v(\d[\w.+-]*)`/g)].map((match) => match[1]);
+  if (!installs.length || !tags.length || [...installs, ...tags].some((pin) => pin !== version))
+    throw new Error('README release pins do not match package version');
+}
+
 /** Keep repository metadata and raw HTML links out of the documentation. */
 export function rejectUnsafeDocLinks(text: string, file: string): void {
   for (const token of markdown.parse(text, {})) {
@@ -95,11 +117,8 @@ export function extractTypeScript(text: string, file: string): Sample[] {
       }
       throw new Error(`${file}:${String(line)}: unverified shell sample`);
     }
-    if (label === 'reference' && !(language === 'text' && file === 'docs/lxd-driver.md'))
-      throw new Error(`${file}:${String(line)}: reference label not allowed`);
-    if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
-      throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
-    return [];
+    if (language === 'text' && label === 'reference' && file === 'docs/lxd-driver.md') return [];
+    throw new Error(`${file}:${String(line)}: unclassified fence ${language}`);
   });
 }
 
@@ -213,6 +232,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const text = readFileSync(resolve(root, file), 'utf8');
       rejectUnsafeDocLinks(text, file);
       rejectLineAnchors(text, file);
+      if (file.replace(/^\.\//, '') === 'README.md') {
+        checkReadmeRecipes(text);
+        const packageJson = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')) as {
+          version: string;
+        };
+        checkReleasePins(text, packageJson.version);
+      }
       return extractTypeScript(text, file);
     });
     if (!samples.length) throw new Error('No TypeScript documentation samples found');

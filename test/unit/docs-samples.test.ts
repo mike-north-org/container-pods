@@ -10,14 +10,61 @@ import {
   lycheeResult,
   rejectLineAnchors,
   rejectUnsafeDocLinks,
+  checkReadmeRecipes,
+  checkReleasePins,
 } from '../../tools/docs-samples.js';
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('requires each exact recipe even when a fence is removed or relabelled', () => {
+    const readme = readFileSync('README.md', 'utf8');
+    for (const kind of ['bare', 'lxd']) {
+      const fence = `\`\`\`sh examples/${kind}/quickstart.sh`;
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, '```text'));
+      }).toThrow();
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, '```sh reference'));
+      }).toThrow();
+      expect(() => {
+        checkReadmeRecipes(readme.replace(fence, ''));
+      }).toThrow();
+    }
+  });
+  it('compares release pins to the supplied version', () => {
+    expect(() => {
+      checkReleasePins('container-pods@1.2.3 `v1.2.3`', '1.2.3');
+    }).not.toThrow();
+    expect(() => {
+      checkReleasePins('container-pods@1.2.2 `v1.2.3`', '1.2.3');
+    }).toThrow();
+  });
+  it('stops the LXD recipe when import fails even if an alias exists', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'quickstart-'));
+    try {
+      writeFileSync(resolve(root, 'lxc'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      writeFileSync(resolve(root, 'node'), `#!/bin/sh\ntouch "${root}/launched"\n`, {
+        mode: 0o755,
+      });
+      writeFileSync(resolve(root, 'existing-alias'), 'old image');
+      const result = spawnSync('bash', ['examples/lxd/quickstart.sh'], {
+        env: {
+          ...process.env,
+          PATH: root,
+          LXD_EXAMPLE_SOCKET: '/socket',
+          LXD_EXAMPLE_IMAGE: 'existing-alias',
+        },
+      });
+      expect(result.status).not.toBe(0);
+      expect(existsSync(resolve(root, 'launched'))).toBe(false);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
   it('records release pins, tested LXD scope and published capabilities', () => {
     const readme = readFileSync('README.md', 'utf8');
-    expect(readme).toContain('container-pods@0.1.0');
-    expect(readme).toContain('`v0.1.0`');
+    const packageJson = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string };
+    checkReleasePins(readme, packageJson.version);
     expect(readme).toContain('`5.21/stable`');
     expect(readme).toContain('`latest/stable`');
     expect(readme).toContain('`6.10-rc1`');
@@ -212,7 +259,9 @@ describe('documentation sample checks', () => {
     expect(() => extractTypeScript('```javascript\nhello\n```\n', 'README.md')).toThrow(
       'README.md:1',
     );
-    expect(extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'README.md')).toEqual([]);
+    expect(() =>
+      extractTypeScript('````text\n```ts\ninvalid\n```\n````\n', 'docs/example.md'),
+    ).toThrow();
     expect(() => extractTypeScript('    unlabelled\n', 'README.md')).toThrow('README.md:1');
     expect(() => extractTypeScript('```ts\nconst x = 1;\n', 'README.md')).toThrow('unclosed');
   });

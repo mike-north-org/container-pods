@@ -24,11 +24,13 @@ the 5.21 and 6.10 series. Separately, conditional instance writes require a
 plain numeric version at least 5.18, or at least 5.0.3 in the 5.0 series;
 suffixed versions such as `6.10-rc1` are refused.
 Choose a local daemon socket and pool, then import a container image
-into the default project. Set `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
-`LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER`, then run
-the [LXD quickstart script](examples/lxd/quickstart.sh) from the checkout root:
+into the default project. Export `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
+`LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER` (`direct`
+or `sudo`), then run `bash examples/lxd/quickstart.sh` from the checkout root:
 
 ```sh examples/lxd/quickstart.sh
+#!/usr/bin/env bash
+set -euo pipefail
 LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
 node --experimental-strip-types examples/lxd.ts
 ```
@@ -48,10 +50,12 @@ absolute path and create a dedicated directory owned by your user. The user
 must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
 background mark. Boot ID and memory readings must be accessible.
 
-Set `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` to your absolute paths and
-run the [bare quickstart script](examples/bare/quickstart.sh) from the checkout root:
+Export `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` with your absolute paths and
+run `bash examples/bare/quickstart.sh` from the checkout root:
 
 ```sh examples/bare/quickstart.sh
+#!/usr/bin/env bash
+set -euo pipefail
 node --experimental-strip-types examples/bare.ts
 ```
 
