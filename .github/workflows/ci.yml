@@ -133,12 +133,14 @@ jobs:
               POD_DOCKERD=/opt/pod-engine/usr/bin/dockerd POD_STATE=/run/pod-private/state \
               "$(command -v node)" node_modules/container-pods/examples/docker.mjs --run-exclusive --verify-and-remove
           }
-          run_tutorial | tee success.log
+          run_tutorial > success.log
           grep '^Removal confirmed ' success.log
           jq '.postCreateCommand=["/bin/sh","-c","exit 7"]' devcontainer.json > failure.json
           mv failure.json devcontainer.json
-          if run_tutorial > failure.log 2>&1; then exit 1; fi
-          grep 'Hook failed' failure.log
+          status=0
+          run_tutorial > failure.log 2>&1 || status=$?
+          test "$status" -eq 7
+          grep -Fx 'Hook postCreateCommand exited 7' failure.log
           grep '^Removal confirmed ' failure.log
 
   docker:

@@ -46,6 +46,7 @@ if (process.argv[2] === '--run-exclusive') {
   console.log('Creation token', token);
   const cleanup = process.argv[3] === '--verify-and-remove';
   let instanceId;
+  let failedHook;
   // Identity alone cannot prove an interrupted mutation has stopped.
   let settled = false;
   const failures = [];
@@ -61,7 +62,8 @@ if (process.argv[2] === '--run-exclusive') {
       (step) =>
         step.exitCode !== null || step.outcome === 'failed' || step.outcome === 'not-applied',
     );
-    if (steps.some((step) => step.exitCode !== 0)) throw Error('Hook failed');
+    failedHook = steps.find((step) => step.exitCode !== 0);
+    if (failedHook) throw Error('Hook failed');
     if ((await driver.get(name, identity))?.status !== 'running')
       throw Error('Expected running workspace');
     console.log('Running', instanceId);
@@ -73,12 +75,17 @@ if (process.argv[2] === '--run-exclusive') {
     }
   } catch (error) {
     if (error?.outcome === 'failed' || error?.outcome === 'not-applied') settled = true;
-    if (!settled)
-      console.log(
-        'Reconcile before another grant',
-        await resolveCreation(driver, name, 'creationToken', token),
-      );
     failures.push(error);
+    if (!settled) {
+      try {
+        console.log(
+          'Reconcile before another grant',
+          await resolveCreation(driver, name, 'creationToken', token),
+        );
+      } catch (observation) {
+        failures.push(observation);
+      }
+    }
   }
   try {
     if (cleanup && settled && instanceId) {
@@ -92,5 +99,9 @@ if (process.argv[2] === '--run-exclusive') {
   } catch (error) {
     failures.push(error);
   }
-  if (failures.length) throw new AggregateError(failures, 'Workspace example failed');
+  // Only a verified guest exit may determine the tutorial's exit status.
+  if (failedHook?.exitCode && failures.length === 1 && settled) {
+    console.error('Hook', failedHook.hook, 'exited', failedHook.exitCode);
+    process.exitCode = failedHook.exitCode;
+  } else if (failures.length) throw new AggregateError(failures, 'Workspace example failed');
 } else if (process.argv[2] !== '--plan') throw Error('Choose --plan or --run-exclusive');
