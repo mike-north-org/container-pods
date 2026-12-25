@@ -95,7 +95,8 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
     let attempts = 0,
       forces = 0;
     let scenario: ConformanceScenario | undefined;
-    const failure = Error('Injected graceful failure');
+    const failure = 'Injected graceful failure';
+    const mutations: string[] = [];
     let trace: string | undefined;
     const driver = createDockerDriver({
       ...config,
@@ -105,9 +106,29 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
             .subarray(4)
             .toString(),
         ) as { action: string; verb?: string };
-        if (frame.verb === 'forceStop') forces++;
-        if (scenario?.kind === 'graceful-stop-fails' && frame.verb === 'stop')
-          return Promise.reject(failure);
+        if (scenario?.kind === 'graceful-stop-fails' && frame.action === 'lifecycle') {
+          // Count every Engine mutation, including escalation inside the same helper.
+          const body = JSON.stringify({ message: failure });
+          const wire = `HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nContent-Length: ${String(body.length)}\r\n\r\n${body}`;
+          const anchor = '    client.sendall(method+';
+          const args = req.args?.map((source) =>
+            source.replace(
+              anchor,
+              `    if method!=b'GET':
+        import io
+        print(method.decode(),path.decode(),file=sys.stderr,flush=True)
+        stream=io.BytesIO(b${JSON.stringify(wire)})
+    else:
+    ${anchor}`,
+            ),
+          );
+          return connection.exec({ ...req, args }).then((result) => {
+            const paths = result.stderr.trim().split('\n');
+            mutations.push(...paths);
+            forces += paths.filter((p) => p.includes('SIGKILL')).length;
+            return result;
+          });
+        }
         // Fabricate only the input observation, retaining the packaged helper's decoding.
         if (scenario && ['pending', 'get'].includes(frame.action)) {
           const state = scenario;
@@ -121,14 +142,13 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
                 );
               if (state.kind === 'state')
                 return source.replace("status = state['Status']", "status = 'Unknown'");
-              if (
-                state.kind === 'operation' &&
-                state.outcome.startsWith('pending') &&
-                state.outcome !== 'pending-sibling'
-              )
+              if (state.kind === 'operation' && state.outcome.startsWith('pending'))
                 return source.replace(
                   "status = state['Status']",
-                  "status = 'restarting'" + '\n        state.update(Running=True,Restarting=True)',
+                  `status = state['Status']
+        if name=='${state.outcome === 'pending-sibling' ? 'workspace-other' : 'workspace'}':
+            status='restarting'
+            state.update(Running=True,Restarting=True)`,
                 );
               return source;
             }),
@@ -557,13 +577,24 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
       } else if (number) {
         const test = podDriverConformance.find((c) => c.id === 'C' + String(number));
         if (!test) throw Error('Missing case');
-        if (number === 15) await driver.launch(image, name);
+        if (number === 15) {
+          await driver.launch(image, name);
+          await driver.launch(image, 'workspace-other');
+        }
         await test.run({
-          prepare: (value) => {
+          prepare: async (value) => {
             scenario = value;
+            if (value.kind === 'operation' && value.outcome === 'pending-sibling')
+              expect(await driver.pendingOperations('workspace-other')).toEqual({
+                pending: true,
+                skipped: 0,
+              });
           },
           forceStopAttempts: () => forces,
-          isInjectedStopFailure: (error) => error instanceof Error && error.cause === failure,
+          isInjectedStopFailure: (error) =>
+            error instanceof Error &&
+            'providerDiagnostic' in error &&
+            error.providerDiagnostic === failure,
           driver,
           unsupportedApply: { key: 'unknown', writes: () => attempts },
           fenced,
@@ -571,6 +602,12 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
           name,
           timeoutSeconds: 5,
         });
+        if (number === 19)
+          expect(mutations).toEqual([
+            'POST /v1.47/containers/' +
+              String((await driver.get(name))?.instanceId) +
+              '/kill?signal=SIGUSR1',
+          ]);
         if (number === 27 || number === 28) {
           expect(attempts).toBe(0);
           const expectedInstanceId = (await driver.get(name))?.instanceId;
@@ -667,6 +704,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2
         expect((await driver.get(name))?.status).toBe('stopped');
       }
     } finally {
+      scenario = undefined;
       if (trace) await rm(trace, { recursive: true, force: true });
       for (const pod of await driver.list())
         if (pod.instanceId)
