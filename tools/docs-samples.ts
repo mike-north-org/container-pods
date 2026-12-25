@@ -41,15 +41,34 @@ export function checkReadmeRecipes(text: string): void {
 
 /** Select the newest stable release announced by the changelog. */
 export function stableRelease(changelog: string): string {
-  const match = /^## (\d+\.\d+\.\d+)\s*$/m.exec(changelog);
-  if (!match?.[1]) throw new Error('No stable changelog release');
-  return match[1];
+  const tokens = markdown.parse(changelog, {});
+  for (let index = 0; index < tokens.length; index++) {
+    const token = tokens[index];
+    const heading = tokens[index + 1];
+    if (
+      token?.type === 'heading_open' &&
+      token.tag === 'h2' &&
+      token.level === 0 &&
+      heading?.type === 'inline' &&
+      /^\d+\.\d+\.\d+$/.test(heading.content)
+    )
+      return heading.content;
+  }
+  throw new Error('No stable changelog release');
 }
 
 /** Keep release install and checkout pins aligned with the stable release. */
 export function checkReleasePins(text: string, version: string): void {
-  const installs = [...text.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
-  const tags = [...text.matchAll(/\bv(\d+\.\d+\.\d+(?:-[\w.-]+)?)/g)].map((match) =>
+  const content = markdown
+    .parse(text, {})
+    .flatMap((token) =>
+      (token.children ?? [])
+        .filter((child) => child.type === 'text' || child.type === 'code_inline')
+        .map((child) => child.content),
+    )
+    .join('\n');
+  const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
+  const tags = [...content.matchAll(/\bv(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)/g)].map((match) =>
     match[1]?.replace(/\.$/, ''),
   );
   if (!installs.length || !tags.length || [...installs, ...tags].some((pin) => pin !== version))
@@ -105,6 +124,14 @@ export function extractTypeScript(text: string, file: string): Sample[] {
   if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
   let references = 0;
   return markdown.parse(text, {}).flatMap((token) => {
+    if (
+      [token, ...(token.children ?? [])].some(
+        (part) =>
+          (part.type === 'html_block' || part.type === 'html_inline') &&
+          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content),
+      )
+    )
+      throw new Error(`${file}: raw HTML code is not classified`);
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];
@@ -124,13 +151,6 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (language === 'ts' || language === 'typescript' || language === 'tsx')
       return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
     if (language === 'sh' || language === 'bash') {
-      if (
-        token.info.trim() === 'sh reference' &&
-        file === 'docs/releasing.md' &&
-        ++references === 1 &&
-        preceding.endsWith('The following commands verify the selected version:')
-      )
-        return [];
       if (
         file === 'README.md' &&
         token.info.trim() === `sh ${label ?? ''}` &&
@@ -266,6 +286,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(resolve(process.argv[1]
       const text = readFileSync(resolve(root, file), 'utf8');
       rejectUnsafeDocLinks(text, file);
       rejectLineAnchors(text, file);
+      if (
+        file.replace(/^\.\//, '') === 'docs/releasing.md' &&
+        !text.includes('bash scripts/verify-release.sh <version>')
+      )
+        throw new Error('Release guide must reference the verification script');
       if (file.replace(/^\.\//, '') === 'README.md') {
         checkReadmeRecipes(text);
         checkReleasePins(text, stableRelease(readFileSync(resolve(root, 'CHANGELOG.md'), 'utf8')));

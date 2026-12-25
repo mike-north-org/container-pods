@@ -17,6 +17,43 @@ import {
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('installs the exact version passed to the release verification script', () => {
+    const root = mkdtempSync(resolve(tmpdir(), 'release-recipe-'));
+    try {
+      writeFileSync(resolve(root, 'npm'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "${root}/calls"\n`, {
+        mode: 0o755,
+      });
+      const result = spawnSync('/bin/bash', [resolve('scripts/verify-release.sh'), '8.7.6-rc.2'], {
+        cwd: root,
+        env: { ...process.env, PATH: `${root}:${process.env.PATH ?? ''}`, PYTHON: '/usr/bin/true' },
+      });
+      expect(result.status).toBe(0);
+      expect(readFileSync(resolve(root, 'calls'), 'utf8')).toContain(
+        'install container-pods@8.7.6-rc.2',
+      );
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+  it('ignores hidden changelog headings and rejects whole-tag mismatches', () => {
+    expect(stableRelease('<!--\n## 9.9.9\n-->\n## 0.1.0\n')).toBe('0.1.0');
+    for (const tag of ['v0.1.0+other', 'v0.1.01', 'v0.1.0-foo']) {
+      expect(() => {
+        checkReleasePins(`container-pods@0.1.0 ${tag}`, '0.1.0');
+      }).toThrow();
+    }
+    expect(() => {
+      checkReleasePins('container-pods@0.1.0 tag v0.1.0.', '0.1.0');
+    }).not.toThrow();
+  });
+  it('rejects rendered HTML code blocks', () => {
+    expect(() => {
+      extractTypeScript('<pre><code>echo unchecked</code></pre>\n', 'README.md');
+    }).toThrow();
+    expect(() => {
+      extractTypeScript('Inline <code>echo unchecked</code>.', 'README.md');
+    }).toThrow();
+  });
   it('requires each exact recipe even when a fence is removed or relabelled', () => {
     const readme = readFileSync('README.md', 'utf8');
     for (const kind of ['bare', 'lxd']) {
