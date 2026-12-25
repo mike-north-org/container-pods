@@ -10,6 +10,7 @@ import { conformanceSkipReason, podDriverConformance } from '../../src/conforman
 import type { ConformanceFeature } from '../../src/conformance.js';
 import { createLocalExec } from '../../src/exec.js';
 import type { PodDriver } from '../../src/pod-driver.js';
+import { fabricatedConformance } from './fabricated-conformance.js';
 
 /** Run all live cases supported by these host-folder providers. */
 export function runBareConformance(
@@ -18,12 +19,14 @@ export function runBareConformance(
 ): void {
   const features: readonly ConformanceFeature[] = [
     'identity',
-    'archive-failure-injection',
     'unsupported-apply-observation',
     'live-process-after-stop',
   ];
   const exec = createLocalExec();
-  for (const testCase of podDriverConformance) {
+  for (const testCase of [
+    ...podDriverConformance,
+    ...fabricatedConformance.filter((item) => item.id === 'C26'),
+  ]) {
     const reason = conformanceSkipReason(testCase, features);
     it.skipIf(process.platform !== platform || reason !== undefined)(
       `${testCase.id} ${testCase.title}${reason ? ` (${reason})` : ''}`,

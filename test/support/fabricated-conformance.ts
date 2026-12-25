@@ -10,6 +10,13 @@ type Context = Omit<ConformanceContext, 'prepare'> & {
   prepare?: (scenario: Scenario, name: string) => void | Promise<void>;
   forceStopAttempts?: () => number;
   isInjectedStopFailure?: (error: unknown) => boolean;
+  archiveFailure?: {
+    path: string;
+    expectedBytes: string;
+    read: () => Promise<string>;
+    stagingEntries: () => Promise<readonly string[]>;
+    failureReached: () => Promise<boolean>;
+  };
 };
 async function prepare(context: Context, scenario: Scenario): Promise<void> {
   if (!context.prepare) throw new Error('Missing fixture');
@@ -21,6 +28,23 @@ export const fabricatedConformance: readonly {
   fabricated: true;
   run(c: Context): Promise<void>;
 }[] = [
+  {
+    id: 'C26',
+    title: 'failed export preserves bytes and cleans staging',
+    fabricated: true,
+    async run(c) {
+      if (!c.archiveFailure) throw new Error('Backend cannot prepare a failing export');
+      const archive = c.archiveFailure;
+      await assert.rejects(() => c.driver.export(c.name, archive.path));
+      assert.equal(
+        await archive.failureReached(),
+        true,
+        'Export did not reach the injected failure',
+      );
+      assert.equal(await archive.read(), archive.expectedBytes);
+      assert.deepEqual(await archive.stagingEntries(), []);
+    },
+  },
   {
     id: 'C7',
     title: 'malformed inventory is rejected',

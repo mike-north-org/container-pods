@@ -14,13 +14,6 @@ export interface ConformanceCase {
 
 // @public
 export interface ConformanceContext {
-    readonly archiveFailure?: {
-        readonly path: string;
-        readonly expectedBytes: string;
-        readonly read: () => Promise<string>;
-        readonly stagingEntries: () => Promise<readonly string[]>;
-        readonly failureReached: () => Promise<boolean>;
-    };
     readonly devices?: {
         readonly device: string;
         readonly pinIPv4: (name: string, settings: {
@@ -48,7 +41,7 @@ export interface ConformanceContext {
 }
 
 // @public
-export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs' | 'fenced-restart-resume' | 'archive-failure-injection' | 'unsupported-apply-observation' | 'live-process-after-stop';
+export type ConformanceFeature = 'identity' | 'counters' | 'tun' | 'root-exec' | 'ipv4' | 'pause' | 'runtime-tmpfs' | 'fenced-restart-resume' | 'unsupported-apply-observation' | 'live-process-after-stop';
 
 // @public
 export function conformanceSkipReason(testCase: ConformanceCase, features: readonly ConformanceFeature[]): string | undefined;

@@ -13,7 +13,6 @@ export type ConformanceFeature =
   | 'pause'
   | 'runtime-tmpfs'
   | 'fenced-restart-resume'
-  | 'archive-failure-injection'
   | 'unsupported-apply-observation'
   | 'live-process-after-stop';
 
@@ -42,19 +41,6 @@ export interface ConformanceContext {
     readonly driver: PodDriver;
     /** Count executor calls made by the driver. */
     readonly commandCount: () => number;
-  };
-  /** A prepared archive destination and observations for a failed export. */
-  readonly archiveFailure?: {
-    /** Prepared archive destination. */
-    readonly path: string;
-    /** Original destination bytes expected after failure. */
-    readonly expectedBytes: string;
-    /** Read the destination after the attempted export. */
-    readonly read: () => Promise<string>;
-    /** List staging entries after the attempted export. */
-    readonly stagingEntries: () => Promise<readonly string[]>;
-    /** Establish that the injected failure was reached. */
-    readonly failureReached: () => Promise<boolean>;
   };
   /** Provider-specific network and device operations, when supported. */
   readonly devices?: {
@@ -482,23 +468,6 @@ export const podDriverConformance: readonly ConformanceCase[] = [
       const result = await c.driver.exec(c.name, ['id', '-u']);
       assert.equal(result.exitCode, 0);
       assert.equal(result.stdout.trim(), '0');
-    },
-  },
-  {
-    id: 'C26',
-    title: 'failed export preserves bytes and cleans staging',
-    requires: ['archive-failure-injection'],
-    async run(c) {
-      if (!c.archiveFailure) throw new Error('Backend cannot prepare a failing export');
-      const archive = c.archiveFailure;
-      await assert.rejects(() => c.driver.export(c.name, archive.path));
-      assert.equal(
-        await archive.failureReached(),
-        true,
-        'Export did not reach the injected failure',
-      );
-      assert.equal(await archive.read(), archive.expectedBytes);
-      assert.deepEqual(await archive.stagingEntries(), []);
     },
   },
 ];

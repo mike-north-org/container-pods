@@ -84,7 +84,7 @@ it('rejects an export failure that never reached the injected failure', async ()
   const host = new FakeLxd();
   const original = createLxdDriver({ project: 'default', exec: host.exec, canStart: () => true });
   const driver = { ...original, export: () => Promise.reject(new Error('unrelated')) };
-  const testCase = podDriverConformance.find((item) => item.id === 'C26');
+  const testCase = fabricatedConformance.find((item) => item.id === 'C26');
   if (!testCase) throw new Error('Missing case');
   await expect(
     testCase.run({

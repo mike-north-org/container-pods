@@ -9,7 +9,7 @@ import { failureMessage } from '../../src/mutation-error.js';
 it('offers unique runnable cases with stable neutral identifiers', () => {
   expect(podDriverConformance.length).toBeGreaterThanOrEqual(15);
   expect(podDriverConformance.some((testCase) => testCase.id === 'C25')).toBe(true);
-  expect(podDriverConformance.some((testCase) => testCase.id === 'C26')).toBe(true);
+  expect(podDriverConformance.some((testCase) => testCase.id === 'C26')).toBe(false);
   expect(new Set(podDriverConformance.map((testCase) => testCase.id)).size).toBe(
     podDriverConformance.length,
   );

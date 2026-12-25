@@ -17,6 +17,8 @@ C7 (malformed inventory), C14 (unknown state), C15 (synthetic operation
 representations), and C19 (injected stop failure) also moved to internal tests.
 Their scenario type and fixture-only fields were removed from the public entry
 point because these observations cannot be arranged through a real provider.
+C26 and its archive failure fixture moved to internal tests because the partial
+write boundary requires injection into the provider's export implementation.
 
 The subpath reports refer to shared `Exec`, settings, and `PodDriver` types
 without re-exporting them. Their definitions are reviewed in the root report;

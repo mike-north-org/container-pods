@@ -15,7 +15,6 @@ import { failingExportProgram } from '../support/archive-fixture.js';
 
 describe('LXD driver conformance', () => {
   const features: ConformanceFeature[] = [
-    'archive-failure-injection',
     'unsupported-apply-observation',
     'identity',
     'counters',
