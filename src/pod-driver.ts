@@ -55,13 +55,14 @@ export interface PodInfo {
   readonly status: PodStatus;
   /** Unmodified provider state. */
   readonly rawStatus: string;
-  /** Snapshot of attributable processes, when supported; undetermined means inspection was incomplete. Independent of lifecycle status. */
+  /** Snapshot of inspectable current-user processes and recorded guests; uninspectable counts excluded cwd checks. Independent of lifecycle status. */
   readonly drain?:
-    | { readonly status: 'drained'; readonly scope: 'current-user' }
+    | { readonly status: 'drained'; readonly scope: 'current-user'; readonly uninspectable: number }
     | {
         readonly status: 'not-drained';
         readonly scope: 'current-user';
         readonly pids: readonly number[];
+        readonly uninspectable: number;
       }
     | { readonly status: 'undetermined'; readonly scope: 'current-user'; readonly reason: string };
   /** Configuration entries reported by the provider. */

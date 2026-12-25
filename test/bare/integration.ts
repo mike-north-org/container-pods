@@ -453,6 +453,7 @@ export function runBareIntegration(
       expect((await driver.get('work'))?.drain).toEqual({
         status: 'drained',
         scope: 'current-user',
+        uninspectable: 0,
       });
       await driver.remove('work');
     });
@@ -484,7 +485,7 @@ export function runBareIntegration(
     });
 
     it.skipIf(platform !== 'linux')(
-      'refuses when a same-user workspace process is non-dumpable',
+      'counts an uninspectable same-user process outside the attribution scope',
       async () => {
         await driver.create(image, 'work');
         const child = spawn(
@@ -500,16 +501,15 @@ export function runBareIntegration(
         );
         try {
           await once(child.stdout, 'data');
-          expect((await driver.get('work'))?.drain?.status).toBe('undetermined');
-          await expect(driver.remove('work')).rejects.toMatchObject({
-            name: 'BareDrainRefusedError',
-            reason: 'unknown',
-          });
+          const observation = (await driver.get('work'))?.drain;
+          expect(observation).toMatchObject({ status: 'drained' });
+          if (observation?.status !== 'drained') throw new Error('Missing drained observation');
+          expect(observation.uninspectable).toBeGreaterThan(0);
         } finally {
           child.kill();
           await once(child, 'exit');
         }
-        await driver.forceRemove('work');
+        await driver.remove('work');
       },
     );
 

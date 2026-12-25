@@ -255,14 +255,23 @@ function createBareDriver(
     try {
       if (value && typeof value === 'object' && !Array.isArray(value)) {
         const result = value as Record<string, unknown>;
-        if (result.status === 'drained') return { status: 'drained', scope: 'current-user' };
+        const count = result.uninspectable;
+        if (result.status === 'drained' && Number.isSafeInteger(count) && (count as number) >= 0)
+          return { status: 'drained', scope: 'current-user', uninspectable: count as number };
         if (
           result.status === 'not-drained' &&
           Array.isArray(result.pids) &&
           result.pids.length > 0 &&
+          Number.isSafeInteger(count) &&
+          (count as number) >= 0 &&
           result.pids.every((pid: unknown) => Number.isSafeInteger(pid) && (pid as number) > 0)
         )
-          return { status: 'not-drained', scope: 'current-user', pids: result.pids as number[] };
+          return {
+            status: 'not-drained',
+            scope: 'current-user',
+            pids: result.pids as number[],
+            uninspectable: count as number,
+          };
         if (result.status === 'undetermined' && typeof result.reason === 'string' && result.reason)
           return { status: 'undetermined', scope: 'current-user', reason: result.reason };
       }

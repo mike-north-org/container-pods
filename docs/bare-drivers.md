@@ -70,8 +70,11 @@ recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
 `/proc/*/cwd`. macOS reads start time with `ps` and scans working directories
 with `lsof`. An inaccessible process, unavailable tool or failed scan leaves
 the observation undetermined. Working-directory scans cover processes owned by
-the current user; other users' processes are outside that scope. Recorded guest
-identities are checked separately. Observations report `scope: 'current-user'`.
+the current user whose working directories the caller can inspect; other users'
+processes and same-user processes denied by the kernel are outside that scope.
+The observation counts denied cwd checks in `uninspectable`. Recorded guest
+identities remain in scope even when they cannot be inspected. Observations
+report `scope: 'current-user'`.
 A scan is a snapshot, not process isolation:
 processes can change working directories, and descendants that leave the
 workspace are not necessarily attributable. PID reuse is checked against the

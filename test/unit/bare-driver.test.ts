@@ -411,8 +411,8 @@ it('reports an unknown drain observation without changing stopped status', async
 });
 
 it.each([
-  { status: 'drained' },
-  { status: 'not-drained', pids: [123, 456] },
+  { status: 'drained', uninspectable: 2 },
+  { status: 'not-drained', pids: [123, 456], uninspectable: 1 },
   { status: 'undetermined', reason: 'permission denied' },
 ] as const)('returns the node drain observation $status', async (observation) => {
   const driver = createBareMacosDriver({
@@ -502,7 +502,7 @@ it('closes admission before consulting a refusing restart fence', async () => {
       if (call.args?.[5] === 'inventory-read') {
         return Promise.resolve({
           ...success,
-          stdout: `{"state":${state},"drain":{"status":"drained"}}`,
+          stdout: `{"state":${state},"drain":{"status":"drained","uninspectable":0}}`,
         });
       }
       if (call.args?.[5] === 'admit') {

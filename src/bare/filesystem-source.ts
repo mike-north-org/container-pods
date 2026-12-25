@@ -167,6 +167,7 @@ def linux_workspace_processes(workspace):
     """Observe workspace working directories visible in the process filesystem."""
     import errno
     live = set()
+    uninspectable = 0
     base = os.path.realpath(workspace)
     try:
         processes = os.listdir('/proc')
@@ -198,10 +199,13 @@ def linux_workspace_processes(workspace):
             except (OSError, ValueError, UnicodeError) as error:
                 if isinstance(error, OSError) and error.errno in (errno.ENOENT, errno.ESRCH):
                     continue
+                if isinstance(error, OSError) and path.endswith('/cwd') and error.errno in (errno.EACCES, errno.EPERM):
+                    uninspectable += 1
+                    continue
                 raise ValueError('Cannot inspect ' + path + ': errno ' + str(getattr(error, 'errno', 'invalid'))) from error
             if target == base or target.startswith(base + '/'):
                 live.add(int(name))
-    return live
+    return live, uninspectable
 
 def macos_workspace_processes(workspace):
     """Read lsof's process fields for working directories under the workspace."""
@@ -240,13 +244,16 @@ def observe_drain(state, workspace=None):
         if workspace is None:
             workspace = os.path.join(pod, 'workspace')
         try:
-            observed = linux_workspace_processes(workspace) if platform == 'linux' else macos_workspace_processes(workspace)
+            if platform == 'linux':
+                observed, uninspectable = linux_workspace_processes(workspace)
+            else:
+                observed, uninspectable = macos_workspace_processes(workspace), 0
         except (OSError, ValueError) as error:
             return {'status': 'undetermined', 'reason': str(error)}
         if recorded is None or observed is None:
             return {'status': 'undetermined', 'reason': 'Process inspection unavailable or incomplete'}
         pids = sorted(recorded | observed)
-        return {'status': 'not-drained', 'pids': pids} if pids else {'status': 'drained'}
+        return {'status': 'not-drained', 'pids': pids, 'uninspectable': uninspectable} if pids else {'status': 'drained', 'uninspectable': uninspectable}
     except OSError as error:
         return {'status': 'undetermined', 'reason': 'Process inspection failed: errno ' + str(error.errno)}
     except ValueError as error:
