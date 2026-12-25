@@ -183,15 +183,24 @@ function delayed(source: string, dir: string) {
     (_, wire: string) => `    wire = ${wire}
     if method!=b'GET':
         client.sendall(wire[:-1])
-        sender = os.fork()
-        if sender:
-            with open('${dir}/sender','w') as pid:
-                pid.write(str(sender))
+        if os.fork():
             os.write(2,b'fault')
             os._exit(93)
         os.dup2(client.fileno(),3)
         os.closerange(4,1048576)
         os.closerange(0,3)
+        # Pin the unreaped child before readiness. Never reopen a saved PID.
+        signal.alarm(20)
+        sender = os.fork()
+        if sender:
+            os.close(3)
+            import select
+            handle = os.pidfd_open(sender)
+            open('${dir}/ready','w').close()
+            select.select([handle],[],[])
+            os.waitpid(sender,0)
+            open('${dir}/settled','w').close()
+            os._exit(0)
         signal.alarm(15)
         while not os.path.exists('${dir}/release'):
             if os.path.exists('${dir}/cancel'): os._exit(0)
@@ -210,28 +219,9 @@ function delayed(source: string, dir: string) {
 
 /** The response marker precedes process exit. Wait independently even when the
  * marker timed out. A sender that never got permission must discard its byte. */
-function settleSender(python: string, dir: string) {
-  const released = existsSync(dir + '/release');
-  if (!released) writeFileSync(dir + '/cancel', '');
-  if (released) expect(existsSync(dir + '/sender')).toBe(true);
-  if (!existsSync(dir + '/sender')) return;
-  execFileSync(python, [
-    '-I',
-    '-S',
-    '-c',
-    `
-import os, select, sys
-try:
-    fd = os.pidfd_open(int(sys.argv[1]))
-except ProcessLookupError:
-    sys.exit(0)
-poll = select.poll()
-poll.register(fd, select.POLLIN)
-if not poll.poll(17000):
-    raise TimeoutError('Detached sender still running')
-`,
-    readFileSync(dir + '/sender', 'utf8'),
-  ]);
+async function settleSender(dir: string) {
+  if (!existsSync(dir + '/release')) writeFileSync(dir + '/cancel', '');
+  await expect.poll(() => existsSync(dir + '/settled'), { timeout: 21000 }).toBe(true);
 }
 
 const cases = [
@@ -338,6 +328,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
         ...(operation === 'exec' ? { quiescent: false, instanceId: prior.id } : {}),
       });
       fault.verify();
+      if (point === 'delayed') await expect.poll(() => existsSync(dir + '/ready')).toBe(true);
       if (point === 'before' || point === 'delayed') {
         const previous =
           target === 'create'
@@ -360,7 +351,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
         writeFileSync(dir + '/release', '');
         await expect.poll(() => existsSync(dir + '/done'), { timeout: 10000 }).toBe(true);
         // A deletion row may reuse its own name for a replacement below.
-        settleSender(config.python, dir);
+        await settleSender(dir);
         settled = true;
       }
       if (pending) {
@@ -389,9 +380,12 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
         expect(snapshot()).toEqual(replacement);
       }
     } finally {
-      if (point === 'delayed' && !settled) settleSender(config.python, dir);
+      if (point === 'delayed' && !settled) await settleSender(dir);
+      // Sender exit cannot rule out an Engine request still in flight.
+      // Leave an unresolved publication to disposable daemon teardown.
+      const unresolved = existsSync(dir + '/release') && !existsSync(dir + '/done');
       rmSync(dir, { recursive: true, force: true });
-      await cleanup();
+      if (!unresolved) await cleanup();
     }
   },
 );
