@@ -17,6 +17,8 @@ Each release has its own `## VERSION` heading, including prereleases.
 - Supply creation metadata, resolve uncertain creation outcomes and fence supported lifecycle operations by incarnation identity.
 - Refuse ordinary bare workspace removal when process drainage cannot be established; provide explicit force removal.
 - Launch supported devcontainer configurations and perform ordered LXD guest updates.
+- Bootstrap local LXD installations, prepare node resources, and converge supported templates on existing running containers.
+- Stream LXD command output and run interactive terminal sessions.
 - Launch and observe systemd transient services with caller-supplied settings.
 - Consume collector reports from a caller-provided connection using the beta runtime API.
 - Run published conformance cases against a driver implementation.

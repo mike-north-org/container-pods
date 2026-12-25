@@ -69,6 +69,7 @@ export function rejectLineAnchors(text: string, file: string): void {
 
 /** Extract explicitly classified fences; unsupported languages cannot evade checking. */
 export function extractTypeScript(text: string, file: string): Sample[] {
+  file = file.replace(/^\.\//, '');
   // API reports contain declaration excerpts, not standalone consumer examples.
   if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
   return markdown.parse(text, {}).flatMap((token) => {
@@ -76,6 +77,7 @@ export function extractTypeScript(text: string, file: string): Sample[] {
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];
     const language = token.info.trim().split(/\s+/)[0];
+    const label = token.info.trim().split(/\s+/)[1];
     const line = (token.map?.[0] ?? 0) + 1;
     const last = text.split('\n')[(token.map?.[1] ?? 0) - 1] ?? '';
     const closing = last.replace(/^(?: {0,3}>[ \t]?)+/, '').trim();
@@ -84,6 +86,17 @@ export function extractTypeScript(text: string, file: string): Sample[] {
     if (!language) throw new Error(`${file}:${String(line)}: missing fence language`);
     if (language === 'ts' || language === 'typescript' || language === 'tsx')
       return [{ source: token.content, file, line, ...(language === 'tsx' ? { tsx: true } : {}) }];
+    if (language === 'sh' || language === 'bash') {
+      if (label === 'reference' && file === 'docs/releasing.md') return [];
+      if (file === 'README.md' && label && /^examples\/(?:bare|lxd)\/quickstart\.sh$/.test(label)) {
+        if (token.content !== readFileSync(resolve(label), 'utf8'))
+          throw new Error(`${file}:${String(line)}: quickstart differs from ${label}`);
+        return [];
+      }
+      throw new Error(`${file}:${String(line)}: unverified shell sample`);
+    }
+    if (label === 'reference' && !(language === 'text' && file === 'docs/lxd-driver.md'))
+      throw new Error(`${file}:${String(line)}: reference label not allowed`);
     if (!['sh', 'text', 'bash', 'json', 'yaml'].includes(language))
       throw new Error(`${file}:${String(line)}: unsupported fence language ${language}`);
     return [];

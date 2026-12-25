@@ -6,34 +6,31 @@ macOS and Linux hosts. Your program chooses where pods run and what resources
 they receive; the library provides the operations and observations. Bare pods
 run with the host user's access and provide no isolation or resource limits.
 
-Install the library in your Node.js 22.14+ application with `npm install container-pods`.
+Install the library in your Node.js 22.14+ application with `npm install container-pods@0.1.0`.
 To try a pod, choose one of the paths below. Both examples create a pod, check
 it, and remove it before exiting.
 
 ## Get a pod running
 
-The runnable examples live in the repository, not the npm package. First get
-and build the checkout:
-
-```sh
-git clone https://github.com/mike-north-org/container-pods.git
-cd container-pods
-npm ci
-npm run build
-```
+The runnable examples live in the repository, not the npm package. Clone the
+repository, check out the `v0.1.0` tag, install dependencies and build it.
 
 ### LXD
 
 You need an initialized LXD daemon, an accessible `lxc` client, a storage pool,
 permission to apply instance settings, and guest-visible cgroup v2 memory
-control. Conditional instance writes require LXD 5.18 or newer, or 5.0.3 or
-newer in the 5.0 series. CI exercises LXD LTS and the latest stable channel.
+control. CI exercises the `5.21/stable` and `latest/stable` channels, currently
+the 5.21 and 6.10 series. Separately, conditional instance writes require a
+plain numeric version at least 5.18, or at least 5.0.3 in the 5.0 series;
+suffixed versions such as `6.10-rc1` are refused.
 Choose a local daemon socket and pool, then import a container image
-into the default project. Substitute your own socket and pool below:
+into the default project. Set `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
+`LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER`, then run
+the [LXD quickstart script](examples/lxd/quickstart.sh) from the checkout root:
 
-```sh
-LXD_SOCKET=/var/snap/lxd/common/lxd/unix.socket lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias container-pods-example
-LXD_EXAMPLE_POOL=default LXD_EXAMPLE_IMAGE=container-pods-example LXD_EXAMPLE_SOCKET=/var/snap/lxd/common/lxd/unix.socket LXD_EXAMPLE_HELPER=direct node --experimental-strip-types examples/lxd.ts
+```sh examples/lxd/quickstart.sh
+LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+node --experimental-strip-types examples/lxd.ts
 ```
 
 Set `LXD_EXAMPLE_HELPER=sudo` if the host helper needs passwordless sudo. The
@@ -51,10 +48,11 @@ absolute path and create a dedicated directory owned by your user. The user
 must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
 background mark. Boot ID and memory readings must be accessible.
 
-Substitute your paths and run [the bare example](examples/bare.ts):
+Set `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` to your absolute paths and
+run the [bare quickstart script](examples/bare/quickstart.sh) from the checkout root:
 
-```sh
-BARE_EXAMPLE_ROOT=/absolute/path/to/dedicated-root BARE_EXAMPLE_PYTHON=/absolute/path/to/python3 node --experimental-strip-types examples/bare.ts
+```sh examples/bare/quickstart.sh
+node --experimental-strip-types examples/bare.ts
 ```
 
 `inspection=ok` and `running` confirm admission opened; `stopped` and `removed`

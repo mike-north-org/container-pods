@@ -5,6 +5,9 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
 
 ## Checklist
 
+When preparing a release, update the package version and example checkout pins
+in the README quickstart to match the release.
+
 1. Confirm CI passes on the commit to release. For every release, add a
    `## VERSION` heading and user-facing bullet notes (`- `) to `CHANGELOG.md` using LF line endings; include the
    complete prerelease suffix when applicable. Commit and merge that entry
@@ -35,7 +38,7 @@ increment the patch version. Prereleases use a suffix such as `-rc.1`.
    version and changelog heading, repeat the checks, then publish the final tag
    (for example `v0.1.0`) through the same workflow and verify its installation.
 
-```sh
+```sh reference
 export PYTHON=/absolute/path/to/python3
 "$PYTHON" --version
 mkdir release-check

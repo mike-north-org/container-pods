@@ -59,7 +59,7 @@ describe('ambient LXD CLI selection', () => {
     // The guide's complete command block is the contract, including order and executable.
     const block = guide
       .split(
-        'These calls use `example` as the instance name and show a 12-second timeout:\n\n```text\n',
+        'These calls use `example` as the instance name and show a 12-second timeout:\n\n```text reference\n',
       )[1]
       ?.split('\n```')[0];
     expect(block).toBeDefined();

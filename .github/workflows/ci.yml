@@ -323,7 +323,7 @@ jobs:
           npm run clean
           npm run build
           node --test scripts/example-output.test.mjs scripts/run-lxd-example.test.mjs scripts/assert-lxd-failure.test.mjs scripts/lxd-snapshot.test.mjs
-          lxc image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
+          bash examples/lxd/quickstart.sh
           export LXD_EXAMPLE_EXPECTED_FINGERPRINT
           LXD_EXAMPLE_EXPECTED_FINGERPRINT=$(lxc --force-local query "/1.0/images/aliases/$LXD_EXAMPLE_IMAGE?project=default" | jq -er '.target | select(test("^[a-f0-9]{64}$"))')
           snapshot() {
@@ -415,6 +415,7 @@ jobs:
           BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
         run: |
           mkdir -p "$BARE_EXAMPLE_ROOT"
+          bash examples/bare/quickstart.sh
           npm run clean
           npm run build
           node scripts/run-lxd-example.mjs --bare
@@ -446,6 +447,7 @@ jobs:
           BARE_EXAMPLE_ROOT: ${{ runner.temp }}/bare-example
         run: |
           mkdir -p "$BARE_EXAMPLE_ROOT"
+          bash examples/bare/quickstart.sh
           npm run clean
           npm run build
           node scripts/run-lxd-example.mjs --bare

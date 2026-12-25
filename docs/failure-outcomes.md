@@ -14,6 +14,13 @@ Library-created error messages use fixed wording and identifiers. Provider outpu
 
 Drivers may restrict `providerDiagnostic`.
 
+The LXD observations in the table assume scoped mode. In ambient mode,
+`pendingOperations` is unsupported and inventory omits `instanceId`. Use
+`get` to observe the name, state and metadata in the trusted client context,
+and inspect the daemon's operations separately where possible. These observations
+cannot establish an incarnation identity or rule out a later publication;
+the outcome can remain unresolved.
+
 | Operation                                   | Observation after an indeterminate outcome                                                                                                                                                                                                                                                                                                                                                             |
 | ------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | create, launch                              | Use `get` to compare identity and intended state, including bare admission state. LXD CLI failures are indeterminate; for LXD also check `pendingOperations`.                                                                                                                                                                                                                                          |

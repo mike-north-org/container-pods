@@ -14,6 +14,18 @@ import {
 import { markdownFiles, validateMarkdownPaths } from '../../scripts/markdown-list.mjs';
 
 describe('documentation sample checks', () => {
+  it('rejects shell fences that are not verified quickstart scripts', () => {
+    expect(() => extractTypeScript('```sh\necho unchecked\n```\n', 'README.md')).toThrow();
+    expect(() => extractTypeScript('```sh reference\necho x\n```\n', 'docs/other.md')).toThrow();
+    expect(() =>
+      extractTypeScript('```sh reference\necho x\n```\n', 'docs/releasing.md'),
+    ).not.toThrow();
+  });
+  it('requires quickstart commands to match the checked-in script exactly', () => {
+    expect(() =>
+      extractTypeScript('```sh examples/bare/quickstart.sh\necho typo\n```\n', 'README.md'),
+    ).toThrow('quickstart differs');
+  });
   it('does not compile generated API declarations as examples', () => {
     expect(
       extractTypeScript('```ts\nexport function example(): void;\n```\n', 'etc/index.api.md'),
