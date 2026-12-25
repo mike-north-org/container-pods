@@ -12,18 +12,18 @@ import {
   templateHooks,
   templateInput,
 } from '../template-syntax.js';
-import { ambiguousHubImage, ambiguousImageMessage, classifyImage } from './image-reference.js';
+import { imageIdMessage, isImageId } from './image-reference.js';
 
 /** Frozen Docker launch intent. Parsing grants no access to the node, binds or build inputs.
  * @beta
  */
 export interface DockerTemplatePlan {
-  /** Local image selector or local build paths relative to the config directory. */
+  /** Full local image ID or local build paths relative to the config directory. */
   readonly source:
     | {
         /** Select a preloaded image. */
         readonly kind: 'image';
-        /** Explicit local tag, named digest or full image ID. No implicit pull. */
+        /** Full local image ID (sha256: and 64 lowercase hex digits). Resolve names before planning. */
         readonly image: string;
       }
     | {
@@ -166,9 +166,7 @@ function source(input: Record<string, unknown>): DockerTemplatePlan['source'] {
   if ('image' in input) {
     for (const key of ['build', 'dockerFile', 'context'])
       if (key in input) refuse(key, 'cannot combine with image');
-    if (ambiguousHubImage(input.image)) refuse('image', ambiguousImageMessage);
-    if (typeof input.image !== 'string' || !classifyImage(input.image))
-      refuse('image', 'expected a local tagged reference, named digest or full image ID');
+    if (!isImageId(input.image)) refuse('image', imageIdMessage);
     return Object.freeze({ kind: 'image', image: input.image });
   }
   const modern = 'build' in input;

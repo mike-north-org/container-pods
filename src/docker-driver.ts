@@ -89,7 +89,7 @@ export interface DockerExecResult {
 export interface DockerDriver extends PodDriver {
   /** Provider discriminator. */
   readonly kind: 'docker';
-  /** Publish immutable creation metadata atomically. Never set the token key later. */
+  /** Require a full local image ID (sha256: and 64 lowercase hex digits). Resolve names before calling. Publish immutable creation metadata atomically. Never set the token key later. */
   create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Build an approved local context with BuildKit. Returns an image plan pinned
    * to the verified export for createTemplate. No pod is created. Cache and
@@ -101,7 +101,7 @@ export interface DockerDriver extends PodDriver {
    * outside the approved digest. The normalized base platform must survive export.
    * Each image export including archive and HTTP framing must fit 64 MiB. */
   buildTemplate(plan: DockerTemplatePlan, options: DockerBuildOptions): Promise<DockerTemplatePlan>;
-  /** Publish a stopped pod from a parser-owned local image plan. Checks authority
+  /** Publish a stopped pod from a parser-owned plan with a full local image ID. Checks authority
    * then the name fence before node access. Hooks and remote options are deferred.
    * Only a verified stored memory pair can produce a configured-only outcome.
    * Use a unique non-secret creation token and never overwrite it. */
@@ -125,7 +125,7 @@ export interface DockerDriver extends PodDriver {
     name: string,
     expectedInstanceId: string,
   ): Promise<readonly DockerHookStep[]>;
-  /** Create with immutable keys and start only the resulting publication. */
+  /** Require a full local image ID as for create. Create with immutable keys and start only the resulting publication. */
   launch(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Discard unresolved registrations only by explicit request. */
   forceStop(name: string, options?: DockerForceOptions): Promise<void>;

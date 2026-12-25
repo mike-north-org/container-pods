@@ -47,26 +47,11 @@ def mutate(path,method,payload=b'',expected=204):
 port_row_bytes = inspect_size(dict(PrivatePort=65535,Type='sctp'))+1
 
 def create():
-    # Resolve the local reference exactly once. Never inherit anonymous storage.
-    ref = request['image']
-    kind,canonical=image_selector(ref)
-    # Always address the full repository. Familiar names lose the distinction
-    # between a dotted Hub namespace and a registry of the same spelling.
-    image = read_engine(b'/v1.47/images/'+canonical.encode()+b'/json')
-    digest = image['Id']
-    require(re.fullmatch('sha256:[a-f0-9]{64}',digest))
-    # Inspect may silently fall back to an abbreviated ID. Return only
-    # matching evidence so aliases cannot overflow the receipt.
-    evidence=dict(Id=digest)
-    if kind=='id':
-        require(canonical==digest)
-    else:
-        field='RepoTags' if kind=='tag' else 'RepoDigests'
-        aliases=image.get(field)
-        require(type(aliases) is list)
-        entry=next((a for a in aliases if matches_reported_image(a,(kind,canonical))),None)
-        require(entry is not None)
-        evidence[field]=[entry]
+    # Never let a name or abbreviated ID enter Engine resolution.
+    digest=request['image']
+    require(is_image_id(digest))
+    image=read_engine(b'/v1.47/images/'+digest.encode()+b'/json')
+    require(image['Id']==digest)
     config = image['Config']
     require(not config.get('Volumes'))
     labels = strings(config.get('Labels') or {})
@@ -106,7 +91,7 @@ def create():
     summary_bytes += len(exposed)*port_row_bytes
     fits = fits_metadata(dict(request['entries'])) and max(inspect_bytes,summary_bytes)<=LIMIT//2
     if action=='image-budget':
-        return evidence if fits else 'too-large'
+        return dict(Id=digest) if fits else 'too-large'
     require(fits)
     result = mutate(containers+b'create?name='+(prefix[1:]+name).encode(),
                          b'POST',json.dumps(body).encode(),201)

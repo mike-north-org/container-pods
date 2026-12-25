@@ -2,12 +2,7 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import {
-  ambiguousHubImage,
-  ambiguousImageMessage,
-  imageSelector,
-  matchesReportedImage,
-} from './image-reference.js';
+import { imageIdMessage, isImageId } from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -260,10 +255,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     { id, entries }: ReturnType<typeof creation>,
     template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
   ) {
-    if (ambiguousHubImage(image))
-      throw markLibraryError(new DockerUnsupportedError(ambiguousImageMessage));
-    const selector = imageSelector(image);
-    check(selector !== null);
+    if (!isImageId(image)) throw markLibraryError(new DockerUnsupportedError(imageIdMessage));
     function checkBinds() {
       if (!template?.mounts.length) return;
       const approved = bindGrants(name);
@@ -300,18 +292,10 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     if (proof === 'too-large')
       throw new RangeError('Docker configuration exceeds the response budget');
     const digest = option(proof, 'Id');
-    check(typeof digest === 'string' && /^sha256:[a-f0-9]{64}$/.test(digest));
-    if (selector.kind === 'id') check(selector.canonical === digest);
-    else {
-      const aliases = option(proof, selector.kind === 'tag' ? 'RepoTags' : 'RepoDigests');
-      check(
-        Array.isArray(aliases) &&
-          aliases.some((alias) => matchesReportedImage(alias, selector.canonical)),
-      );
-    }
+    check(digest === image);
     checkBinds();
     return write(name, 'create', id, {
-      image: digest,
+      image,
       ...(template ? { template } : {}),
       argv,
       signal,
