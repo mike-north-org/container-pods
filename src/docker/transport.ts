@@ -27,6 +27,7 @@ export interface DockerConnection {
 
 /** The executor did not supply an attributable, complete control receipt. @beta */
 export class DockerTransportError extends Error {
+  /** Report an unavailable or invalid helper receipt without exposing its contents. */
   constructor() {
     super('Docker node transport failed or returned an invalid receipt');
     this.name = 'DockerTransportError';

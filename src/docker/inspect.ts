@@ -16,55 +16,14 @@ export interface DockerInspectionOptions {
   readonly stateDirectory: string;
 }
 
-/** Metadata about an existing directory, or why it cannot be used as one. */
-type Directory =
-  | { readonly kind: 'directory'; readonly owned: boolean; readonly mode: number }
-  | { readonly kind: 'missing' | 'symlink' | 'other' | 'unknown' };
-
-/** Observed Engine values. Null explicitly distinguishes absent fields from false. */
-interface Engine {
-  /** Successful reads are evidence of visibility only. */
-  readonly status: 'observed';
-  /** Daemon identity reported by /info. */
-  readonly id: string;
-  /** Server release common to /version and /info. */
-  readonly version: string;
-  /** Oldest supported Engine protocol. */
-  readonly minimumApi: string;
-  /** Newest supported Engine protocol. */
-  readonly maximumApi: string;
-  /** Kernel family inside the Engine host, possibly a VM. */
-  readonly os: string;
-  /** Engine architecture, independent of the executor architecture. */
-  readonly architecture: string;
-  /** Engine's hierarchy, independent of local mount visibility. */
-  readonly cgroupVersion: string | null;
-  /** Engine's cgroup manager. */
-  readonly cgroupDriver: string | null;
-  /** Default container runtime. */
-  readonly runtime: string | null;
-  /** Raw reported runc revision, which can also indicate an unknown build. */
-  readonly runcCommit: string | null;
-  /** Raw security mechanisms, including the rootless marker when advertised. */
-  readonly securityOptions: readonly string[] | null;
-  /** Reported CPU share support, without any weight conversion claim. */
-  readonly cpuShares: boolean | null;
-  /** Reported memory controller support. */
-  readonly memoryLimit: boolean | null;
-  /** Reported swap accounting support. */
-  readonly swapLimit: boolean | null;
-}
-
-/** Failure evidence without carrying daemon error bodies or proxy settings. */
-type Unavailable = { readonly status: 'unavailable'; readonly stage: 'version' | 'info' } & (
-  | { readonly reason: 'socket' | 'invalid-response' }
-  | { readonly reason: 'http'; readonly httpStatus: number }
-  | { readonly reason: 'unsupported-api'; readonly minimumApi: string; readonly maximumApi: string }
-);
-
 /** Node observations preceding any choice of runtime or workspace. @beta */
 export type DockerNodeInspection =
-  | { readonly python: string; readonly status: 'unsupported-python' }
+  | {
+      /** Interpreter version found on the node. */
+      readonly python: string;
+      /** Interpreter cannot run the probe. */
+      readonly status: 'unsupported-python';
+    }
   | {
       /** Interpreter running the helper. */
       readonly python: string;
@@ -75,11 +34,81 @@ export type DockerNodeInspection =
       /** Host-visible unified controllers, null when unavailable. The node administrator is trusted to preserve the cgroup v2 mount and avoid substituting another controller file via a bind mount. */
       readonly controllers: readonly string[] | null;
       /** Observed state path without a write test. */
-      readonly state: Directory;
+      readonly state:
+        | {
+            /** An existing directory was opened. */
+            readonly kind: 'directory';
+            /** Whether the executor owns this directory. */
+            readonly owned: boolean;
+            /** Observed POSIX permission and special bits. */
+            readonly mode: number;
+          }
+        | {
+            /** Reason directory metadata is unavailable. */
+            readonly kind: 'missing' | 'symlink' | 'other' | 'unknown';
+          };
       /** Server evidence or the stage that failed. */
-      readonly engine: Engine | Unavailable;
+      readonly engine:
+        | {
+            /** Successful reads are evidence of visibility only. */
+            readonly status: 'observed';
+            /** Daemon identity reported by /info. */
+            readonly id: string;
+            /** Server release common to /version and /info. */
+            readonly version: string;
+            /** Oldest supported Engine protocol. */
+            readonly minimumApi: string;
+            /** Newest supported Engine protocol. */
+            readonly maximumApi: string;
+            /** Kernel family inside the Engine host, possibly a VM. */
+            readonly os: string;
+            /** Engine architecture, independent of the executor architecture. */
+            readonly architecture: string;
+            /** Engine's hierarchy, independent of local mount visibility. */
+            readonly cgroupVersion: string | null;
+            /** Engine's cgroup manager. */
+            readonly cgroupDriver: string | null;
+            /** Default container runtime. */
+            readonly runtime: string | null;
+            /** Raw reported runc revision, which can also indicate an unknown build. */
+            readonly runcCommit: string | null;
+            /** Raw security mechanisms, including the rootless marker when advertised. */
+            readonly securityOptions: readonly string[] | null;
+            /** Reported CPU share support, without any weight conversion claim. */
+            readonly cpuShares: boolean | null;
+            /** Reported memory controller support. */
+            readonly memoryLimit: boolean | null;
+            /** Reported swap accounting support. */
+            readonly swapLimit: boolean | null;
+          }
+        | ({
+            /** No usable Engine observation. */
+            readonly status: 'unavailable';
+            /** Last protocol stage attempted. */
+            readonly stage: 'version' | 'info';
+          } & (
+            | {
+                /** Transport or response validation failed. */
+                readonly reason: 'socket' | 'invalid-response';
+              }
+            | {
+                /** Engine returned an unsuccessful HTTP status. */
+                readonly reason: 'http';
+                /** Numeric response code. */
+                readonly httpStatus: number;
+              }
+            | {
+                /** The required API lies outside the advertised interval. */
+                readonly reason: 'unsupported-api';
+                /** Oldest advertised version. */
+                readonly minimumApi: string;
+                /** Newest advertised version. */
+                readonly maximumApi: string;
+              }
+          ));
     };
 
+type Observation = Extract<DockerNodeInspection, { host: string }>;
 /** JSON object fields are consulted only when actually returned by the helper. */
 function record(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -93,7 +122,7 @@ function strings(value: unknown): value is string[] | null {
   return value === null || (Array.isArray(value) && value.every(text));
 }
 
-function directory(value: unknown): value is Directory {
+function directory(value: unknown): value is Observation['state'] {
   if (!record(value)) {
     return false;
   }
@@ -124,7 +153,7 @@ function api(value: unknown): number {
 }
 
 /** Validate the projected Engine schema without interpreting unknown capability flags. */
-function engine(value: unknown): value is Engine | Unavailable {
+function engine(value: unknown): value is Observation['engine'] {
   if (!record(value)) {
     return false;
   }

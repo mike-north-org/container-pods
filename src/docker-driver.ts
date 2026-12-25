@@ -47,7 +47,16 @@ export interface DockerDriverOptions extends DockerInspectionOptions {
   /** Trusted absolute path to the local root daemon executable. */
   dockerd: string;
   /** Fresh local, exclusive and quiescent grant per dispatch. Withhold after uncertainty until reconciled. */
-  authorize: (name: string) => false | { local: boolean; exclusive: boolean; quiescent: boolean };
+  authorize: (name: string) =>
+    | false
+    | {
+        /** The helper runs on the daemon host. */
+        local: boolean;
+        /** The caller excludes competing writers. */
+        exclusive: boolean;
+        /** Prior work has settled or been reconciled. */
+        quiescent: boolean;
+      };
   /** Combined memory and swap bytes, unlimited swap or disabled updates. */
   memorySwap: number | 'unlimited' | 'disabled';
 }

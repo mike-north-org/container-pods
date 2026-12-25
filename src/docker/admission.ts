@@ -144,14 +144,26 @@ export class DockerUncertainExecError extends Error {
   readonly #output: { stdout: Buffer; stderr: Buffer } | undefined;
   /** This publication requires reconciliation before any new run grant. */
   readonly quiescent = false;
+  /** Full publication ID requiring reconciliation. */
+  readonly instanceId: string;
+  /** Record uncertain admission and retain optional evidence privately. */
   constructor(
-    readonly instanceId: string,
-    output?: { stdout: Buffer; stderr: Buffer },
-    rejection?: { cause: unknown },
+    instanceId: string,
+    output?: {
+      /** Unverified standard output, potentially including daemon text. */
+      stdout: Buffer;
+      /** Unverified standard error, potentially including secrets. */
+      stderr: Buffer;
+    },
+    rejection?: {
+      /** Original executor rejection. */
+      cause: unknown;
+    },
   ) {
     super('Docker exec outcome is uncertain', {
       cause: rejection ? rejection.cause : new DockerTransportError(),
     });
+    this.instanceId = instanceId;
     this.#output = output;
   }
   /**
@@ -159,7 +171,14 @@ export class DockerUncertainExecError extends Error {
    * when no bytes were reported. They may contain daemon text and anything
    * the guest printed, including secrets. Do not log or persist them whole.
    */
-  untrustedOutput() {
+  untrustedOutput():
+    | {
+        /** Unverified standard output, potentially including daemon text. */
+        stdout: Buffer;
+        /** Unverified standard error, potentially including secrets. */
+        stderr: Buffer;
+      }
+    | undefined {
     if (!this.#output) return undefined;
     // Pooled copies can expose other streams through the backing ArrayBuffer.
     const { stdout, stderr } = this.#output;

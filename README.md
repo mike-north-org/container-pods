@@ -1,7 +1,7 @@
 # container-pods
 
 container-pods helps developers building workspace platforms create and run
-**pods**: development workspaces in LXD containers, Docker Engine containers (beta), or directories on bare
+**pods**: development workspaces in LXD containers or directories on bare
 macOS and Linux hosts. Your program chooses where pods run and what resources
 they receive; the library provides the operations and observations. Bare pods
 run with the host user's access and provide no isolation or resource limits.
@@ -150,6 +150,9 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [SECURITY.md](SECURITY.md), and the
 [MIT License](LICENSE).
 
 ## Docker Engine (beta)
+
+The [Docker provider](docs/docker-driver.md) is a separate beta outside the 0.1.0 support set.
+Its API may change independently of the supported drivers.
 
 Use `inspectDockerNode` and `createDockerDriver` from `container-pods`. Support covers
 rootful Linux Engine with cgroup v2 and default runtime `runc`. The helper must

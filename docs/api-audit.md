@@ -3,7 +3,7 @@
 ## Surface changes
 
 The collector runtime and wire decoder are tagged `@beta` because their
-counterpart is not published as a package. The other reviewed exports are
+counterpart is not published as a package. The [Docker provider](docker-driver.md) is separately tagged `@beta` outside the 0.1.0 support set. The other reviewed exports are
 tagged `@public` for the documented 0.x contract. No exported names were
 renamed. `outcomeOf` was removed from the root because consumers can read
 parsed outcomes directly. The wire signature types were added as named beta exports
@@ -241,3 +241,17 @@ for a caller relying on the fence. Any future shared fence must provide an
 explicit provider capability that callers check, or a new checked entry point;
 it must not depend on a silently ignorable option. No shared fence is added in
 0.1.0.
+
+## Docker beta exports
+
+All of these names are available from the package root and tagged `@beta`.
+
+| Export                                                                 | Purpose                                                                                   |
+| ---------------------------------------------------------------------- | ----------------------------------------------------------------------------------------- |
+| `inspectDockerNode`, `DockerInspectionOptions`, `DockerNodeInspection` | Observe the caller-selected node and daemon without granting authority.                   |
+| `createDockerDriver`, `DockerDriverOptions`, `DockerDriver`            | Bind a driver to explicit node, namespace and ownership choices.                          |
+| `DockerCreateOptions`, `DockerForceOptions`                            | Publish immutable labels and opt into discarding unresolved registrations on force paths. |
+| `DockerExecOptions`, `DockerExecResult`                                | Select a guest identity and receive Engine-delivered streams.                             |
+| `DockerUncertainExecError`                                             | Identify the affected publication and explicitly request unverified partial output.       |
+| `DockerInventoryLimitError`, `DockerTransportError`                    | Distinguish oversized inventory from unavailable or invalid receipts.                     |
+| `DockerUnsupportedError`, `DockerIndeterminateError`                   | Identify unavailable operations and uncertain metadata publication.                       |

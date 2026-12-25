@@ -4,7 +4,7 @@ Each release has its own `## VERSION` heading, including prereleases.
 
 ## Unreleased
 
-- Add the beta Docker Engine driver and read-only node probe for Linux cgroup v2.
+- Add the Docker Engine driver and node probe as a separate Linux cgroup v2 beta outside the 0.1.0 support set.
 
 ## 0.1.0-rc.1
 

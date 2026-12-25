@@ -212,3 +212,29 @@ it('constructs the beta Docker provider from the package alone and fences exec b
     /dockerLifecycle|dockerObservations|dockerApply|MemorySwap|ReturnType|Parameters/,
   );
 });
+it('keeps the Docker surface beta and synthetic fixtures private', async () => {
+  const report = await readFile(new URL('../../etc/index.api.md', import.meta.url), 'utf8');
+  for (const name of [
+    'createDockerDriver',
+    'inspectDockerNode',
+    'DockerDriver',
+    'DockerDriverOptions',
+    'DockerCreateOptions',
+    'DockerForceOptions',
+    'DockerExecOptions',
+    'DockerExecResult',
+    'DockerInspectionOptions',
+    'DockerNodeInspection',
+    'DockerIndeterminateError',
+    'DockerInventoryLimitError',
+    'DockerTransportError',
+    'DockerUncertainExecError',
+    'DockerUnsupportedError',
+  ]) {
+    expect(report).toMatch(
+      new RegExp('// @beta\\nexport (?:interface|class|function|type) ' + name + '\\b'),
+    );
+  }
+  expect(rootReaders).not.toHaveProperty('outcomeOf');
+  expect(await import('container-pods/conformance')).not.toHaveProperty('fabricatedConformance');
+});

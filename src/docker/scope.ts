@@ -92,6 +92,7 @@ export function metadataPairs(entries: unknown): [string, string][] {
 
 /** The complete namespace cannot fit in one bounded Engine or helper response. @beta */
 export class DockerInventoryLimitError extends Error {
+  /** Report an oversized inventory without publishing a partial list. */
   constructor() {
     super('Docker inventory exceeds the response limit');
     this.name = 'DockerInventoryLimitError';
