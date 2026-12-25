@@ -253,6 +253,7 @@ All of these names are available from the package root and tagged `@beta`.
 | `inspectDockerNode`, `DockerInspectionOptions`, `DockerNodeInspection` | Observe the caller-selected node and daemon without granting authority.                   |
 | `createDockerDriver`, `DockerDriverOptions`, `DockerDriver`            | Bind a driver to explicit node, namespace and ownership choices.                          |
 | `DockerCreateOptions`, `DockerForceOptions`                            | Publish immutable labels and opt into discarding unresolved registrations on force paths. |
+| `DockerHookStep`                                                       | Identify a lifecycle stage, named member and exit or admission failure.                   |
 | `DockerExecOptions`, `DockerExecResult`                                | Select a guest identity and receive Engine-delivered streams.                             |
 | `DockerUncertainExecError`                                             | Identify the affected publication and explicitly request unverified partial output.       |
 | `DockerInventoryLimitError`, `DockerTransportError`                    | Distinguish oversized inventory from unavailable or invalid receipts.                     |

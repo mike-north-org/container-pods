@@ -80,6 +80,33 @@ export async function dockerRun(input: Scope, name: string, o?: PodIdentityOptio
   return selection(result, id);
 }
 
+/** Snapshot the Engine defaults together with the run fence used by every hook. @internal */
+export async function hookRun(input: Scope, name: string, instanceId: string) {
+  if (!isPodName(name) || !fullId(instanceId)) throw TypeError('Invalid Docker hook target');
+  const { base, connection } = bindScope(input);
+  const raw = await dispatch(connection, {
+    ...base,
+    name,
+    action: 'run',
+    verb: 'hooks',
+    expected: instanceId,
+  });
+  checkSelection(raw, instanceId);
+  const run = selection(raw, instanceId);
+  const user = option(raw, 'user'),
+    entries = option(raw, 'env');
+  if (typeof user !== 'string' || !Array.isArray(entries))
+    throw Error('Invalid Docker hook context');
+  const env = Object.create(null) as Record<string, string>;
+  for (const entry of entries) {
+    if (typeof entry !== 'string' || entry.indexOf('=') < 1)
+      throw Error('Invalid Docker hook environment');
+    const i = entry.indexOf('=');
+    env[entry.slice(0, i)] = entry.slice(i + 1);
+  }
+  return { run, user: user || 'root', env };
+}
+
 /** Terminal EOF closes Moby's output pipes, so piped input requires multiplexing. */
 function options(value: DockerExecOptions) {
   const get = (key: string) => (Object.hasOwn(value, key) ? option(value, key) : undefined);

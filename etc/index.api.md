@@ -354,6 +354,7 @@ export interface DockerDriver extends PodDriver {
     list(): Promise<PodInfo[]>;
     observeCreation(name: string, options?: PodIdentityOptions): Promise<PodInfo | undefined>;
     pendingOperations(name: string, options?: PodIdentityOptions): Promise<PodPendingOperations>;
+    runTemplateHooks(plan: DockerTemplatePlan, name: string, expectedInstanceId: string): Promise<readonly DockerHookStep[]>;
     samples(name: string, options?: PodIdentityOptions): Promise<PodSample>;
     setMetadata(name: string, entries: Readonly<Record<string, string>>, options?: PodIdentityOptions): Promise<void>;
 }
@@ -398,6 +399,14 @@ export interface DockerExecResult {
 // @beta
 export interface DockerForceOptions extends PodIdentityOptions {
     discardPendingExecs?: boolean;
+}
+
+// @beta
+export interface DockerHookStep {
+    readonly exitCode: number | null;
+    readonly hook: string;
+    readonly member?: string;
+    readonly outcome?: MutationOutcome;
 }
 
 // @beta

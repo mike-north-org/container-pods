@@ -17,7 +17,7 @@ require(action in ('admission','run'))
 outputs = [bytearray(),bytearray()]
 name = request['name']
 
-def running(selected):
+def running(selected, context=None):
     # The publication ID survives restart. The init process and start timestamp
     # distinguish its runs, and canonical inspect rechecks the immutable labels.
     ident, labels = selected
@@ -28,6 +28,10 @@ def running(selected):
     require(all(state[key] is False for key in ('Dead','Restarting','Paused')))
     pid, stamp = state['Pid'], state['StartedAt']
     require(type(pid) is int and pid>0 and valid(stamp) and not stamp.startswith('0001-'))
+    # Only hook preparation needs image defaults. Ordinary exec never receives them.
+    if context is not None:
+        config = item['Config']
+        context.update(user=config['User'],env=config['Env'] or [])
     return pid, stamp
 
 def replay_start():
@@ -168,8 +172,9 @@ try:
     if action=='run':
         with locked(name):
             selected = inventory(name)[name]
-            pid,stamp = running(selected)
-            result = dict(instanceId=selected[0],initPid=pid,startedAt=stamp)
+            result = {}
+            pid,stamp = running(selected,result if request.get('verb')=='hooks' else None)
+            result.update(instanceId=selected[0],initPid=pid,startedAt=stamp)
     else:
         result = admit()
 except Exception:

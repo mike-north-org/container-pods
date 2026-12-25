@@ -48,6 +48,27 @@ and requires a private cgroup namespace. The driver verifies both before returni
 hook during creation. Remote user, probe and remote environment apply to hooks
 only. Ordinary starts do not run template hooks.
 
+After starting the returned ID, call `driver.runTemplateHooks(plan, name, instanceId)`
+once with the original plan. This explicit call authorizes the declared commands
+again on every invocation. Keep the image, shell startup files, guest accounts
+and run stable. No workspace mount or UID synchronization is inferred.
+Engine exec selects the user and groups. Preparation requires a unique passwd
+entry, accessible absolute home, /bin/cat and procfs. A configured HOME for a
+non-root account must be usable or the account home is selected. Shell probing
+supports sh, bash, dash, ash, ksh and zsh with cat or printenv on PATH.
+Probe commands have a ten-second ceiling and failures stop preparation.
+The configured environment is overlaid with the probe (excluding PWD and
+merging PATH), then remoteEnv. The merge follows the CLI's no-system-change
+branch. Unlike the CLI with a root shell and system changes enabled, it
+reinserts missing container entries, skipping missing /sbin components for
+non-root users. Use portable variable names.
+
+Strings use /bin/sh -c and arrays go directly to terminal exec. Named peers
+run concurrently and results preserve their names and stage order. Exit 130
+allows later stages. Other nonzero exits stop the sequence. A null exit means
+there is no verified status. Withhold further grants until reconciled. Hook
+output is discarded and the normal buffered exec limits apply.
+
 Only a memoryMax set with explicit system.slice placement, delegated controls
 and a compatible combined total can change settings. Unsupported changes reject
 the whole request before publication. The verified stored pair is configured-only.
@@ -83,7 +104,7 @@ top-level keys are refused in object key enumeration order before active values
 are validated. Array-index keys come first in ascending numeric order.
 Empty hooks, environment maps, mount lists and empty settings declarations are
 reported as ignored. The planner has no executor and never reads
-the node. Docker template builds and hook execution are unavailable. A plan grants no authority
+the node. Docker template builds are unavailable. A plan grants no authority
 to read a context, build an image, mount a directory or run a hook.
 
 | Input                                                                                                   | Docker plan                                                                                                                                                                                                                                                              |

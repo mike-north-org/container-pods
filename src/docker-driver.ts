@@ -1,4 +1,5 @@
 /** Beta Docker Engine composition. Each writer owns one invocation boundary. */
+import { dockerHooks, type DockerHookStep } from './docker/hooks.js';
 import type { DockerTemplatePlan } from './docker/template.js';
 import type { TemplateMount } from './template.js';
 import type { DockerInspectionOptions } from './docker/inspect.js';
@@ -103,6 +104,16 @@ export interface DockerDriver extends PodDriver {
     /** Exact outcomes for requested changes, empty when none were requested. */
     readonly settings: ParsedApplyResult;
   }>;
+  /** Explicitly run the plan's hooks on the identified running publication.
+   * Keep guest account files and configuration stable throughout. Preparation
+   * failures reject. Results follow stage order and named peers run together.
+   * A nonzero exit other than 130 or a null exit stops later stages. Reconcile
+   * uncertainty before further grants. Calls replay hooks, ordinary starts do not. */
+  runTemplateHooks(
+    plan: DockerTemplatePlan,
+    name: string,
+    expectedInstanceId: string,
+  ): Promise<readonly DockerHookStep[]>;
   /** Create with immutable keys and start only the resulting publication. */
   launch(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Discard unresolved registrations only by explicit request. */
@@ -160,6 +171,7 @@ export function createDockerDriver(input: DockerDriverOptions): DockerDriver {
   return {
     ...dockerLifecycle(input),
     ...dockerObservations(input),
+    runTemplateHooks: dockerHooks(input),
     apply: dockerApply(input),
     async exec(name, argv, settings) {
       // Registration evidence stays private. Each transferable backing store
