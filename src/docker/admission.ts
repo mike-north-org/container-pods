@@ -221,7 +221,9 @@ export class DockerUncertainExecError extends Error {
 }
 
 /**
- * Return the exit status and the bytes delivered by the Engine. If a
+ * Return the exit status and the bytes delivered by the Engine. After
+ * upgrade the router can append an attach diagnostic to ordinary output
+ * even after a verified process exit. No payload text proves failure. If a
  * background process keeps output open for more than two seconds after the
  * command exits, the Engine can cut the stream. Bytes can be lost even when
  * the exit status is normal. The Engine emits exec_die after its stream wait,

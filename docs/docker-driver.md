@@ -27,6 +27,11 @@ update, explicitly reapply the same pair after renewing authority. Only
 
 Exec buffers input and output. Base64 input shares a 4 MiB frame with command
 and control data. Combined output is limited to 3 MiB minus 4096 bytes.
+After upgrade, the Engine can append a late attachment diagnostic to stdout
+even when the process exit is verified. The driver preserves those bytes.
+It cannot distinguish them from guest text. HTTP errors, broken framing,
+detected I/O failures and missing or conflicting exit evidence still prevent
+a definite result. Never treat output as a trusted control signal.
 Descendants holding streams open can cause cutoff even on normal exit.
 `DockerUncertainExecError.untrustedOutput()` returns copies of unverified
 partial bytes that may contain secrets. Avoid logging or persisting them whole.

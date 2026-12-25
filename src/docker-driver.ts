@@ -147,6 +147,8 @@ export interface DockerDriver extends PodDriver {
   /** Base64 stdin, argv, environment and control data must fit a 4 MiB JSON frame.
    * TTY excludes stdin. Combined output is limited to 3 MiB minus 4096 bytes.
    * Overflow after dispatch leaves the outcome indeterminate.
+   * A late Engine attach diagnostic can appear in stdout even with a verified
+   * process exit. Its bytes are indistinguishable from guest output.
    * A background process holding output open more than two seconds after exit can
    * cause Engine cutoff and lost bytes even with normal exit. After an indeterminate
    * exec withhold new start, restart and resume grants until reconciled. */

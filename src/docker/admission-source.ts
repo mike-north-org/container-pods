@@ -4,7 +4,7 @@ import { scopePrelude } from './scope-source.js';
 
 /**
  * Hold the lock through live admission or verified fast exit. Only
- * independent terminal evidence and attributable output yield a guest result.
+ * independent terminal evidence and a structurally valid stream yield a guest result.
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @internal
  */

@@ -177,7 +177,7 @@ it('pins every credential check, probe and command to one run with separate gran
   ]);
   const marker = calls[3]?.argv?.[2]?.split(' ')[2]?.slice(0, -1);
   expect(marker).toBeTruthy();
-  expect(accepted('01234567-89ab-4cde-8123-0123456789ae')).toBe(false);
+  expect(accepted('welcome')).toBe(true);
   expect(accepted(String(marker) + 'PATH=/bin\0' + String(marker))).toBe(true);
   expect(grants).toBe(6);
   expect(calls).toHaveLength(6);

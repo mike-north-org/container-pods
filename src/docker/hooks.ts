@@ -160,9 +160,7 @@ export function dockerHooks(input: Scope) {
           throw Error('Unsupported Docker probe shell');
         const flag =
           mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic';
-        // The closing marker ends stdout. A bare UUID ending in "e" is
-        // indistinguishable from a truncated "exec attach failed" prefix.
-        const marker = randomUUID() + '-';
+        const marker = randomUUID();
         for (const [cmd, separator] of [
           ['cat /proc/self/environ', '\0'],
           ['printenv', '\n'],

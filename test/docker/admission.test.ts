@@ -4,6 +4,7 @@
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/monitor.go
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
+import { createDockerDriver } from 'container-pods';
 import { inject } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, readFile, rm, writeFile, readdir } from 'node:fs/promises';
@@ -69,7 +70,9 @@ it
     'binary',
     'descendant',
     'raw',
-    'diagnostic',
+    'diagnostic stdout',
+    'diagnostic stderr',
+    'diagnostic tty',
     'late diagnostic',
     'mode mismatch',
     'missing event',
@@ -280,23 +283,38 @@ def inspect_exec(`,
     if (scenario === 'late diagnostic') {
       // Model the router appending its failure after a genuine exit. The
       // event and positive PID are both real and agree on the guest status.
+      const anchor = '        outputs[channel].extend(data)';
       const exec = instrument(
-        "    diagnostic = b'exec attach failed'",
-        `    __hit__(); outputs[0].extend(b'exec attach failed: fault\\r\\n')
-    diagnostic = b'exec attach failed'`,
+        anchor,
+        `${anchor}
+        if outputs[0]==b'ok':
+            __hit__(); outputs[0].extend(b'exec attach failed: fault\\r\\n')`,
       );
-      expect(
-        await partial(dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed'])),
-      ).toMatchObject({ stdout: Buffer.from('okexec attach failed: fault\r\n') });
+      await expect(
+        dockerAdmission({ ...config, exec })(name, run, ['/fixture', 'delayed']),
+      ).resolves.toMatchObject({ exitCode: 126, stdout: 'okexec attach failed: fault\r\n' });
       return;
     }
-    if (scenario === 'diagnostic') {
-      for (const tty of [true, false])
-        await partial(
-          invoke(name, run, ['sh', '-c', 'printf "exec attach failed: fault" >&2; exit 126'], {
-            tty,
-          }),
+    if (scenario.startsWith('diagnostic ')) {
+      const ordinary = createDockerDriver({ ...config, memorySwap: 'disabled' });
+      const marker = 'exec attach failed';
+      const stderr = scenario === 'diagnostic stderr';
+      for (const data of [
+        'welcome',
+        ...Array.from(marker, (_, i) => marker.slice(0, i + 1)),
+        marker + ': fault',
+      ]) {
+        const result = await ordinary.exec(
+          name,
+          ['sh', '-c', 'printf %s "$1"' + (stderr ? ' >&2' : '') + '; exit 126', 'sh', data],
+          { tty: scenario === 'diagnostic tty', expectedInstanceId: id },
         );
+        expect(result).toMatchObject({
+          exitCode: 126,
+          stdout: stderr ? '' : data,
+          stderr: stderr ? data : '',
+        });
+      }
       return;
     }
     if (scenario === 'success') {
