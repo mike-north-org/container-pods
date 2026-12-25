@@ -12,8 +12,8 @@ it, and remove it before exiting.
 
 ## Get a pod running
 
-The runnable examples live in the repository, not the npm package. Clone the
-repository, check out the `v0.1.0` tag, install dependencies and build it.
+The runnable examples live in the repository, not the npm package. The commands
+below clone the release and build it in a new `container-pods` directory.
 
 ### LXD
 
@@ -26,12 +26,16 @@ suffixed versions such as `6.10-rc1` are refused.
 Choose a local daemon socket and pool, then import a container image
 into the default project. Export `LXD_EXAMPLE_SOCKET`, `LXD_EXAMPLE_POOL`,
 `LXD_EXAMPLE_IMAGE` (a new local alias), and `LXD_EXAMPLE_HELPER` (`direct`
-or `sudo`), then run the [LXD script](examples/lxd/quickstart.sh) with
-`bash examples/lxd/quickstart.sh` from the checkout root:
+or `sudo`), then copy and run the following commands in a directory that does
+not contain `container-pods`. They are also in the [LXD script](examples/lxd/quickstart.sh):
 
 ```sh examples/lxd/quickstart.sh
 #!/usr/bin/env bash
 set -euo pipefail
+git clone --branch v0.1.0 https://github.com/mike-north-org/container-pods.git container-pods
+cd container-pods
+npm ci
+npm run build
 LXD_SOCKET="$LXD_EXAMPLE_SOCKET" lxc --force-local --project default image copy ubuntu-minimal:24.04 local: --alias "$LXD_EXAMPLE_IMAGE"
 node --experimental-strip-types examples/lxd.ts
 ```
@@ -52,12 +56,16 @@ must be allowed to set nice to 19 and, on macOS, set and observe the Darwin
 background mark. Boot ID and memory readings must be accessible.
 
 Export `BARE_EXAMPLE_ROOT` and `BARE_EXAMPLE_PYTHON` with your absolute paths and
-run the [bare script](examples/bare/quickstart.sh) with
-`bash examples/bare/quickstart.sh` from the checkout root:
+copy and run the following commands in a directory that does not contain
+`container-pods`. They are also in the [bare script](examples/bare/quickstart.sh):
 
 ```sh examples/bare/quickstart.sh
 #!/usr/bin/env bash
 set -euo pipefail
+git clone --branch v0.1.0 https://github.com/mike-north-org/container-pods.git container-pods
+cd container-pods
+npm ci
+npm run build
 node --experimental-strip-types examples/bare.ts
 ```
 

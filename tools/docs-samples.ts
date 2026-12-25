@@ -15,7 +15,7 @@ import { pathToFileURL } from 'node:url';
 import MarkdownIt from 'markdown-it';
 import ts from 'typescript';
 import { markdownFiles } from '../scripts/markdown-list.mjs';
-import { hasRelease } from '../scripts/check-changelog.mjs';
+import { releaseSections } from '../scripts/check-changelog.mjs';
 
 /** A standalone example and the location of its opening fence. */
 export interface Sample {
@@ -42,20 +42,8 @@ export function checkReadmeRecipes(text: string): void {
 
 /** Select the newest stable release announced by the changelog. */
 export function stableRelease(changelog: string): string {
-  const tokens = markdown.parse(changelog, {});
-  for (let index = 0; index < tokens.length; index++) {
-    const token = tokens[index];
-    const heading = tokens[index + 1];
-    if (
-      token?.type === 'heading_open' &&
-      token.tag === 'h2' &&
-      token.level === 0 &&
-      heading?.type === 'inline' &&
-      /^\d+\.\d+\.\d+$/.test(heading.content) &&
-      hasRelease(changelog, heading.content)
-    )
-      return heading.content;
-  }
+  const stable = releaseSections(changelog).find((version) => /^\d+\.\d+\.\d+$/.test(version));
+  if (stable) return stable;
   throw new Error('No stable changelog release');
 }
 
@@ -70,13 +58,19 @@ export function checkReleasePins(text: string, version: string): void {
     );
   const content = parts.map((part) => part.text).join('\n');
   const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
-  const tags = parts.flatMap((part) =>
-    [...part.text.matchAll(/\bv(\d+\.\d+\.\d+[\w.+/-]*)/g)].map((match) =>
-      part.code ? match[1] : match[1]?.replace(/[.,;:!?]+$/, ''),
-    ),
-  );
-  if (!installs.length || !tags.length || [...installs, ...tags].some((pin) => pin !== version))
+  if (!installs.length || installs.some((pin) => pin !== version))
     throw new Error('README release pins do not match package version');
+  for (const kind of ['bare', 'lxd']) {
+    const script = readFileSync(resolve(`examples/${kind}/quickstart.sh`), 'utf8');
+    if (
+      !script
+        .split('\n')
+        .includes(
+          `git clone --branch v${version} https://github.com/mike-north-org/container-pods.git container-pods`,
+        )
+    )
+      throw new Error(`Quickstart ${kind} checkout does not match release`);
+  }
 }
 
 /** Keep repository metadata and raw HTML links out of the documentation. */
@@ -132,7 +126,8 @@ export function extractTypeScript(text: string, file: string): Sample[] {
       [token, ...(token.children ?? [])].some(
         (part) =>
           (part.type === 'html_block' || part.type === 'html_inline') &&
-          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content.replace(/<!--[\s\S]*?-->/g, '')),
+          !(part.content.trim().startsWith('<!--') && part.content.trim().endsWith('-->')) &&
+          /<\/?(?:pre|code)(?:\s|>|\/)/i.test(part.content),
       )
     )
       throw new Error(`${file}: raw HTML code is not classified`);

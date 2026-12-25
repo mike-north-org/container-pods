@@ -8,16 +8,18 @@ import MarkdownIt from 'markdown-it';
 const markdown = new MarkdownIt('commonmark');
 
 /** LF-only release notes have an exact level-two heading, including any prerelease suffix. */
-export function hasRelease(text, version) {
-  if (text.includes('\r')) return false;
+export function releaseSections(text) {
+  if (text.includes('\r')) return [];
   const lines = text.split('\n');
-  let section = false;
+  const sections = [];
+  let section;
   let list = false;
   for (const token of markdown.parse(text, {})) {
     if (token.type === 'heading_open' && token.level === 0 && ['h1', 'h2'].includes(token.tag)) {
-      if (section) return false;
       const line = lines[token.map?.[0]] ?? '';
-      section = token.tag === 'h2' && line.replace(/^ {0,3}/, '').trimEnd() === `## ${version}`;
+      const match = token.tag === 'h2' && /^## (\S+)$/.exec(line.replace(/^ {0,3}/, '').trimEnd());
+      section = match ? { version: match[1], notes: false } : undefined;
+      if (section) sections.push(section);
     } else if (section && token.type === 'bullet_list_open' && token.level === 0) {
       list = true;
     } else if (token.type === 'bullet_list_close' && token.level === 0) {
@@ -28,10 +30,15 @@ export function hasRelease(text, version) {
           (child) => ['text', 'code_inline'].includes(child.type) && child.content.trim(),
         )
       )
-        return true;
+        section.notes = true;
     }
   }
-  return false;
+  return sections.filter((entry) => entry.notes).map((entry) => entry.version);
+}
+
+/** Determine whether a release has an accepted section. */
+export function hasRelease(text, version) {
+  return releaseSections(text).includes(version);
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

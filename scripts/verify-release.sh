@@ -6,7 +6,8 @@ version="${1:?Provide the exact release version}"
 script_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$script_dir/.."
 "$PYTHON" --version
-mkdir release-check
-cd release-check
+directory="$(mktemp -d "${TMPDIR:-/tmp}/container-pods-release.XXXXXXXX")"
+printf 'Release verification directory: %s\n' "$directory"
+cd "$directory"
 npm init -y
 npm install "container-pods@$version"

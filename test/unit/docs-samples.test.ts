@@ -42,6 +42,7 @@ describe('documentation sample checks', () => {
             ...process.env,
             PATH: `${root}:${process.env.PATH ?? ''}`,
             PYTHON: '/usr/bin/true',
+            TMPDIR: root,
           },
         },
       );
@@ -49,7 +50,21 @@ describe('documentation sample checks', () => {
       expect(readFileSync(resolve(root, 'calls'), 'utf8')).toBe(
         '<init><-y>\n<install><container-pods@8.7.6-rc.2>\n',
       );
-      expect(existsSync(resolve(root, 'checkout/release-check'))).toBe(true);
+      const second = spawnSync(
+        '/bin/bash',
+        [resolve(root, 'checkout/scripts/verify-release.sh'), '8.7.6-rc.2'],
+        {
+          cwd: root,
+          env: {
+            ...process.env,
+            PATH: `${root}:${process.env.PATH ?? ''}`,
+            PYTHON: '/usr/bin/true',
+            TMPDIR: root,
+          },
+        },
+      );
+      expect(second.status).toBe(0);
+      expect(second.stdout.toString()).not.toBe(result.stdout.toString());
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
@@ -60,21 +75,7 @@ describe('documentation sample checks', () => {
     expect(hasRelease(changelog, '9.9.9')).toBe(false);
     expect(hasRelease(changelog, '0.1.0')).toBe(true);
     expect(stableRelease(changelog)).toBe('0.1.0');
-    for (const tag of [
-      'v0.1.0+other',
-      'v0.1.01',
-      'v0.1.0-foo',
-      'v0.1.0/hotfix',
-      'v0.1.0hotfix',
-      'v0.1.0.1',
-    ]) {
-      expect(() => {
-        checkReleasePins(`container-pods@0.1.0 ${tag}`, '0.1.0');
-      }).toThrow();
-    }
-    expect(() => {
-      checkReleasePins('container-pods@0.1.0 tag v0.1.0.', '0.1.0');
-    }).not.toThrow();
+    expect(stableRelease(changelog + '## 9.9.9\n- later notes\n')).toBe('0.1.0');
   });
   it('rejects rendered HTML code blocks', () => {
     expect(() =>
@@ -121,13 +122,10 @@ describe('documentation sample checks', () => {
   });
   it('compares release pins to the supplied version', () => {
     expect(() => {
-      checkReleasePins('container-pods@1.2.3 `v1.2.3`', '1.2.3');
+      checkReleasePins('container-pods@0.1.0', '0.1.0');
     }).not.toThrow();
     expect(() => {
-      checkReleasePins('container-pods@1.2.2 `v1.2.3`', '1.2.3');
-    }).toThrow();
-    expect(() => {
-      checkReleasePins('container-pods@1.2.3 `v1.2.3` Check out tag v9.9.9.', '1.2.3');
+      checkReleasePins('container-pods@0.1.1', '0.1.0');
     }).toThrow();
   });
   it.skipIf(!existsSync('/bin/bash'))(
@@ -136,6 +134,10 @@ describe('documentation sample checks', () => {
       const root = mkdtempSync(resolve(tmpdir(), 'quickstart-'));
       try {
         writeFileSync(resolve(root, 'lxc'), '#!/bin/sh\nexit 42\n', { mode: 0o755 });
+        writeFileSync(resolve(root, 'git'), '#!/bin/sh\n/bin/mkdir container-pods\n', {
+          mode: 0o755,
+        });
+        writeFileSync(resolve(root, 'npm'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
         writeFileSync(
           resolve(root, 'node'),
           `#!/bin/sh\n[ -f "${root}/existing-alias" ] || exit 2\n: > "${root}/launched"\n`,
@@ -144,7 +146,8 @@ describe('documentation sample checks', () => {
           },
         );
         writeFileSync(resolve(root, 'existing-alias'), 'old image');
-        const result = spawnSync('/bin/bash', ['examples/lxd/quickstart.sh'], {
+        const result = spawnSync('/bin/bash', [resolve('examples/lxd/quickstart.sh')], {
+          cwd: root,
           env: {
             ...process.env,
             PATH: root,

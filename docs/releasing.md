@@ -33,7 +33,7 @@ topmost stable release in the changelog, which the docs check uses.
    Use Node.js 22.14.0 or later and an absolute path to Python 3.12 or later.
    Export the interpreter path as `PYTHON`, then run from the checkout root
    `bash scripts/verify-release.sh <version>` with the exact candidate version.
-   The script creates a clean `release-check` directory in the checkout root.
+   The script prints the path to a fresh temporary directory on each run.
    The example creates
    and removes a temporary workspace and executes a local command as your user.
    Confirm it prints `hello from the pod` and exits successfully.
@@ -41,7 +41,7 @@ topmost stable release in the changelog, which the docs check uses.
    version and changelog heading, repeat the checks, then publish the final tag
    (for example `v0.1.0`) through the same workflow and verify its installation.
 
-In the resulting `release-check` directory, save the following as `bare.mts`
+In that printed directory, save the following as `bare.mts`
 and run `node --experimental-strip-types bare.mts`:
 
 ```ts
