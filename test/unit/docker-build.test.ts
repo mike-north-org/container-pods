@@ -2,11 +2,18 @@
  * @see https://docs.python.org/3/library/tarfile.html
  */
 import { spawnSync } from 'node:child_process';
+import { readFileSync } from 'node:fs';
 import { it, expect } from 'vitest';
 import { buildFunctions, buildSource } from '../../src/docker/build-source.js';
 import { DockerUnsupportedError } from '../../src/docker/scope.js';
 import { dockerBuild } from '../../src/docker/build.js';
 import { isDockerTemplate, parseDockerTemplate } from '../../src/docker/template.js';
+
+it('documents the two limits outside the approved file snapshot', () => {
+  const docs = readFileSync('docs/docker-driver.md', 'utf8');
+  expect(docs).toContain('/etc/resolv.conf');
+  expect(docs).toContain('64 MiB including the enclosing archive and HTTP framing');
+});
 
 it('requires one BuildKit digest and parses errors even after success', () => {
   const result = spawnSync(
@@ -221,19 +228,23 @@ def require(ok):
         String.raw`
 base='sha256:'+'1'*64
 for bad in ['FROM foo:tag','FROM scratch\nCOPY --from=repo:tag /a /b','# syntax=remote\nFROM scratch','FROM scratch\nRUN --mount=type=cache,target=/x true','FROM scratch\nRUN --network=host true','FROM scratch\nADD https://example.invalid/x /x','FROM scratch\nVOLUME /data','FROM scratch\nLABEL $KEY=x','FROM scratch\nLABEL devcontainer.metadata=[]','FROM scratch\nONBUILD RUN true','FROM scratch\nRUN <<EOF']:
-    try: offline(bad.encode(),{})
+    try: offline(bad.encode(),{},'amd64')
     except ValueError: continue
     raise AssertionError(bad)
 for config in [dict(OnBuild=['RUN --mount=type=cache,target=/cache true']),dict(Labels={'devcontainer.metadata':'[]'}),dict(Volumes={'/data':{}})]:
-    def read_engine(path): return dict(Id=base,Config=config,Os='linux')
-    try: offline(('FROM '+base).encode(),{})
+    def read_engine(path): return dict(Id=base,Config=config,Os='linux',Architecture='amd64')
+    try: offline(('FROM '+base).encode(),{},'amd64')
     except ValueError: continue
     raise AssertionError(config)
 def local_image(ident):
     require(ident==base)
-    return b'layer'
+    return b'layer','linux/amd64'
 files={}
-recipe=offline(('FROM '+base+'\nCOPY --from='+base+' /data /copy\nRUN true').encode(),files)
+recipe,target=offline(('FROM '+base+'\nCOPY --from='+base+' /data /copy\nRUN true').encode(),files,'amd64')
+assert target=='linux/amd64'
+try: offline(('FROM '+base).encode(),{},'arm64')
+except ValueError: pass
+else: raise AssertionError('foreign base')
 assert base.encode() not in recipe and b'FROM scratch' in recipe and b'COPY --from=0' in recipe
 assert list(files.values())==[b'layer']
 `,
@@ -272,8 +283,8 @@ archive=pack({'manifest.json':b'[{"Layers":["blob"]}]','blob':gzip.compress(laye
 diff='sha256:'+hashlib.sha256(layer).hexdigest()
 def read_engine(path):
     if path.endswith(b'/get'): return archive
-    return dict(Id=ident,Os='linux',Config={},RootFS=dict(Layers=[diff]))
-assert local_image(ident)==layer
+    return dict(Id=ident,Os='linux',Architecture='arm',Variant='v7',Config={},RootFS=dict(Layers=[diff]))
+assert local_image(ident)==(layer,'linux/arm/v7')
 diff=ident
 try: local_image(ident)
 except ValueError: pass

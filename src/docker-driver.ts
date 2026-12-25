@@ -93,7 +93,11 @@ export interface DockerDriver extends PodDriver {
   create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
   /** Build an approved local context with BuildKit. Returns an image plan pinned
    * to the verified export for createTemplate. No pod is created. Cache and
-   * images can remain on failure. Never retry an uncertain build implicitly. */
+   * images can remain on failure. Never retry an uncertain build implicitly.
+   * Offline RUN steps can read and persist the daemon host's DNS resolver
+   * configuration outside the approved digest. No other host paths are
+   * supplied as build inputs. The native base platform must survive export.
+   * Each image export including archive and HTTP framing must fit 64 MiB. */
   buildTemplate(plan: DockerTemplatePlan, options: DockerBuildOptions): Promise<DockerTemplatePlan>;
   /** Publish a stopped pod from a parser-owned local image plan. Checks authority
    * then the name fence before node access. Hooks and remote options are deferred.

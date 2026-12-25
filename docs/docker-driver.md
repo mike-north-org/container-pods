@@ -68,12 +68,22 @@ the helper stages verified filesystem bytes as local tar inputs. The beta
 supports plain single-layer Linux images without inherited commands,
 custom environment, labels, volumes, triggers, special files or links.
 Up to eight dependencies may contribute 64 MiB combined. Context names
-starting with `.cp-layer-` are reserved.
+starting with `.cp-layer-` are reserved for the compiled recipe and staged
+layers. COPY sees the original Dockerfile bytes. Each Engine export must fit
+64 MiB including the enclosing archive and HTTP framing, independently of
+the combined uncompressed layer budget. The base must match the Engine's
+Linux architecture. Its OS, architecture and variant select the explicit
+build target and must match the exported image exactly.
+
+RUN can read and persist the daemon host's DNS resolver configuration via
+BuildKit's generated `/etc/resolv.conf`. This file can be reused across
+builds and is outside the approval digest. No other host paths are mounted
+as build inputs. Avoid RUN if resolver disclosure is unacceptable.
 
 The synchronous `authorize` callback receives the exact staged archive digest,
 Dockerfile path, context path, daemon ID and Engine version. Approval covers
 local exclusive control, quiescence and all named dependencies. The archive
-includes the generated recipe, original recipe hash and verified local layers.
+includes the compiled recipe and target, original recipe and verified local layers.
 A fresh snapshot must match before submission. Progress must fit the 4 MiB
 response budget. The driver verifies the exported ID and checks metadata
 again. A stream error even under HTTP 200 leaves the outcome indeterminate

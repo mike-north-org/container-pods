@@ -49,7 +49,8 @@ it.skipIf(process.platform !== 'linux')(
                   anchor,
                   `        __hit__(); require(path.startswith(b'/v1.47/build?version=2&networkmode=none&nocache=1&dockerfile='))
         with tarfile.open(fileobj=io.BytesIO(archive),mode='r:') as staged:
-            recipe=staged.extractfile(spec['dockerfile']).read()
+            require(b'dockerfile=.cp-layer-recipe&platform=linux%2Famd64' in path)
+            recipe=staged.extractfile('.cp-layer-recipe').read()
             require(all(line==b'FROM scratch' for line in recipe.splitlines() if line.startswith(b'FROM ')))
             require(b'--from=sha256:' not in recipe)
 ${anchor}`,
@@ -154,6 +155,7 @@ ${anchor}`,
       await writeFile(file, 'FROM scratch\nCOPY data /data\n');
       await writeFile(context + '/data', 'test');
       for (const create of [
+        () => writeFile(context + '/.cp-layer-recipe', 'shadow'),
         () => symlink('../outside', context + '/bad'),
         () => link(context + '/data', context + '/bad'),
         () => writeFile(context + '/Recipe.dockerignore', 'data'),
@@ -163,6 +165,7 @@ ${anchor}`,
           outcome: 'not-applied',
         });
         await rm(context + '/bad', { force: true });
+        await rm(context + '/.cp-layer-recipe', { force: true });
         await rm(context + '/Recipe.dockerignore', { force: true });
       }
       expect(submissions).toBe(0);
@@ -202,6 +205,25 @@ ${anchor}`,
         'FROM ' + built.source.image + '\nCOPY --from=' + built.source.image + ' /data /again\n',
       );
       expect((await driver.buildTemplate(plan, options)).source.kind).toBe('image');
+      // A static shell substitute checks the RUN sandbox without a distribution image.
+      await writeFile(dir + '/private', 'outside');
+      execFileSync('gcc', ['-static', '-o', context + '/probe', '-x', 'c', '-'], {
+        input: `#include <unistd.h>
+#include <stdio.h>
+#include <string.h>
+int main(void) {
+  char line[256];
+  FILE *receipt = fopen("/receipt","r");
+  return access("/etc/resolv.conf",R_OK) || !access("${dir}/private",F_OK)
+    || !access("/var/run/docker.sock",F_OK) || !receipt || !fgets(line,sizeof line,receipt)
+    || strcmp(line,"FROM scratch\\n");
+}`,
+      });
+      await writeFile(file, 'FROM scratch\nCOPY probe /bin/sh\nCOPY Recipe /receipt\nRUN check\n');
+      expect(
+        (await driver.buildTemplate(plan, { ...options, maxBytes: 4194304 })).source.kind,
+      ).toBe('image');
+      await rm(context + '/probe');
       await writeFile(file, 'FROM scratch\nCOPY missing /missing\n');
       await expect(driver.buildTemplate(plan, options)).rejects.toMatchObject({
         outcome: 'indeterminate',

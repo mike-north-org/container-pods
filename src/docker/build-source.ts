@@ -51,6 +51,13 @@ def mount_number(fd):
 # A digest in a FROM instruction can still cause registry resolution. Only
 # scratch stages reach the frontend. Rehydrate a bounded, plain local layer
 # whose entire usable filesystem and inherited configuration are provable.
+def image_platform(image):
+    # Reject ambiguous or malformed components before constructing a target.
+    parts=[image['Os'],image['Architecture']]
+    if image.get('Variant','')!='': parts.append(image['Variant'])
+    require(all(re.fullmatch('[a-z0-9_]+',part) for part in parts))
+    return '/'.join(parts)
+
 def local_image(ident):
     import gzip
     path=b'/v1.47/images/'+ident.encode()
@@ -91,9 +98,9 @@ def local_image(ident):
             require(set(member.pax_headers)<=set(('mtime','atime','ctime')))
             seen.add(name)
         require(seen)
-    return blob
+    return blob,image_platform(image)
 
-def offline(recipe,files):
+def offline(recipe,files,arch):
     # Emit a closed grammar instead of passing through unparsed Dockerfile
     # syntax. No directives, continuation, substitution, implicit frontend,
     # RUN flags, inherited triggers or user-controlled ADD are possible.
@@ -104,9 +111,9 @@ def offline(recipe,files):
         if ref not in sources:
             require(len(sources)<8)
             name='.cp-layer-'+ref[7:]+'.tar'
-            files[name]=local_image(ref)
+            files[name],platform=local_image(ref)
             require(sum(map(len,files.values()))<=64*1024**2)
-            sources[ref]=name
+            sources[ref]=(name,platform)
         return sources[ref]
     main=[]
     for raw in recipe.decode('ascii').split('\n'):
@@ -119,12 +126,17 @@ def offline(recipe,files):
         if not main:
             require(op=='FROM')
             main.append('FROM scratch')
-            if args!='scratch': main.append('ADD '+dependency(args)+' /')
+            target=image_platform(dict(Os='linux',Architecture=arch))
+            if args!='scratch':
+                name,platform=dependency(args)
+                require(platform.split('/')[:2]==target.split('/'))
+                target=platform
+                main.append('ADD '+name+' /')
         elif op=='COPY':
             fields=args.split()
             flag=''
             if fields and fields[0].startswith('--from='):
-                name=dependency(fields.pop(0)[7:])
+                name,_=dependency(fields.pop(0)[7:])
                 if name not in stages: stages.append(name)
                 flag='--from='+str(stages.index(name))+' '
             require(len(fields)==2)
@@ -148,11 +160,11 @@ def offline(recipe,files):
     require(main)
     # Keep approval sensitive to the exact original bytes as well as the
     # generated recipe and every verified local dependency.
-    lines=['# source '+hashlib.sha256(recipe).hexdigest()]
+    lines=['# source '+hashlib.sha256(recipe).hexdigest()+' target '+target]
     for name in stages: lines.extend(['FROM scratch','ADD '+name+' /'])
-    return ('\n'.join(lines+main)+'\n').encode()
+    return ('\n'.join(lines+main)+'\n').encode(),target
 
-def snapshot(spec):
+def snapshot(spec,arch):
     # Descriptor-relative traversal, including every ancestor of the grant.
     # O_PATH permits classifying special files without opening them for I/O.
     root=os.open('/',os.O_PATH|os.O_DIRECTORY)
@@ -206,7 +218,7 @@ def snapshot(spec):
                             if path==spec['dockerfile']:
                                 recipe=stream.read(item.size)
                                 require(len(recipe)==item.size)
-                                continue
+                                stream.seek(0)
                             archive.addfile(item,stream)
                 finally:
                     os.close(fd)
@@ -214,12 +226,13 @@ def snapshot(spec):
             visit(root,'')
             require(recipe is not None)
             files={}
-            files[spec['dockerfile']]=offline(recipe,files)
+            # Preserve the source file for COPY. This prefix is reserved on input.
+            files['.cp-layer-recipe'],target=offline(recipe,files,arch)
             for name,content in files.items():
                 item=tarfile.TarInfo(name)
                 item.size=len(content)
                 archive.addfile(item,io.BytesIO(content))
-        return sink.getvalue()
+        return sink.getvalue(),target
     finally:
         os.close(root)
 `;
@@ -237,7 +250,7 @@ def build():
     commit=version['GitCommit']
     require(engine['version']==version['Version']=='29.10.1' and valid(commit) and len(commit)>=7)
     require('54cd494d0b39abfc7a958fcc876f706271f8b909'.startswith(commit))
-    archive=snapshot(spec)
+    archive,target=snapshot(spec,version['Arch'])
     digest='sha256:'+hashlib.sha256(archive).hexdigest()
     with connected() as client,client.makefile('rb') as stream:
         client.sendall(b'GET /_ping HTTP/1.1\r\nHost: localhost\r\n\r\n')
@@ -245,7 +258,7 @@ def build():
     if action=='build-preview':
         return dict(daemonId=engine['id'],version=engine['version'],digest=digest)
     require(spec['digest']==digest and spec['version']==engine['version'])
-    path=b'/v1.47/build?version=2&networkmode=none&nocache=1&dockerfile='+quote(spec['dockerfile'],safe='').encode()
+    path=b'/v1.47/build?version=2&networkmode=none&nocache=1&dockerfile=.cp-layer-recipe&platform='+quote(target,safe='').encode()
     with connected() as client,client.makefile('rb') as stream:
         dispatched=True
         client.sendall(b'POST '+path+b' HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/x-tar\r\nContent-Length: '+str(len(archive)).encode()+b'\r\n\r\n')
@@ -258,7 +271,7 @@ def build():
     if ident is None:
         return 'failed'
     image=read_engine(b'/v1.47/images/'+ident.encode()+b'/json')
-    require(image['Id']==ident)
+    require(image['Id']==ident and image_platform(image)==target)
     config=image['Config']
     labels=strings(config.get('Labels') or {})
     if config.get('Volumes') or 'devcontainer.metadata' in labels or any(k.startswith(label) for k in labels):
