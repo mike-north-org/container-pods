@@ -141,7 +141,7 @@ it
         anchor,
         `${anchor}
     import io
-    stream = io.BytesIO(b${JSON.stringify(wire)})
+    __hit__(); stream = io.BytesIO(b${JSON.stringify(wire)})
     client = type('Sink',(),{'sendall':lambda self,data:None})()`,
       );
       const error = await dockerAdmission({ ...config, exec })(name, run, argv).catch(
@@ -167,7 +167,7 @@ it
       // The final read must follow the event even if the attachment closed first.
       const exec = instrument(
         '    return details',
-        `    if ended_for_test() and not os.path.exists('${dir}/die'):
+        `    if (__hit__() or ended_for_test()) and not os.path.exists('${dir}/die'):
         raise ValueError()
     return details`,
       );
@@ -189,7 +189,7 @@ def inspect_exec(`,
               )
               .replace(
                 '            return found',
-                `            open('${dir}/die','w').close()
+                `            __hit__(); open('${dir}/die','w').close()
             return found`,
               ),
           ),
@@ -200,14 +200,14 @@ def inspect_exec(`,
       return;
     }
     if (scenario === 'other build') {
-      const exec = instrument("commit = version['GitCommit']", "commit = '0000000'");
+      const exec = instrument("commit = version['GitCommit']", "__hit__(); commit = '0000000'");
       await expect(dockerAdmission({ ...config, exec })(name, run, argv)).rejects.toMatchObject({
         outcome: 'indeterminate',
       });
       return;
     }
     if (scenario === 'fallback') {
-      const exec = instrument('            return found', '            return 127');
+      const exec = instrument('            return found', '            __hit__(); return 127');
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 126']),
       ).rejects.toMatchObject({ outcome: 'indeterminate' });
@@ -224,7 +224,7 @@ def inspect_exec(`,
     if (scenario === 'terminal registration') {
       const exec = instrument(
         '    process = registration',
-        `    registration['ExitCode']=0
+        `    __hit__(); registration['ExitCode']=0
     open('${dir}/registration','w').write(exec_id)
     process = registration`,
       );
@@ -267,7 +267,7 @@ def inspect_exec(`,
     if (scenario === 'mode mismatch') {
       const exec = instrument(
         attach,
-        `    request['tty']=True\n    open('${dir}/mode','w').write('changed')\n${attach}`,
+        `    __hit__(); request['tty']=True\n    open('${dir}/mode','w').write('changed')\n${attach}`,
       );
       // The router has upgraded in multiplexed mode. Empty output alone
       // would be valid in either mode.
@@ -282,7 +282,7 @@ def inspect_exec(`,
       // event and positive PID are both real and agree on the guest status.
       const exec = instrument(
         "    diagnostic = b'exec attach failed'",
-        `    outputs[0].extend(b'exec attach failed: fault\\r\\n')
+        `    __hit__(); outputs[0].extend(b'exec attach failed: fault\\r\\n')
     diagnostic = b'exec attach failed'`,
       );
       expect(
@@ -325,13 +325,13 @@ def inspect_exec(`,
         '        subscription.settimeout',
         `        while inspect_exec(exec_id,ident)['ExitCode'] is None:
             time.sleep(0.01)
-        ${open}
+        __hit__(); ${open}
         subscription.settimeout`,
       );
       const exec: Exec = (req) =>
         delayed({
           ...req,
-          args: inject(req, 'defer subscription', (arg) => arg.replace(open, 'pass')),
+          args: inject(req, 'defer subscription', (arg) => arg.replace(open, '__hit__()')),
         });
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 7']),
@@ -339,7 +339,7 @@ def inspect_exec(`,
       return;
     }
     if (scenario === 'missing event') {
-      const exec = instrument("['exec_die','exec_detach']", "['exec_detach']");
+      const exec = instrument("['exec_die','exec_detach']", "(__hit__() or ['exec_detach'])");
       await expect(
         dockerAdmission({ ...config, exec })(name, run, ['sh', '-c', 'exit 7']),
       ).rejects.toMatchObject({ outcome: 'indeterminate', quiescent: false, instanceId: id });
@@ -351,7 +351,7 @@ def inspect_exec(`,
       const exec = instrument(
         '            live = pid',
         `            live = pid
-            client.shutdown(socket.SHUT_RD)
+            __hit__(); client.shutdown(socket.SHUT_RD)
             open('${dir}/pid','w').write(exec_id)`,
       );
       const failure = expect(
@@ -364,10 +364,10 @@ def inspect_exec(`,
       return;
     }
     if (scenario === 'replacement') {
-      const anchor = '        with locked(name):';
+      const anchor = '        with locked(name):\n            current =';
       const exec = instrument(
         anchor,
-        `        open('${dir}/ready','w').write('ready')
+        `        __hit__(); open('${dir}/ready','w').write('ready')
         while not os.path.exists('${dir}/go'): time.sleep(0.01)
 ` + anchor,
       );
@@ -394,7 +394,7 @@ def inspect_exec(`,
           `
     open('${dir}/one','w').write(exec_id)
     other=dict(body,Cmd=['/fixture','delayed'])
-    exec_id=read_engine(b'/v1.47/containers/'+ident.encode()+b'/exec',b'POST',json.dumps(other).encode(),201)['Id']
+    __hit__(); exec_id=read_engine(b'/v1.47/containers/'+ident.encode()+b'/exec',b'POST',json.dumps(other).encode(),201)['Id']
     open('${dir}/two','w').write(exec_id)`,
       );
       await expect(dockerAdmission({ ...config, exec })(name, run, argv)).rejects.toMatchObject({
@@ -433,7 +433,7 @@ def inspect_exec(`,
       const anchor = '    body = dict(Cmd=';
       const exec = instrument(
         anchor,
-        "    open('" +
+        "    __hit__(); open('" +
           dir +
           "/ready','w').write('ready')\n    while not os.path.exists('" +
           dir +
@@ -447,7 +447,7 @@ def inspect_exec(`,
           args: inject(req, 'registration body', (a) =>
             a.replace(
               '        error = HttpError(code)',
-              `        open('${dir}/body','wb').write(body)
+              `        __hit__(); open('${dir}/body','wb').write(body)
         error = HttpError(code)`,
             ),
           ),
@@ -471,7 +471,7 @@ def inspect_exec(`,
       }
       return;
     }
-    const record = "open('" + dir + "/registered','w').write(exec_id)";
+    const record = "__hit__(); open('" + dir + "/registered','w').write(exec_id)";
     const anchor =
       scenario === 'unresolved'
         ? attach
@@ -498,7 +498,7 @@ def inspect_exec(`,
           ? (req) =>
               (exited = instrument(
                 "pid = details['Pid']",
-                "pid = 0\n        if details['Running'] and details['Pid']>0:\n            open('" +
+                "__hit__(); pid = 0\n        if details['Running'] and details['Pid']>0:\n            open('" +
                   dir +
                   "/live','w').write(exec_id)",
               )({ ...req, signal: undefined }))
@@ -517,12 +517,7 @@ def inspect_exec(`,
               exec({
                 ...req,
                 args: inject(req, 'truncate start', (a) =>
-                  a
-                    .replace(
-                      "    client.sendall(b'POST /v1.47/exec/",
-                      "    # Truncate the payload after computing its length.\n    client.sendall(b'POST /v1.47/exec/",
-                    )
-                    .replace('+body)', '+body[:-1])'),
+                  a.replace('+body)', '+(__hit__() or body[:-1]))'),
                 ),
               })
           : exec,
@@ -579,7 +574,7 @@ def inspect_exec(`,
         ...config,
         exec: instrument(
           'fcntl.flock(fd',
-          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                open('" +
+          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                __hit__(); open('" +
             dir +
             "/queued','w').write('blocked')\n            else:\n                raise ValueError()\n            fcntl.flock(fd",
         ),

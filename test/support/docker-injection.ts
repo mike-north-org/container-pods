@@ -6,23 +6,50 @@ import { join } from 'node:path';
 import { afterEach } from 'vitest';
 import type { ExecRequest } from '../../src/exec.js';
 
-/** Instrument the first changed statement, including faults that terminate via os._exit. */
+/** Each edit identifies its target by the literal anchor or capture pattern. */
+export interface Rewrite {
+  /** All edits are mandatory, including setup edits in a composite injection. */
+  replace(
+    anchor: string | RegExp,
+    replacement: string | ((match: string, capture: string) => string),
+  ): Rewrite;
+}
+
+/** The fault selects its execution point explicitly with __hit__(), including
+ * expression edits and branches that terminate the helper without a receipt. */
 export function checkedSource(
   python: string,
   name: string,
   source: string,
-  change: (source: string) => string,
+  change: (source: Rewrite) => Rewrite,
   marker: string,
 ) {
-  const modified = change(source);
-  const before = source.split('\n'),
-    after = modified.split('\n');
-  const line = after.findIndex((text, i) => text !== before[i]);
-  const statement = after[line];
-  if (!statement) throw Error(name + ': missing injection anchor');
-  const indent = statement.slice(0, statement.length - statement.trimStart().length);
-  after.splice(line, 0, indent + 'open(' + JSON.stringify(marker) + ',"ab").close()');
-  const result = after.join('\n');
+  let result = source;
+  const edits: Rewrite = {
+    replace(anchor, replacement) {
+      const matches =
+        typeof anchor === 'string'
+          ? result.split(anchor).length - 1
+          : [...result.matchAll(new RegExp(anchor, 'g'))].length;
+      if (matches !== 1)
+        throw Error(
+          name +
+            ' replacement ' +
+            JSON.stringify(String(anchor)) +
+            ' must match exactly once, got ' +
+            String(matches),
+        );
+      result =
+        typeof replacement === 'string'
+          ? result.replace(anchor, () => replacement)
+          : result.replace(anchor, replacement);
+      return edits;
+    },
+  };
+  change(edits);
+  if (result.split('__hit__()').length !== 2)
+    throw Error(name + ': expected one explicit fault marker');
+  result = result.replace('__hit__()', () => 'open(' + JSON.stringify(marker) + ',"ab").close()');
   const compiled = spawnSync(
     python,
     ['-I', '-S', '-B', '-c', 'import sys; compile(sys.stdin.buffer.read(), "<injection>", "exec")'],
@@ -32,8 +59,7 @@ export function checkedSource(
   return result;
 }
 
-// An operation can dispatch several helpers. Its injection must run at least
-// once, even if an earlier dispatch only performs an image or identity lookup.
+// Each dispatch must produce its own evidence, even for repeated fault names.
 const markers = new Map<string, string>();
 const failures: unknown[] = [];
 let directory: string | undefined;
@@ -51,19 +77,28 @@ afterEach(() => {
 });
 
 /** Apply only to Python source, never flags, timeout arguments or caller data. */
-export function inject(request: ExecRequest, name: string, change: (source: string) => string) {
+export function inject(request: ExecRequest, name: string, change: (source: Rewrite) => Rewrite) {
   try {
     const args = [...(request.args ?? [])];
     const index = args.indexOf('-c') + 1;
     const source = args[index];
     if (!index || !source) throw Error(name + ': missing Python source');
     directory ??= mkdtempSync(join(tmpdir(), 'pod-injection-'));
-    const path = markers.get(name) ?? join(directory, String(markers.size));
-    markers.set(name, path);
+    const path = join(directory, String(markers.size));
+    markers.set(name + ' #' + String(markers.size + 1), path);
     args[index] = checkedSource(request.command, name, source, change, path);
     return args;
   } catch (error) {
     failures.push(error);
     throw error;
   }
+}
+
+/** Select only the dispatch that can execute the fault, excluding unrelated preflight reads. */
+export function frameOf(req: ExecRequest) {
+  return JSON.parse(
+    Buffer.from(req.stdin ?? '')
+      .subarray(4)
+      .toString(),
+  ) as { action: string; name: string };
 }

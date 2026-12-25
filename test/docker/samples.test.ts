@@ -108,10 +108,13 @@ it
                 .replace(
                   '        require(not writing)\n        yield True',
                   scenario === 'overlap'
-                    ? '        require(not writing)\n        os.close(os.open(path,os.O_CREAT|os.O_WRONLY,0o600,dir_fd=directory))\n        yield True'
+                    ? '        require(not writing)\n        __hit__(); os.close(os.open(path,os.O_CREAT|os.O_WRONLY,0o600,dir_fd=directory))\n        yield True'
                     : '        require(not writing)\n        yield True',
                 )
-                .replace('            verify_peer(client)', '            pass')
+                .replace(
+                  '            verify_peer(client)',
+                  scenario === 'overlap' ? '            pass' : '            __hit__()',
+                )
                 .replace('def member(pid,ident):', 'def member(pid,ident):\n    return True'),
             ),
           }),

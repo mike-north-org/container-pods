@@ -340,7 +340,10 @@ it.skipIf(process.platform !== 'linux')(
           input.exec({
             ...req,
             args: inject(req, path, (arg) =>
-              arg.replace('/sys/fs/cgroup/cgroup.controllers', path),
+              arg.replace(
+                "'/sys/fs/cgroup/cgroup.controllers'",
+                '(__hit__() or ' + JSON.stringify(path) + ')',
+              ),
             ),
           }),
       });

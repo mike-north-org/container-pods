@@ -139,11 +139,14 @@ it
           ...req,
           args: inject(req, scenario, (a) =>
             a
-              .replace('            verify_peer(client)', '            pass')
+              .replace(
+                '            verify_peer(client)',
+                scenario === 'verified before pause' ? '            pass' : '            __hit__()',
+              )
               .replace(
                 'signal.setitimer(signal.ITIMER_REAL,0)',
                 scenario === 'verified before pause'
-                  ? 'time.sleep(1.5); signal.setitimer(signal.ITIMER_REAL,0)'
+                  ? '__hit__(); time.sleep(1.5); signal.setitimer(signal.ITIMER_REAL,0)'
                   : 'signal.setitimer(signal.ITIMER_REAL,0)',
               ),
           ),

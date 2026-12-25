@@ -3,7 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @see https://man7.org/linux/man-pages/man2/flock.2.html
  */
-import { inject } from '../support/docker-injection.js';
+import { inject, frameOf } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import {
   stat,
@@ -26,10 +26,12 @@ import {
 } from '../../src/docker/scope.js';
 
 /** Inject barriers only into the hosted test executor. */
-function instrument(from: string, to: string): Exec {
+function instrument(from: string, to: string, creationRead = false): Exec {
   const local = createLocalExec();
   return (request) =>
-    local({ ...request, args: inject(request, from, (arg) => arg.replace(from, to)) });
+    (frameOf(request).action === 'creation') !== creationRead
+      ? local(request)
+      : local({ ...request, args: inject(request, from, (arg) => arg.replace(from, to)) });
 }
 async function wait(path: string) {
   for (let i = 0; i < 300; i++) {
@@ -113,13 +115,13 @@ it.skipIf(process.platform !== 'linux')(
         ...config,
         exec: instrument(
           'for row in summaries(filters):',
-          "for row in [dict(r,Names=['/alias']) for r in summaries(filters)]:",
+          "__hit__()\n        for row in [dict(r,Names=['/alias']) for r in summaries(filters)]:",
         ),
       });
       expect(await aliases.list()).toHaveLength(2);
       const unknown = dockerScope({
         ...config,
-        exec: instrument("status = state['Status']", "status = 'future'"),
+        exec: instrument("status = state['Status']", "__hit__(); status = 'future'"),
       });
       expect((await unknown.get(name))?.status).toBe('other');
       await expect(unknown.pendingOperations(name)).rejects.toThrow();
@@ -162,7 +164,7 @@ it.skipIf(process.platform !== 'linux')(
       ).rejects.toBeInstanceOf(DockerUnsupportedError);
       expect(await readdir(other)).toEqual([]);
       const pause = (tag: string) =>
-        "open('" +
+        "__hit__(); open('" +
         other +
         '/' +
         tag +
@@ -171,7 +173,10 @@ it.skipIf(process.platform !== 'linux')(
         "/go'): time.sleep(0.01)\n        ";
       const reader = dockerScope({
         ...config,
-        exec: instrument('require(not writing)', pause('reader') + 'require(not writing)'),
+        exec: instrument(
+          'require(not writing)\n        yield True',
+          pause('reader') + 'require(not writing)\n        yield True',
+        ),
       });
       const pending = reader.pendingOperations(name);
       await wait(other + '/reader');
@@ -189,11 +194,13 @@ it.skipIf(process.platform !== 'linux')(
       );
       const second = dockerScope({
         ...config,
+        // The baseline read is the first lock acquisition of a metadata update.
         exec: instrument(
           'fcntl.flock(fd',
-          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                open('" +
+          "try:\n                fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)\n            except BlockingIOError:\n                __hit__(); open('" +
             other +
             "/second','w').close()\n            else:\n                require(writing)\n            fcntl.flock(fd",
+          true,
         ),
       }).setMetadata(name, { two: '2' });
       await wait(other + '/second');
@@ -210,7 +217,7 @@ it.skipIf(process.platform !== 'linux')(
       for (const point of ['os.replace(temp', 'temp = None']) {
         const broken = dockerScope({
           ...config,
-          exec: instrument(point, 'os.kill(os.getpid(),9); ' + point),
+          exec: instrument(point, '__hit__(); os.kill(os.getpid(),9); ' + point),
         });
         await expect(broken.setMetadata(name, { lost: 'yes' })).rejects.toBeInstanceOf(
           DockerIndeterminateError,

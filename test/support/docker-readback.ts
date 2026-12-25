@@ -1,3 +1,4 @@
+import type { Rewrite } from './docker-injection.js';
 /** Contradict individual fields only after successful template publication. */
 export const readbackFaults = {
   cgroup: "item['HostConfig']['CgroupnsMode']='host'",
@@ -8,5 +9,6 @@ export const readbackFaults = {
 /** Keep line boundaries structural so Python receives a new statement. */
 export function readbackChange(statement: string) {
   const anchor = '        verify_template(item,body,plan)';
-  return (source: string) => source.replace(anchor, ['        ' + statement, anchor].join('\n'));
+  return (source: Rewrite) =>
+    source.replace(anchor, ['        __hit__(); ' + statement, anchor].join('\n'));
 }

@@ -4,7 +4,7 @@
  * @see https://containers.dev/implementors/json_reference/
  */
 import { readbackChange, readbackFaults } from '../support/docker-readback.js';
-import { inject } from '../support/docker-injection.js';
+import { inject, frameOf } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, rename, mkdir, writeFile } from 'node:fs/promises';
 import { it, expect } from 'vitest';
@@ -58,14 +58,14 @@ it.skipIf(process.platform !== 'linux')(
             .toString(),
         ) as { action: string };
         events.push(frame.action);
-        const anchor = '        dispatched = True';
+        const anchor = '    global dispatched';
         return exec({
           ...req,
           args: inject(req, 'request trace', (arg) =>
             arg.replace(
               anchor,
               anchor +
-                '\n        with open(' +
+                '\n    __hit__()\n    if method!=b"GET":\n        with open(' +
                 JSON.stringify(trace) +
                 ',"a") as out: print(json.dumps([method.decode(),path.decode(),json.loads(payload) if payload else None]),file=out)',
             ),
@@ -164,7 +164,7 @@ it.skipIf(process.platform !== 'linux')(
               args: inject(req, mode, (arg) =>
                 arg.replace(
                   '            parent,base=os.path.split(name)',
-                  `            if name=='${mode === 'directory whiteout' ? '/data' : '/fixture'}': ${edit}
+                  `            if name=='${mode === 'directory whiteout' ? '/data' : '/fixture'}': __hit__(); ${edit}
             parent,base=os.path.split(name)`,
                 ),
               ),
@@ -179,17 +179,15 @@ it.skipIf(process.platform !== 'linux')(
         exec: (req) =>
           config.exec({
             ...req,
-            args: Buffer.from(req.stdin ?? '')
-              .subarray(4)
-              .toString()
-              .includes('"action":"lifecycle"')
-              ? inject(req, 'locked archive refusal', (arg) =>
-                  arg.replace(
-                    "    data=read_engine(b'/v1.47/images/",
-                    "    raise ValueError()\n    data=read_engine(b'/v1.47/images/",
-                  ),
-                )
-              : req.args,
+            args:
+              frameOf(req).action === 'lifecycle'
+                ? inject(req, 'locked archive refusal', (arg) =>
+                    arg.replace(
+                      "    data=read_engine(b'/v1.47/images/",
+                      "    __hit__(); raise ValueError()\n    data=read_engine(b'/v1.47/images/",
+                    ),
+                  )
+                : req.args,
           }),
       });
       await expect(second.createTemplate(parsed.value, name)).rejects.toMatchObject({
@@ -203,14 +201,15 @@ it.skipIf(process.platform !== 'linux')(
           exec: (req) =>
             config.exec({
               ...req,
-              args: !req.args?.some((a) => a.includes('def bind_identity('))
-                ? req.args
-                : inject(req, 'different root', (arg) =>
-                    arg.replace(
-                      "os.open('root',directory_flags",
-                      "os.open('root/run',directory_flags",
+              args:
+                frameOf(req).action === 'identity'
+                  ? req.args
+                  : inject(req, 'different root', (arg) =>
+                      arg.replace(
+                        "os.open('root',directory_flags",
+                        "__hit__() or os.open('root/run',directory_flags",
+                      ),
                     ),
-                  ),
             }),
         });
       }
@@ -306,14 +305,15 @@ it.skipIf(process.platform !== 'linux')(
         exec: (req) =>
           config.exec({
             ...req,
-            args: !req.args?.some((a) => a.includes('def bind_identity('))
-              ? req.args
-              : inject(req, 'destination alias', (arg) =>
-                  arg.replace(
-                    'verify_directories(snapshot,targets)',
-                    "verify_directories(snapshot,['/alias'])",
+            args:
+              frameOf(req).action === 'identity'
+                ? req.args
+                : inject(req, 'destination alias', (arg) =>
+                    arg.replace(
+                      'verify_directories(snapshot,targets)',
+                      "__hit__(); verify_directories(snapshot,['/alias'])",
+                    ),
                   ),
-                ),
           }),
       });
       await expect(changed.start(name)).rejects.toMatchObject({ outcome: 'not-applied' });
@@ -323,7 +323,13 @@ it.skipIf(process.platform !== 'linux')(
         const altered = createDockerDriver({
           ...config,
           exec: (req) =>
-            exec({ ...req, args: inject(req, nameOfFault, readbackChange(statement)) }),
+            exec({
+              ...req,
+              args:
+                frameOf(req).action === 'lifecycle'
+                  ? inject(req, nameOfFault, readbackChange(statement))
+                  : req.args,
+            }),
         });
         await expect(
           altered.createTemplate(parsed.value, name, { metadata: { token: 'recover' } }),
