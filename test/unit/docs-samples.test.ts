@@ -200,6 +200,8 @@ describe('documentation sample checks', () => {
     expect(readme).toContain('`latest/stable`');
     expect(readme).toContain('`6.10-rc1`');
     const changes = readFileSync('CHANGELOG.md', 'utf8');
+    const release = changes.split('## 0.1.0\n')[1]?.split('\n## ')[0] ?? '';
+    expect(release.match(/Docker/g)).toHaveLength(1);
     expect(changes).toContain('Bootstrap local LXD');
     expect(changes).toContain('converge supported templates');
     expect(changes).toContain('interactive terminal');

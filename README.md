@@ -153,6 +153,7 @@ contain submitted configuration.
 ## Reference
 
 See [LXD](docs/lxd-driver.md), [bare drivers](docs/bare-drivers.md),
+[Docker Engine beta](docs/docker-driver.md),
 [templates](docs/templates.md), [settings](docs/settings.md),
 [readers](docs/readers.md), [process launcher](docs/process-launcher.md),
 [node runtime](docs/node-runtime.md), [conformance](docs/conformance.md), and
