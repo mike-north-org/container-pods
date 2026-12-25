@@ -140,6 +140,11 @@ jobs:
           python-version: ${{ matrix.python }}
       - run: npm ci
       - run: npm run build
+      - name: Install pinned hook reference
+        if: runner.os == 'Linux'
+        run: |
+          npm install --prefix "$RUNNER_TEMP/reference" @devcontainers/cli@0.93.0 node-pty@1.1.0
+          echo "$RUNNER_TEMP/reference/node_modules/.bin" >> "$GITHUB_PATH"
       - name: Start verified disposable Engine and check image store
         if: runner.os == 'Linux'
         env:
@@ -151,7 +156,7 @@ jobs:
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo env PATH="$PATH" GITHUB_ACTIONS=true DOCKER_TEST_PYTHON="$DOCKER_TEST_PYTHON" \
               DOCKER_TEST_SOCKET="$DOCKER_TEST_SOCKET" DOCKER_TEST_ID="$DOCKER_TEST_ID" \
-              DOCKER_TEST_IMAGE="$DOCKER_TEST_IMAGE" npm run test:docker
+              DOCKER_TEST_IMAGE="$DOCKER_TEST_IMAGE" NODE_PATH="$RUNNER_TEMP/reference/node_modules" DOCKER_HOOK_IMAGE="$DOCKER_HOOK_IMAGE" npm run test:docker
             # Test inherited placement separately so the main suite keeps its standard hierarchy.
             sudo sed -i 's/^{/{"cgroup-parent":"podtest.slice",/' /opt/pod-engine/daemon.json
             sudo systemctl restart pod-engine.service
