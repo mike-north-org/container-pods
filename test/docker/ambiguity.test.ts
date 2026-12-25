@@ -4,6 +4,7 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man2/rename.2.html
  */
+import { inject, type Rewrite } from '../support/docker-injection.js';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync, readdirSync, mkdtempSync, rmSync, writeFileSync, existsSync } from 'node:fs';
@@ -79,7 +80,7 @@ function fixture() {
     // Audit even same-value writes and compensating changes. Trace each
     // helper independently so missing instrumentation cannot pass silently.
     const trace: Exec = async (request) => {
-      const args = request.args?.map((source) =>
+      const args = inject(request, 'observation audit', (source) =>
         source
           .replace(
             'def exchange(',
@@ -88,7 +89,7 @@ function fixture() {
         os.write(2,b'W' if args[2] & (os.O_WRONLY|os.O_RDWR|os.O_CREAT|os.O_TRUNC) else b'R')
     if event in ('os.rename','os.remove','os.mkdir','os.rmdir','os.chmod','os.truncate','os.link','os.symlink'):
         os.write(2,b'W')
-sys.addaudithook(audit)
+__hit__(); sys.addaudithook(audit)
 def exchange(`,
           )
           .replace(
@@ -139,7 +140,7 @@ def exchange(`,
 }
 
 /** Verify fault delivery outside the call, since the driver can absorb executor errors. */
-function interrupt(target: string, transform: (source: string) => string) {
+function interrupt(target: string, transform: (source: Rewrite) => Rewrite) {
   const traces: string[] = [];
   const exec: Exec = async (request) => {
     const frame = JSON.parse(
@@ -149,7 +150,7 @@ function interrupt(target: string, transform: (source: string) => string) {
     ) as { action: string; verb?: string };
     if ((frame.action === 'lifecycle' ? frame.verb : frame.action) !== target)
       return local(request);
-    const args = request.args?.map(transform);
+    const args = inject(request, target, transform);
     const result = await local({ ...request, args });
     traces.push(result.stderr);
     return result;
@@ -164,12 +165,12 @@ function interrupt(target: string, transform: (source: string) => string) {
 // Lose a successful response before the caller of exchange can use it.
 const responseLine =
   "        return response(stream,path.startswith(b'/v1.47/containers/json?'),expected)";
-function lose(source: string) {
+function lose(source: Rewrite) {
   return source.replace(
     responseLine,
     `${responseLine.replace('return ', 'value = ')}
         if method!=b'GET':
-            os.write(2,b'fault')
+            __hit__(); os.write(2,b'fault')
             raise ConnectionResetError()
         return value`,
   );
@@ -177,14 +178,14 @@ function lose(source: string) {
 
 // Keep the final request byte in a separate transport process. It owns
 // only the connected socket, so helper death releases every library lock.
-function delayed(source: string, dir: string) {
+function delayed(source: Rewrite, dir: string) {
   return source.replace(
     / {4}client\.sendall\((method\+[^\n]+)\)/,
     (_, wire: string) => `    wire = ${wire}
     if method!=b'GET':
         client.sendall(wire[:-1])
         if os.fork():
-            os.write(2,b'fault')
+            __hit__(); os.write(2,b'fault')
             os._exit(93)
         os.dup2(client.fileno(),3)
         os.closerange(4,1048576)
@@ -261,7 +262,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
               target === 'metadata' ? '        os.replace(temp,path' : '        dispatched = True';
             return source.replace(
               anchor,
-              "        os.write(2,b'fault')\n        os._exit(93)\n" + anchor,
+              "        __hit__(); os.write(2,b'fault')\n        os._exit(93)\n" + anchor,
             );
           }
         : point === 'delayed'
@@ -274,7 +275,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
                   anchor,
                   `${anchor}
     if dispatched and method==b'GET':
-        os.write(2,b'fault')
+        __hit__(); os.write(2,b'fault')
         raise OSError()`,
                 );
               }
@@ -282,7 +283,7 @@ it.skipIf(process.platform !== 'linux').each(matrix)(
               ? (source) =>
                   source.replace(
                     '        temp = None',
-                    "        os.write(2,b'fault')\n        os._exit(93)",
+                    "        __hit__(); os.write(2,b'fault')\n        os._exit(93)",
                   )
               : lose,
     );
@@ -427,7 +428,7 @@ it
               after,
               `    if method==b'POST':
         client.shutdown(socket.SHUT_WR)
-        os.write(2,b'fault')
+        __hit__(); os.write(2,b'fault')
         raise ConnectionResetError()
 ${after}`,
             );
@@ -438,7 +439,7 @@ ${after}`,
             `    if method==b'POST':
         with open('${leaf}memory.swap.max','w') as control:
             control.write('${String(80 * mib)}')
-        os.write(2,b'fault')
+        __hit__(); os.write(2,b'fault')
         raise OSError()
 ${send}`,
           );
@@ -447,7 +448,7 @@ ${send}`,
             "        ack = response['Warnings']",
             `        with open('${leaf}memory.max','w') as control:
             control.write('${String(64 * mib)}')
-        os.write(2,b'fault')
+        __hit__(); os.write(2,b'fault')
         raise OSError()
         ack = response['Warnings']`,
           );

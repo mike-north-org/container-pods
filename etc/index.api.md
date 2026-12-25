@@ -341,6 +341,10 @@ export interface DockerCreateOptions extends PodIdentityOptions {
 export interface DockerDriver extends PodDriver {
     apply(name: string, request: ParsedApplyRequest, options?: PodIdentityOptions): Promise<ParsedApplyResult>;
     create(image: string, name: string, options?: DockerCreateOptions): Promise<void>;
+    createTemplate(plan: DockerTemplatePlan, name: string, options?: DockerCreateOptions): Promise<{
+        readonly instanceId: string;
+        readonly settings: ParsedApplyResult;
+    }>;
     exec(name: string, argv: readonly string[], settings?: DockerExecOptions): Promise<DockerExecResult>;
     forceRemove(name: string, options?: DockerForceOptions): Promise<void>;
     forceStop(name: string, options?: DockerForceOptions): Promise<void>;
@@ -361,6 +365,7 @@ export interface DockerDriverOptions extends DockerInspectionOptions {
         exclusive: boolean;
         quiescent: boolean;
     };
+    authorizeBinds?: (name: string) => readonly TemplateMount[];
     canStart: (name: string) => boolean | Promise<boolean>;
     canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
     cgroupParent?: 'system.slice';

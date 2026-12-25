@@ -3,6 +3,7 @@
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  * @see https://docs.python.org/3/library/signal.html#signal.setitimer
  */
+import { inject } from '../support/docker-injection.js';
 import { createServer } from 'node:net';
 import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { expect, it } from 'vitest';
@@ -136,17 +137,19 @@ it
       exec: async (req) => {
         const result = await local({
           ...req,
-          args:
-            req.args?.map((a) =>
-              a
-                .replace('            verify_peer(client)', '            pass')
-                .replace(
-                  'signal.setitimer(signal.ITIMER_REAL,0)',
-                  scenario === 'verified before pause'
-                    ? 'time.sleep(1.5); signal.setitimer(signal.ITIMER_REAL,0)'
-                    : 'signal.setitimer(signal.ITIMER_REAL,0)',
-                ),
-            ) ?? [],
+          args: inject(req, scenario, (a) =>
+            a
+              .replace(
+                '            verify_peer(client)',
+                scenario === 'verified before pause' ? '            pass' : '            __hit__()',
+              )
+              .replace(
+                'signal.setitimer(signal.ITIMER_REAL,0)',
+                scenario === 'verified before pause'
+                  ? '__hit__(); time.sleep(1.5); signal.setitimer(signal.ITIMER_REAL,0)'
+                  : 'signal.setitimer(signal.ITIMER_REAL,0)',
+              ),
+          ),
         });
         receipt = JSON.parse(
           Buffer.from(result.stdoutBytes ?? [])

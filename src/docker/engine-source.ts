@@ -69,9 +69,11 @@ class HttpError(Exception):
     """Status drives classification. Only the JSON message may accompany it."""
     message = None
 
-def response(stream, array=False, expected=200, reuse=False, streaming=None):
+def response(stream, array=False, expected=200, reuse=False, streaming=None, archive=False):
     closing = False
     remaining = LIMIT
+    if archive:
+        remaining *= 16
     def line():
         nonlocal remaining
         if not remaining: raise ResponseLimit()
@@ -160,6 +162,8 @@ def response(stream, array=False, expected=200, reuse=False, streaming=None):
             except (ValueError,RecursionError):
                 pass
         raise error
+    if archive:
+        return body
     require(headers.get(b'content-type',b'').split(b';')[0]==b'application/json')
     if reuse:
         return decode(body), closing
@@ -186,6 +190,8 @@ def exchange(client,stream,path,method=b'GET',payload=b'',expected=200):
     if path==b'/version':
         return response(stream,reuse=True)
     try:
+        if method==b'GET' and path.endswith((b'/get',b'/export')):
+            return response(stream,archive=True)
         return response(stream,path.startswith(b'/v1.47/containers/json?'),expected)
     except HttpError as error:
         global diagnostic
@@ -252,6 +258,7 @@ def inspect_engine():
         return dict(status='observed', id=info['ID'], version=version['Version'],
                     minimumApi=minimum, maximumApi=maximum, os=info['OSType'],
                     architecture=info['Architecture'], cgroupVersion=info.get('CgroupVersion'),
+                    **(dict(dataRoot=info.get("DockerRootDir")) if request["operation"]=="scope" else {}),
                     cgroupDriver=info.get('CgroupDriver'), runtime=info.get('DefaultRuntime'),
                     runcCommit=commit.get('ID') if commit else None,
                     securityOptions=info.get('SecurityOptions'), cpuShares=info.get('CPUShares'),

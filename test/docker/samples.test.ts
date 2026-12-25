@@ -4,6 +4,7 @@
  * @see https://man7.org/linux/man-pages/man2/pidfd_open.2.html
  * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/stats.go
  */
+import { inject } from '../support/docker-injection.js';
 import { spawn } from 'node:child_process';
 import { createServer } from 'node:net';
 import { mkdtemp, rm } from 'node:fs/promises';
@@ -102,15 +103,18 @@ it
         exec: (req) =>
           local({
             ...req,
-            args: req.args?.map((a) =>
+            args: inject(req, scenario, (a) =>
               a
                 .replace(
                   '        require(not writing)\n        yield True',
                   scenario === 'overlap'
-                    ? '        require(not writing)\n        os.close(os.open(path,os.O_CREAT|os.O_WRONLY,0o600,dir_fd=directory))\n        yield True'
+                    ? '        require(not writing)\n        __hit__(); os.close(os.open(path,os.O_CREAT|os.O_WRONLY,0o600,dir_fd=directory))\n        yield True'
                     : '        require(not writing)\n        yield True',
                 )
-                .replace('            verify_peer(client)', '            pass')
+                .replace(
+                  '            verify_peer(client)',
+                  scenario === 'overlap' ? '            pass' : '            __hit__()',
+                )
                 .replace('def member(pid,ident):', 'def member(pid,ident):\n    return True'),
             ),
           }),

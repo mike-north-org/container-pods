@@ -5,6 +5,7 @@
  * @see https://docs.docker.com/engine/containers/resource_constraints/
  * @see https://docs.docker.com/reference/api/engine/version/v1.47/
  */
+import { inject, frameOf } from '../support/docker-injection.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import { execFileSync } from 'node:child_process';
 import { readFile, mkdtemp, rm, writeFile, access } from 'node:fs/promises';
@@ -12,6 +13,7 @@ import { expect, it } from 'vitest';
 import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
 import { dockerObservations } from '../../src/docker/observations.js';
 import { dockerApply } from '../../src/docker/memory.js';
+import { parseDockerTemplate } from '../../src/docker/template.js';
 import { dockerLifecycle } from '../../src/docker/lifecycle.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
 import { PodReplacedError } from '../../src/pod-driver.js';
@@ -97,8 +99,8 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
     // peer verification, Engine write and all other independent evidence.
     function fault(anchor: string, replace: string): Exec {
       return (req) => {
-        const args = req.args?.map((a) => a.replace(anchor, replace)) ?? [];
-        if (!args.some((a) => a.includes(replace))) throw Error('Missing fault point');
+        const args = inject(req, anchor + replace, (a) => a.replace(anchor, replace));
+
         return exec({ ...req, args });
       };
     }
@@ -111,8 +113,11 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           // A write attempt must surface independently of the mapped outcome.
           const result = await run({
             ...req,
-            args: req.args?.map((a) =>
-              a.replace('        dispatched = True', '        os._exit(93)'),
+            args: inject(req, 'post guard', (a) =>
+              a.replace(
+                "    if method!=b'GET':\n        dispatched = True",
+                "    if (__hit__() or b'GET')!=method:\n        os._exit(93)",
+              ),
             ),
           });
           expect(result.exitCode).not.toBe(93);
@@ -150,7 +155,9 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
           ),
         );
       }
-      const parentIO = controllerFault("        if parent: raise OSError(5,'parent read')");
+      const parentIO = controllerFault(
+        "        if parent: __hit__(); raise OSError(5,'parent read')",
+      );
       const notApplied = { status: 'failed', error: 'Docker memory update not applied' };
       expect(await apply(32 * mib, parentIO)).toEqual(notApplied);
       // ENOENT after open loses mount evidence for an existing controller.
@@ -158,13 +165,14 @@ it.skipIf(process.platform !== 'linux').each([128 * mib, 64 * mib, 'unlimited' a
       const lostMount = fault(
         fdinfo,
         `    if os.readlink('/proc/self/fd/'+str(fd)).endswith('/memory.swap.max'):
-        raise FileNotFoundError()
+        __hit__(); raise FileNotFoundError()
 ${fdinfo}`,
       );
       expect(await apply(32 * mib, postGuard(lostMount))).toEqual(notApplied);
       const missingSwap = fault(
         controllerRead,
-        "        if key=='memory.swap.max': raise FileNotFoundError()\n" + controllerRead,
+        "        if key=='memory.swap.max': __hit__(); raise FileNotFoundError()\n" +
+          controllerRead,
       );
       expect((await apply(32 * mib, postGuard(missingSwap)))?.status).toBe('unsupported');
       const arch = "    page = os.sysconf('SC_PAGE_SIZE')";
@@ -173,7 +181,10 @@ ${fdinfo}`,
           await apply(
             32 * mib,
             postGuard(
-              fault(arch, arch + "\n    os.uname = lambda: type('Host',(),{'machine':'i686'})()"),
+              fault(
+                arch,
+                arch + "\n    __hit__(); os.uname = lambda: type('Host',(),{'machine':'i686'})()",
+              ),
             ),
           )
         )?.status,
@@ -187,7 +198,7 @@ ${fdinfo}`,
         // Check helper exits outside apply, which converts executor failures to outcomes.
         const exits: (number | null)[] = [];
         const noPost: Exec = async (req) => {
-          const result = await fault('        dispatched = True', '        os._exit(93)')(req);
+          const result = await postGuard(exec)(req);
           exits.push(result.exitCode);
           return result;
         };
@@ -204,9 +215,14 @@ ${fdinfo}`,
         const gate = "        if actual!=request['expected']:";
         const recorded = fault(
           gate,
-          gate + "\n            open('" + checks + "/log','a').write(action+'\\n')",
+          gate + "\n            __hit__(); open('" + checks + "/log','a').write(action+'\\n')",
         );
-        const guarded = { ...config, exec: postGuard(recorded) };
+        const guarded = {
+          ...config,
+          exec: postGuard((req) =>
+            frameOf(req).action === 'image-budget' ? exec(req) : recorded(req),
+          ),
+        };
         const d = dockerLifecycle(guarded);
         let attempts = 0;
         const set = dockerApply({
@@ -227,7 +243,10 @@ ${fdinfo}`,
           const replacement = (await driver.get(name))?.instanceId;
           expect(replacement).toBeTruthy();
           expect(replacement).not.toBe(expectedInstanceId);
+          const plan = parseDockerTemplate(JSON.stringify({ image }));
+          if (!plan.ok) throw Error(plan.error);
           const calls = {
+            createTemplate: () => d.createTemplate(plan.value, name, opt),
             create: () => d.create(image, name, opt),
             launch: () => d.launch(image, name, opt),
             get: () => d.get(name, opt),
@@ -313,7 +332,7 @@ ${fdinfo}`,
             original=os.pidfd_open
             opened=[]
             def zombie_handle(pid):
-                fd=original(child)
+                __hit__(); fd=original(child)
                 opened.append(fd)
                 return fd
             os.pidfd_open=zombie_handle
@@ -332,9 +351,7 @@ ${fdinfo}`,
           async function replay(index: number, restricted: boolean) {
             await writeFile(log, '');
             const entry = 'engine = inspect_engine()';
-            const trace = fault(
-              entry,
-              `reads=[]
+            const trace = `reads=[]
 def trace(frame,event,arg):
     if event!='call' or frame.f_globals is not globals(): return
     fn=frame.f_code.co_name
@@ -345,29 +362,33 @@ def trace(frame,event,arg):
     reads.append(fn)
     with open('${log}','a') as out: print(phase,fn,file=out)
     if len(reads)==${String(index)}:
+        ${index ? '__hit__()' : 'pass'}
         if fn=='read_at': raise ProcessLookupError()
         raise FileNotFoundError()
 sys.settrace(trace)
-${entry}`,
-            );
+${entry}`;
             // Raising from a trace function disables tracing, so count POSTs separately.
             const result = await apply(64 * mib, (req) =>
-              trace({
+              exec({
                 ...req,
-                args: req.args?.map((a) => {
-                  const counted = a.replace(
-                    '        dispatched = True',
-                    `        with open('${log}','a') as out: print('POST',file=out)
+                args: inject(
+                  req,
+                  'read boundary ' + String(index) + ' restricted=' + String(restricted),
+                  (a) => {
+                    const counted = a.replace(entry, trace).replace(
+                      '        dispatched = True',
+                      `        with open('${log}','a') as out: ${!index && !restricted ? '__hit__(); ' : ''}print('POST',file=out)
         dispatched = True`,
-                  );
-                  return restricted
-                    ? counted.replace(
-                        controllerRead,
-                        "        if key=='memory.swap.max': raise FileNotFoundError()\n" +
+                    );
+                    return restricted
+                      ? counted.replace(
                           controllerRead,
-                      )
-                    : counted;
-                }),
+                          `        if key=='memory.swap.max': ${index ? '' : '__hit__(); '}raise FileNotFoundError()\n` +
+                            controllerRead,
+                        )
+                      : counted;
+                  },
+                ),
               }),
             );
             return { result, rows: (await readFile(log, 'utf8')).trim().split('\n') };
@@ -397,13 +418,18 @@ ${entry}`,
           (
             await apply(
               64 * mib,
-              postGuard(fault(delegation, '            return None,None\n' + delegation)),
+              postGuard(
+                fault(delegation, '            __hit__(); return None,None\n' + delegation),
+              ),
             )
           )?.status,
         ).toBe('unsupported');
         // With both controls present only the failed final inspect prevents POST.
         const finalInspect = '        current = version(selected)';
-        const lateFailure = fault(finalInspect, "        raise OSError(5,'final inspect')");
+        const lateFailure = fault(
+          finalInspect,
+          "        __hit__(); raise OSError(5,'final inspect')",
+        );
         expect(await apply(48 * mib, postGuard(lateFailure))).toEqual(notApplied);
         // Even a validated parent restriction is provisional until full-ID
         // inspection succeeds. A 404 alone does not establish replacement.
@@ -413,17 +439,17 @@ ${entry}`,
             `        require(restriction is True)
         if ${confirmed ? 'True' : 'False'}:
             globals()['inventory']=lambda name: {}
-        raise HttpError(404)`,
+        __hit__(); raise HttpError(404)`,
           );
           const result = await apply(
             48 * mib,
             postGuard((req) =>
               vanished({
                 ...req,
-                args: req.args?.map((a) =>
+                args: inject(req, 'missing swap', (a) =>
                   a.replace(
                     controllerRead,
-                    "        if key=='memory.swap.max': raise FileNotFoundError()\n" +
+                    "        if key=='memory.swap.max': __hit__(); raise FileNotFoundError()\n" +
                       controllerRead,
                   ),
                 ),
@@ -435,10 +461,13 @@ ${entry}`,
         }
         const info = "            info = exchange(client,stream,b'/v1.47/info')";
         expect(
-          await apply(48 * mib, postGuard(fault(info, '            raise ConnectionResetError()'))),
+          await apply(
+            48 * mib,
+            postGuard(fault(info, '            __hit__(); raise ConnectionResetError()')),
+          ),
         ).toEqual(notApplied);
         // A stale Engine record alone cannot make a missing leaf control a restriction.
-        const absentLeaf = '        if not parent: raise FileNotFoundError()';
+        const absentLeaf = '        if not parent: __hit__(); raise FileNotFoundError()';
         expect((await apply(48 * mib, controllerFault(absentLeaf)))?.status).toBe('unsupported');
         for (const change of [
           "globals()['alive']=lambda *args: False",
@@ -456,7 +485,7 @@ ${entry}`,
           `    def unavailable(*args):
         raise ConnectionRefusedError()
     globals()['read_engine']=unavailable
-    raise FileNotFoundError('daemon namespace')
+    __hit__(); raise FileNotFoundError('daemon namespace')
 ${namespaceCheck}`,
         );
         expect(await apply(48 * mib, postGuard(lostDaemon))).toEqual(notApplied);
@@ -464,7 +493,7 @@ ${namespaceCheck}`,
             def unavailable(*args):
                 raise ConnectionRefusedError()
             globals()['read_engine']=unavailable
-            os.close(peer[1])
+            __hit__(); os.close(peer[1])
             raise FileNotFoundError()`);
         expect(await apply(48 * mib, lostDuringRead)).toEqual(notApplied);
         const state = "\n    status = state['Status']";
@@ -473,7 +502,7 @@ ${namespaceCheck}`,
             state,
             '\n    if ' +
               (after ? 'dispatched' : 'locked_name and not dispatched') +
-              ": state.update(Status='restarting',Restarting=True,Running=True,Pid=0)" +
+              ": __hit__(); state.update(Status='restarting',Restarting=True,Running=True,Pid=0)" +
               state,
           );
           const result = await apply(64 * mib, after ? restarting : postGuard(restarting));
@@ -485,14 +514,16 @@ ${namespaceCheck}`,
           else expect(result?.status).toBe('conflict');
         }
         expect(await apply(48 * mib, parentIO)).toEqual(notApplied);
-        const leafIO = controllerFault("        if not parent: raise OSError(5,'leaf read')");
+        const leafIO = controllerFault(
+          "        if not parent: __hit__(); raise OSError(5,'leaf read')",
+        );
         expect(await apply(48 * mib, leafIO)).toEqual(notApplied);
         // A known missing control settles support even when the next read would fail.
         for (const missing of ['memory.max', 'memory.swap.max']) {
           const restricted = controllerFault(
             "        if parent and key=='" +
               missing +
-              "': raise FileNotFoundError()\n" +
+              "': __hit__(); raise FileNotFoundError()\n" +
               "        if not parent or key=='memory.swap.max': raise OSError(5,'later read')",
           );
           expect((await apply(48 * mib, restricted))?.status).toBe('unsupported');
@@ -500,7 +531,10 @@ ${namespaceCheck}`,
         for (const file of ['memory.max', 'memory.swap.max']) {
           const mismatch = fault(
             controllerRead,
-            controllerRead + "\n        if dispatched and key=='" + file + "': raw=b'1\\n'",
+            controllerRead +
+              "\n        if dispatched and key=='" +
+              file +
+              "': __hit__(); raw=b'1\\n'",
           );
           expect(await apply(64 * mib, mismatch)).toEqual({
             status: 'failed',
@@ -514,7 +548,7 @@ ${namespaceCheck}`,
               48 * mib,
               fault(
                 '    if current!=prior:',
-                '    current=(prior[0],(0,0))\n    if current!=prior:',
+                '    __hit__(); current=(prior[0],(0,0))\n    if current!=prior:',
               ),
             )
           )?.status,
@@ -530,13 +564,14 @@ ${namespaceCheck}`,
         ] as const) {
           const anchor = '    return classify(';
           expect(
-            (await apply(48 * mib, fault(anchor, '    ' + injection + '\n' + anchor)))?.status,
+            (await apply(48 * mib, fault(anchor, '    __hit__(); ' + injection + '\n' + anchor)))
+              ?.status,
           ).toBe(status);
         }
         // Lose the acknowledgement after the actual paired write. Verification
         // still runs but agreement cannot turn this into a successful result.
         const anchor = "        ack = response['Warnings']";
-        const lost = fault(anchor, '        raise OSError()\n' + anchor);
+        const lost = fault(anchor, '        __hit__(); raise OSError()\n' + anchor);
         const trace = await mkdtemp('/run/paired-');
         try {
           // Record actual HTTP mutations and successful post-dispatch reads,
@@ -544,11 +579,11 @@ ${namespaceCheck}`,
           const traced: Exec = (req) =>
             lost({
               ...req,
-              args: req.args?.map((a) =>
+              args: inject(req, 'write trace', (a) =>
                 a
                   .replace(
                     '        dispatched = True',
-                    `        open('${trace}/log','a').write('write\\n')
+                    `        __hit__(); open('${trace}/log','a').write('write\\n')
         dispatched = True`,
                   )
                   .replace(
@@ -584,7 +619,7 @@ ${namespaceCheck}`,
           send,
           `    if method==b'POST':
         import io
-        stream = io.BytesIO(b${JSON.stringify(wire)})
+        __hit__(); stream = io.BytesIO(b${JSON.stringify(wire)})
 ${send}`,
         );
         const failure = await apply(40 * mib, rejected);
@@ -596,7 +631,10 @@ ${send}`,
           status: 'failed',
           error: 'Docker memory update indeterminate despite matching stored limits',
         });
-        const warning = fault(anchor, "        response['Warnings']=['private detail']\n" + anchor);
+        const warning = fault(
+          anchor,
+          "        __hit__(); response['Warnings']=['private detail']\n" + anchor,
+        );
         expect(await apply(48 * mib, warning)).toEqual({
           status: 'failed',
           error: 'Docker memory update indeterminate despite matching stored limits',
@@ -605,7 +643,10 @@ ${send}`,
           (
             await apply(
               40 * mib,
-              fault(controllerRead, '        if dispatched: raise OSError()\n' + controllerRead),
+              fault(
+                controllerRead,
+                '        if dispatched: __hit__(); raise OSError()\n' + controllerRead,
+              ),
             )
           )?.status,
         ).toBe('configured-only');
@@ -614,7 +655,7 @@ ${send}`,
           (
             await apply(
               48 * mib,
-              fault(post, post + "\n        final=(('running',1,'changed'),stored)"),
+              fault(post, post + "\n        __hit__(); final=(('running',1,'changed'),stored)"),
             )
           )?.status,
         ).toBe('failed');
@@ -623,7 +664,9 @@ ${send}`,
         const invalidated: Exec = (req) =>
           lost({
             ...req,
-            args: req.args?.map((a) => a.replace(post, post + '\n        final=(final[0],(0,0))')),
+            args: inject(req, 'stored pair', (a) =>
+              a.replace(post, post + '\n        __hit__(); final=(final[0],(0,0))'),
+            ),
           });
         expect(await apply(48 * mib, invalidated)).toMatchObject({
           status: 'failed',
@@ -646,7 +689,7 @@ ${send}`,
             const indent = line.slice(0, line.length - line.trimStart().length);
             const barrier =
               indent +
-              "open('" +
+              "__hit__(); open('" +
               dir +
               "/ready','w').close()\n" +
               indent +
@@ -660,15 +703,18 @@ ${send}`,
                 ? (req) =>
                     delayedBase({
                       ...req,
-                      args: req.args?.map((a) =>
-                        a.replace(delegation, '            pair=pair[0],None\n' + delegation),
+                      args: inject(req, 'parent delegation', (a) =>
+                        a.replace(
+                          delegation,
+                          '            __hit__(); pair=pair[0],None\n' + delegation,
+                        ),
                       ),
                     })
                 : delayedBase;
             const traced: Exec = (req) =>
               delayed({
                 ...req,
-                args: req.args?.map((a) =>
+                args: inject(req, 'post proof', (a) =>
                   a
                     .replace(
                       'def live_pair(ident,pid):',
@@ -676,7 +722,7 @@ ${send}`,
                         dir +
                         "/pid','w').write(str(pid))",
                     )
-                    .replace(anchor, '        raise OSError()\n' + anchor),
+                    .replace(anchor, '        __hit__(); raise OSError()\n' + anchor),
                 ),
               });
             const opt = (await driver.get(name))?.instanceId;
