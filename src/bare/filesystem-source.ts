@@ -245,7 +245,10 @@ def observe_drain(state, workspace=None):
             workspace = os.path.join(pod, 'workspace')
         try:
             if platform == 'linux':
-                observed, uninspectable = linux_workspace_processes(workspace)
+                scan = linux_workspace_processes(workspace)
+                if scan is None:
+                    return {'status': 'undetermined', 'reason': 'Linux workspace scan unavailable'}
+                observed, uninspectable = scan
             else:
                 observed, uninspectable = macos_workspace_processes(workspace), 0
         except (OSError, ValueError) as error:

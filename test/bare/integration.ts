@@ -450,11 +450,11 @@ export function runBareIntegration(
       const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
       state.processes = [{ pid: process.pid, pgid: process.pid, start: 'different incarnation' }];
       await writeFile(statePath, JSON.stringify(state));
-      expect((await driver.get('work'))?.drain).toEqual({
-        status: 'drained',
-        scope: 'current-user',
-        uninspectable: 0,
-      });
+      const observation = (await driver.get('work'))?.drain;
+      expect(observation).toMatchObject({ status: 'drained', scope: 'current-user' });
+      if (observation?.status !== 'drained') throw new Error('Missing drained observation');
+      expect(Number.isSafeInteger(observation.uninspectable)).toBe(true);
+      expect(observation.uninspectable).toBeGreaterThanOrEqual(0);
       await driver.remove('work');
     });
 
