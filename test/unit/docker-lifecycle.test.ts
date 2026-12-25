@@ -597,7 +597,7 @@ it('preserves a locked create refusal after successful image budgeting', async (
   expect(calls).toBe(2);
 });
 /** @see https://github.com/distribution/reference/blob/v0.6.0/regexp.go */
-import { references } from '../support/docker-references.js';
+import { ambiguousHubNames, references } from '../support/docker-references.js';
 import { lifecycleOperations } from '../../src/docker/lifecycle-source.js';
 import {
   classifyImage,
@@ -654,7 +654,12 @@ request=dict(name='pod',verb='create',entries=[],argv=['sleep'],signal='TERM')
         lifecycleOperations +
         String.raw`
 for ref,kind,*pair in vectors:
-    if not kind: continue
+    if not kind:
+        held=dispatched=acknowledged=False
+        posts,lookups=[],[]
+        request['image']=ref
+        assert outcome()['phase']=='preflight' and not lookups and not posts,ref
+        continue
     digest='sha256:'+'f'*64
     for mismatch in (False,True):
         held=dispatched=acknowledged=False
@@ -716,4 +721,20 @@ for ref,kind,*pair in vectors:
       expect(lookup).toHaveBeenCalledTimes(1);
     }
   }
+});
+it.each(ambiguousHubNames)('refuses ambiguous Hub selector %s before lookup', async (image) => {
+  const exec = vi.fn(() => receipt(exampleImage));
+  const driver = dockerLifecycle({ ...config, exec });
+  const message =
+    'Ambiguous Docker Hub namespace. Use a full image ID or an unambiguous named digest instead.';
+  expect(parseReference(JSON.stringify({ image }))).toEqual({
+    ok: false,
+    error: 'Unsupported template key: image (' + message + ')',
+  });
+  for (const method of ['create', 'launch'] as const)
+    await expect(driver[method](image, 'pod')).rejects.toMatchObject({
+      outcome: 'not-applied',
+      message,
+    });
+  expect(exec).not.toHaveBeenCalled();
 });

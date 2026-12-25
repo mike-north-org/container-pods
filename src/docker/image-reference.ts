@@ -14,11 +14,24 @@ const identifier = '(?:sha256:)?[0-9a-f]{64}';
 const fullId = new RegExp('^' + identifier + '$');
 const reference = new RegExp('^' + named + '$');
 
+// Classic storage indexes familiar names. A Hub namespace must remain a
+// namespace after stripping docker.io or the lookup can select a registry.
+// Require a second slash so a single library repository can contain dots.
+const ambiguousPattern = '^(?:index[.])?docker[.]io/(?:localhost|[^/]*[.:][^/]*)/';
+const ambiguous = new RegExp(ambiguousPattern);
+/** Fixed refusal shared by planning and mutation admission. */
+export const ambiguousImageMessage =
+  'Ambiguous Docker Hub namespace. Use a full image ID or an unambiguous named digest instead.';
+/** Detect the collision before resolving either a tag or a named digest. */
+export function ambiguousHubImage(value: unknown): boolean {
+  return typeof value === 'string' && ambiguous.test(value);
+}
+
 /** Normalize familiar names before applying the path limit, as in
  * distribution/reference v0.6.0 splitDockerDomain. A digest takes precedence
  * over an accompanying tag. Engine inspection can return familiar names too. */
 export function imageSelector(value: unknown) {
-  if (typeof value !== 'string') return null;
+  if (typeof value !== 'string' || ambiguousHubImage(value)) return null;
   if (fullId.test(value)) return { kind: 'id', canonical: 'sha256:' + value.slice(-64) } as const;
   const slash = value.indexOf('/');
   const first = value.slice(0, slash);
@@ -33,9 +46,8 @@ export function imageSelector(value: unknown) {
   return match[3] ? ({ kind: 'tag', canonical: name + ':' + match[3] } as const) : null;
 }
 
-/** Inspection removes the Hub domain even for a dotted namespace. Recover
- * that context only for a canonical Hub lookup. An identical display string
- * can describe a different registry when used as a request. */
+/** The lookup domain is trustworthy only after excluding Hub collisions.
+ * Restore the prefix for familiar tags that themselves resemble image IDs. */
 export function matchesReportedImage(alias: unknown, canonical: string): boolean {
   if (typeof alias !== 'string') return false;
   return (
@@ -53,7 +65,7 @@ export function classifyImage(value: unknown) {
 /** The helper validates the same grammar before interpolating any URL path. */
 export const imageClassifierSource = String.raw`
 def image_selector(value):
-    if not isinstance(value,str): return None
+    if not isinstance(value,str) or re.match(r'${ambiguousPattern}',value): return None
     if re.fullmatch(r'${identifier}',value): return ('id','sha256:'+value[-64:])
     first,slash,rest=value.partition('/')
     explicit=slash and (first=='localhost' or re.search('[.:A-Z]',first))

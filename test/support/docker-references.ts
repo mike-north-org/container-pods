@@ -3,6 +3,16 @@
  * @see https://github.com/distribution/reference/blob/v0.6.0/regexp.go
  */
 const id = 'f'.repeat(64);
+/** Classic storage drops the Hub prefix, making these selectors ambiguous.
+ * @see https://github.com/moby/moby/blob/docker-v29.10.1/daemon/internal/refstore/store.go
+ */
+export const ambiguousHubNames = [
+  'docker.io/acme.dev/tool:dev',
+  'index.docker.io/acme.dev/tool:dev',
+  'docker.io/localhost/tool:dev',
+  'docker.io/registry:5000/tool:dev',
+  'docker.io/acme.dev/tool@sha256:' + id,
+];
 /** Expected classifications, shared by planner, admission and node tests. */
 export const references = [
   ...[
@@ -22,17 +32,12 @@ export const references = [
   ['index.docker.io/tool:dev', 'tag', 'tool:dev', 'docker.io/library/tool:dev'],
   ['docker.io/library/tool:dev', 'tag', 'tool:dev', 'docker.io/library/tool:dev'],
   ['team/tool:dev', 'tag', 'team/tool:dev', 'docker.io/team/tool:dev'],
-  ['tool:dev', 'tag', 'docker.io/library/tool:dev', 'docker.io/library/tool:dev'],
-  ['docker.io/acme.dev/tool:dev', 'tag', 'acme.dev/tool:dev', 'docker.io/acme.dev/tool:dev'],
+  ['tool:dev', 'tag', 'tool:dev', 'docker.io/library/tool:dev'],
+  ...ambiguousHubNames.map((value) => [value, null]),
+  ['docker.io/library/tool.dev:dev', 'tag', 'tool.dev:dev', 'docker.io/library/tool.dev:dev'],
   ['acme.dev/tool:dev', 'tag', 'acme.dev/tool:dev', 'acme.dev/tool:dev'],
-  ['docker.io/localhost/tool:dev', 'tag', 'localhost/tool:dev', 'docker.io/localhost/tool:dev'],
   ['localhost:5000/tool:dev', 'tag', 'localhost:5000/tool:dev', 'localhost:5000/tool:dev'],
-  [
-    'docker.io/acme.dev/tool@sha256:' + id,
-    'digest',
-    'acme.dev/tool@sha256:' + id,
-    'docker.io/acme.dev/tool@sha256:' + id,
-  ],
+
   [
     'docker.io/library/tool@sha256:' + id,
     'digest',

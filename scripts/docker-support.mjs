@@ -404,6 +404,20 @@ for (const row of rows) {
   }
   lines.push('| `' + row.key + '` | ' + row.status + ' | ' + row.detail + ' |');
 }
+// This refusal is a subform of image, not a separate schema property.
+const ambiguity =
+  'Unsupported template key: image (Ambiguous Docker Hub namespace. Use a full image ID or an unambiguous named digest instead.)';
+for (const namespace of ['acme.dev', 'localhost', 'host:5000']) {
+  assert.deepEqual(
+    parseDockerTemplate(JSON.stringify({ image: 'docker.io/' + namespace + '/tool:dev' })),
+    { ok: false, error: ambiguity },
+  );
+}
+lines.push(
+  '| `image` (ambiguous Hub path) | Refused | First namespace contains a dot or colon or equals `localhost`. ' +
+    ambiguity +
+    ' |',
+);
 assert.deepEqual([...keys], []);
 for (const [path, kinds] of required) assert.deepEqual([...kinds], [], path);
 const file = 'docs/docker-driver.md';

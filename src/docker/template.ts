@@ -12,7 +12,7 @@ import {
   templateHooks,
   templateInput,
 } from '../template-syntax.js';
-import { classifyImage } from './image-reference.js';
+import { ambiguousHubImage, ambiguousImageMessage, classifyImage } from './image-reference.js';
 
 /** Frozen Docker launch intent. Parsing grants no access to the node, binds or build inputs.
  * @beta
@@ -166,6 +166,7 @@ function source(input: Record<string, unknown>): DockerTemplatePlan['source'] {
   if ('image' in input) {
     for (const key of ['build', 'dockerFile', 'context'])
       if (key in input) refuse(key, 'cannot combine with image');
+    if (ambiguousHubImage(input.image)) refuse('image', ambiguousImageMessage);
     if (typeof input.image !== 'string' || !classifyImage(input.image))
       refuse('image', 'expected a local tagged reference, named digest or full image ID');
     return Object.freeze({ kind: 'image', image: input.image });

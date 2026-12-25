@@ -2,7 +2,12 @@
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
 import type { DockerDriver, DockerDriverOptions } from '../docker-driver.js';
 import { parseApplyResult, isApplyResultForRequest } from '../settings.js';
-import { imageSelector, matchesReportedImage } from './image-reference.js';
+import {
+  ambiguousHubImage,
+  ambiguousImageMessage,
+  imageSelector,
+  matchesReportedImage,
+} from './image-reference.js';
 import { swapOption, type MemorySwap } from './memory.js';
 import { types } from 'node:util';
 import {
@@ -255,6 +260,8 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
     { id, entries }: ReturnType<typeof creation>,
     template?: { mounts: DockerTemplatePlan['mounts'] } & Record<string, unknown>,
   ) {
+    if (ambiguousHubImage(image))
+      throw markLibraryError(new DockerUnsupportedError(ambiguousImageMessage));
     const selector = imageSelector(image);
     check(selector !== null);
     function checkBinds() {
