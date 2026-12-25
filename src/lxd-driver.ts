@@ -88,7 +88,7 @@ import {
 } from './settings.js';
 export { StartRefusedError } from './pod-driver.js';
 
-/** An instance changed after it was read, so the conditional write was refused. */
+/** An instance changed after it was read, so the conditional write was refused. @public */
 export class LxdConflictError extends Error {
   constructor() {
     super('LXD instance changed since it was read');
@@ -96,9 +96,10 @@ export class LxdConflictError extends Error {
   }
 }
 
-/** Removal failed after this call successfully stopped the instance. */
+/** Removal failed after this call successfully stopped the instance. @public */
 export class LxdForceRemovePartialError extends Error {
   constructor(
+    /** Instance stopped before the removal failed. */
     readonly instanceName: string,
     cause: unknown,
   ) {
@@ -107,7 +108,7 @@ export class LxdForceRemovePartialError extends Error {
   }
 }
 
-/** Configuration and cancellation scoped to the initial instance creation. */
+/** Configuration and cancellation scoped to the initial instance creation. @public */
 export interface LxdCreateOptions {
   /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
   readonly config?: Readonly<Record<string, string>>;
@@ -119,13 +120,17 @@ export interface LxdCreateOptions {
  * A dispatched create may have succeeded despite the missing successful reply.
  * Choose a unique user configuration token before creation and use resolveCreation
  * to compare it with the observed pod; retain the observed instanceId for fencing.
+ * @public
  */
 export class LxdCreateIndeterminateError extends Error {
   /** Dispatch evidence assigned by the public mutation boundary. */
   declare readonly outcome: 'indeterminate';
   constructor(
+    /** Creation operation whose outcome is uncertain. */
     readonly operation: 'create' | 'launch',
+    /** Requested instance name. */
     readonly instanceName: string,
+    /** Project selected for the request. */
     readonly project: string,
     cause?: unknown,
     /** Untrusted provider output, which may contain submitted configuration. */
@@ -148,10 +153,12 @@ function creationInput(config: Record<string, string> | undefined): string | und
   );
 }
 
-/** A successful exact inventory observation found no instance. */
+/** A successful exact inventory observation found no instance. @public */
 export class LxdInstanceNotFoundError extends Error {
   constructor(
+    /** Name absent from the exact inventory observation. */
     readonly instanceName: string,
+    /** Project in which the name was observed. */
     readonly project: string,
   ) {
     super(`LXD instance ${instanceName} not found`);
@@ -159,9 +166,12 @@ export class LxdInstanceNotFoundError extends Error {
   }
 }
 
-/** The selected daemon does not contain the requested image. */
+/** The selected daemon does not contain the requested image. @public */
 export class LxdImageNotFoundError extends Error {
-  constructor(readonly image: string) {
+  constructor(
+    /** Image reference absent from the selected daemon. */
+    readonly image: string,
+  ) {
     super(`LXD image ${image} not found`);
     this.name = 'LxdImageNotFoundError';
   }
@@ -235,7 +245,7 @@ function memoryOutcome(
 /** Image references must remain a single positional operand. */
 /** An HTTP rejection confirms the instance update was not accepted. */
 
-/** Dependencies required to run LXD commands. */
+/** Dependencies required to run LXD commands. @public */
 export interface ScopedLxdDriverOptions {
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
@@ -249,15 +259,26 @@ export interface ScopedLxdDriverOptions {
   readonly project: string;
   /** Explicit client alias and authenticated HTTP endpoint on the exec node. */
   readonly connection?: {
+    /** Excludes the ambient connection variant. */
     readonly kind?: never;
+    /** Client alias selecting the intended daemon. */
     readonly remote: string;
+    /** Authenticated endpoint on the executor's node. */
     readonly endpoint:
-      | { readonly kind: 'unix'; readonly socketPath: string }
+      | {
+          readonly kind: 'unix';
+          /** Absolute path to the daemon socket. */
+          readonly socketPath: string;
+        }
       | {
           readonly kind: 'https';
+          /** HTTPS endpoint of the selected daemon. */
           readonly url: string;
+          /** Client certificate available on the executor's node. */
           readonly clientCertPath: string;
+          /** Client private key available on the executor's node. */
           readonly clientKeyPath: string;
+          /** Certificate used to authenticate the server. */
           readonly serverCertPath: string;
         };
   };
@@ -267,17 +288,20 @@ export interface ScopedLxdDriverOptions {
   readonly canStartIdentity?: (pod: PodStartIdentity) => boolean | Promise<boolean>;
 }
 
-/** Options selecting the destination from the client's configuration per call. */
+/** Options selecting the destination from the client's configuration per call. @public */
 export type AmbientLxdDriverOptions = Pick<
   ScopedLxdDriverOptions,
   'exec' | 'streamingExec' | 'canStart'
 > & {
+  /** Delegate destination selection to the client on each invocation. */
   readonly connection: import('./lxd/ambient-connection.js').AmbientLxdConnection;
+  /** Project selection belongs to the ambient client. */
   readonly project?: never;
+  /** Identity-aware fencing requires a scoped connection. */
   readonly canStartIdentity?: never;
 };
 
-/** Dependencies and mutually exclusive destination selection for the LXD driver. */
+/** Dependencies and mutually exclusive destination selection for the LXD driver. @public */
 export type LxdDriverOptions = ScopedLxdDriverOptions | AmbientLxdDriverOptions;
 
 /**
@@ -286,6 +310,7 @@ export type LxdDriverOptions = ScopedLxdDriverOptions | AmbientLxdDriverOptions;
  * In scoped modes, replacement can occur between the final identity observation and the LXD request, so callers must serialize lifecycle operations.
  * Each request uses the daemon resolved by the caller's client configuration; identity guarantees assume it remains stable while operations are pending.
  * Explicit denial of root volume visibility omits the identity; an identity-conditional operation then refuses.
+ * @public
  */
 export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
   if (options.connection?.kind === 'ambient-cli') {
@@ -1994,4 +2019,243 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
 }
 
 /** The concrete LXD driver, including exact inventory and noninteractive exec. @public */
-export type LxdDriver = ReturnType<typeof createScopedLxdDriver>;
+export interface LxdDriver {
+  /** Report requested and implicitly created resources; never modify existing objects. Success requires a ready read-back matching every listed key in the requested project.
+   * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+   */
+  prepare(profile: ParsedNodeProfile): Promise<import('./lxd/prepare.js').PrepareOutcome[]>;
+  /** Apply settings conditionally and report observed enforcement. */
+  apply: (name: string, request: ParsedApplyRequest) => Promise<ParsedApplyResult>;
+  /** Provider implemented by this driver. */
+  kind: string;
+  /** Configurable LXD mechanisms; availability on a node is not probed. */
+  capabilities(): readonly string[];
+  /**
+   * Export without snapshots, replacing the destination only on success.
+   * The destination parent must resolve to the same directory throughout
+   * staging and publication.
+   */
+  export(name: string, archive: string): Promise<void>;
+  /**
+   * Import a node-local archive into the caller-selected storage pool. LXD
+   * archives carry config tokens, so a match after import does not prove the
+   * original incarnation. A caller restoring an archive should stamp a fresh token.
+   */
+  import(archive: string, name: string, storage: string): Promise<void>;
+  /** Observe the LXD inventory. */
+  list(): Promise<PodInfo[]>;
+  /**
+   * Observe one instance. Undefined is a point-in-time absence subject to LXD permissions.
+   * Throws LxdWrongInstanceTypeError for another type and LxdInventoryError for untrustworthy inventory.
+   */
+  get(name: string): Promise<PodInfo | undefined>;
+  /**
+   * Require an exact container observation. Throws LxdInstanceNotFoundError for point-in-time
+   * absence subject to LXD permissions, LxdWrongInstanceTypeError for another type, and
+   * LxdInventoryError for untrustworthy inventory.
+   */
+  requireInstance(name: string): Promise<PodInfo>;
+  /** Read counters as reported by the node, omitting unavailable values.
+   * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+   */
+  samples(name: string): Promise<PodSample>;
+  /** Observe unfinished LXD operations referring to this instance.
+   * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+   */
+  pendingOperations(
+    name: string,
+    options?: LxdPendingOperationOptions,
+  ): Promise<{
+    /** Whether a matching unfinished operation was observed. */
+    pending: boolean;
+    /** Number of operation rows that could not be interpreted. */
+    skipped: number;
+  }>;
+  /**
+   * Override the selected NIC's IPv4 address; reject instance and profile API
+   * changes fenced by the instance ETag with LxdConflictError. Profile data
+   * contributes to the ETag at check time but can change before the server
+   * reloads it. LXD internal writers can bypass the update lock: for example,
+   * a DevLXD update to volatile.last_state.ready can be reverted by this write.
+   * That race is outside the guarantee; the ETag also excludes description.
+   * Verify the expanded NIC after the write; an unverifiable write may already
+   * have committed.
+   * https://github.com/canonical/lxd/issues/18833
+   * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/devlxd.go#L114-L142
+   * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go#L81-L108
+   * https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance/drivers/driver_common.go#L333-L367
+   * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+   */
+  pinIPv4(
+    name: string,
+    settings: {
+      /** NIC device to configure. */
+      device: string;
+      /** IPv4 address to configure. */
+      address: string;
+    },
+  ): Promise<void>;
+  /** Read the configured address on a selected LXD NIC. */
+  getPinnedIPv4(name: string, device: string): Promise<string>;
+  /** Attach a caller-specified node path as a disk device. */
+  addDiskDevice(
+    name: string,
+    device: string,
+    mount: {
+      /** Node-local source path. */
+      readonly source: string;
+      /** Container destination path. */
+      readonly target: string;
+      /** Whether the mount denies writes. */
+      readonly readonly?: boolean;
+    },
+  ): Promise<void>;
+  /** Forward one node loopback TCP port to the same guest loopback port. */
+  addProxyDevice(name: string, device: string, port: number): Promise<void>;
+  /** Attach the node's TUN character device to the instance. */
+  addTunDevice(name: string): Promise<void>;
+  /** List the instance's device names. */
+  listDevices(name: string): Promise<string[]>;
+  /** Read effective instance and profile environment configuration. */
+  getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
+  /** Persist literal guest environment values through the project-scoped API. */
+  setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /** Set LXD configuration entries without interpreting their values. */
+  setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
+  exec(
+    name: string,
+    argv: readonly string[],
+    settings?: {
+      /** Environment entries added to the guest command. */
+      env?: Readonly<Record<string, string>>;
+      /** Input supplied to the guest command. */
+      stdin?: string | Uint8Array;
+      /** Cancellation of the client request. */
+      signal?: AbortSignal;
+      /** Guest working directory. */
+      cwd?: string;
+      /** Whether to force noninteractive execution. */
+      forceNoninteractive?: boolean;
+    },
+  ): Promise<ExecResult>;
+  /** Stream a guest command; noninteractive mode defaults to true and can be disabled per call. */
+  execStream(
+    name: string,
+    argv: readonly string[],
+    settings: {
+      /** Environment entries added to the guest command. */
+      env?: Readonly<Record<string, string>>;
+      /** Input supplied to the guest command. */
+      stdin?: string | Uint8Array;
+      /** Cancellation of the client request. */
+      signal?: AbortSignal;
+      /** Guest working directory. */
+      cwd?: string;
+      /** Whether to force noninteractive execution. */
+      forceNoninteractive?: boolean;
+    },
+    sink: Parameters<StreamingExec>[1],
+  ): Promise<Pick<ExecResult, 'exitCode' | 'signal'>>;
+  /** Run a guest command with a pseudo-terminal for lifecycle execution. */
+  execTerminal(
+    name: string,
+    argv: readonly string[],
+    settings?: {
+      /** Guest working directory for the terminal command. */
+      cwd?: string;
+    },
+  ): Promise<ExecResult>;
+  /**
+   * Launch after the caller permits it. Supply a unique user.* config token
+   * and use resolveCreation after an uncertain result; retain the observed
+   * instanceId for later identity-fenced operations.
+   */
+  launch(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void>;
+  /**
+   * Create without starting. Supply a unique user.* config token and use
+   * resolveCreation after an uncertain result; retain the observed instanceId
+   * for later identity-fenced operations.
+   */
+  create(image: string, name: string, createOptions?: LxdCreateOptions): Promise<void>;
+  /** Create with explicit initial configuration for structural template drivers. */
+  createWithOptions(image: string, name: string, createOptions: LxdCreateOptions): Promise<void>;
+  /** Start a stopped instance or unfreeze a frozen one after consulting the fence.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  start(name: string, options?: PodIdentityOptions): Promise<void>;
+  /** Restart an instance only if the caller permits it to run.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  restart(name: string, options?: PodIdentityOptions): Promise<void>;
+  /** Freeze a running instance.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  pause(name: string, options?: PodIdentityOptions): Promise<void>;
+  /**
+   * Unfreeze a frozen instance. Callers must serialize lifecycle operations
+   * for the instance while the state is checked and the request is made.
+   * @throws LxdAmbientUnsupportedError Always in ambient CLI mode.
+   */
+  resume(name: string, options?: PodIdentityOptions): Promise<void>;
+  /** Remove an instance without forcing it to stop.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  remove(name: string, options?: PodIdentityOptions): Promise<void>;
+  /**
+   * Remove an instance even if it is running.
+   *
+   * For an ephemeral instance, removal after the forced stop is confirmed by
+   * a project-scoped inventory read. LXD omits instances the caller may not
+   * view from that read, so if the caller loses view permission during the
+   * call, an instance that survives looks the same to this check as one that
+   * was removed.
+   * @throws LxdForceRemovePartialError if removal or its observation fails
+   * after this call stopped the instance; its cause contains the failure.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  forceRemove(name: string, options?: PodIdentityOptions): Promise<void>;
+  /** Force an instance to stop.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  forceStop(name: string, options?: PodIdentityOptions): Promise<void>;
+  /** Request a graceful stop with a caller-chosen timeout, without forcing.
+   * @throws LxdAmbientUnsupportedError In ambient CLI mode when an expected instance identity is supplied.
+   */
+  stop(
+    name: string,
+    settings: {
+      /** Maximum graceful stop wait in seconds. */
+      timeoutSeconds: number;
+    } & PodIdentityOptions,
+  ): Promise<void>;
+}
+
+/** The published interface must continue to describe the concrete driver in both directions. */
+type AssertLxdDriverShape<T extends true> = T;
+// The type is intentionally compile-time only; it must not add runtime behavior.
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+type LxdDriverShapeMatches = AssertLxdDriverShape<
+  [LxdDriver] extends [ReturnType<typeof createScopedLxdDriver>]
+    ? [ReturnType<typeof createScopedLxdDriver>] extends [LxdDriver]
+      ? true
+      : false
+    : false
+>;
+/** Each published method's parameter tuple must match the implementation's tuple. */
+// eslint-disable-next-line @typescript-eslint/no-unused-vars
+type LxdDriverParametersMatch = AssertLxdDriverShape<
+  {
+    [K in keyof LxdDriver]: LxdDriver[K] extends (...args: infer A) => unknown
+      ? ReturnType<typeof createScopedLxdDriver>[K] extends (...args: infer B) => unknown
+        ? [A] extends [B]
+          ? [B] extends [A]
+            ? true
+            : false
+          : false
+        : false
+      : true;
+  }[keyof LxdDriver] extends true
+    ? true
+    : false
+>;

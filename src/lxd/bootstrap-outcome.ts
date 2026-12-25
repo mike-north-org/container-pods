@@ -1,28 +1,47 @@
 /** Result vocabulary for independently observable steps of local LXD bootstrap. */
 
-/** Ordered stages of host setup and access verification. */
+/** Ordered stages of host setup and access verification. @public */
 export type BootstrapStep =
   'snapd' | 'install' | 'ready' | 'initialize' | 'membership' | 'verify-access';
 
-/** Safe read-back establishing the state observed for a successful stage. */
+/** Safe read-back establishing the state observed for a successful stage. @public */
 export type BootstrapEvidence =
-  | { readonly kind: 'snapd'; readonly version: string }
-  | { readonly kind: 'snap'; readonly channel: string; readonly revision: string }
-  | { readonly kind: 'daemon'; readonly version: string }
-  | { readonly kind: 'initialization'; readonly verifiedResources: readonly string[] }
-  | { readonly kind: 'membership'; readonly account: string; readonly group: string }
-  | { readonly kind: 'access'; readonly account: string; readonly group: string };
+  | { readonly kind: 'snapd'; /** Observed snapd version. */ readonly version: string }
+  | {
+      readonly kind: 'snap';
+      /** Observed tracking channel. */ readonly channel: string;
+      /** Observed snap revision. */ readonly revision: string;
+    }
+  | { readonly kind: 'daemon'; /** Observed daemon version. */ readonly version: string }
+  | {
+      readonly kind: 'initialization';
+      /** Resources verified after initialization. */ readonly verifiedResources: readonly string[];
+    }
+  | {
+      readonly kind: 'membership';
+      /** Account checked for membership. */ readonly account: string;
+      /** Group checked for membership. */ readonly group: string;
+    }
+  | {
+      readonly kind: 'access';
+      /** Account used for access verification. */ readonly account: string;
+      /** Group governing access. */ readonly group: string;
+    };
 
 /** A JSON pointer and the types present on each side of a pristine comparison.
  * Values are withheld; equal types at a listed path mean their values differ.
+ * @public
  */
 export interface BootstrapPristineDifference {
+  /** JSON pointer identifying the differing value. */
   readonly path: string;
+  /** Type observed at the path. */
   readonly observed: string;
+  /** Type expected at the path. */
   readonly expected: string;
 }
 
-/** Why a requested stage could not be confirmed. */
+/** Why a requested stage could not be confirmed. @public */
 export type BootstrapReason =
   | 'wrong-channel'
   | 'unsupported-host'
@@ -38,17 +57,24 @@ export type BootstrapReason =
   | 'timed-out'
   | 'aborted';
 
-/** One stage's observation, including uncertainty after a dispatched write. */
+/** One stage's observation, including uncertainty after a dispatched write. @public */
 export type BootstrapOutcome =
   | {
+      /** Stage to which the evidence belongs. */
       readonly step: BootstrapStep;
+      /** Whether the stage changed state or was already satisfied. */
       readonly status: 'changed' | 'already-satisfied';
+      /** Read-back supporting the successful outcome. */
       readonly evidence: BootstrapEvidence;
     }
   | {
+      /** Stage whose result could not be confirmed. */
       readonly step: BootstrapStep;
+      /** Nature of the unsuccessful observation. */
       readonly status: 'conflict' | 'failed' | 'unverified';
+      /** Reason the stage could not be confirmed. */
       readonly reason: BootstrapReason;
+      /** Whether a dispatched operation may have changed host state. */
       readonly mayHaveChanged: boolean;
       /** Present for initialization conflicts; values are represented by shape only. */
       readonly evidence?: {
@@ -57,8 +83,11 @@ export type BootstrapOutcome =
       };
     }
   | {
+      /** Stage that was not attempted. */
       readonly step: BootstrapStep;
+      /** Identifies an unattempted stage. */
       readonly status: 'skipped';
+      /** Why the stage was not attempted. */
       readonly reason: 'blocked' | 'not-requested' | 'fresh-session-required';
     };
 

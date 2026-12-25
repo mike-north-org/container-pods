@@ -62,9 +62,12 @@ function rejected(
   return Promise.reject(markLibraryError(new LxdAmbientUnsupportedError(operation, reason)));
 }
 
-/** Build the complete ambient facade without resolving a remote or project. */
+/** An ambient lookup found no matching instance. @public */
 export class LxdAmbientInstanceNotFoundError extends Error {
-  constructor(readonly instanceName: string) {
+  constructor(
+    /** Name absent from the ambient lookup. */
+    readonly instanceName: string,
+  ) {
     super(`LXD instance ${instanceName} not found`);
     this.name = 'LxdAmbientInstanceNotFoundError';
   }

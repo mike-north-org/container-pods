@@ -26,7 +26,7 @@ function summarizeError(error: unknown): { name: string; message: string } {
 
 type Series = Extract<ReturnType<WireDecoder['write']>[number], { kind: 'schema' }>['series'];
 
-/** One series reading with its schema and exact integer representation. */
+/** One series reading with its schema and exact integer representation. @beta */
 export interface RuntimeValue {
   /** Stable series identity within its lifetime. */
   readonly id: string;
@@ -48,7 +48,7 @@ export interface RuntimeValue {
   readonly intervalEligible: boolean;
 }
 
-/** A collector sample for one subject. */
+/** A collector sample for one subject. @beta */
 export interface RuntimeReport {
   /** Subject label supplied to the collector. */
   readonly subject: string;
@@ -66,13 +66,13 @@ export interface RuntimeReport {
   readonly values: readonly RuntimeValue[];
 }
 
-/** A stream supplied by the caller, including an operation to release it. */
+/** A stream supplied by the caller, including an operation to release it. @beta */
 export interface CollectorConnection extends AsyncIterable<Uint8Array> {
   /** Release the transport and unblock any pending read. */
   close(): void | Promise<void>;
 }
 
-/** Inputs required to connect and bound delivery. */
+/** Inputs required to connect and bound delivery. @beta */
 export interface NodeRuntimeOptions {
   /** Open a collector connection and transmit the supplied request. Remove signal listeners when work settles; listeners must not throw or return rejected promises. */
   readonly connect: (
@@ -86,25 +86,36 @@ export interface NodeRuntimeOptions {
   readonly delay: (signal: AbortSignal, registerCleanup: RegisterCleanup) => Promise<void>;
 }
 
-/** Protocol observations independent of subject sample reports. */
+/** Protocol observations independent of subject sample reports. @beta */
 export type RuntimeEvent =
-  | { readonly kind: 'timeline'; readonly previous: string | null; readonly timeline: string }
+  | {
+      readonly kind: 'timeline';
+      /** Previous collector generation, if known. */
+      readonly previous: string | null;
+      /** Newly observed collector generation. */
+      readonly timeline: string;
+    }
   | {
       readonly kind: 'gap';
+      /** Generation containing the missing interval. */
       readonly timeline: string;
+      /** First missing sequence. */
       readonly first: string;
+      /** Last missing sequence. */
       readonly last: string;
     }
   | {
       readonly kind: 'end';
+      /** Generation whose stream ended. */
       readonly timeline: string;
+      /** Collector-reported reason the stream ended. */
       readonly reason: 'timeline-changed' | 'evicted' | 'shutdown';
     };
 
-/** Register one awaitable cancellation action for a connection or delay attempt. */
+/** Register one awaitable cancellation action for a connection or delay attempt. @beta */
 export type RegisterCleanup = (cleanup: () => void | Promise<void>) => void;
 
-/** The runtime has stopped and cannot accept another read. */
+/** The runtime has stopped and cannot accept another read. @beta */
 export class RuntimeStoppedError extends Error {
   constructor() {
     super('Runtime stopped');
@@ -112,7 +123,7 @@ export class RuntimeStoppedError extends Error {
   }
 }
 
-/** A caller-selected admission bound has been reached. */
+/** A caller-selected admission bound has been reached. @beta */
 export class RuntimeCapacityError extends Error {
   constructor() {
     super('Runtime capacity reached');
@@ -120,7 +131,7 @@ export class RuntimeCapacityError extends Error {
   }
 }
 
-/** Observations about the connection and runtime lifetime. */
+/** Observations about the connection and runtime lifetime. @beta */
 export interface RuntimeHealth {
   /** Most recent protocol events, retained up to the caller-selected capacity. */
   readonly events: readonly RuntimeEvent[];
@@ -138,7 +149,7 @@ export interface RuntimeHealth {
   readonly lastError: unknown;
 }
 
-/** Construct a runtime around caller-supplied mechanisms. */
+/** Construct a runtime around caller-supplied mechanisms. @beta */
 export function createNodeRuntime(options: NodeRuntimeOptions) {
   if (!Number.isSafeInteger(options.capacity) || options.capacity < 1) {
     throw new RangeError('capacity must be a positive integer');

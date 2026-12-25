@@ -1,11 +1,15 @@
 /** Observations that let callers associate a named pod with their creation token. */
 import type { PodDriver } from './pod-driver.js';
 
-/** A point-in-time token comparison, absence, or an observation that could not be bound safely. */
+/** A point-in-time token comparison, absence, or an observation that could not be bound safely. @public */
 export type CreationResolution =
   | { readonly status: 'absent' }
   | { readonly status: 'undecidable' }
-  | { readonly status: 'matching' | 'different'; readonly instanceId?: string };
+  | {
+      readonly status: 'matching' | 'different';
+      /** Observed incarnation identity, when available. */
+      readonly instanceId?: string;
+    };
 
 /**
  * Compare a caller-chosen token with the current pod. An observation can become
@@ -19,6 +23,7 @@ export type CreationResolution =
  * lifecycle changes can make the result undecidable or change it later.
  * LXD archives carry config tokens: after an LXD import a match does not prove
  * the original incarnation. A caller restoring an archive should stamp a fresh token.
+ * @public
  */
 export async function resolveCreation(
   driver: Pick<PodDriver, 'get' | 'kind'> & {

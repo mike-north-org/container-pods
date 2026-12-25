@@ -5,7 +5,7 @@ import { parseProviderJson } from '../mutation-error.js';
 import { requestLxd } from './http.js';
 import type { LxdRemote } from './remote.js';
 
-/** An instance update cannot safely be made on this server release. */
+/** An instance update cannot safely be made on this server release. @public */
 export class UnsupportedLxdVersionError extends Error {}
 
 /** Check the daemon serving an instance before relying on conditional updates. */

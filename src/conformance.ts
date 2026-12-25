@@ -4,7 +4,7 @@ import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-drive
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
 import { failureMessage } from './mutation-error.js';
 
-/** Optional provider and image capabilities needed by selected cases. */
+/** Optional provider and image capabilities needed by selected cases. @public */
 export type ConformanceFeature =
   | 'identity'
   | 'counters'
@@ -19,28 +19,37 @@ export type ConformanceFeature =
   | 'mutation-outcomes'
   | 'live-process-after-stop';
 
-/** Test conditions that cannot be arranged by the driver under test alone. */
+/** Test conditions that cannot be arranged by the driver under test alone. @public */
 export type ConformanceScenario =
   | { readonly kind: 'state'; readonly state: 'running' | 'stopped' | 'frozen' | 'other' }
   | { readonly kind: 'malformed-inventory' }
   | { readonly kind: 'graceful-stop-fails' }
   | { readonly kind: 'operation'; readonly outcome: string };
 
-/** Dependencies supplied by a backend for an independent test case. */
+/** Dependencies supplied by a backend for an independent test case. @public */
 export interface ConformanceContext {
   /** Start a guest and return a release function once it is known to be alive. */
   readonly holdGuest?: () => Promise<() => Promise<void>>;
   /** Independent drivers with failures injected at the named stop boundary. */
   readonly mutationOutcomes?: {
+    /** Driver and write count for a local refusal. */
     readonly refused: { readonly driver: PodDriver; readonly writes: () => number };
+    /** Driver and evidence for a provider refusal. */
     readonly providerRefusal: {
+      /** Driver with the refusal injected. */
       readonly driver: PodDriver;
+      /** Number of provider writes observed. */
       readonly writes: () => number;
+      /** Diagnostic expected in the resulting error. */
       readonly diagnostic: string;
     };
+    /** Driver and evidence for a lost provider reply. */
     readonly lostReply: {
+      /** Driver with the lost reply injected. */
       readonly driver: PodDriver;
+      /** Number of provider writes observed. */
       readonly writes: () => number;
+      /** Diagnostic expected in the resulting error. */
       readonly diagnostic: string;
     };
   };
@@ -64,26 +73,36 @@ export interface ConformanceContext {
   readonly isInjectedStopFailure?: (error: unknown) => boolean;
   /** A prepared archive destination and observations for a failed export. */
   readonly archiveFailure?: {
+    /** Prepared archive destination. */
     readonly path: string;
+    /** Original destination bytes expected after failure. */
     readonly expectedBytes: string;
+    /** Read the destination after the attempted export. */
     readonly read: () => Promise<string>;
+    /** List staging entries after the attempted export. */
     readonly stagingEntries: () => Promise<readonly string[]>;
+    /** Establish that the injected failure was reached. */
     readonly failureReached: () => Promise<boolean>;
   };
   /** Provider-specific network and device operations, when supported. */
   readonly devices?: {
+    /** Provider device name selected for the case. */
     readonly device: string;
+    /** Configure the selected IPv4 address. */
     readonly pinIPv4: (
       name: string,
       settings: { device: string; address: string },
     ) => Promise<void>;
+    /** Observe the configured IPv4 address. */
     readonly getPinnedIPv4: (name: string, device: string) => Promise<string>;
+    /** Add a TUN device to the named pod. */
     readonly addTunDevice: (name: string) => Promise<void>;
+    /** List device names on the pod. */
     readonly listDevices: (name: string) => Promise<string[]>;
   };
 }
 
-/** A runner-independent contract case, using node assertions. */
+/** A runner-independent contract case, using node assertions. @public */
 export interface ConformanceCase {
   /** Stable case identifier. */
   readonly id: string;
@@ -97,7 +116,7 @@ export interface ConformanceCase {
   readonly run: (context: ConformanceContext) => Promise<void>;
 }
 
-/** Explain an unavailable prerequisite, or return undefined when supported. */
+/** Explain an unavailable prerequisite, or return undefined when supported. @public */
 export function conformanceSkipReason(
   testCase: ConformanceCase,
   features: readonly ConformanceFeature[],
@@ -111,7 +130,7 @@ async function prepare(context: ConformanceContext, scenario: ConformanceScenari
   await context.prepare(scenario, context.name);
 }
 
-/** Contract cases usable from any JavaScript test runner. */
+/** Contract cases usable from any JavaScript test runner. @public */
 export const podDriverConformance: readonly ConformanceCase[] = [
   {
     id: 'C32',

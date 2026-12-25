@@ -1,7 +1,7 @@
 /** Failures specific to bare provider admission and unsupported operations. */
 import type { ExecResult } from '../exec.js';
 
-/** A workspace could not be restored after a removal observation. */
+/** A workspace could not be restored after a removal observation. @public */
 export class BareQuarantineError extends Error {
   /** Node path retaining the quarantined workspace. */
   readonly path: string;
@@ -12,7 +12,7 @@ export class BareQuarantineError extends Error {
   }
 }
 
-/** Removal could not establish that the bare workspace has no attributable processes. */
+/** Removal could not establish that the bare workspace has no attributable processes. @public */
 export class BareDrainRefusedError extends Error {
   /** Whether live processes were observed or observation was unavailable. */
   readonly reason: 'live' | 'unknown';
@@ -27,7 +27,7 @@ export class BareDrainRefusedError extends Error {
   }
 }
 
-/** The executor did not preserve bytes needed to separate guest output from admission control. */
+/** The executor did not preserve bytes needed to separate guest output from admission control. @public */
 export class BareExecutorError extends Error {
   /** Text received from the executor, including any admission trailer. */
   readonly stdout: string;
@@ -42,7 +42,7 @@ export class BareExecutorError extends Error {
   }
 }
 
-/** The selected interpreter is older than the node protocol's minimum Python version. */
+/** The selected interpreter is older than the node protocol's minimum Python version. @public */
 export class BarePythonVersionError extends Error {
   /** Untrusted interpreter output, which may contain any provider-supplied value. */
   readonly providerDiagnostic: string;
@@ -60,7 +60,7 @@ export class BarePythonVersionError extends Error {
   }
 }
 
-/** The pod lock is occupied, its ownership failed verification, or a node reply was lost. */
+/** The pod lock is occupied, its ownership failed verification, or a node reply was lost. @public */
 export class BareLockError extends Error {
   /** Node-side lock. Only clear it after confirming its holder is gone. */
   readonly path: string;
@@ -72,7 +72,7 @@ export class BareLockError extends Error {
   }
 }
 
-/** The stage journal could not authorize recovery of the recorded entry. */
+/** The stage journal could not authorize recovery of the recorded entry. @public */
 export class BareJournalError extends Error {
   /** Node-side journal retained for inspection. */
   readonly path: string;
@@ -89,6 +89,7 @@ export class BareJournalError extends Error {
  * by signal after recording an exec attempt, output is the evidence that a
  * guest actually started. With silent output the signal could have arrived
  * before or after exec, so the outcome remains indeterminate.
+ * @public
  */
 export class BareAdmissionError extends Error {
   /** Pod whose command outcome is indeterminate. */
@@ -117,7 +118,7 @@ export class BareAdmissionError extends Error {
   }
 }
 
-/** A stored command setting could not be applied exactly before execution. */
+/** A stored command setting could not be applied exactly before execution. @public */
 export class BareSettingError extends Error {
   /** Setting whose application prevented the command from starting. */
   readonly setting: string;
@@ -129,7 +130,7 @@ export class BareSettingError extends Error {
   }
 }
 
-/** An operation has no implementation on a bare provider. */
+/** An operation has no implementation on a bare provider. @public */
 export class BareUnsupportedError extends Error {
   /** Operation that the provider cannot perform. */
   readonly operation: string;
@@ -141,7 +142,7 @@ export class BareUnsupportedError extends Error {
   }
 }
 
-/** Import storage selects a different directory from the configured bare root. */
+/** Import storage selects a different directory from the configured bare root. @public */
 export class BareStorageError extends Error {
   constructor() {
     super('Bare import storage must equal the configured root');

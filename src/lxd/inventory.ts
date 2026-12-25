@@ -92,20 +92,25 @@ export function parseAmbientExactInventory(output: string, name: string): PodInf
   return parseInventory(JSON.stringify([entry]))[0];
 }
 
-/** The inventory did not establish a trustworthy observation. */
+/** The inventory did not establish a trustworthy observation. @public */
 export class LxdInventoryError extends Error {
-  constructor(readonly reason: 'invalid-response' | 'ambiguous') {
+  constructor(
+    /** Why the inventory could not be trusted. */ readonly reason:
+      'invalid-response' | 'ambiguous',
+  ) {
     super(`Invalid LXD inventory: ${reason}`);
     this.name = 'LxdInventoryError';
   }
 }
 
-/** An exact instance exists but is not a container. */
+/** An exact instance exists but is not a container. @public */
 export class LxdWrongInstanceTypeError extends Error {
   constructor(
+    /** Name of the instance found. */
     readonly instanceName: string,
     /** Project reported by the server, if known. */
     readonly project: string,
+    /** Instance type reported by the provider. */
     readonly actualType: string,
   ) {
     super(`LXD instance ${instanceName} has an unexpected type`);
@@ -113,10 +118,12 @@ export class LxdWrongInstanceTypeError extends Error {
   }
 }
 
-/** An ambient observation found a non-container without establishing project context. */
+/** An ambient observation found a non-container without establishing project context. @public */
 export class LxdAmbientWrongInstanceTypeError extends Error {
   constructor(
+    /** Name of the instance found. */
     readonly instanceName: string,
+    /** Instance type reported by the provider. */
     readonly actualType: string,
   ) {
     super(`LXD instance ${instanceName} is ${actualType}`);

@@ -21,27 +21,41 @@ import {
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
 import { mountDevice, portDevice } from './lxd/template-config.js';
 
-/** A bind mount from the node into the container. */
+/** A bind mount from the node into the container. @public */
 export interface TemplateMount {
+  /** Node-local source path. */
   readonly source: string;
+  /** Container destination path. */
   readonly target: string;
+  /** Whether the mount denies writes. */
   readonly readonly?: boolean;
 }
-/** A shell command, argv, or named commands run in parallel within a stage. */
+/** A shell command, argv, or named commands run in parallel within a stage. @public */
 export type TemplateCommand =
   string | readonly string[] | Readonly<Record<string, string | readonly string[]>>;
-/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. */
+/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. @public */
 export interface ParsedTemplate extends RemoteOptions {
+  /** Image selected for instance creation. */
   readonly image: string;
+  /** Environment configured in the container. */
   readonly containerEnv?: Readonly<Record<string, string>>;
+  /** Bind mounts configured before start. */
   readonly mounts?: readonly TemplateMount[];
+  /** Ports exposed by proxy devices. */
   readonly forwardPorts?: readonly number[];
+  /** Commands run during the creation stage. */
   readonly onCreateCommand?: TemplateCommand;
+  /** Commands run during the content update stage. */
   readonly updateContentCommand?: TemplateCommand;
+  /** Commands run after creation. */
   readonly postCreateCommand?: TemplateCommand;
+  /** Commands run after the initial start. */
   readonly postStartCommand?: TemplateCommand;
+  /** Commands retained for the attach stage. */
   readonly postAttachCommand?: TemplateCommand;
+  /** Parser-owned requested resource settings. */
   readonly settings?: ParsedApplyRequest;
+  /** Unrecognized top-level keys that had no launch effect. */
   readonly ignoredKeys: readonly string[];
 }
 /** Declaration presence survives parse-time defaults and accepted no-effect keys. */
@@ -231,7 +245,7 @@ function command(value: unknown, nested = false): TemplateCommand {
   throw new TypeError('Invalid lifecycle command');
 }
 
-/** Parse JSONC, reject unsupported effects, and report unrecognized top-level keys. */
+/** Parse JSONC, reject unsupported effects, and report unrecognized top-level keys. @public */
 export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
   try {
     const errors: ParseError[] = [];
@@ -421,8 +435,9 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
   }
 }
 
-/** Operations needed to materialize a template on an LXD instance. */
+/** Operations needed to materialize a template on an LXD instance. @public */
 export interface TemplateDriver {
+  /** Create a stopped instance from the selected image. */
   create(image: string, name: string): Promise<void>;
   /** Explicit capability for initial create options; legacy drivers may omit it. */
   createWithOptions?(
@@ -430,60 +445,85 @@ export interface TemplateDriver {
     name: string,
     options: import('./lxd-driver.js').LxdCreateOptions,
   ): Promise<void>;
+  /** Start the configured instance. */
   start(name: string): Promise<void>;
+  /** Configure a bind mount on the stopped instance. */
   addDiskDevice(name: string, device: string, mount: TemplateMount): Promise<void>;
+  /** Configure a forwarded port when supported. */
   addProxyDevice?(name: string, device: string, port: number): Promise<void>;
+  /** Read the instance's configured environment when supported. */
   getConfiguredEnvironment?(name: string): Promise<Readonly<Record<string, string>>>;
+  /** Set the instance environment before start. */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /** Apply parser-owned settings and return their outcomes. */
   apply(name: string, request: ParsedApplyRequest): Promise<ParsedApplyResult>;
+  /** Execute a guest command and return its termination evidence. */
   exec(
     name: string,
     argv: readonly string[],
     options?: { signal?: AbortSignal; cwd?: string },
   ): Promise<ExecResult>;
+  /** Execute a guest command with a terminal when supported. */
   execTerminal?(
     name: string,
     argv: readonly string[],
     options?: { cwd?: string },
   ): Promise<ExecResult>;
 }
-/** Options affecting the stopped creation step only. */
+/** Options affecting the stopped creation step only. @public */
 export interface TemplateLaunchOptions {
   /** Initial LXD configuration and cancellation. */
   readonly create?: import('./lxd-driver.js').LxdCreateOptions;
 }
-/** Each entry records an attempted step, including a command's exit status. */
+/** Each entry records an attempted step, including a command's exit status. @public */
 export type TemplateStep =
   | {
+      /** Launch stage that was attempted. */
       readonly kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user';
+      /** Whether the stage succeeded. */
       readonly status: 'ok' | 'failed';
+      /** Failure description, when the stage failed. */
       readonly error?: string;
       /** Untrusted provider output that can include submitted configuration. */
       readonly providerDiagnostic?: string;
+      /** Device name associated with a mount or proxy stage. */
       readonly device?: string;
+      /** Parsed setting outcomes from the apply stage. */
       readonly applyResult?: ParsedApplyResult;
     }
   | {
       readonly kind: 'hook';
+      /** Template hook that ran. */
       readonly hook: string;
+      /** Named member within a parallel hook, when applicable. */
       readonly member?: string;
+      /** Guest command arguments. */
       readonly command: readonly string[];
+      /** Exit status, or null when terminated by a signal. */
       readonly exitCode: number | null;
+      /** Terminating signal, or null after an ordinary exit. */
       readonly signal: NodeJS.Signals | null;
+      /** Captured standard output. */
       readonly stdout: string;
+      /** Captured standard error. */
       readonly stderr: string;
     }
   | {
       readonly kind: 'hook';
+      /** Template hook that failed to execute. */
       readonly hook: string;
+      /** Named member within a parallel hook, when applicable. */
       readonly member?: string;
+      /** Failure description. */
       readonly error: string;
       /** Untrusted provider output that can include submitted configuration. */
       readonly providerDiagnostic?: string;
     };
-/** The completed prefix of a template launch; an instance is never removed on failure. */
+/** The completed prefix of a template launch; an instance is never removed on failure. @public */
 export interface TemplateLaunchResult {
+  /** Attempted steps in execution order. */
   readonly steps: readonly TemplateStep[];
+  /** Settings outcomes when the apply stage was reached. */
   readonly applyResult?: ParsedApplyResult;
 }
 
@@ -499,6 +539,7 @@ export interface TemplateLaunchResult {
  * not on subsequent ordinary starts.
  * A busy forwarded port causes the LXD start to fail; the error is recorded
  * on the start step and no hook is run.
+ * @public
  */
 export async function launchTemplate(
   driver: TemplateDriver,

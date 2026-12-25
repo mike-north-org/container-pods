@@ -5,10 +5,11 @@ const providerErrors = new WeakSet<Error>();
  * Dispatch evidence: `not-applied` precedes the mutating executor call;
  * `failed` is a structured refusal before any effect; `indeterminate` leaves effects
  * uncertain, including a later failure after an earlier step succeeded.
+ * @public
  */
 export type MutationOutcome = 'not-applied' | 'failed' | 'indeterminate';
 
-/** A library diagnostic; provider output may contain submitted configuration and must be handled accordingly. */
+/** A library diagnostic; provider output may contain submitted configuration and must be handled accordingly. @public */
 export interface ProviderDiagnosticError extends Error {
   /** Untrusted provider output, which may contain any data the provider received. */
   readonly providerDiagnostic: unknown;
@@ -47,7 +48,7 @@ export function parseProviderJson(text: string): unknown {
   }
 }
 
-/** A mutation failure with dispatch evidence and its original cause. Provider-specific errors may instead retain their own class; use {@link isMutationError} to recognize both. */
+/** A mutation failure with dispatch evidence and its original cause. Provider-specific errors may instead retain their own class; use {@link isMutationError} to recognize both. @public */
 export class MutationError extends Error {
   constructor(
     /** What the library observed at the mutation boundary. */
@@ -66,7 +67,7 @@ export class MutationError extends Error {
   }
 }
 
-/** Identify classified errors, including preserved provider-specific error types. */
+/** Identify classified errors, including preserved provider-specific error types. @public */
 export function isMutationError(error: unknown): error is MutationError {
   try {
     return (

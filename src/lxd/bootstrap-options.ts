@@ -2,14 +2,18 @@
 import type { Exec } from '../exec.js';
 import { parseBootstrapPreseed, type BootstrapPreseed } from './bootstrap-preseed.js';
 
-/** Explicit host authority and initialization choices; the caller excludes other writers. */
+/** Explicit host authority and initialization choices; the caller excludes other writers. @public */
 export interface LxdBootstrapOptions {
   /** Executes on the target host with root authority. */
   readonly rootExec: Exec;
   /** Whether to require snapd or permit installing it with apt. */
   readonly snapd:
     | { readonly kind: 'require-present' }
-    | { readonly kind: 'apt'; readonly updatePackageIndex: boolean };
+    | {
+        readonly kind: 'apt';
+        /** Whether apt refreshes its package index before installation. */
+        readonly updatePackageIndex: boolean;
+      };
   /** Snap tracking channel, selected by the caller. */
   readonly channel: string;
   /** Single-member configuration, supplied as YAML. */
@@ -21,7 +25,12 @@ export interface LxdBootstrapOptions {
   /** Caller-controlled cancellation of host operations. */
   readonly signal?: AbortSignal;
   /** Existing local account and the daemon's socket-access group. */
-  readonly membership?: { readonly account: string; readonly group: string };
+  readonly membership?: {
+    /** Existing account to grant socket access. */
+    readonly account: string;
+    /** Existing group governing daemon socket access. */
+    readonly group: string;
+  };
   /** Executor from a fresh login as the requested account. */
   readonly accessExec?: Exec;
 }

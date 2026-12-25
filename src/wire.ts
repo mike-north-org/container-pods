@@ -9,69 +9,124 @@ const u64Max = (1n << 64n) - 1n;
 const i64Min = -(1n << 63n);
 const i64Max = -i64Min - 1n;
 
-/** A schema row defines the interpretation and position of one value. */
-interface ISeries {
+/** A schema row defines the interpretation and position of one value. @beta */
+export interface ISeries {
+  /** Identity of this series within its lifetime. */
   readonly id: string;
+  /** Collector-supplied subject label. */
   readonly subject: string;
+  /** Collector-supplied field label. */
   readonly field: string;
+  /** Whether the value accumulates or is a gauge. */
   readonly kind: 'counter' | 'gauge';
+  /** Unit of the scaled value. */
   readonly unit: string;
+  /** Divisor applied to the raw integer. */
   readonly scale: number;
 }
 
-/** A sample uses null for an absent value and a string for every present integer. */
-type Values = readonly (string | null)[];
+/** A sample uses null for an absent value and a string for every present integer. @beta */
+export type Values = readonly (string | null)[];
 
-/** Decoded payloads retain tick differences and checkpoint bit positions on the wire. */
-type IFrame =
+/** Decoded payloads retain tick differences and checkpoint bit positions on the wire. @beta */
+export type IFrame =
   | {
       kind: 'hello';
+      /** Collector host identity. */
       host: string;
+      /** Collector generation. */
       timeline: string;
+      /** Oldest retained sequence. */
       oldest: string;
+      /** Newest retained sequence. */
       newest: string;
-      opening: (typeof openings)[number];
+      /** Baseline selected for this stream. */
+      opening: 'cold' | 'warm';
     }
-  | { kind: 'schema'; revision: string; series: readonly ISeries[] }
+  | {
+      kind: 'schema';
+      /** Revision identifying this schema. */
+      revision: string;
+      /** Series in wire value order. */
+      series: readonly ISeries[];
+    }
   | {
       kind: 'checkpoint';
+      /** Schema revision used for these values. */
       revision: string;
+      /** Sequence represented by the checkpoint. */
       seq: string;
+      /** Wall clock anchor in milliseconds. */
       wall: string;
+      /** Boot-relative clock anchor in milliseconds. */
       boot: string;
+      /** Per-series continuity breaks in schema order. */
       breaks: readonly boolean[];
+      /** Absolute values in schema order. */
       values: Values;
     }
-  | { kind: 'tick'; revision: string; seq: string; elapsed: string; values: Values }
-  | { kind: 'replay-end'; seq: string }
-  | { kind: 'gap'; first: string; last: string }
-  | { kind: 'end'; reason: (typeof reasons)[number] };
+  | {
+      kind: 'tick';
+      /** Schema revision used for the tick. */
+      revision: string;
+      /** Sequence represented by the tick. */
+      seq: string;
+      /** Elapsed boot time in milliseconds carried by the tick. */
+      elapsed: string;
+      /** Wire values in schema order. */
+      values: Values;
+    }
+  | { kind: 'replay-end'; /** Sequence at the replay boundary. */ seq: string }
+  | {
+      kind: 'gap';
+      /** First missing sequence. */
+      first: string;
+      /** Last missing sequence. */
+      last: string;
+    }
+  | {
+      kind: 'end';
+      /** Collector-reported termination reason. */
+      reason: 'timeline-changed' | 'evicted' | 'shutdown';
+    };
 
-/** The reader's last applied cursor, which may have been evicted or be on another timeline. */
-interface IRequest {
+/** The reader's last applied cursor, which may have been evicted or be on another timeline. @beta */
+export interface IRequest {
+  /** Collector generation of the cursor. */
   readonly timeline: string;
+  /** Schema revision at the cursor. */
   readonly revision: string;
+  /** Sequence last applied by the reader. */
   readonly seq: string;
 }
 
-/** The baseline the reader holds when it sends its request. */
-interface IPosition extends IRequest {
+/** The baseline the reader holds when it sends its request. @beta */
+export interface IPosition extends IRequest {
+  /** Reader's retained schema baseline. */
   readonly series: unknown;
+  /** Reader's retained values in schema order. */
   readonly values: Values;
 }
 
-/** The reader's state before the collector selects an opening. */
-interface IOpening {
+/** The reader's state before the collector selects an opening. @beta */
+export interface IOpening {
+  /** Requested cursor, or null for a cold request. */
   readonly request: IRequest | null;
+  /** Retained baseline, or null when unavailable. */
   readonly position: IPosition | null;
 }
 
-/** The applied sample in schema order, with raw integers retained for exact comparison. */
-interface IDecodedSample {
+/** The applied sample in schema order, with raw integers retained for exact comparison. @beta */
+export interface IDecodedSample {
+  /** Sequence associated with this sample. */
   readonly seq: string;
+  /** Decoded values in schema order. */
   readonly values: readonly {
+    /** Exact decimal integer, or null if absent. */
     readonly raw: string | null;
+    /** Scaled numeric value, or null if absent. */
     readonly value: number | null;
+    /** Whether a continuous previous baseline is available. */
     readonly intervalEligible: boolean;
   }[];
 }
@@ -83,7 +138,7 @@ function requireWire(condition: unknown, message: string): asserts condition {
   }
 }
 
-/** Decode a canonical request of at most 256 bytes through its first LF. */
+/** Decode a canonical request of at most 256 bytes through its first LF. @beta */
 export function decodeRequestLine(chunks: Iterable<Buffer>): IRequest | null {
   const bytes = Buffer.alloc(maxRequest);
   let used = 0;
@@ -486,7 +541,7 @@ function decodeFrame(kind: (typeof kinds)[number], p: Payload, series: readonly 
   }
 }
 
-/** Decode complete frames from arbitrary reads, retaining protocol state across reads. */
+/** Decode complete frames from arbitrary reads, retaining protocol state across reads. @beta */
 export class WireDecoder {
   private readonly state: Stream;
   private readonly onFrame: ((frame: IFrame) => void) | undefined;
@@ -578,7 +633,7 @@ export class WireDecoder {
   }
 }
 
-/** Decode a finite stream through the incremental decoder. */
+/** Decode a finite stream through the incremental decoder. @beta */
 export function decodeStream(
   chunks: Iterable<Buffer>,
   opening: IOpening,
