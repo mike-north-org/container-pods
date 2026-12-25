@@ -77,6 +77,13 @@ it.skipIf(process.platform !== 'linux')(
         const root = i === 0;
         const failure = mode === 'failure';
         const interrupt = mode === 'interrupt';
+        // Each member must start before either can finish, in either scheduling order.
+        const rendezvous = (own: string, other: string) =>
+          'touch ' +
+          own +
+          '; i=0; while [ ! -f ' +
+          other +
+          ' ]; do i=$((i+1)); [ "$i" -lt 50 ] || exit 99; sleep 0.1; done; ';
         const config = {
           image,
           updateRemoteUserUID: false,
@@ -92,7 +99,10 @@ it.skipIf(process.platform !== 'linux')(
           onCreateCommand: ['/observe', 'literal $HOME'],
           updateContentCommand: 'echo update >> observation',
           postCreateCommand: failure
-            ? { bad: 'exit 7', peer: 'sleep 1 && echo peer >> observation' }
+            ? {
+                bad: rendezvous('bad', 'peer') + 'exit 7',
+                peer: rendezvous('peer', 'bad') + 'sleep 1 && echo peer >> observation',
+              }
             : 'pwd >> observation' + (interrupt ? '; exit 130' : ''),
           postStartCommand: ['/bin/sh', '-c', 'echo "$1" >> observation', 'sh', '$literal'],
           postAttachCommand: 'echo attached >> observation',

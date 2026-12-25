@@ -5,7 +5,7 @@ import { templateHooks } from '../template-syntax.js';
 import { dockerMutation } from './mutation.js';
 import { dockerAdmission, hookRun } from './admission.js';
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
-import type { MutationOutcome } from '../mutation-error.js';
+import { MutationError, type MutationOutcome } from '../mutation-error.js';
 import { bindScope, type Scope } from './scope.js';
 
 /** Command position and Engine exit evidence. No output or environment is logged.
@@ -64,7 +64,13 @@ export async function stages(
             value === 'not-applied' || value === 'failed' ? value : 'indeterminate';
           const failure = { ...position, exitCode: null, outcome };
           Object.defineProperty(failure, 'cause', {
-            value: error instanceof Error && 'cause' in error ? error.cause : error,
+            // Unwrap callback failures only. Admission errors own their Engine evidence.
+            value:
+              error instanceof MutationError &&
+              outcome === 'not-applied' &&
+              !('providerDiagnostic' in error)
+                ? error.cause
+                : error,
           });
           return failure;
         }
@@ -154,7 +160,9 @@ export function dockerHooks(input: Scope) {
           throw Error('Unsupported Docker probe shell');
         const flag =
           mode === 'loginInteractiveShell' ? '-lic' : mode === 'loginShell' ? '-lc' : '-ic';
-        const marker = randomUUID();
+        // The closing marker ends stdout. A bare UUID ending in "e" is
+        // indistinguishable from a truncated "exec attach failed" prefix.
+        const marker = randomUUID() + '-';
         for (const [cmd, separator] of [
           ['cat /proc/self/environ', '\0'],
           ['printenv', '\n'],

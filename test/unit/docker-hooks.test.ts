@@ -1,7 +1,67 @@
 /** @see https://github.com/devcontainers/cli/blob/v0.93.0/src/spec-common/injectHeadless.ts */
-import { it, expect } from 'vitest';
+import { it, expect, vi } from 'vitest';
 import { dockerHooks, mergePath, stages } from '../../src/docker/hooks.js';
 import { parseDockerTemplate } from '../../src/docker/template.js';
+
+import { spawnSync } from 'node:child_process';
+import { attachmentSource } from '../../src/docker/attachment-source.js';
+import { DockerUncertainExecError } from '../../src/docker/admission.js';
+import { withProviderDiagnostic } from '../../src/mutation-error.js';
+
+// A valid UUID can end with the first byte of the router diagnostic.
+vi.mock('node:crypto', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('node:crypto')>()),
+  randomUUID: () => '01234567-89ab-4cde-8123-0123456789ae',
+}));
+
+/** Pass literal guest bytes through the production multiplexed stream decoder. */
+function accepted(payload: string) {
+  return (
+    spawnSync(
+      'python3',
+      [
+        '-I',
+        '-S',
+        '-c',
+        attachmentSource +
+          `
+import io, sys, struct
+LIMIT=4194304
+def require(value):
+    if not value: raise ValueError()
+data=sys.stdin.buffer.read()
+drain(io.BytesIO(struct.pack('>II',1<<24,len(data))+data),False,[bytearray(),bytearray()])
+`,
+      ],
+      { input: payload },
+    ).status === 0
+  );
+}
+
+it('keeps admission diagnostics and waits for overlapping named peers', async () => {
+  const parsed = parseDockerTemplate(
+    JSON.stringify({ image: 'example:latest', postCreateCommand: { bad: 'bad', peer: 'peer' } }),
+  );
+  if (!parsed.ok) throw Error('fixture');
+  const error = withProviderDiagnostic(
+    new DockerUncertainExecError('a'.repeat(64)),
+    'engine detail',
+  );
+  let active = 0,
+    peak = 0;
+  const steps = await stages(parsed.value, async (argv) => {
+    peak = Math.max(peak, ++active);
+    await Promise.resolve();
+    active--;
+    if (argv[2] === 'bad') throw error;
+    return 0;
+  });
+  expect(peak).toBe(2);
+  expect(active).toBe(0);
+  expect(steps[0]?.cause).toBe(error);
+  expect(steps[0]?.cause).toMatchObject({ providerDiagnostic: 'engine detail' });
+  expect(JSON.stringify(steps)).not.toContain('engine detail');
+});
 
 it('inserts at the first matching cursor and filters only missing sbin components', () => {
   expect(mergePath('/a:/b:/a', '/a:/c:/sbin:/sbin2:/b:/d', false)).toBe('/a:/c:/sbin2:/b:/d:/a');
@@ -115,6 +175,10 @@ it('pins every credential check, probe and command to one run with separate gran
     { hook: 'postAttachCommand', member: 'bad', exitCode: null, outcome: 'not-applied' },
     { hook: 'postAttachCommand', member: 'peer', exitCode: 0 },
   ]);
+  const marker = calls[3]?.argv?.[2]?.split(' ')[2]?.slice(0, -1);
+  expect(marker).toBeTruthy();
+  expect(accepted('01234567-89ab-4cde-8123-0123456789ae')).toBe(false);
+  expect(accepted(String(marker) + 'PATH=/bin\0' + String(marker))).toBe(true);
   expect(grants).toBe(6);
   expect(calls).toHaveLength(6);
   for (const call of calls.slice(1))
