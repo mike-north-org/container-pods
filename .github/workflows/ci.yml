@@ -139,6 +139,7 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - run: npm ci
+      - run: npm run build
       - name: Start verified disposable Engine and check image store
         if: runner.os == 'Linux'
         env:

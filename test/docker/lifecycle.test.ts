@@ -5,59 +5,61 @@
  * @see https://docs.kernel.org/admin-guide/cgroup-v2.html
  * @see https://man7.org/linux/man-pages/man7/signal.7.html
  */
-import { resolveCreation } from '../../src/creation-resolution.js';
 import { execFileSync } from 'node:child_process';
 import { setTimeout as delay } from 'node:timers/promises';
 import { readFile, mkdtemp, rm, readdir, stat, access, writeFile } from 'node:fs/promises';
-import { DockerInventoryLimitError, DockerUnsupportedError } from '../../src/docker/scope.js';
-import { parseApplyRequest, isApplyResultForRequest } from '../../src/settings.js';
 import { it, expect } from 'vitest';
-import { podDriverConformance } from '../../src/conformance.js';
-import { createLocalExec } from '../../src/exec.js';
-import { inspectDockerNode } from '../../src/docker/inspect.js';
-import { dockerApply } from '../../src/docker/memory.js';
-import { dockerAdmission, dockerRun } from '../../src/docker/admission.js';
-import { dockerObservations } from '../../src/docker/observations.js';
-import { dockerLifecycle } from '../../src/docker/lifecycle.js';
-import { PodReplacedError, StartRefusedError, type PodDriver } from '../../src/pod-driver.js';
+import {
+  resolveCreation,
+  DockerInventoryLimitError,
+  DockerUnsupportedError,
+  parseApplyRequest,
+  isApplyResultForRequest,
+  createLocalExec,
+  inspectDockerNode,
+  createDockerDriver,
+  PodReplacedError,
+  StartRefusedError,
+} from 'container-pods';
+import {
+  podDriverConformance,
+  conformanceSkipReason,
+  type ConformanceScenario,
+} from 'container-pods/conformance';
 
-/** A normal exit can accompany stream cutoff when descendants retain output. */
-interface DockerExecResult {
-  /** Guest status corroborated by the Engine event and terminal inspection. */
-  readonly exitCode: number;
-  /** The Engine status does not establish a guest signal. */
-  readonly signal: null;
-  /** UTF-8 decoding of only the stdout bytes delivered by the Engine. */
-  readonly stdout: string;
-  /** UTF-8 decoding of only the stderr bytes delivered by the Engine. */
-  readonly stderr: string;
-  /** Engine-delivered stdout, potentially truncated after the two-second stream wait. */
-  readonly stdoutBytes: Uint8Array;
-  /** Engine-delivered stderr, potentially truncated after the two-second stream wait. */
-  readonly stderrBytes: Uint8Array;
-}
-
-/** Preserve implemented signatures and fail on access to unavailable mechanisms. */
-function guarded<T extends ReturnType<typeof dockerLifecycle>>(
-  driver: T,
-): T & Omit<PodDriver, keyof T> {
-  return new Proxy(driver, {
-    get(target, key) {
-      if (!Object.hasOwn(target, key)) throw Error(String(key));
-      return Reflect.get(target, key) as unknown;
-    },
-  }) as T & Omit<PodDriver, keyof T>;
-}
+const fabricated = [7, 14, 15, 19];
 const cases = [1, 2, 3, 4, 5, 6, 8, 9, 10, 25, 11, 12, 13, 16, 20, 23, 24, 27, 28, 29, 30];
 it('accounts for every shared case exactly once', () => {
   // No pinned IPv4, TUN, runtime tmpfs for C21/C22 or archive failure injection.
-  // Docker stop does not expose the bare admission-only behavior exercised by C32.
-  const unsupported = [17, 18, 21, 22, 32];
-  expect([...cases, ...unsupported].map((n) => 'C' + String(n)).sort()).toEqual(
+  // C31 needs a proven force-stop refusal. Docker cannot prove that a failed kill had no effect.
+  const unsupported = [17, 18, 21, 22, 26, 31];
+  expect(
+    podDriverConformance
+      .filter((c) =>
+        conformanceSkipReason(c, [
+          'identity',
+          'counters',
+          'pause',
+          'root-exec',
+          'fenced-restart-resume',
+          'unsupported-apply-observation',
+        ]),
+      )
+      .map((c) => c.id)
+      .sort(),
+  ).toEqual(unsupported.map((n) => 'C' + String(n)).sort());
+
+  expect([...cases, ...unsupported, ...fabricated].map((n) => 'C' + String(n)).sort()).toEqual(
     podDriverConformance.map((c) => c.id).sort(),
   );
+  expect(
+    podDriverConformance
+      .filter((c) => c.fabricated)
+      .map((c) => c.id)
+      .sort(),
+  ).toEqual([...fabricated, 31].map((n) => 'C' + String(n)).sort());
 });
-it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
+it.skipIf(process.platform !== 'linux').each([...cases, ...fabricated, 0, -1, -2, -3, -4])(
   'lifecycle case %i',
   async (number) => {
     const socket = process.env.DOCKER_TEST_SOCKET,
@@ -81,7 +83,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
       daemonId: observed.engine.id,
       ...(number === 27 || number === 28
         ? { memorySwap: 128 * 1024 ** 2, cgroupParent: 'system.slice' as const }
-        : {}),
+        : { memorySwap: 'disabled' as const }),
       namespace: 'case' + String(number),
       dockerd: '/opt/pod-engine/usr/bin/dockerd',
       authorize: () => ({ local: true, exclusive: true, quiescent: true }),
@@ -90,55 +92,76 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
       timeoutSeconds: 5,
       canStart: () => true,
     };
-    /**
-     * Docker returns only the bytes the Engine delivers. A background writer
-     * keeping output open more than two seconds after exit can cause stream
-     * cutoff and lost bytes even when the exit status is normal.
-     */
-    const guest = async (
-      ...[pod, argv, settings]: Parameters<PodDriver['exec']>
-    ): Promise<DockerExecResult> =>
-      dockerAdmission(config)(pod, await dockerRun(config, pod), argv, settings);
-    let attempts = 0;
+    let attempts = 0,
+      forces = 0;
+    let scenario: ConformanceScenario | undefined;
+    const failure = Error('Injected graceful failure');
     let trace: string | undefined;
-    const driver = guarded(
-      Object.assign(dockerLifecycle(config), dockerObservations(config), {
-        exec: guest,
-        apply: dockerApply({
-          ...config,
-          memorySwap: config.memorySwap ?? 'disabled',
-          exec: (req) => {
-            attempts++;
-            // Record every mutating HTTP exchange, including repeats in one helper.
-            const directory = trace;
-            if (!directory) throw Error('Unexpected setting dispatch');
-            return connection.exec({
-              ...req,
-              args: req.args?.map((a) =>
-                a.replace(
-                  '        dispatched = True',
-                  `        with open('${directory}/requests','a') as log:
+    const driver = createDockerDriver({
+      ...config,
+      exec: (req) => {
+        const frame = JSON.parse(
+          Buffer.from(req.stdin ?? '')
+            .subarray(4)
+            .toString(),
+        ) as { action: string; verb?: string };
+        if (frame.verb === 'forceStop') forces++;
+        if (scenario?.kind === 'graceful-stop-fails' && frame.verb === 'stop')
+          return Promise.reject(failure);
+        // Fabricate only the input observation, retaining the packaged helper's decoding.
+        if (scenario && ['pending', 'get'].includes(frame.action)) {
+          const state = scenario;
+          return connection.exec({
+            ...req,
+            args: req.args?.map((source) => {
+              if (state.kind === 'malformed-inventory')
+                return source.replace(
+                  '        if item is None:',
+                  '        rows=[{}]\n        if item is None:',
+                );
+              if (state.kind === 'state')
+                return source.replace("status = state['Status']", "status = 'Unknown'");
+              if (
+                state.kind === 'operation' &&
+                state.outcome.startsWith('pending') &&
+                state.outcome !== 'pending-sibling'
+              )
+                return source.replace(
+                  "status = state['Status']",
+                  "status = 'restarting'" + '\n        state.update(Running=True,Restarting=True)',
+                );
+              return source;
+            }),
+          });
+        }
+        if (frame.action !== 'memory') return connection.exec(req);
+        attempts++;
+        // Record every mutating HTTP exchange, including repeats in one helper.
+        const directory = trace;
+        if (!directory) throw Error('Unexpected setting dispatch');
+        return connection.exec({
+          ...req,
+          args: req.args?.map((a) =>
+            a.replace(
+              '        dispatched = True',
+              `        with open('${directory}/requests','a') as log:
             print(json.dumps([method.decode(),path.decode(),json.loads(payload)]),file=log)
         dispatched = True`,
-                ),
-              ),
-            });
-          },
-        }),
-      }),
-    );
+            ),
+          ),
+        });
+      },
+    });
     let count = 0;
     const fenced = {
-      driver: guarded(
-        dockerLifecycle({
-          ...config,
-          canStart: () => false,
-          exec: (req) => {
-            count++;
-            return connection.exec(req);
-          },
-        }),
-      ),
+      driver: createDockerDriver({
+        ...config,
+        canStart: () => false,
+        exec: (req) => {
+          count++;
+          return connection.exec(req);
+        },
+      }),
       commandCount: () => count,
     };
     const name = 'workspace';
@@ -158,7 +181,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           physical,
         );
       if (number === -4) {
-        const oversized = dockerLifecycle({
+        const oversized = createDockerDriver({
           ...config,
           exec: (req) =>
             connection.exec({
@@ -191,7 +214,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         expect(mapBytes + token.length).toBeLessThan(2 * 1024 ** 2);
         expect(summaryBytes + token.length).toBeGreaterThan(4 * 1024 ** 2);
         let probes = 0;
-        const exposed = dockerLifecycle({
+        const exposed = createDockerDriver({
           ...config,
           exec: (req) => {
             // Never attempt to instantiate this configuration, even on regression.
@@ -218,7 +241,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           cause: expect.any(RangeError) as unknown,
         });
         expect(probes).toBe(1);
-        const limited = dockerLifecycle({
+        const limited = createDockerDriver({
           ...config,
           exec: (req) =>
             connection.exec({
@@ -234,7 +257,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         // Lose the helper immediately after the Engine accepts create, before
         // any inspect, start, or possible follow-up metadata operation.
         let lost = false;
-        const interrupted = dockerLifecycle({
+        const interrupted = createDockerDriver({
           ...config,
           exec: async (req) => {
             const result = await connection.exec({
@@ -298,7 +321,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         expect(await resolve()).toEqual({ status: 'matching', instanceId: id });
         await driver.remove(name, { expectedInstanceId: id });
         expect(await resolve()).toEqual({ status: 'absent' });
-        const other = dockerLifecycle(config);
+        const other = createDockerDriver(config);
         await other.launch(image, name, { metadata: { token: 'other' } });
         const replacement = cli('inspect', '--format', '{{.Id}}', physical);
         expect(replacement).not.toBe(id);
@@ -343,7 +366,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         // Alter only the evidence in the actual helper, retaining the live
         // identity, lock and stats requests.
         const fault = (anchor: string, insert: string) =>
-          dockerObservations({
+          createDockerDriver({
             ...config,
             exec: (req) =>
               connection.exec({
@@ -448,7 +471,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           throw Error('Creator barrier not reached');
         };
         const creator = (anchor: string, insert: string) =>
-          dockerLifecycle({
+          createDockerDriver({
             ...config,
             exec: (req) =>
               connection.exec({
@@ -489,7 +512,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
           driver.forceRemove(name, { expectedInstanceId: first }),
         ).rejects.toBeInstanceOf(PodReplacedError);
         await driver.create(image, name);
-        const paused = dockerLifecycle({
+        const paused = createDockerDriver({
           ...config,
           canStartIdentity: async () => {
             await driver.remove(name);
@@ -534,7 +557,13 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
       } else if (number) {
         const test = podDriverConformance.find((c) => c.id === 'C' + String(number));
         if (!test) throw Error('Missing case');
+        if (number === 15) await driver.launch(image, name);
         await test.run({
+          prepare: (value) => {
+            scenario = value;
+          },
+          forceStopAttempts: () => forces,
+          isInjectedStopFailure: (error) => error instanceof Error && error.cause === failure,
           driver,
           unsupportedApply: { key: 'unknown', writes: () => attempts },
           fenced,
@@ -574,7 +603,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         await driver.setMetadata(name, { binding: 'original' });
         const alternate = await mkdtemp('/run/other-root-');
         try {
-          const other = dockerLifecycle({ ...config, stateDirectory: alternate });
+          const other = createDockerDriver({ ...config, stateDirectory: alternate });
           await expect(other.setMetadata(name, { binding: 'changed' })).rejects.toBeInstanceOf(
             DockerUnsupportedError,
           );
@@ -597,19 +626,19 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
                 arg.replace('def overrides(path):', 'def overrides(path):\n    raise ValueError()'),
               ) ?? [],
           });
-        const withoutMetadata = dockerLifecycle({ ...config, exec: unreadable });
+        const withoutMetadata = createDockerDriver({ ...config, exec: unreadable });
         await expect(withoutMetadata.get(name)).rejects.toThrow();
         await withoutMetadata.start(name);
         await withoutMetadata.pause(name);
         await withoutMetadata.resume(name);
-        await dockerLifecycle({
+        await createDockerDriver({
           ...config,
           canStartIdentity: () => true,
           exec: unreadable,
         }).restart(name);
         await driver.stop(name, { timeoutSeconds: 5 });
         await driver.remove(name);
-        const idle = dockerLifecycle({ ...config, command: 'image' });
+        const idle = createDockerDriver({ ...config, command: 'image' });
         await idle.launch(image, name);
         await expect(idle.stop(name, { timeoutSeconds: 1 })).rejects.toMatchObject({
           outcome: 'indeterminate',
@@ -628,7 +657,7 @@ it.skipIf(process.platform !== 'linux').each([...cases, 0, -1, -2, -3, -4])(
         await driver.restart(name);
         expect(inspect()).toBe([original, binding, 'running', 0].join(' '));
         let calls = 0;
-        const late = dockerLifecycle({
+        const late = createDockerDriver({
           ...config,
           canStartIdentity: (p) => Boolean(p.instanceId) && ++calls === 1,
         });
