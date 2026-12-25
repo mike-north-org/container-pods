@@ -52,17 +52,34 @@ def mount_number(fd):
 # scratch stages reach the frontend. Rehydrate a bounded, plain local layer
 # whose entire usable filesystem and inherited configuration are provable.
 def image_platform(image):
-    # Reject ambiguous or malformed components before constructing a target.
-    parts=[image['Os'],image['Architecture']]
-    if image.get('Variant','')!='': parts.append(image['Variant'])
-    require(all(re.fullmatch('[a-z0-9_]+',part) for part in parts))
-    return '/'.join(parts)
+    # Match the pinned frontend's containerd/platforms Normalize on Linux.
+    # A default variant can disappear from the exported configuration.
+    require(image['Os'].lower()=='linux')
+    arch=image['Architecture'].lower()
+    variant=image.get('Variant','').lower()
+    if arch=='i386': arch,variant='386',''
+    elif arch in ('x86_64','x86-64','amd64'):
+        arch='amd64'
+        if variant=='v1': variant=''
+    elif arch in ('aarch64','arm64'):
+        arch='arm64'
+        if variant in ('8','v8','v8.0'): variant=''
+        elif variant in ('9','9.0','v9.0'): variant='v9'
+    elif arch=='armhf': arch,variant='arm','v7'
+    elif arch=='armel': arch,variant='arm','v6'
+    elif arch=='arm':
+        if variant in ('','7'): variant='v7'
+        elif variant in ('5','6','8'): variant='v'+variant
+    require(re.fullmatch('[a-z0-9_]+',arch))
+    require(not variant or re.fullmatch('[a-z0-9_]+(?:[.][0-9]+)*',variant))
+    return 'linux/'+arch+('/'+variant if variant else '')
 
 def local_image(ident):
     import gzip
     path=b'/v1.47/images/'+ident.encode()
     image=read_engine(path+b'/json')
-    require(image['Id']==ident and image['Os']=='linux')
+    require(image['Id']==ident)
+    platform=image_platform(image)
     config=image['Config']
     require(type(config) is dict)
     for field in ('OnBuild','Volumes','Labels','Cmd','Entrypoint','Shell','User','Healthcheck','ExposedPorts','StopSignal'):
@@ -98,7 +115,7 @@ def local_image(ident):
             require(set(member.pax_headers)<=set(('mtime','atime','ctime')))
             seen.add(name)
         require(seen)
-    return blob,image_platform(image)
+    return blob,platform
 
 def offline(recipe,files,arch):
     # Emit a closed grammar instead of passing through unparsed Dockerfile
@@ -129,7 +146,7 @@ def offline(recipe,files,arch):
             target=image_platform(dict(Os='linux',Architecture=arch))
             if args!='scratch':
                 name,platform=dependency(args)
-                require(platform.split('/')[:2]==target.split('/'))
+                require(platform.split('/')[:2]==target.split('/')[:2])
                 target=platform
                 main.append('ADD '+name+' /')
         elif op=='COPY':

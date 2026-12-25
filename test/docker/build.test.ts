@@ -212,10 +212,11 @@ ${anchor}`,
 #include <stdio.h>
 #include <string.h>
 int main(void) {
+  const char endpoint[] = {${Buffer.from(socket).join(',')},0};
   char line[256];
   FILE *receipt = fopen("/receipt","r");
   return access("/etc/resolv.conf",R_OK) || !access("${dir}/private",F_OK)
-    || !access("/var/run/docker.sock",F_OK) || !receipt || !fgets(line,sizeof line,receipt)
+    || !access(endpoint,F_OK) || !receipt || !fgets(line,sizeof line,receipt)
     || strcmp(line,"FROM scratch\\n");
 }`,
       });

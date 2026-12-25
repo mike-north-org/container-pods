@@ -73,12 +73,16 @@ layers. COPY sees the original Dockerfile bytes. Each Engine export must fit
 64 MiB including the enclosing archive and HTTP framing, independently of
 the combined uncompressed layer budget. The base must match the Engine's
 Linux architecture. Its OS, architecture and variant select the explicit
-build target and must match the exported image exactly.
+build target and must match the exported image after BuildKit normalization.
+For example, `linux/amd64/v1` and `linux/amd64` are equivalent.
 
-RUN can read and persist the daemon host's DNS resolver configuration via
-BuildKit's generated `/etc/resolv.conf`. This file can be reused across
-builds and is outside the approval digest. No other host paths are mounted
-as build inputs. Avoid RUN if resolver disclosure is unacceptable.
+RUN uses standard Engine container isolation with no network, host file or
+socket mounts, daemon credentials or prior build cache. Steps can read and
+persist kernel information exposed through uname, procfs and sysfs, including
+the boot ID, CPU and memory information. BuildKit's generated
+`/etc/resolv.conf` exposes host DNS resolver configuration and may be reused
+across builds. These inputs are outside the approval digest. Avoid RUN if
+their disclosure is unacceptable.
 
 The synchronous `authorize` callback receives the exact staged archive digest,
 Dockerfile path, context path, daemon ID and Engine version. Approval covers

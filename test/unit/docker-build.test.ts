@@ -12,6 +12,7 @@ import { isDockerTemplate, parseDockerTemplate } from '../../src/docker/template
 it('documents the two limits outside the approved file snapshot', () => {
   const docs = readFileSync('docs/docker-driver.md', 'utf8');
   expect(docs).toContain('/etc/resolv.conf');
+  expect(docs).toContain('procfs and sysfs');
   expect(docs).toContain('64 MiB including the enclosing archive and HTTP framing');
 });
 
@@ -285,6 +286,15 @@ def read_engine(path):
     if path.endswith(b'/get'): return archive
     return dict(Id=ident,Os='linux',Architecture='arm',Variant='v7',Config={},RootFS=dict(Layers=[diff]))
 assert local_image(ident)==(layer,'linux/arm/v7')
+# https://github.com/moby/moby/blob/docker-v29.10.1/vendor/github.com/containerd/platforms/database.go
+for arch,variant,expected in [('amd64','v1','amd64'),('x86_64','v2','amd64/v2'),('arm64','v8.0','arm64'),('aarch64','9','arm64/v9'),('arm','','arm/v7')]:
+    assert image_platform(dict(Os='linux',Architecture=arch,Variant=variant))=='linux/'+expected
+def read_engine(path):
+    if path.endswith(b'/get'): return archive
+    return dict(Id=ident,Os='linux',Architecture='amd64',Variant='v1',Config={},RootFS=dict(Layers=[diff]))
+_,target=offline(('FROM '+ident).encode(),{},'amd64')
+assert target==image_platform(dict(Os='linux',Architecture='amd64'))=='linux/amd64'
+assert target!=image_platform(dict(Os='linux',Architecture='amd64',Variant='v2'))
 diff=ident
 try: local_image(ident)
 except ValueError: pass
