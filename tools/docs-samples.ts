@@ -26,6 +26,15 @@ export interface Sample {
 }
 const markdown = new MarkdownIt({ html: true, linkify: false });
 
+/** Reject raw HTML wherever it appears in a Markdown token tree. */
+function containsHtml(token: { type: string; children?: readonly HtmlToken[] | null }): boolean {
+  if (token.type === 'html_block' || token.type === 'html_inline') return true;
+  return (token.children ?? []).some(containsHtml);
+}
+
+/** The recursive portion of a Markdown token needed for HTML classification. */
+type HtmlToken = { type: string; children?: readonly HtmlToken[] | null };
+
 /** Require one verified recipe for each supported quickstart. */
 export function checkReadmeRecipes(text: string): void {
   const fences = markdown.parse(text, {}).filter((token) => token.type === 'fence');
@@ -125,12 +134,7 @@ export function extractTypeScript(text: string, file: string): Sample[] {
   if (/^(?:\.\/)?etc\/[^/]+\.api\.md$/.test(file)) return [];
   let references = 0;
   return markdown.parse(text, {}).flatMap((token) => {
-    if (
-      [token, ...(token.children ?? [])].some(
-        (part) => part.type === 'html_block' || part.type === 'html_inline',
-      )
-    )
-      throw new Error(`${file}: raw HTML is not supported`);
+    if (containsHtml(token)) throw new Error(`${file}: raw HTML is not supported`);
     if (token.type === 'code_block')
       throw new Error(`${file}:${String((token.map?.[0] ?? 0) + 1)}: unclassified indented code`);
     if (token.type !== 'fence') return [];

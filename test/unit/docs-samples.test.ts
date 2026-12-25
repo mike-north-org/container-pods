@@ -79,6 +79,16 @@ describe('documentation sample checks', () => {
     expect(stableRelease(changelog + '## 9.9.9\n- later notes\n')).toBe('0.1.0');
   });
   it('rejects rendered HTML code blocks', () => {
+    for (const text of [
+      '![alt <code>sample</code>](image.png)',
+      '- item <code>sample</code>',
+      '> quote <code>sample</code>',
+      '| heading |\n| --- |\n| <code>sample</code> |',
+    ]) {
+      expect(() => {
+        extractTypeScript(text, 'README.md');
+      }).toThrow();
+    }
     expect(() =>
       extractTypeScript('<!-- <pre><code>hidden</code></pre> -->', 'README.md'),
     ).toThrow();
