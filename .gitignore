@@ -1,6 +1,7 @@
 node_modules/
 dist/
 coverage/
+temp/
 *.tsbuildinfo
 *.tgz
 collector/target/
