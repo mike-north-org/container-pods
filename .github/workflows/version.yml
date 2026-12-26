@@ -1,0 +1,70 @@
+name: Version packages
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: write
+  pull-requests: write
+  actions: write
+
+concurrency:
+  group: version-packages
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Check for pending version changes
+        id: pending
+        run: |
+          npm exec changeset version
+          node scripts/version-pins.mjs
+          if git diff --quiet && git diff --cached --quiet; then
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          fi
+          git restore --worktree --staged .
+      - name: Create or update version pull request
+        if: steps.pending.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          if git ls-remote --exit-code --heads origin changeset-version-packages >/dev/null; then
+            git fetch origin changeset-version-packages:refs/remotes/origin/changeset-version-packages
+            git switch -c changeset-version-packages origin/changeset-version-packages
+            git merge -s ours --no-edit origin/main
+            git restore --source=origin/main --worktree --staged .
+          else
+            git switch -c changeset-version-packages
+          fi
+          npm exec changeset version
+          node scripts/version-pins.mjs
+          if git diff --quiet; then
+            if git diff --cached --quiet; then
+              exit 0
+            fi
+          fi
+          if git diff --quiet origin/main && git diff --cached --quiet origin/main; then
+            exit 0
+          fi
+          git add -A
+          git commit -m 'Version packages'
+          git push origin changeset-version-packages
+          if [ -z "$(gh pr list --state open --base main --head changeset-version-packages --json number --jq '.[0].number')" ]; then
+            gh pr create --base main --head changeset-version-packages --title 'Version packages' --body 'Update package versions and changelog.'
+          fi
+          gh workflow run ci.yml --ref changeset-version-packages

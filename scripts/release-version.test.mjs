@@ -13,3 +13,9 @@ test('accepts canonical tags only and matches GitHub prerelease status', () => {
   assert.throws(() => releaseVersion('v0.1.0-rc.1', false));
   assert.throws(() => verifyManifest('0.1.0-rc.1', '0.1.0-rc.01'));
 });
+
+test('requires the committed manifest version to match the release tag', () => {
+  const { version } = releaseVersion('v0.1.0-rc.0', true);
+  assert.doesNotThrow(() => verifyManifest('0.1.0-rc.0', version));
+  assert.throws(() => verifyManifest('0.0.0', version), /Manifest version differs from tag/);
+});
