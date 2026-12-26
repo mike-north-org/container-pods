@@ -589,6 +589,35 @@ export function runBareIntegration(
       await driver.remove('work');
     });
 
+    it.skipIf(platform !== 'darwin')(
+      'still attributes a live recorded process after the time zone changes',
+      async () => {
+        await driver.create(image, 'work');
+        const fixed = { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' };
+        const start = (
+          await exec({
+            command: '/bin/ps',
+            args: ['-o', 'lstart=', '-p', String(process.pid)],
+            env: fixed,
+          })
+        ).stdout.trim();
+        if (!start) throw new Error('Missing start time');
+        const statePath = join(root, 'work', 'state.json');
+        const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        state.processes = [{ pid: process.pid, pgid: process.pid, start }];
+        await writeFile(statePath, JSON.stringify(state));
+        // Every helper call now runs as if the host had moved to another zone.
+        const moved = create({
+          python,
+          root,
+          startFence: () => true,
+          exec: (request) => exec({ ...request, env: { ...request.env, TZ: 'Asia/Tokyo' } }),
+        });
+        expect((await moved.get('work'))?.drain).toMatchObject({ status: 'not-drained' });
+        await driver.forceRemove('work');
+      },
+    );
+
     it('does not let a foreign process holding a reused PID block removal', async () => {
       await driver.create(image, 'work');
       const statePath = join(root, 'work', 'state.json');
