@@ -25,6 +25,28 @@ function routedFixture(exec: Exec, project: string, remote: string, calls: ExecR
 }
 
 describe('LXD lifecycle boundaries', () => {
+  it('refuses mixed metadata keys before invoking LXD', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      project: 'chosen',
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      },
+    });
+    await expect(
+      driver.setMetadata('ctr-1', { 'user.label': 'value', 'limits.cpu': '2' } as Record<
+        string,
+        string
+      >),
+    ).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: { message: 'Invalid LXD metadata key' },
+    });
+    expect(calls).toEqual([]);
+  });
   it('treats a dash-prefixed explicit remote as an operand for operation listing', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
@@ -1212,7 +1234,9 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
-    await expect(driver.setMetadata('ctr-1', { '--help': 'x' })).rejects.toThrow();
+    await expect(
+      driver.setMetadata('ctr-1', { '--help': 'x' } as Record<string, string>),
+    ).rejects.toThrow();
     expect(calls).toBe(0);
   });
 

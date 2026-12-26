@@ -13,6 +13,46 @@ import { createLocalExec } from '../../src/exec.js';
 import { readFileSync } from 'node:fs';
 
 describe('ambient LXD CLI selection', () => {
+  it('refuses mixed metadata keys before invoking LXD', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      },
+    });
+    await expect(
+      driver.setMetadata('example', { 'user.label': 'value', 'limits.cpu': '2' } as Record<
+        string,
+        string
+      >),
+    ).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: { message: 'Invalid LXD metadata key' },
+    });
+    expect(calls).toEqual([]);
+  });
+  it('writes only the metadata entries captured for validation', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      connection: { kind: 'ambient-cli' },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      },
+    });
+    const entries = {
+      get 'user.label'() {
+        Object.assign(entries, { 'limits.cpu': '2' });
+        return 'value';
+      },
+    };
+    await driver.setMetadata('example', entries);
+    expect(calls[0]?.args).toEqual(['config', 'set', 'example', 'user.label=value']);
+  });
   it('documents the exact ambient argv emitted for inventory and lifecycle calls', async () => {
     const calls: ExecRequest[] = [];
     const driver = createLxdDriver({
@@ -91,7 +131,7 @@ describe('ambient LXD CLI selection', () => {
       () => driver.get('-example'),
       () => driver.launch('-image', 'example'),
       () => driver.create('image', 'example', { config: { '-key': 'value' } }),
-      () => driver.setMetadata('example', { '-key': 'value' }),
+      () => driver.setMetadata('example', { '-key': 'value' } as Record<string, string>),
       () => driver.setEnvironment('example', { '-key': 'value' }),
       () => driver.getPinnedIPv4('example', '-nic'),
       () => driver.addProxyDevice('example', '-proxy', 8080),

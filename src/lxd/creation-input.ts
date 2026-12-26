@@ -1,6 +1,11 @@
 /** Validate LXD creation inputs before dispatch or asynchronous authorization. */
 import type { LxdCreateOptions } from '../lxd-driver.js';
 
+/** Identify configuration keys reserved for caller metadata. */
+export function isMetadataKey(key: string): boolean {
+  return key.startsWith('user.');
+}
+
 /** Detach configuration before any asynchronous fence can change the input. */
 export function captureCreationConfig(
   options?: LxdCreateOptions,
@@ -19,7 +24,7 @@ export function captureCreationConfig(
       descriptor.value === '' ||
       descriptor.value.includes('\0') ||
       key.includes('\0') ||
-      !key.startsWith('user.')
+      !isMetadataKey(key)
     )
       throw new TypeError('Invalid LXD config');
     // Unpaired surrogates cannot be represented as Unicode in YAML.

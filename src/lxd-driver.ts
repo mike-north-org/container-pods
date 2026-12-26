@@ -1,6 +1,6 @@
 /** LXD command execution and lifecycle safety boundaries. */
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
-import { captureCreationConfig, validateImage } from './lxd/creation-input.js';
+import { captureCreationConfig, isMetadataKey, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { markLibraryError } from './error-ownership.js';
 import {
@@ -1668,6 +1668,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       const pairs = Object.entries(entries);
+      if (pairs.some(([key]) => !isMetadataKey(key))) {
+        throw new TypeError('Invalid LXD metadata key');
+      }
       if (pairs.some(([key]) => key.length === 0 || key.startsWith('-') || key.includes('='))) {
         throw new TypeError('Invalid metadata key');
       }
@@ -2185,8 +2188,8 @@ export interface LxdDriver {
    * servers can miss such a change. A concurrent description-only edit can be lost.
    */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
-  /** Set LXD configuration entries without interpreting their values. */
-  setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /** Set `user.*` metadata entries. Use `apply` for supported resource settings. */
+  setMetadata(name: string, entries: Readonly<Record<`user.${string}`, string>>): Promise<void>;
   /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
   exec(
     name: string,

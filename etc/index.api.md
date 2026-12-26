@@ -917,7 +917,7 @@ export interface LxdDriver {
     resume(name: string, options?: PodIdentityOptions): Promise<void>;
     samples(name: string): Promise<PodSample>;
     setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
-    setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+    setMetadata(name: string, entries: Readonly<Record<`user.${string}`, string>>): Promise<void>;
     start(name: string, options?: PodIdentityOptions): Promise<void>;
     stop(name: string, settings: {
         timeoutSeconds: number;
