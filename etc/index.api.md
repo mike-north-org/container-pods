@@ -4,6 +4,8 @@
 
 ```ts
 
+// LXD metadata keys start with user. followed by at least one character, with no equals sign, NUL or unpaired surrogates. Use apply for resource settings and setEnvironment for guest environment variables.
+
 // @public
 export interface AmbientLxdConnection {
     readonly endpoint?: never;
