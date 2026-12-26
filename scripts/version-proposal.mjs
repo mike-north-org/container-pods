@@ -32,7 +32,15 @@ for (const file of changed) {
   if (!allowed.has(file) && !/^\.changeset\/(?:pre\.json|(?:[^/]+\/)*[^/]+\.md)$/.test(file))
     throw new Error(`Unexpected generated path: ${file}`);
   const entry = run('git', 'ls-tree', '-z', tree, '--', file);
-  if (entry && !entry.startsWith('100644 blob '))
+  const original = run('git', 'ls-tree', '-z', base, '--', file);
+  const mode = (line) => (line ? line.split(' ')[0] : '');
+  if (!entry && !/^\.changeset\/(?:pre\.json|(?:[^/]+\/)*[^/]+\.md)$/.test(file))
+    throw new Error(`Required release file deleted: ${file}`);
+  if (
+    entry &&
+    (!['100644', '100755'].includes(mode(entry)) ||
+      (original ? mode(entry) !== mode(original) : mode(entry) !== '100644'))
+  )
     throw new Error(`Unexpected generated file mode: ${file}`);
   if (file === 'package.json' || file === 'package-lock.json') {
     const before = JSON.parse(run('git', 'show', `${base}:${file}`));

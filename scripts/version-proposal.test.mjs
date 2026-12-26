@@ -35,11 +35,15 @@ test('first proposal and retry reconcile a missing pull request', () => {
       join(work, 'package-lock.json'),
       '{"version":"0.0.0","packages":{"":{"version":"0.0.0"}}}\n',
     );
+    mkdirSync(join(work, '.changeset'));
+    writeFileSync(join(work, '.changeset/consumed.md'), 'note\n');
+    writeFileSync(join(work, '.changeset/pre.json'), '{}\n');
     git(work, 'add', '.');
     git(work, 'commit', '-m', 'main');
     git(work, 'remote', 'add', 'origin', remote);
     git(work, 'push', 'origin', 'main');
     const base = git(work, 'rev-parse', 'HEAD');
+    git(work, 'rm', '.changeset/consumed.md', '.changeset/pre.json');
     writeFileSync(join(work, 'CHANGELOG.md'), 'version');
     mkdirSync(join(work, '.changeset/pre'), { recursive: true });
     writeFileSync(join(work, '.changeset/pre/note.md'), 'archived note\n');
@@ -85,6 +89,12 @@ fs.writeFileSync(statePath, JSON.stringify(state));
       );
     assert.equal(execute(base, git(work, 'rev-parse', `${base}^{tree}`)).status, 0);
     assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'rm', '-f', 'CHANGELOG.md');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'restore', '--staged', '--worktree', 'CHANGELOG.md');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'version');
+    git(work, 'add', 'CHANGELOG.md');
     mkdirSync(join(work, '.github/workflows'), { recursive: true });
     writeFileSync(join(work, '.github/workflows/unsafe.yml'), 'unexpected\n');
     git(work, 'add', '.');

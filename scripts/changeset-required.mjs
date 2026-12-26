@@ -1,8 +1,10 @@
 /** Decide whether published behavior needs an accompanying release note. */
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
-import { pathToFileURL, fileURLToPath, URL } from 'node:url';
+import { readFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import { tmpdir } from 'node:os';
+import { join, resolve } from 'node:path';
 import process from 'node:process';
 import console from 'node:console';
 import { readChangesets } from '@changesets/read';
@@ -50,15 +52,17 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const after = JSON.parse(readFileSync('package.json', 'utf8'));
   const added = names(true);
   const notes = await readChangesets(process.cwd());
-  execFileSync(
-    process.execPath,
-    [
-      fileURLToPath(new URL('../node_modules/@changesets/cli/bin.js', import.meta.url)),
-      'status',
-      '--allow-no-changes',
-    ],
-    { stdio: 'pipe' },
-  );
+  const temp = mkdtempSync(join(tmpdir(), 'changeset-pr-'));
+  try {
+    const head = git('rev-parse', 'HEAD').trim();
+    execFileSync('git', ['clone', '--no-hardlinks', '--no-local', '.', temp], { stdio: 'pipe' });
+    execFileSync('git', ['fetch', 'origin', head], { cwd: temp, stdio: 'pipe' });
+    execFileSync('git', ['checkout', '--detach', head], { cwd: temp, stdio: 'pipe' });
+    symlinkSync(resolve('node_modules'), join(temp, 'node_modules'), 'dir');
+    execFileSync('npm', ['run', 'version-packages'], { cwd: temp, stdio: 'inherit' });
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
   const validAdded = added.filter((file) =>
     notes.some((note) => `.changeset/${note.id}.md` === file),
   );

@@ -85,7 +85,7 @@ test('candidate notes are retained, repeat versioning is inert, and exit produce
     assert.match(read('README.md'), /--branch v0\.1\.0/);
     for (const file of ['examples/bare/quickstart.sh', 'examples/lxd/quickstart.sh']) {
       assert.match(read(file), /--branch v0\.1\.0/);
-      assert.equal(statSync(join(root, file)).mode & 0o111, 0);
+      assert.notEqual(statSync(join(root, file)).mode & 0o111, 0);
     }
     version();
     const stable = snapshot();
