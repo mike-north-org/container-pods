@@ -13,8 +13,12 @@ it('retains confirmed memory when a later CPU write expires', async () => {
   const fake = new FakeLxd('p');
   fake.allowLowLevel = true;
   let writes = 0;
+  let patchBody = '';
   const exec: Exec = (request) => {
-    if (request.command === 'curl' && request.args?.includes('PATCH')) writes++;
+    if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      writes++;
+      patchBody = String(request.stdin);
+    }
     if (request.command === 'sh' && request.args?.includes('cpu-weight')) {
       writes++;
       return new Promise(() => {});
@@ -41,6 +45,12 @@ it('retains confirmed memory when a later CPU write expires', async () => {
     expect(error.outcome).toBe('indeterminate');
     expect(error.partial.memoryMax).toMatchObject({ status: 'enforced' });
     expect(writes).toBe(2);
+    expect(JSON.parse(patchBody)).toMatchObject({
+      config: {
+        'limits.memory': '268435456',
+        'raw.lxc': expect.stringContaining('cpu.weight') as string,
+      },
+    });
   } finally {
     vi.useRealTimers();
   }
