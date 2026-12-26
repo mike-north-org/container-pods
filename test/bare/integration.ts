@@ -852,6 +852,7 @@ export function runBareIntegration(
         await expect(call()).rejects.toMatchObject({
           expectedInstanceId: old,
           actualInstanceId: actual,
+          outcome: 'not-applied',
         });
         await expect(call()).rejects.toBeInstanceOf(PodReplacedError);
       }

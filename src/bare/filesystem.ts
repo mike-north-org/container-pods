@@ -132,7 +132,7 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
         string,
         string | null,
       ];
-      throw markLibraryError(new PodReplacedError(expected, actual ?? undefined));
+      throw preEffectRefusal(markLibraryError(new PodReplacedError(expected, actual ?? undefined)));
     }
     if (
       ['create', 'export', 'finish-import'].includes(operation) &&
