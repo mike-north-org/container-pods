@@ -1992,6 +1992,21 @@ raise SystemExit(42)
       await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
+    it('adds guest variables to the default environment and lets them override it', async () => {
+      await driver.launch(image, 'work');
+      const read = async (env?: Record<string, string>) =>
+        (
+          await driver.exec(
+            'work',
+            ['/bin/sh', '-c', 'printf "%s|%s|%s" "$PATH" "$LC_ALL" "$EXTRA"'],
+            env && { env },
+          )
+        ).stdout;
+      expect(await read()).toBe('/usr/bin:/bin|C|');
+      expect(await read({ EXTRA: 'added' })).toBe('/usr/bin:/bin|C|added');
+      expect(await read({ PATH: '/bin' })).toBe('/bin|C|');
+    });
+
     it('refuses to publish a workspace containing a socket', async () => {
       await driver.create(image, 'work');
       const archive = join(directory, 'existing.tar');

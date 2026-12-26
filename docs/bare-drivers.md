@@ -97,8 +97,8 @@ same host user already has that user's access. Races with changes that process
 makes to the filesystem layout are outside the threat model. Keep managed
 paths free of mounts. The launcher has its own environment. It reads the guest
 environment and a per-call nonce from a private stdin frame and passes the
-remaining stdin bytes through to the guest. Omit the guest environment to use
-the minimal node environment. The guest writes stdout and stderr directly to
+remaining stdin bytes through to the guest. Guest variables are
+added to a minimal environment of `PATH=/usr/bin:/bin` and `LC_ALL=C`, and override it. The guest writes stdout and stderr directly to
 the executor. After observing termination, the supervisor writes a
 nonce-tagged line to stderr that the driver removes, preserving output on
 either side of that line. Bare drivers require a byte-capable executor such as
