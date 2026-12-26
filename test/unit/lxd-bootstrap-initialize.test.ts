@@ -52,6 +52,19 @@ it('does not claim a preseed refused before dispatch', async () => {
   });
 });
 
+it('retains uncertainty when read-back is refused after preseed', async () => {
+  const exec: Exec = () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+  let reads = 0;
+  const read = () => {
+    if (++reads > 1) throw new BootstrapDeadlineBeforeDispatch();
+    return Promise.resolve({ requested: empty, pristine: baseline, identity });
+  };
+  expect(await ensureBootstrapInitialized(exec, wanted, baseline, read)).toMatchObject({
+    status: 'unverified',
+    mayHaveChanged: true,
+  });
+});
+
 it('does not preseed a network whose name belongs to an unmanaged interface', async () => {
   const requested = parseBootstrapPreseed(
     'storage_pools: [{name: pool, driver: dir}]\nnetworks: [{name: nic0, type: bridge}]',

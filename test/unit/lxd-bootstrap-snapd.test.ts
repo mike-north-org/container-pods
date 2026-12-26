@@ -26,6 +26,26 @@ it.each([false, true])(
   },
 );
 
+it('retains possible changes when the deadline refuses read-back after apt install', async () => {
+  let curlCalls = 0;
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && ++curlCalls === 2)
+      throw new BootstrapDeadlineBeforeDispatch();
+    return Promise.resolve({
+      exitCode: request.command === 'curl' ? 1 : 0,
+      signal: null,
+      stdout: request.command === 'dpkg-query' ? 'other\tinstall ok installed\n' : '',
+      stderr: '',
+    });
+  };
+  expect(
+    await ensureBootstrapSnapd(exec, { kind: 'apt', updatePackageIndex: false }),
+  ).toMatchObject({
+    status: 'unverified',
+    mayHaveChanged: true,
+  });
+});
+
 function host(
   installed: boolean,
   working: boolean,

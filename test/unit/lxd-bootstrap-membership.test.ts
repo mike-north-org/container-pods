@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { ensureBootstrapMembership } from '../../src/lxd/bootstrap-membership.js';
+import { BootstrapDeadlineBeforeDispatch } from '../../src/lxd/bootstrap-deadline.js';
 
 function host(
   socketGid = '125',
@@ -32,6 +33,20 @@ function host(
   return { exec, calls };
 }
 const membership = { account: 'worker', group: 'lxd' };
+
+it('retains uncertainty when the deadline refuses read-back after usermod', async () => {
+  const fake = host();
+  let written = false;
+  const exec: Exec = (request) => {
+    if (request.command === 'id' && written) throw new BootstrapDeadlineBeforeDispatch();
+    if (request.command === 'usermod') written = true;
+    return fake.exec(request);
+  };
+  expect((await ensureBootstrapMembership(exec, membership)).outcome).toMatchObject({
+    status: 'unverified',
+    mayHaveChanged: true,
+  });
+});
 
 it('refuses an account shadowed by another identity', async () => {
   const fake = host('125', false, false, true);

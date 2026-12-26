@@ -185,6 +185,28 @@ it('reports a failed prerequisite as a complete ordered host result', async () =
   ]);
 });
 
+it('leaves host commands unbounded when no host limit is supplied', async () => {
+  const requests: import('../../src/exec.js').ExecRequest[] = [];
+  const exec: Exec = (request) => {
+    requests.push(request);
+    return Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
+  };
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+  });
+  await executeBootstrapWorker(encodeBootstrapHostInput(options), exec, {}, () => {
+    throw new Error('unexpected');
+  });
+  expect(requests).toHaveLength(1);
+  expect(requests[0]?.killProcessGroup).toBeUndefined();
+  expect(requests[0]?.signal).toBeUndefined();
+});
+
 it('does not dispatch on malformed input', async () => {
   let called = false;
   const exec: Exec = () => {
