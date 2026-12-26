@@ -38,8 +38,11 @@ export interface TemplateMount {
 /** A shell command, argv, or named commands run in parallel within a stage. @public */
 export type TemplateCommand =
   string | readonly string[] | Readonly<Record<string, string | readonly string[]>>;
-/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. @public */
+declare const templateBrand: unique symbol;
+/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. Only `parseTemplate` produces one. @public */
 export interface ParsedTemplate extends RemoteOptions {
+  /** Marks values returned by `parseTemplate`; launch and convergence refuse any other object. */
+  readonly [templateBrand]: true;
   /** Image selected for instance creation. */
   readonly image: string;
   /** Environment configured in the container. */
