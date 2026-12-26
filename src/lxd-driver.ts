@@ -1306,7 +1306,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
      */
     async import(archive: string, name: string, storage: string): Promise<void> {
       validateInstanceName(name);
-      if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-')) {
+      if (
+        !archive ||
+        archive.startsWith('-') ||
+        // Without an explicit remote operand, LXD reads a colon-terminated archive as one.
+        (!connection && archive.endsWith(':')) ||
+        !storage ||
+        storage.startsWith('-')
+      ) {
         throw new TypeError('Invalid archive path or storage pool');
       }
       await command(['import', '--storage', storage, '--', archive, name]);

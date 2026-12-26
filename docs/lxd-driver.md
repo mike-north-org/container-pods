@@ -78,8 +78,9 @@ incomplete, and even a complete result is a point-in-time observation,
 not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
-import takes a caller-selected storage pool. In ambient CLI mode, an import archive
-path cannot end in a colon; rename such an archive before importing it.
+import takes a caller-selected storage pool. Without an explicit `connection`
+or in ambient CLI mode, an import archive path cannot end in a colon; rename such
+an archive before importing it.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
