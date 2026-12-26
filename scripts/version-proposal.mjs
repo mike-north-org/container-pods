@@ -39,6 +39,7 @@ if (
   if (readMain() !== base) process.exit(0);
   run('git', 'push', `--force-with-lease=${branch}:${remote}`, 'origin', `${head}:${branch}`);
 }
+if (readMain() !== base) process.exit(0);
 const prs = JSON.parse(
   run(
     'gh',

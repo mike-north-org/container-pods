@@ -147,6 +147,13 @@ fs.writeFileSync(statePath, JSON.stringify(state));
     assert.notEqual(execute(base, secondTree).status, 0);
     assert.equal(readFileSync(env.FAKE_STATE, 'utf8'), priorState);
     rmSync(hook);
+    const postHook = join(remote, 'hooks/post-receive');
+    writeFileSync(postHook, '#!/bin/sh\nread old new ref\ngit update-ref refs/heads/main "$new"\n');
+    chmodSync(postHook, 0o755);
+    assert.equal(execute(base, secondTree).status, 0);
+    assert.equal(readFileSync(env.FAKE_STATE, 'utf8'), priorState);
+    rmSync(postHook);
+    git(root, '--git-dir', remote, 'update-ref', 'refs/heads/main', base);
     assert.equal(execute(base, secondTree).status, 0);
     const secondHead = git(
       work,
