@@ -3,6 +3,49 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
+it('ends a stalled streaming execution at its deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    let signal: AbortSignal | undefined;
+    const driver = createLxdDriver({
+      exec: () => new Promise(() => {}),
+      streamingExec: (request) => {
+        signal = request.signal;
+        return new Promise(() => {});
+      },
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = driver
+      .execStream('pod', ['true'], {}, () => {})
+      .catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(((await result) as Error).message).toContain('timed out');
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports expiry instead of hiding a stalled pending-operation read', async () => {
+  vi.useFakeTimers();
+  try {
+    const exec: Exec = () => new Promise(() => {});
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = driver.pendingOperations('pod').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(((await result) as Error).message).toContain('timed out');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('bounds a dispatched HTTP write even when its executor ignores abort', async () => {
   vi.useFakeTimers();
   try {

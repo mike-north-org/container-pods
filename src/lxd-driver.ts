@@ -3,7 +3,7 @@ import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
 import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { isLibraryError, markLibraryError } from './error-ownership.js';
-import { LxdOperationDeadlineError, withLxdDeadline } from './lxd/deadline.js';
+import { lxdDeadlineContext, LxdOperationDeadlineError, withLxdDeadline } from './lxd/deadline.js';
 import {
   dispatchMutation,
   finalizeMutationFailure,
@@ -471,14 +471,17 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       : request;
   const run: Exec = (request) => transport(scopeRequest(request));
   /** Bound each dispatched CLI step while leaving unbounded callers unchanged. */
-  const mutateCli: Exec = (request) =>
-    dispatchMutation(() =>
+  const mutateCli: Exec = (request) => {
+    const expired = lxdDeadlineContext.getStore()?.expired;
+    if (expired) return Promise.reject(expired);
+    return dispatchMutation(() =>
       operationTimeoutMs === undefined
         ? transport(request)
         : withLxdDeadline(operationTimeoutMs, request.signal, (signal) =>
             transport({ ...request, signal }),
           ),
     );
+  };
   async function command(args: readonly string[]): Promise<void> {
     if (args[0] === 'query' && args.includes('--wait')) {
       const path = args[1];
@@ -811,7 +814,12 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     if (!options.streamingExec || typeof sink !== 'function') {
       throw new TypeError('Streaming transport and sink are required');
     }
-    return options.streamingExec(scopeRequest(request), sink);
+    const streaming = options.streamingExec;
+    return operationTimeoutMs === undefined
+      ? streaming(scopeRequest(request), sink)
+      : withLxdDeadline(operationTimeoutMs, request.signal, (signal) =>
+          streaming(scopeRequest({ ...request, signal }), sink),
+        );
   }
   /** Both create capabilities share the stopped-create path regardless of receiver. */
   async function createStopped(
@@ -859,6 +867,8 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         nice?: SettingResult;
         extensions?: Record<string, SettingResult>;
       } = {};
+      const deadlineContext = lxdDeadlineContext.getStore();
+      if (deadlineContext) deadlineContext.partial = result;
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
@@ -2041,6 +2051,20 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     return wrapMutation(
       `lxd.${name}`,
       async (_boundary, ...args: A) => {
+        if (operationTimeoutMs !== undefined) {
+          const context: NonNullable<ReturnType<typeof lxdDeadlineContext.getStore>> = {};
+          return lxdDeadlineContext.run(context, async () => {
+            try {
+              const value = await fn(...args);
+              if (context.expired) throw context.expired;
+              return value;
+            } catch (error) {
+              if (context.expired)
+                throw markLibraryError(new LxdOperationDeadlineError(name, context.expiredPartial));
+              throw error;
+            }
+          });
+        }
         try {
           return await fn(...args);
         } catch (error) {
@@ -2090,6 +2114,40 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   driver.prepare = classify('prepare', driver.prepare.bind(driver));
   driver.export = classify('export', driver.export.bind(driver));
   driver.import = classify('import', driver.import.bind(driver));
+  /** Preserve an expired read even when an observation handler translates its error. */
+  function boundedRead<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
+    if (operationTimeoutMs === undefined) return fn;
+    return (...args: A): Promise<R> => {
+      const context: NonNullable<ReturnType<typeof lxdDeadlineContext.getStore>> = {};
+      return lxdDeadlineContext.run(context, async () => {
+        try {
+          const result = await fn(...args);
+          if (context.expired) throw context.expired;
+          return result;
+        } catch (error) {
+          if (context.expired) throw markLibraryError(new LxdOperationDeadlineError(name));
+          throw error;
+        }
+      });
+    };
+  }
+  driver.list = boundedRead('list', driver.list.bind(driver));
+  driver.get = boundedRead('get', driver.get.bind(driver));
+  driver.requireInstance = boundedRead('requireInstance', driver.requireInstance.bind(driver));
+  driver.samples = boundedRead('samples', driver.samples.bind(driver));
+  driver.pendingOperations = boundedRead(
+    'pendingOperations',
+    driver.pendingOperations.bind(driver),
+  );
+  driver.getPinnedIPv4 = boundedRead('getPinnedIPv4', driver.getPinnedIPv4.bind(driver));
+  driver.listDevices = boundedRead('listDevices', driver.listDevices.bind(driver));
+  driver.getConfiguredEnvironment = boundedRead(
+    'getConfiguredEnvironment',
+    driver.getConfiguredEnvironment.bind(driver),
+  );
+  driver.exec = boundedRead('exec', driver.exec.bind(driver));
+  driver.execStream = boundedRead('execStream', driver.execStream.bind(driver));
+  driver.execTerminal = boundedRead('execTerminal', driver.execTerminal.bind(driver));
   registerGuestUpdateDriver(driver, {
     canStream: typeof options.streamingExec === 'function',
     async open(name, signal) {

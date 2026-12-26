@@ -46,12 +46,11 @@ it('reports creation as indeterminate when its accepted operation remains runnin
       operationTimeoutMs: 100,
       connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
-    const result = expect(driver.create('base', 'pod')).rejects.toMatchObject({
-      outcome: 'indeterminate',
-      name: 'LxdCreateIndeterminateError',
-    });
+    const result = driver.create('base', 'pod').catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(1000);
-    await result;
+    const failure = (await result) as Error & { outcome: string };
+    expect(failure.constructor.name).toBe('LxdOperationDeadlineError');
+    expect(failure.outcome).toBe('indeterminate');
     expect(writes).toBe(1);
   } finally {
     vi.useRealTimers();

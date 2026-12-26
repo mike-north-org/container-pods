@@ -9,6 +9,74 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it('retains confirmed memory when a later CPU write expires', async () => {
+  const fake = new FakeLxd('p');
+  fake.allowLowLevel = true;
+  let writes = 0;
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) writes++;
+    if (request.command === 'sh' && request.args?.includes('cpu-weight')) {
+      writes++;
+      return new Promise(() => {});
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    const error = (await result) as { outcome: string; partial: { memoryMax?: unknown } };
+    expect(error.outcome).toBe('indeterminate');
+    expect(error.partial.memoryMax).toMatchObject({ status: 'enforced' });
+    expect(writes).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not write memory after its preflight observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let writes = 0;
+  let hold = false;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('PATCH')) writes++;
+    if (hold && request.args?.at(-1)?.includes('/instances/pod/state?'))
+      return new Promise(() => {});
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  hold = true;
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { outcome: string }).outcome).toBe('not-applied');
+    expect(writes).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each(['settings', 'pinIPv4'] as const)(
   'reports a pending %s write as indeterminate at its deadline',
   async (operation) => {

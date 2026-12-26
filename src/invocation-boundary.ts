@@ -2,6 +2,7 @@
 import { MutationError, type MutationOutcome } from './mutation-error.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { isLibraryError as isOwned } from './error-ownership.js';
+import { lxdDeadlineContext, LxdOperationDeadlineError } from './lxd/deadline.js';
 export { markLibraryError } from './error-ownership.js';
 
 /** Associate nested write requests with their public invocation. */
@@ -40,6 +41,8 @@ export interface InvocationBoundary {
 
 /** Record dispatch at a nested write boundary when a public mutation is active. */
 export function dispatchMutation<T>(execute: () => Promise<T>): Promise<T> {
+  const expired = lxdDeadlineContext.getStore()?.expired;
+  if (expired) return Promise.reject(expired);
   const boundary = activeBoundary.getStore();
   return boundary ? boundary.dispatch(execute) : execute();
 }
@@ -119,6 +122,7 @@ export async function classifyInvocation<T>(
 ): Promise<T> {
   mutationBoundaryRegistry.add(name);
   let dispatched = 0;
+  const refusedDispatches = new Set<number>();
   const executorRejections: unknown[] = [];
   const refusals = new WeakMap<object, { cause: unknown; dispatch: number; preEffect: boolean }>();
   const boundary: InvocationBoundary = {
@@ -132,11 +136,13 @@ export async function classifyInvocation<T>(
       }
     },
     refusal: (cause) => {
+      refusedDispatches.add(dispatched);
       const evidence = {};
       refusals.set(evidence, { cause, dispatch: dispatched, preEffect: false });
       return evidence;
     },
     preEffectRefusal: (cause) => {
+      refusedDispatches.add(dispatched);
       const evidence = {};
       refusals.set(evidence, { cause, dispatch: dispatched, preEffect: true });
       return evidence;
@@ -165,7 +171,14 @@ export async function classifyInvocation<T>(
   try {
     return await activeBoundary.run(boundary, () => operation(boundary));
   } catch (caught) {
-    const { cause, outcome } = boundary.finalize(caught);
+    const finalized = boundary.finalize(caught);
+    const cause = finalized.cause;
+    const outcome =
+      isOwned(cause) &&
+      cause instanceof LxdOperationDeadlineError &&
+      refusedDispatches.size === dispatched
+        ? 'not-applied'
+        : finalized.outcome;
     let annotated = false;
     try {
       if (

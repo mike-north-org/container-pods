@@ -1,9 +1,26 @@
 /** Bound local observation without cancelling the daemon's accepted operation. */
 import { markLibraryError } from '../error-ownership.js';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import type { PrepareOutcome } from './prepare.js';
+import type { ApplyResult } from '../settings.js';
 
-/** Observation expired without determining the daemon operation's outcome. */
+/** One call retains its first expired step across nested error handling. */
+export const lxdDeadlineContext = new AsyncLocalStorage<{
+  expired?: LxdOperationDeadlineError;
+  partial?: readonly PrepareOutcome[] | ApplyResult;
+  expiredPartial?: readonly PrepareOutcome[] | ApplyResult;
+}>();
+
+/** A bounded LXD call expired; no further daemon steps are dispatched by that call. @public */
 export class LxdOperationDeadlineError extends Error {
-  constructor(operation = 'operation') {
+  /** Dispatch evidence: not-applied before any mutation, otherwise indeterminate. */
+  declare readonly outcome: 'not-applied' | 'indeterminate';
+  /** Create an expiry for the named operation and its partial results. */
+  constructor(
+    operation = 'operation',
+    /** Preparation outcomes or settings established before expiry, when available. */
+    readonly partial?: readonly PrepareOutcome[] | ApplyResult,
+  ) {
     super(`LXD ${operation} observation timed out`);
   }
 }
@@ -14,6 +31,8 @@ export async function withLxdDeadline<T>(
   signal: AbortSignal | undefined,
   observe: (signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
+  const context = lxdDeadlineContext.getStore();
+  if (context?.expired) throw context.expired;
   const controller = new AbortController();
   let remaining = BigInt(Math.ceil(timeoutMs));
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -34,8 +53,17 @@ export async function withLxdDeadline<T>(
     const interval = Number(remaining > 2_147_483_647n ? 2_147_483_647n : remaining);
     timer = setTimeout(() => {
       remaining -= BigInt(interval);
-      if (remaining <= 0n) controller.abort(markLibraryError(new LxdOperationDeadlineError()));
-      else schedule();
+      if (remaining <= 0n) {
+        const error = markLibraryError(new LxdOperationDeadlineError());
+        if (context && !context.expired) {
+          context.expired = error;
+          if (context.partial)
+            context.expiredPartial = Array.isArray(context.partial)
+              ? [...(context.partial as readonly PrepareOutcome[])]
+              : { ...(context.partial as ApplyResult) };
+        }
+        controller.abort(error);
+      } else schedule();
     }, interval);
   };
   schedule();

@@ -1,8 +1,145 @@
 /** Preparation must observe isolation and readiness before claiming success. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLxdDriver, parseNodeProfile } from '../../src/index.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
+
+it.each([1, 2, 3, 4, 5, 6])(
+  'does not dispatch a later preparation step after step %i expires',
+  async (stalled) => {
+    vi.useFakeTimers();
+    try {
+      const calls: ExecRequest[] = [];
+      const base = lxdHttpFixture(
+        (request) =>
+          Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: request.args?.at(-1)?.includes('recursion=1') ? '[]' : '{"config":{}}',
+          }),
+        'default',
+      );
+      const exec: Exec = (request) => {
+        calls.push(request);
+        if (calls.length === stalled) return new Promise(() => {});
+        return base(request);
+      };
+      const driver = createLxdDriver({
+        exec,
+        project: 'default',
+        canStart: () => true,
+        operationTimeoutMs: 100,
+      });
+      const parsed = parseNodeProfile({
+        profiles: [
+          { name: 'first', config: {}, devices: {} },
+          { name: 'second', config: {}, devices: {} },
+        ],
+      });
+      if (!parsed.ok) throw new Error(parsed.error);
+      const result = driver.prepare(parsed.value).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(await result).toBeInstanceOf(Error);
+      expect(calls).toHaveLength(stalled);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('stops preparation after the first accepted write expires', async () => {
+  vi.useFakeTimers();
+  try {
+    let posts = 0;
+    const base = lxdHttpFixture(
+      (request) =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: request.args?.at(-1)?.includes('recursion=1') ? '[]' : '{"config":{}}',
+        }),
+      'default',
+    );
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('POST')) {
+        posts++;
+        return new Promise(() => {});
+      }
+      return base(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'default',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const parsed = parseNodeProfile({
+      profiles: [
+        { name: 'first', config: {}, devices: {} },
+        { name: 'second', config: {}, devices: {} },
+      ],
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const result = driver.prepare(parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { outcome: string }).outcome).toBe('indeterminate');
+    expect(posts).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retains a confirmed resource when a later creation expires', async () => {
+  vi.useFakeTimers();
+  try {
+    let posts = 0;
+    const base = lxdHttpFixture(
+      (request) =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: request.args?.at(-1)?.includes('recursion=1')
+            ? '[]'
+            : request.args?.at(-1)?.includes('/profiles/first')
+              ? '{"name":"first","config":{},"devices":{}}'
+              : '{"config":{}}',
+        }),
+      'default',
+    );
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('POST') && ++posts === 2)
+        return new Promise(() => {});
+      return base(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'default',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const parsed = parseNodeProfile({
+      profiles: [
+        { name: 'first', config: {}, devices: {} },
+        { name: 'second', config: {}, devices: {} },
+      ],
+    });
+    if (!parsed.ok) throw new Error(parsed.error);
+    const result = driver.prepare(parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    const partial = ((await result) as { partial: unknown[] }).partial;
+    expect(partial).toEqual(
+      expect.arrayContaining([expect.objectContaining({ name: 'first', status: 'created' })]),
+    );
+    const length = partial.length;
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(partial).toHaveLength(length);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it.each(['refusal', 'listing'] as const)(
   'classifies the second prepare resource after a successful first creation: %s',

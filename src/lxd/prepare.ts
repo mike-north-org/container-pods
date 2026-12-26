@@ -3,6 +3,7 @@ import type { Exec } from '../exec.js';
 import { providerError, type MutationOutcome } from '../mutation-error.js';
 import { finalizeMutationFailure, mutationCheckpoint } from '../invocation-boundary.js';
 import { isParsedNodeProfile, type ParsedNodeProfile } from '../node-profile.js';
+import { lxdDeadlineContext } from './deadline.js';
 
 /** Resource categories used in preparation outcomes. @public */
 export type PrepareKind = 'projects' | 'storagePools' | 'networks' | 'profiles';
@@ -84,6 +85,8 @@ export async function prepareLxd(
 ): Promise<PrepareOutcome[]> {
   if (!isParsedNodeProfile(profile)) throw new TypeError('Expected parsed node profile');
   const results: PrepareOutcome[] = [];
+  const context = lxdDeadlineContext.getStore();
+  if (context) context.partial = results;
   const collections = [
     { kind: 'projects', path: '/1.0/projects', items: profile.projects ?? [] },
     { kind: 'storagePools', path: '/1.0/storage-pools', items: profile.storagePools ?? [] },

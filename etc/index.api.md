@@ -961,6 +961,14 @@ export class LxdInventoryError extends Error {
 }
 
 // @public
+export class LxdOperationDeadlineError extends Error {
+    constructor(operation?: string,
+    partial?: (readonly PrepareOutcome[] | ApplyResult) | undefined);
+    readonly outcome: 'not-applied' | 'indeterminate';
+    readonly partial?: (readonly PrepareOutcome[] | ApplyResult) | undefined;
+}
+
+// @public
 export class LxdOperationObservationError extends Error {
     constructor(
     reason: 'invalid-response' | 'invalid-resource' | 'untrusted-origin' | 'read-failed');

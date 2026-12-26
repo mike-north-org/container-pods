@@ -5,7 +5,7 @@ import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
 import { providerError, withProviderDiagnostic } from '../mutation-error.js';
 import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
-import { withLxdDeadline } from './deadline.js';
+import { lxdDeadlineContext, withLxdDeadline } from './deadline.js';
 
 /** A single HTTP request exhausted its time budget. */
 export class LxdRequestTimeoutError extends Error {
@@ -169,6 +169,8 @@ export async function requestLxd(
     ],
     ...(write?.body === undefined ? {} : { stdin: write.body }),
   };
+  const expired = lxdDeadlineContext.getStore()?.expired;
+  if (expired) throw expired;
   const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
     (error: unknown) => {
       if (timeout.aborted && error === timeout.reason)

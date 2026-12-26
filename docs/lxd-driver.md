@@ -24,7 +24,11 @@ bound each daemon operation wait and mutating CLI step in milliseconds. This is
 a per-step bound, including image downloads and archive transfers; choose a
 duration that allows those transfers to complete. Expiry after dispatch means
 the outcome is indeterminate; the daemon operation is neither cancelled nor
-retried. A creation signal can end observation sooner. Stop's `timeoutSeconds`
+retried. Once a step expires, the call sends no further daemon requests.
+`LxdOperationDeadlineError` reports `not-applied` before any mutation dispatch,
+otherwise `indeterminate`. Its `partial` field contains preparation outcomes or
+settings established before expiry when available. A creation signal can end
+observation sooner. Stop's `timeoutSeconds`
 remains the daemon's own stop timeout. An absent image raises
 `LxdImageNotFoundError` before creation is dispatched. Explicitly qualified
 references such as `images:alpine` retain their named source through the CLI
