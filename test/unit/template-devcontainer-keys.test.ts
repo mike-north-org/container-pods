@@ -302,6 +302,7 @@ it('does not probe a shell when an explicit user has no hooks', async () => {
 });
 
 it('records missing group switching before executing a hook', async () => {
+  const calls: string[][] = [];
   const driver = {
     create: async () => {},
     start: async () => {},
@@ -312,6 +313,9 @@ it('records missing group switching before executing a hook', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
+      calls.push([...argv]);
+      if (argv[0] === '/usr/bin/test')
+        return { exitCode: 127, signal: null, stdout: '', stderr: 'probe-secret' };
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
       if (argv.at(-1) === '/etc/passwd')
@@ -321,6 +325,8 @@ it('records missing group switching before executing a hook', async () => {
           stdout: 'dev:x:1234:1235::/home/dev:/bin/sh\n',
           stderr: '',
         };
+      if (argv.at(-1) === '/etc/group')
+        return { exitCode: 0, signal: null, stdout: 'dev:x:1235:dev\n', stderr: '' };
       return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
     },
     execTerminal: async () => {
@@ -336,6 +342,8 @@ it('records missing group switching before executing a hook', async () => {
     error: 'Guest hook preparation failed',
     outcome: 'not-applied',
   });
+  expect(last).not.toHaveProperty('providerDiagnostic');
+  expect(calls).toContainEqual(['/usr/bin/test', '-d', '/home/dev']);
   expect(result.steps.some((step) => step.kind === 'hook')).toBe(false);
 });
 
@@ -411,7 +419,7 @@ it.each(['onCreateCommand', 'updateContentCommand', 'postCreateCommand', 'postSt
 );
 
 it('uses terminal execution for hooks and ordinary execution for preparation', async () => {
-  const events: string[] = [];
+  const events: { transport: string; argv: readonly string[] }[] = [];
   const driver = {
     create: async () => {},
     start: async () => {},
@@ -422,7 +430,9 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
-      events.push(argv[0] ?? '');
+      events.push({ transport: 'exec', argv: [...argv] });
+      if (argv[0] === '/usr/bin/test')
+        return { exitCode: 127, signal: null, stdout: '', stderr: 'missing test' };
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
       if (argv.at(-1) === '/etc/passwd')
@@ -431,8 +441,8 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
         return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
-    execTerminal: async () => {
-      events.push('terminal');
+    execTerminal: async (_name: string, argv: readonly string[]) => {
+      events.push({ transport: 'terminal', argv: [...argv] });
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
   };
@@ -441,13 +451,55 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', exitCode: 0 });
   expect(events).toEqual([
-    '/usr/bin/env',
-    '/usr/bin/env',
-    '/usr/bin/env',
-    '/usr/bin/env',
-    '/usr/bin/env',
-    '/usr/bin/env',
-    'terminal',
+    { transport: 'exec', argv: ['/usr/bin/env', '-0'] },
+    { transport: 'exec', argv: ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd'] },
+    { transport: 'exec', argv: ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/group'] },
+    {
+      transport: 'exec',
+      argv: [
+        '/usr/bin/env',
+        '-i',
+        '/usr/bin/setpriv',
+        '--reuid',
+        '0',
+        '--regid',
+        '0',
+        '--groups',
+        '0',
+        '--',
+        '/usr/bin/env',
+        '-i',
+        '--chdir=/root',
+        '--',
+        '/bin/true',
+      ],
+    },
+    { transport: 'exec', argv: ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/passwd'] },
+    { transport: 'exec', argv: ['/usr/bin/env', '-i', '--', '/usr/bin/cat', '/etc/group'] },
+    {
+      transport: 'terminal',
+      argv: [
+        '/usr/bin/env',
+        '-i',
+        '/usr/bin/setpriv',
+        '--reuid',
+        '0',
+        '--regid',
+        '0',
+        '--groups',
+        '0',
+        '--',
+        '/usr/bin/env',
+        '-i',
+        '--chdir=/root',
+        '--',
+        'TERM=xterm',
+        'HOME=/root',
+        'HOSTNAME=guest',
+        'PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+        'id',
+      ],
+    },
   ]);
 });
 
