@@ -5,17 +5,12 @@ import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
 import { providerError, withProviderDiagnostic } from '../mutation-error.js';
 import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
+import { withLxdDeadline } from './deadline.js';
 
 /** A single HTTP request exhausted its time budget. */
 export class LxdRequestTimeoutError extends Error {
   constructor(cause?: unknown) {
     super('LXD operation timed out', cause === undefined ? undefined : { cause });
-  }
-}
-/** Observation ended without determining whether the daemon operation completed. */
-export class LxdOperationDeadlineError extends Error {
-  constructor(operation = 'operation') {
-    super(`LXD ${operation} observation timed out`);
   }
 }
 /** A completed asynchronous operation returned a failure from the daemon. */
@@ -258,26 +253,10 @@ export async function waitLxdOperation(
   timeoutMs?: number,
 ): Promise<void> {
   if (timeoutMs !== undefined) {
-    const controller = new AbortController();
-    // Integer milliseconds avoid losing interval deductions for very large finite values.
-    let remaining = BigInt(Math.ceil(timeoutMs));
-    let timeout: ReturnType<typeof setTimeout> | undefined;
-    const schedule = (): void => {
-      const interval = Number(remaining > 2_147_483_647n ? 2_147_483_647n : remaining);
-      timeout = setTimeout(() => {
-        remaining -= BigInt(interval);
-        if (remaining <= 0n) controller.abort(markLibraryError(new LxdOperationDeadlineError()));
-        else schedule();
-      }, interval);
-    };
-    schedule();
-    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
-    try {
-      await waitLxdOperation(exec, remote, project, body, combined);
-      return;
-    } finally {
-      clearTimeout(timeout);
-    }
+    await withLxdDeadline(timeoutMs, signal, (bounded) =>
+      waitLxdOperation(exec, remote, project, body, bounded),
+    );
+    return;
   }
   let response: unknown;
   try {

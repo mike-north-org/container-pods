@@ -20,7 +20,9 @@ exact resolved fingerprint to that daemon's instance API. Launch requires
 operation. The driver waits in bounded requests until that operation finishes
 or the caller aborts. Without an overall bound, observation can wait forever.
 Set the scoped driver's `operationTimeoutMs` to a positive finite number to
-bound each daemon operation wait in milliseconds. Expiry after dispatch means
+bound each daemon operation wait and mutating CLI step in milliseconds. This is
+a per-step bound, including image downloads and archive transfers; choose a
+duration that allows those transfers to complete. Expiry after dispatch means
 the outcome is indeterminate; the daemon operation is neither cancelled nor
 retried. A creation signal can end observation sooner. Stop's `timeoutSeconds`
 remains the daemon's own stop timeout. An absent image raises

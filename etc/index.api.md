@@ -18,6 +18,7 @@ export type AmbientLxdDriverOptions = Pick<ScopedLxdDriverOptions, 'exec' | 'str
     readonly connection: AmbientLxdConnection;
     readonly project?: never;
     readonly canStartIdentity?: never;
+    readonly operationTimeoutMs?: never;
 };
 
 // @public

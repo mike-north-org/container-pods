@@ -2,4 +2,4 @@
 'container-pods': minor
 ---
 
-Allow callers to bound observation of LXD daemon operations.
+Allow callers to bound each LXD daemon operation wait and mutating CLI step.

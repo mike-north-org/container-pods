@@ -3,6 +3,7 @@ import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
 import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { isLibraryError, markLibraryError } from './error-ownership.js';
+import { LxdOperationDeadlineError, withLxdDeadline } from './lxd/deadline.js';
 import {
   dispatchMutation,
   finalizeMutationFailure,
@@ -60,7 +61,6 @@ import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import {
   LxdCompletedOperationError,
   LxdRequestTimeoutError,
-  LxdOperationDeadlineError,
   LxdWaitError,
   lxdRefusal,
   requestLxd,
@@ -257,7 +257,7 @@ function memoryOutcome(
 
 /** Dependencies required to run LXD commands. @public */
 export interface ScopedLxdDriverOptions {
-  /** Maximum time in milliseconds to observe a dispatched daemon operation; omitted means unbounded. */
+  /** Positive finite milliseconds per daemon operation wait or mutating CLI step; omitted means unbounded. */
   readonly operationTimeoutMs?: number;
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
@@ -313,6 +313,8 @@ export type AmbientLxdDriverOptions = Pick<
   readonly project?: never;
   /** Identity-aware fencing requires a scoped connection. */
   readonly canStartIdentity?: never;
+  /** Operation deadlines require a scoped connection. */
+  readonly operationTimeoutMs?: never;
 };
 
 /** Dependencies and mutually exclusive destination selection for the LXD driver. @public */
@@ -332,6 +334,7 @@ export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
     throw new TypeError('Invalid LXD operation timeout');
   if (options.connection?.kind === 'ambient-cli') {
     if (
+      timeout !== undefined ||
       options.project !== undefined ||
       'canStartIdentity' in options ||
       'remote' in options.connection ||
@@ -349,7 +352,12 @@ export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
 /** Construct the project-scoped driver with its existing validation and safety checks. */
 function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   const operationTimeoutMs = options.operationTimeoutMs;
-  const transport: Exec = (request) => observeExecutor(() => options.exec(request));
+  const transport: Exec = (request) =>
+    operationTimeoutMs === undefined
+      ? observeExecutor(() => options.exec(request))
+      : withLxdDeadline(operationTimeoutMs, request.signal, (signal) =>
+          observeExecutor(() => options.exec({ ...request, signal })),
+        );
   const project = options.project;
   // Retain the selected alias even if the caller later mutates its options.
   const connection = options.connection && { ...options.connection };
@@ -462,6 +470,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         }
       : request;
   const run: Exec = (request) => transport(scopeRequest(request));
+  /** Bound each dispatched CLI step while leaving unbounded callers unchanged. */
+  const mutateCli: Exec = (request) =>
+    dispatchMutation(() =>
+      operationTimeoutMs === undefined
+        ? transport(request)
+        : withLxdDeadline(operationTimeoutMs, request.signal, (signal) =>
+            transport({ ...request, signal }),
+          ),
+    );
   async function command(args: readonly string[]): Promise<void> {
     if (args[0] === 'query' && args.includes('--wait')) {
       const path = args[1];
@@ -483,7 +500,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       );
       return;
     }
-    const result = await dispatchMutation(() => transport(scopeRequest({ command: 'lxc', args })));
+    const result = await mutateCli(scopeRequest({ command: 'lxc', args }));
     if (result.signal !== null) throw providerError('lxc interrupted', result.stderr);
     if (result.exitCode !== 0) throw providerError('lxc failed', result.stderr);
   }
@@ -619,15 +636,13 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     const input = creationInput(config);
     let result: ExecResult;
     try {
-      result = await dispatchMutation(() =>
-        transport(
-          scopeRequest({
-            command: 'lxc',
-            args: [operation === 'create' ? 'init' : 'launch', '--', image, name],
-            ...(input === undefined ? {} : { stdin: input }),
-            ...(signal === undefined ? {} : { signal }),
-          }),
-        ),
+      result = await mutateCli(
+        scopeRequest({
+          command: 'lxc',
+          args: [operation === 'create' ? 'init' : 'launch', '--', image, name],
+          ...(input === undefined ? {} : { stdin: input }),
+          ...(signal === undefined ? {} : { signal }),
+        }),
       );
     } catch (cause) {
       throw markLibraryError(new LxdCreateIndeterminateError(operation, name, project, cause));
@@ -1328,20 +1343,18 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       if (!archive) throw new TypeError('Invalid archive path');
       // The private staging directory is created inside the destination's
       // parent, so publication is a same-filesystem rename.
-      const result = await dispatchMutation(() =>
-        transport({
-          command: 'sh',
-          args: [
-            '-c',
-            exportScript,
-            'container-pods-export',
-            connection ? `${connection.remote}:${name}` : name,
-            archive,
-            project,
-            posix.dirname(archive),
-          ],
-        }),
-      );
+      const result = await mutateCli({
+        command: 'sh',
+        args: [
+          '-c',
+          exportScript,
+          'container-pods-export',
+          connection ? `${connection.remote}:${name}` : name,
+          archive,
+          project,
+          posix.dirname(archive),
+        ],
+      });
       if (result.exitCode !== 0 || result.signal !== null)
         throw providerError('lxc export failed', result.stderr);
     },

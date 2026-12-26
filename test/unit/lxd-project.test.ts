@@ -3,6 +3,197 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
+it('bounds a dispatched HTTP write even when its executor ignores abort', async () => {
+  vi.useFakeTimers();
+  try {
+    const base: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: request.args?.includes('PUT') ? '{"type":"sync"}' : '{"status":"Frozen"}',
+      });
+    const fixture = lxdHttpFixture(base, 'p');
+    let signal: AbortSignal | undefined;
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('PUT')) {
+        signal = request.signal;
+        return new Promise(() => {});
+      }
+      return fixture(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = driver.resume('ctr-1').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['import', 'export'] as const)('bounds a stalled CLI %s', async (operation) => {
+  vi.useFakeTimers();
+  try {
+    let signal: AbortSignal | undefined;
+    const exec: Exec = (request) => {
+      signal = request.signal;
+      return new Promise(() => {});
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const call =
+      operation === 'import'
+        ? driver.import('/tmp/archive', 'pod', 'pool')
+        : driver.export('pod', '/tmp/archive');
+    const result = call.catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('preserves a terminal daemon failure observed just before expiry', async () => {
+  vi.useFakeTimers();
+  try {
+    const base: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: request.args?.includes('PUT') ? '{"type":"sync"}' : '{"status":"Frozen"}',
+      });
+    const fixture = lxdHttpFixture(base, 'p', true);
+    const exec: Exec = (request) =>
+      request.args?.at(-1)?.includes('/operations/fixture/wait?')
+        ? new Promise((resolve) => {
+            setTimeout(() => {
+              resolve({
+                exitCode: 0,
+                signal: null,
+                stderr: '',
+                stdout:
+                  'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":400,"err":"daemon detail"}}',
+              });
+            }, 99);
+          })
+        : fixture(request);
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = driver.resume('ctr-1').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(99);
+    const error = (await result) as Error & { outcome: string; providerDiagnostic: string };
+    expect(error.constructor.name).toBe('LxdCompletedOperationError');
+    expect(error.outcome).toBe('indeterminate');
+    expect(error.providerDiagnostic).toBe('daemon detail');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([false, true])(
+  'bounds a qualified-image launch with explicit connection %s',
+  async (explicit) => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const exec: Exec = (request) => {
+        signal = request.signal;
+        return new Promise(() => {});
+      };
+      const driver = createLxdDriver({
+        exec,
+        project: 'p',
+        canStart: () => true,
+        operationTimeoutMs: 100,
+        ...(explicit
+          ? {
+              connection: {
+                remote: 'node',
+                endpoint: { kind: 'unix' as const, socketPath: '/run/lxd/socket' },
+              },
+            }
+          : {}),
+      });
+      const result = driver.launch('images:alpine', 'pod').catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({
+        outcome: 'indeterminate',
+      });
+      expect(signal?.aborted).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
+it('settles at the deadline even when a poll ignores abort', async () => {
+  vi.useFakeTimers();
+  try {
+    const base: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: request.args?.includes('PUT') ? '{"type":"sync"}' : '{"status":"Frozen"}',
+      });
+    const fixture = lxdHttpFixture(base, 'p', true);
+    let signal: AbortSignal | undefined;
+    const exec: Exec = (request) => {
+      if (request.args?.at(-1)?.includes('/operations/fixture/wait?')) {
+        signal = request.signal;
+        return new Promise(() => {});
+      }
+      return fixture(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = driver.resume('ctr-1').catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(signal?.aborted).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('rejects a timeout supplied to the ambient driver', () => {
+  const options = {
+    exec: () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+    connection: { kind: 'ambient-cli' as const },
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  };
+  expect(() =>
+    createLxdDriver(options as unknown as Parameters<typeof createLxdDriver>[0]),
+  ).toThrow(TypeError);
+});
+
 it('preserves deadline wording when the pending executor rejects on abort', async () => {
   vi.useFakeTimers();
   try {
