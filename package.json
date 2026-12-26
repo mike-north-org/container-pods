@@ -1,6 +1,6 @@
 {
   "name": "container-pods",
-  "version": "0.0.0",
+  "version": "0.1.0-rc.0",
   "description": "Provision and run development workspaces (pods) in LXD containers and on bare hosts. Mechanism and observation only.",
   "license": "MIT",
   "type": "module",
