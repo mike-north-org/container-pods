@@ -11,6 +11,34 @@ import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 import { classifyInvocation } from '../../src/invocation-boundary.js';
 
+it('accepts a successful observation immediately before the deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const result = waitLxdOperation(
+      () =>
+        new Promise((resolve) => {
+          setTimeout(() => {
+            resolve({
+              exitCode: 0,
+              signal: null,
+              stderr: '',
+              stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":200}}',
+            });
+          }, 99);
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      undefined,
+      100,
+    );
+    await vi.advanceTimersByTimeAsync(99);
+    await expect(result).resolves.toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it.each([undefined, 100])('observes completion before deadline %s', async (timeout) => {
   vi.useFakeTimers();
   try {
