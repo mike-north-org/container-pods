@@ -1114,6 +1114,7 @@ export function parseDockerTemplate(json: string): ParseResult<DockerTemplatePla
 
 // @public
 export interface ParsedTemplate extends RemoteOptions {
+    readonly [templateBrand]: true;
     readonly containerEnv?: Readonly<Record<string, string>>;
     readonly forwardPorts?: readonly number[];
     readonly ignoredKeys: readonly string[];
@@ -1544,6 +1545,7 @@ export type TemplateStep = {
     readonly kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user';
     readonly status: 'ok' | 'failed';
     readonly error?: string;
+    readonly outcome?: MutationOutcome;
     readonly providerDiagnostic?: string;
     readonly device?: string;
     readonly applyResult?: ParsedApplyResult;

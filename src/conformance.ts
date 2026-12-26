@@ -1,5 +1,6 @@
 /** Portable contract cases for pod driver implementations and their test backends. */
 import assert from 'node:assert/strict';
+import { isMutationError } from './mutation-error.js';
 import { PodReplacedError, StartRefusedError, type PodDriver } from './pod-driver.js';
 import { isApplyResultForRequest, parseApplyRequest } from './settings.js';
 
@@ -139,7 +140,12 @@ export const podDriverConformance: readonly ConformanceCase[] = [
         () => c.driver.remove(c.name, options),
         () => c.driver.forceRemove(c.name, options),
       ];
-      for (const call of calls) await assert.rejects(call, PodReplacedError);
+      for (const call of calls)
+        await assert.rejects(call, (error: unknown) => {
+          assert.ok(error instanceof PodReplacedError);
+          assert.equal(isMutationError(error) && error.outcome, 'not-applied');
+          return true;
+        });
       assert.equal((await c.driver.get(c.name))?.instanceId, second);
       assert.equal((await c.driver.get(c.name))?.status, 'stopped');
     },

@@ -1219,7 +1219,55 @@ describe('LXD apply', () => {
     expect(fake.memoryWrites).toBe(0);
     expect(fake.writes).toBe(beforeWrites);
   });
-  it('does not write an unaligned memory limit', async () => {
+  it.each(['live write refused', 'live reply lost'])(
+    'keeps the confirmed memory outcome when the CPU weight step fails: %s',
+    async (fault) => {
+      const fake = new FakeLxd('apply-test');
+      if (fault === 'live write refused') fake.cpuWeightWriteRefusal = 'denied';
+      const driver = createLxdDriver({
+        exec: (request) =>
+          fault === 'live reply lost' && request.command === 'sh'
+            ? Promise.reject(new Error('live reply lost'))
+            : fake.exec(request),
+        project: 'apply-test',
+        canStart: () => true,
+      });
+      await driver.launch('image', 'pod');
+      const request = parseApplyRequest({
+        memoryMax: { action: 'set', value: 268435456 },
+        cpuWeight: { action: 'set', value: 500 },
+      });
+      if (!request.ok) throw new Error(request.error);
+      const result = await driver.apply('pod', request.value);
+      expect(result.memoryMax?.status).toBe('enforced');
+      expect(result.cpuWeight).toMatchObject({
+        status: 'failed',
+        error: 'CPU weight update failed',
+        providerDiagnostic: fault === 'live reply lost' ? fault : 'denied',
+      });
+      expect(isApplyResultForRequest(result, request.value)).toBe(true);
+    },
+  );
+  it('still rejects a failed CPU weight step when memory was not written', async () => {
+    const fake = new FakeLxd('apply-test');
+    fake.cpuWeightWriteRefusal = 'denied';
+    const driver = createLxdDriver({
+      exec: fake.exec,
+      project: 'apply-test',
+      canStart: () => true,
+    });
+    await driver.launch('image', 'pod');
+    const request = parseApplyRequest({
+      memoryMax: { action: 'set', value: 1 },
+      cpuWeight: { action: 'set', value: 500 },
+    });
+    if (!request.ok) throw new Error(request.error);
+    await expect(driver.apply('pod', request.value)).rejects.toMatchObject({
+      outcome: 'indeterminate',
+    });
+    expect(fake.memoryWrites).toBe(0);
+  });
+  it.each([0, 268435457])('does not write a memory limit of %i bytes', async (value) => {
     const fake = new FakeLxd('apply-test');
     const driver = createLxdDriver({
       exec: fake.exec,
@@ -1228,7 +1276,7 @@ describe('LXD apply', () => {
     });
     await driver.launch('image', 'pod');
     const beforeWrites = fake.writes;
-    const request = parseApplyRequest({ memoryMax: { action: 'set', value: 268435457 } });
+    const request = parseApplyRequest({ memoryMax: { action: 'set', value } });
     if (!request.ok) throw new Error(request.error);
     const result = await driver.apply('pod', request.value);
     expect(result.memoryMax?.status).toBe('unsupported');

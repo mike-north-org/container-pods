@@ -203,7 +203,9 @@ export async function runPrioritized(
   settings?: GuestExecOptions,
 ): Promise<ExecResult> {
   const nonce = randomUUID();
-  const frame = Buffer.from(JSON.stringify({ env: settings?.env ?? bareEnvironment, nonce }));
+  const frame = Buffer.from(
+    JSON.stringify({ env: { ...bareEnvironment, ...settings?.env }, nonce }),
+  );
   const length = Buffer.alloc(4);
   length.writeUInt32BE(frame.length);
   const input = Buffer.concat([length, frame, Buffer.from(settings?.stdin ?? '')]);
