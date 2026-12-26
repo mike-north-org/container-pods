@@ -134,6 +134,13 @@ def recorded_processes(state):
         except ProcessLookupError:
             continue
         except PermissionError as error:
+            # Another user's process can hold a reused PID; a guest can also change credentials.
+            try:
+                reused = process_start(pid) != item['start']
+            except (OSError, ValueError):
+                reused = False
+            if reused:
+                continue
             raise ValueError('Cannot inspect pid ' + str(pid) + ' with kill: errno ' + str(error.errno)) from error
         try:
             if platform == 'linux' and linux_process_status(pid)[1] == 'Z':
@@ -898,6 +905,16 @@ def staged_operation():
                 if not published:
                     raise
 
+def require_pod_slot():
+    """Refuse forced deletion of a directory with no evidence that it held a pod."""
+    if name not in os.listdir(root):
+        raise FileNotFoundError('Bare pod does not exist: ' + name)
+    directory(pod)
+    children = os.listdir(pod)
+    if ('state.json' not in children and 'workspace' not in children
+        and any(not child.startswith(('.state-', '.quarantine-', '.remove-')) for child in children)):
+        raise ValueError('Not a bare pod: ' + name)
+
 def manage():
     """Run one management operation, returning whether its continuation needs the lock."""
     if operation in ('start', 'stop', 'prepare-restart', 'remove', 'identity-check') and operands and operands[0].startswith('expected:'):
@@ -941,6 +958,11 @@ def manage():
         sample_workspace(os.path.join(pod, 'workspace'))
     elif operation == 'drain':
         print(json.dumps(observe_drain(read_state(pod))))
+    elif operation == 'remove' and operands == ['force']:
+        # An expected identity was already verified. Without one, damaged state must not block removal.
+        require_pod_slot()
+        # Leave the pod's name before deleting, so no partial pod remains visible.
+        retire_pod(str(uuid4()))
     elif operation == 'remove':
         state = read_state(pod)
         if operands == ['ordinary'] and state['status'] == 'running':
@@ -971,8 +993,7 @@ def manage():
             os.replace(next_marker, marker)
             retire_pod(token)
         else:
-            # Leave the pod's name before deleting, so no partial pod remains visible.
-            retire_pod(str(uuid4()))
+            raise ValueError('Unknown bare removal')
     else:
         raise ValueError('Unknown bare filesystem operation')
     return False

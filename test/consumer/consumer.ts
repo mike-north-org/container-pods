@@ -354,3 +354,9 @@ export const entry: NonNullable<NonNullable<ApplyRequest['extensions']>[string]>
 // @ts-expect-error Result entries can be absent.
 export const outcome: NonNullable<NonNullable<ApplyResult['extensions']>[string]> =
   outcomes.missing;
+// @ts-expect-error Only parseTemplate produces a template.
+export const handBuiltTemplate: ParsedTemplate = {
+  image: 'image',
+  ignoredKeys: [],
+  userEnvProbe: 'none',
+};

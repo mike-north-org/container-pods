@@ -57,7 +57,7 @@ it.each(Object.keys(lxdWrites))(
           expect(result.after, context).toBe(baseline.after);
           if (result.fake.cpuWeight !== baseline.fake.cpuWeight)
             expect(result.value, context).toMatchObject({
-              cpuWeight: { status: 'configured-only' },
+              cpuWeight: { status: expect.stringMatching(/^(configured-only|failed)$/) as unknown },
             });
           continue;
         }

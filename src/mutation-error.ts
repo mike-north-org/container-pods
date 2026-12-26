@@ -98,6 +98,7 @@ export function providerDiagnosticText(error: unknown): string {
   try {
     if (typeof error === 'object' && error !== null && 'providerDiagnostic' in error) {
       const detail = error.providerDiagnostic;
+      if (detail === undefined) return failureMessage(error);
       if (typeof detail === 'object' && detail !== null && !(detail instanceof Error))
         return JSON.stringify(detail);
       return failureMessage(detail);

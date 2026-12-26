@@ -4,7 +4,7 @@
 independently, without rounding or rescaling. Each set or clear has an outcome:
 `enforced` means observed in effect, `configured-only` means stored but not
 observed in effect, `conflict` means the instance changed before the write,
-`failed` reports a write error, and `unsupported` means
+`failed` reports a write error whose effects can be uncertain, and `unsupported` means
 the driver cannot express the setting exactly and did not write it. Leave and
 omitted settings have no outcome. LXD supports memory limits and CPU weight;
 instance nice and extensions are unsupported. CPU weight uses the exact cgroup v2
@@ -21,7 +21,7 @@ Container root can race init between cgroups during the four reads. The target i
 constrained to an ancestor or the current cgroup with the payload name, and the
 value written is always the caller's requested weight. A host
 root adversary racing the write is outside the threat model. Memory limits apply to containers with hard enforcement. Values
-must be multiples of 4096 bytes on x86_64 and
+must be positive multiples of 4096 bytes on x86_64 and
 s390x, and 65536 bytes on other or unknown architectures. Clear removes the
 local limit and is unsupported when an attached profile supplies a limit.
 After clear, LXD reports configured-only because its state API cannot distinguish
@@ -32,7 +32,10 @@ Conditional LXD HTTP requests use a 10-second connection timeout and a 60-second
 transfer timeout; the client identity query has a 60-second deadline, and
 asynchronous operation waits ask the server for at most 45 seconds.
 Conditional instance writes require LXD 5.18 or later, or the 5.0.3 backport;
-the version is checked on the member hosting the instance.
+the version is checked on the member hosting the instance, and settings are
+`unsupported` on an older server. If the memory write is confirmed and the CPU
+weight step then fails, `apply` returns CPU weight as `failed` with the memory
+outcome; its configuration or live weight may have changed.
 An uncertain write is not retried and may already have committed.
 The instance description is preserved from the read, but LXD's ETag excludes it;
 a concurrent description-only edit can therefore be lost.

@@ -66,7 +66,9 @@ node command are gone.
 
 Stopped describes admission, not process drainage. Ordinary removal refuses if
 live processes are observed or drainage cannot be established; force removal
-does not require a drained workspace. Guest admission records the
+does not require a drained workspace. Without `expectedInstanceId`, force removal
+also deletes a pod whose saved state is missing or invalid or whose workspace is
+missing; it refuses a directory with no trace of a pod. Guest admission records the
 PID, process group and start time; a matching PID and start time identifies the
 recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
 `/proc/<pid>/task/<tid>/status` and `cwd`. macOS reads start time with `ps` and
@@ -95,8 +97,8 @@ same host user already has that user's access. Races with changes that process
 makes to the filesystem layout are outside the threat model. Keep managed
 paths free of mounts. The launcher has its own environment. It reads the guest
 environment and a per-call nonce from a private stdin frame and passes the
-remaining stdin bytes through to the guest. Omit the guest environment to use
-the minimal node environment. The guest writes stdout and stderr directly to
+remaining stdin bytes through to the guest. Guest variables are
+added to a minimal environment of `PATH=/usr/bin:/bin` and `LC_ALL=C`, and override it. The guest writes stdout and stderr directly to
 the executor. After observing termination, the supervisor writes a
 nonce-tagged line to stderr that the driver removes, preserving output on
 either side of that line. Bare drivers require a byte-capable executor such as

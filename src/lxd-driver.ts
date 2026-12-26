@@ -926,7 +926,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
             }
           },
           queryPinned,
-        ).finally(signalCpuReady);
+        )
+          .catch((error: unknown): SettingResult => {
+            // The version check precedes every write.
+            if (error instanceof UnsupportedLxdVersionError)
+              return { status: 'unsupported', reason: error.message };
+            throw error;
+          })
+          .finally(signalCpuReady);
         // Observe early rejection while the memory preflight is still running.
         void cpuPromise.catch(() => undefined);
       } else signalCpuReady();
@@ -945,6 +952,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         }
       }
       const memory = request.memoryMax;
+      let memoryWritten = false;
       if (memory && memory.action !== 'leave') {
         let preflightFailure: unknown;
         let preflightFailed = false;
@@ -1063,10 +1071,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
                 ? memberEnvironment.kernel_architecture
                 : undefined;
             const alignment = architecture === 'x86_64' || architecture === 's390x' ? 4096 : 65536;
-            if (memory.action === 'set' && memory.value % alignment !== 0)
+            if (memory.action === 'set' && (memory.value === 0 || memory.value % alignment !== 0))
               result.memoryMax = {
                 status: 'unsupported',
-                reason: `Memory must be aligned to ${String(alignment)} bytes`,
+                reason: `Memory must be a positive multiple of ${String(alignment)} bytes`,
               };
           } catch (error) {
             preflightFailure = error;
@@ -1161,6 +1169,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
                   : effective !== expected
               )
                 throw providerError('Post-write memory configuration differs', effective);
+              memoryWritten = true;
             }
           }
         } catch (error) {
@@ -1237,7 +1246,18 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           }
         }
       }
-      if (cpuPromise) result.cpuWeight = await cpuPromise;
+      if (cpuPromise)
+        try {
+          result.cpuWeight = await cpuPromise;
+        } catch (error) {
+          // Rejecting here would discard the confirmed memory outcome.
+          if (!memoryWritten) throw error;
+          result.cpuWeight = {
+            status: 'failed',
+            error: 'CPU weight update failed',
+            providerDiagnostic: providerDiagnosticText(error),
+          };
+        }
       const parsed = parseApplyResult(result);
       if (!parsed.ok) throw new Error(parsed.error);
       return parsed.value;

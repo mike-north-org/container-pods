@@ -3,6 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { launchTemplate, parseTemplate } from '../../src/template.js';
 import { parseApplyResult } from '../../src/settings.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
+import { MutationError } from '../../src/mutation-error.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
@@ -58,9 +59,56 @@ it('refuses creation options when the driver cannot honor them', async () => {
     create: { config: { 'user.marker': 'value' } },
   });
   expect(result.steps).toMatchObject([
-    { kind: 'create', status: 'failed', error: 'Create options are not supported by this driver' },
+    {
+      kind: 'create',
+      status: 'failed',
+      error: 'Create options are not supported by this driver',
+      outcome: 'not-applied',
+    },
   ]);
   expect(driver.create).not.toHaveBeenCalled();
+});
+
+it.each(['not-applied', 'failed', 'indeterminate', undefined] as const)(
+  'records the outcome of a failed step: %s',
+  async (outcome) => {
+    const failure = outcome
+      ? new MutationError(outcome, 'start failed')
+      : new Error('unclassified');
+    const driver = {
+      create: vi.fn(() => Promise.resolve()),
+      start: vi.fn(() => Promise.reject(failure)),
+      addDiskDevice: vi.fn(),
+      setEnvironment: vi.fn(),
+      apply: vi.fn(),
+      exec: vi.fn(),
+    };
+    const template = parseTemplate('{"image":"image"}');
+    if (!template.ok) throw new Error(template.error);
+    const step = (await launchTemplate(driver, template.value, 'pod')).steps.at(-1);
+    expect(step).toMatchObject({ kind: 'start', status: 'failed' });
+    expect(step && 'outcome' in step ? step.outcome : undefined).toBe(outcome);
+  },
+);
+
+it('distinguishes an uncertain create from a refused one', async () => {
+  const template = parseTemplate('{"image":"image"}');
+  if (!template.ok) throw new Error(template.error);
+  const driver = createLxdDriver({
+    project: 'p',
+    canStart: () => true,
+    exec: () => Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: 'lost' }),
+  });
+  const uncertain = await launchTemplate(driver, template.value, 'pod');
+  expect(uncertain.steps).toMatchObject([
+    { kind: 'create', status: 'failed', outcome: 'indeterminate', providerDiagnostic: 'lost' },
+  ]);
+  const cancelled = await launchTemplate(driver, template.value, 'pod', {
+    create: { signal: AbortSignal.abort() },
+  });
+  expect(cancelled.steps).toMatchObject([
+    { kind: 'create', status: 'failed', outcome: 'not-applied' },
+  ]);
 });
 
 it('forwards creation options to the explicit capability', async () => {
