@@ -115,8 +115,11 @@ def process_start(pid):
             raise ValueError('Invalid process stat')
         return tail[19].decode('ascii')
     import subprocess
+    # lstart is wall-clock text. Pin the zone so that a later change of the
+    # host's time zone cannot make a live process look like a reused PID.
     result = subprocess.run(['/bin/ps', '-o', 'lstart=', '-p', str(pid)],
-                            capture_output=True, text=True)
+                            capture_output=True, text=True,
+                            env={'PATH': '/usr/bin:/bin', 'LC_ALL': 'C', 'TZ': 'UTC'})
     if result.returncode != 0 or result.stderr:
         raise ValueError('Process start time unavailable')
     value = result.stdout.strip()

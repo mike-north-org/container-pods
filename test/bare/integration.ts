@@ -600,7 +600,13 @@ export function runBareIntegration(
       const observed =
         platform === 'linux'
           ? (await readFile('/proc/1/stat', 'utf8')).replace(/^.*\) /s, '').split(' ')[19]
-          : (await exec({ command: '/bin/ps', args: ['-o', 'lstart=', '-p', '1'] })).stdout.trim();
+          : (
+              await exec({
+                command: '/bin/ps',
+                args: ['-o', 'lstart=', '-p', '1'],
+                env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' },
+              })
+            ).stdout.trim();
       if (!observed) throw new Error('Missing start time');
       await record(observed);
       // An uninspectable process with the recorded start may be the guest itself.
