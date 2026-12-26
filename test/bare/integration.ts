@@ -589,6 +589,81 @@ export function runBareIntegration(
       await driver.remove('work');
     });
 
+    it('does not let a foreign process holding a reused PID block removal', async () => {
+      await driver.create(image, 'work');
+      const statePath = join(root, 'work', 'state.json');
+      const saved = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      const record = async (start: string) => {
+        saved.processes = [{ pid: 1, pgid: 1, start }];
+        await writeFile(statePath, JSON.stringify(saved));
+      };
+      const observed =
+        platform === 'linux'
+          ? (await readFile('/proc/1/stat', 'utf8')).replace(/^.*\) /s, '').split(' ')[19]
+          : (await exec({ command: '/bin/ps', args: ['-o', 'lstart=', '-p', '1'] })).stdout.trim();
+      if (!observed) throw new Error('Missing start time');
+      await record(observed);
+      // An uninspectable process with the recorded start may be the guest itself.
+      await expect(driver.remove('work')).rejects.toMatchObject({
+        name: 'BareDrainRefusedError',
+        outcome: 'not-applied',
+      });
+      await record('different incarnation');
+      expect((await driver.get('work'))?.drain?.status).toBe('drained');
+      await driver.remove('work');
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it.each([
+      'invalid state',
+      'deeply nested state',
+      'missing state',
+      'missing workspace',
+      'no contents',
+    ])('force removes a pod with %s', async (damage) => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      const pod = join(root, 'work');
+      // An interrupted state write can leave its temporary behind.
+      if (damage !== 'no contents') await writeFile(join(pod, `.state-${id}`), '');
+      if (damage === 'invalid state') await writeFile(join(pod, 'state.json'), '{bad');
+      if (damage === 'deeply nested state')
+        await writeFile(join(pod, 'state.json'), '['.repeat(200_000));
+      if (damage === 'missing state' || damage === 'no contents') await rm(join(pod, 'state.json'));
+      if (damage === 'missing workspace' || damage === 'no contents')
+        await rm(join(pod, 'workspace'), { recursive: true });
+      await expect(driver.remove('work')).rejects.toBeDefined();
+      // An unreadable identity cannot satisfy an identity expectation.
+      await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
+      await access(pod);
+      await driver.forceRemove('work');
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it.each([[], ['workspace'], ['state.json'], ['.state-backup']])(
+      'refuses to force remove a damaged directory holding unrelated files beside %j',
+      async (...entries: string[]) => {
+        await mkdir(join(root, 'work'));
+        await writeFile(join(root, 'work', 'notes'), 'keep');
+        for (const entry of entries)
+          if (entry === 'workspace') await mkdir(join(root, 'work', entry));
+          else await writeFile(join(root, 'work', entry), '{"unrelated":true}');
+        await expect(driver.forceRemove('work')).rejects.toBeDefined();
+        expect((await readdir(join(root, 'work'))).sort()).toEqual(['notes', ...entries].sort());
+      },
+    );
+
+    it('force removes a readable pod that also holds unrelated files', async () => {
+      await driver.create(image, 'work');
+      await writeFile(join(root, 'work', '.DS_Store'), 'metadata');
+      await driver.forceRemove('work');
+      expect(await readdir(root)).toEqual([]);
+      await expect(driver.forceRemove('absent')).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/does not exist/) as string,
+      });
+    });
+
     it('observes an independent process in the workspace', async () => {
       await driver.create(image, 'work');
       const child = spawn(
@@ -852,6 +927,7 @@ export function runBareIntegration(
         await expect(call()).rejects.toMatchObject({
           expectedInstanceId: old,
           actualInstanceId: actual,
+          outcome: 'not-applied',
         });
         await expect(call()).rejects.toBeInstanceOf(PodReplacedError);
       }
@@ -1933,6 +2009,21 @@ raise SystemExit(42)
       expect(result.stderr).not.toContain('container-pods-admission');
       expect(result.stdout).toBe('');
       await expect(lstat(marker)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+
+    it('adds guest variables to the default environment and lets them override it', async () => {
+      await driver.launch(image, 'work');
+      const read = async (env?: Record<string, string>) =>
+        (
+          await driver.exec(
+            'work',
+            ['/bin/sh', '-c', 'printf "%s|%s|%s" "$PATH" "$LC_ALL" "$EXTRA"'],
+            env && { env },
+          )
+        ).stdout;
+      expect(await read()).toBe('/usr/bin:/bin|C|');
+      expect(await read({ EXTRA: 'added' })).toBe('/usr/bin:/bin|C|added');
+      expect(await read({ PATH: '/bin' })).toBe('/bin|C|');
     });
 
     it('refuses to publish a workspace containing a socket', async () => {

@@ -212,6 +212,18 @@ it('refuses both write paths on an old server without writing', async () => {
   const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
   if (!parsed.ok) throw new Error(parsed.error);
   expect((await driver.apply('pod', parsed.value)).memoryMax?.status).toBe('unsupported');
+  const cpu = parseApplyRequest({ cpuWeight: { action: 'set', value: 500 } });
+  if (!cpu.ok) throw new Error(cpu.error);
+  expect((await driver.apply('pod', cpu.value)).cpuWeight?.status).toBe('unsupported');
+  const both = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!both.ok) throw new Error(both.error);
+  expect(await driver.apply('pod', both.value)).toMatchObject({
+    memoryMax: { status: 'unsupported' },
+    cpuWeight: { status: 'unsupported' },
+  });
   await expect(
     driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' }),
   ).rejects.toMatchObject({

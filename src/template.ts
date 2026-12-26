@@ -13,7 +13,7 @@ export { templateHooks } from './template-syntax.js';
 import { isApplyResultForRequest, type ParsedApplyRequest, type ParseResult } from './settings.js';
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
-import { providerDiagnosticText } from './mutation-error.js';
+import { isMutationError, providerDiagnosticText, type MutationOutcome } from './mutation-error.js';
 import { randomUUID } from 'node:crypto';
 import {
   guestCommand,
@@ -38,8 +38,11 @@ export interface TemplateMount {
 /** A shell command, argv, or named commands run in parallel within a stage. @public */
 export type TemplateCommand =
   string | readonly string[] | Readonly<Record<string, string | readonly string[]>>;
-/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. @public */
+declare const templateBrand: unique symbol;
+/** A template describes exactly the launch effects; unsupported workspace effects are rejected and unrelated top-level keys are reported. Only `parseTemplate` produces one. @public */
 export interface ParsedTemplate extends RemoteOptions {
+  /** Marks values returned by `parseTemplate`; launch and convergence refuse any other object. */
+  readonly [templateBrand]: true;
   /** Image selected for instance creation. */
   readonly image: string;
   /** Environment configured in the container. */
@@ -333,6 +336,11 @@ export type TemplateStep =
       readonly status: 'ok' | 'failed';
       /** Failure description, when the stage failed. */
       readonly error?: string;
+      /**
+       * Dispatch evidence for a classified mutation failure. An omitted value on
+       * a failed stage means unclassified, not that the stage had no effect.
+       */
+      readonly outcome?: MutationOutcome;
       /** Untrusted provider output that can include submitted configuration. */
       readonly providerDiagnostic?: string;
       /** Device name associated with a mount or proxy stage. */
@@ -435,6 +443,11 @@ export async function launchTemplate(
               ? 'Create options are not supported by this driver'
               : 'Creation with options failed'
             : 'Template step failed',
+        ...(error === unsupportedCreate
+          ? { outcome: 'not-applied' as const }
+          : kind !== 'user' && isMutationError(error)
+            ? { outcome: error.outcome }
+            : {}),
         providerDiagnostic: providerDiagnosticText(error),
       });
       return false;

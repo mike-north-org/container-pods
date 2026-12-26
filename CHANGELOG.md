@@ -12,8 +12,8 @@ Each release has its own `## VERSION` heading, including prereleases.
 - Use the Docker Engine driver and node probe as a separate Linux cgroup v2 beta outside the supported driver set.
 - Configure supported settings, inspect nodes and observe workspace resource usage and boot identity.
 - Supply creation metadata, resolve uncertain creation outcomes and fence supported lifecycle operations by incarnation identity.
-- Refuse ordinary bare workspace removal when process drainage cannot be established; provide explicit force removal.
-- Launch supported devcontainer configurations and perform ordered LXD guest updates.
+- Refuse ordinary bare workspace removal when process drainage cannot be established; provide explicit force removal, including for damaged pods.
+- Launch supported devcontainer configurations with the outcome of each failed step, and perform ordered LXD guest updates.
 - Bootstrap local LXD installations, prepare node resources, and converge supported templates on existing running containers.
 - Stream LXD command output and run interactive terminal sessions.
 - Launch and observe systemd transient services with caller-supplied settings.

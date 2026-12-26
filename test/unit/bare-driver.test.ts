@@ -159,6 +159,7 @@ it.each([
   await expect(action).rejects.toMatchObject({
     expectedInstanceId: 'old',
     actualInstanceId: undefined,
+    outcome: 'not-applied',
   });
   await expect(action).rejects.toBeInstanceOf(PodReplacedError);
   expect(calls[0]?.args).toContain('expected:old');
