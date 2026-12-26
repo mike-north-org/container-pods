@@ -1,7 +1,12 @@
 /** Launch a bare pod from an explicit folder, then run authorized host commands in lifecycle order. */
 import { randomUUID } from 'node:crypto';
 import type { BareCreateOptions, BareDriver } from '../bare-driver.js';
-import { providerDiagnosticText, providerError } from '../mutation-error.js';
+import {
+  isMutationError,
+  providerDiagnosticText,
+  providerError,
+  type MutationOutcome,
+} from '../mutation-error.js';
 import {
   isApplyResultForRequest,
   type ParsedApplyRequest,
@@ -171,12 +176,15 @@ export async function launchBareTemplate(
     kind: 'create' | 'apply' | 'start' | 'user',
     operation: () => Promise<void>,
   ): Promise<boolean> => {
-    let failure: { error: string; providerDiagnostic: string } | undefined;
+    let failure:
+      { error: string; outcome?: MutationOutcome; providerDiagnostic: string } | undefined;
     try {
       await operation();
     } catch (error) {
       failure = {
         error: 'Template step failed',
+        // Account lookup and probing are not classified mutations.
+        ...(kind !== 'user' && isMutationError(error) ? { outcome: error.outcome } : {}),
         providerDiagnostic: providerDiagnosticText(error),
       };
     }

@@ -70,8 +70,8 @@ run once, during launch; ordinary starts do not repeat `postStartCommand`.
 The environment starts with `HOME`, `USER`, `LOGNAME`, `SHELL`, a system `PATH`
 and an empty `LC_ALL`, so a locale exported by the account's startup files or `remoteEnv` can
 apply. The shell probe is applied over it, then `remoteEnv`. These variables
-are not stored: later `driver.exec` calls receive only the environment passed to
-them. The probe runs the account's real startup files. If the template omits
+are not stored: later `driver.exec` calls do not
+receive them unless the caller passes them again. The probe runs the account's real startup files. If the template omits
 `userEnvProbe`, the caller must supply `probeWhenOmitted`. Probes support `sh`,
 `bash`, `dash`, `ash`, `ksh` and `zsh`, and need an `env` that accepts `-0`.
 Linux account lookup uses `/usr/bin/getent`. The account needs a passwd entry,

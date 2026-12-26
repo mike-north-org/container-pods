@@ -18,13 +18,13 @@ beforeEach(async () => {
 });
 afterEach(() => rm(base, { recursive: true, force: true }));
 
-function driver() {
+function driver(startFence = () => true) {
   const create = process.platform === 'darwin' ? createBareMacosDriver : createBareLinuxDriver;
   return create({
     exec: createLocalExec(),
     python: bareTestPython(),
     root: join(base, 'root'),
-    startFence: () => true,
+    startFence,
   });
 }
 
@@ -112,4 +112,18 @@ it('continues after an observed interruption but not after a silent one', async 
     );
     expect(result.steps.at(-1)).toMatchObject({ hook: last });
   }
+});
+
+it('reports a refused start as not applied and runs no command', async () => {
+  const result = await launchBareTemplate(
+    driver(() => false),
+    plan({ onCreateCommand: 'touch ran' }),
+    'work',
+    { folder: join(base, 'seed'), allowHostCommands: true, probeWhenOmitted: 'none' },
+  );
+  expect(result.steps.at(-1)).toMatchObject({
+    kind: 'start',
+    status: 'failed',
+    outcome: 'not-applied',
+  });
 });
