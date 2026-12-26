@@ -760,7 +760,7 @@ it('passes the layered shell environment to a locked template-user child only', 
     remoteEnv: { TEMPLATE_WINS: 'template', STEP_WINS: 'template' },
   });
   const children = [
-    { ...templateRun, env: { STEP_WINS: 'step' } },
+    { ...templateRun, env: { STEP_WINS: 'step' }, timeoutSeconds: 2, maxOutputBytes: 100 },
     { ...numeric, env: { NUMERIC: 'only' } },
   ];
   expect(
@@ -797,6 +797,8 @@ it('passes the layered shell environment to a locked template-user child only', 
         expect.objectContaining({
           as: { uid: 0, gid: 0, supplementaryGroups: [0] },
           replaceEnv: true,
+          timeoutSeconds: 2,
+          maxOutputBytes: 100,
           env: expectedEnvironment,
         }),
         {

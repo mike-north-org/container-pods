@@ -61,6 +61,14 @@ export interface GuestRunStep<
   readonly argv: readonly string[];
   /** Original input bytes. Omission supplies EOF. */
   readonly stdin?: Uint8Array;
+  /** Maximum elapsed seconds for the command and its output drain; omitted means no limit. */
+  readonly timeoutSeconds?: number;
+  /**
+   * Maximum combined buffered stdout and stderr bytes; omitted means no limit.
+   * Host capture is bounded only when every run in the batch sets a limit
+   * and the executor honours the capture bound.
+   */
+  readonly maxOutputBytes?: number;
   /**
    * Exact numeric guest credentials, including the entire supplementary group list.
    * Plans passed to `convergeTemplate` can also select `'template-user'` to use the template account.
@@ -68,7 +76,11 @@ export interface GuestRunStep<
   readonly as: Identity;
   /** Absolute working directory resolved under the selected credentials. */
   readonly cwd: string;
-  /** Final overrides to the environment for the selected identity. */
+  /**
+   * Final environment overrides. Numeric identities start with the guest
+   * supervisor's environment; the template account starts with its template
+   * account environment.
+   */
   readonly env?: Readonly<Record<string, string>>;
   /** Return buffered output with the outcome or deliver bytes to the caller's sink. */
   readonly output: 'buffered' | 'stream';
@@ -151,6 +163,8 @@ export interface GuestUpdateOptions<
 
 /** An acknowledged, skipped or uncertain step, identified by its zero-based index path. @public */
 export type GuestUpdateOutcome = {
+  /** Whether buffered command output exceeded the caller's limit. */
+  readonly outputTruncated?: true;
   /** Zero-based path identifying the plan step. */
   readonly step: readonly number[];
   /** Buffered run output and exit evidence, when received. */
@@ -335,7 +349,7 @@ function serialize(
     };
   }
   if (!['run'].includes(step.kind)) throw new TypeError('Invalid guest update step');
-  const { argv, as, cwd, env, output, stdin } = step;
+  const { argv, as, cwd, env, output, stdin, timeoutSeconds, maxOutputBytes } = step;
   if (
     !array(argv) ||
     !argv[0] ||
@@ -349,7 +363,10 @@ function serialize(
         array(as.supplementaryGroups) &&
         [...as.supplementaryGroups].every((id) => integer(id, maxId))) ||
     !['buffered', 'stream'].includes(output) ||
-    (stdin !== undefined && !(stdin instanceof Uint8Array))
+    (stdin !== undefined && !(stdin instanceof Uint8Array)) ||
+    (timeoutSeconds !== undefined && (!Number.isFinite(timeoutSeconds) || timeoutSeconds <= 0)) ||
+    (maxOutputBytes !== undefined &&
+      (output !== 'buffered' || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 0))
   ) {
     throw new TypeError('Invalid guest run step');
   }
@@ -364,6 +381,8 @@ function serialize(
         : { uid: as.uid, gid: as.gid, supplementaryGroups: [...as.supplementaryGroups] },
     ...(env === undefined ? {} : { env: Object.fromEntries(Object.entries(env)) }),
     ...(stdin === undefined ? {} : { stdin: Buffer.from(stdin).toString('base64') }),
+    ...(timeoutSeconds === undefined ? {} : { timeoutSeconds }),
+    ...(maxOutputBytes === undefined ? {} : { maxOutputBytes }),
   };
 }
 
@@ -510,7 +529,14 @@ async function dispatch(
   const decoder = new GuestUpdateFrames();
   const outcomes: GuestUpdateOutcome[] = [];
   const chunks = { stdout: [] as Buffer[], stderr: [] as Buffer[] };
+  let outputBytes = 0;
   const transportStderr: Buffer[] = [];
+  let diagnosticBytes = 0;
+  const retainDiagnostic = (chunk: Uint8Array): void => {
+    const retained = chunk.subarray(0, Math.max(0, 16_384 - diagnosticBytes));
+    diagnosticBytes += retained.length;
+    if (retained.length) transportStderr.push(Buffer.from(retained));
+  };
   let failure: unknown;
   let termination: { exitCode: number | null; signal: string | null } | undefined;
   // Transport callbacks advance this state only after validating and delivering each record.
@@ -557,6 +583,14 @@ async function dispatch(
             throw error;
           }
         } else if (kind === 'buffered') {
+          outputBytes += frame.bytes.length;
+          const action = phase.wire.steps[state.cursor];
+          if (
+            action?.kind === 'run' &&
+            action.maxOutputBytes !== undefined &&
+            outputBytes > action.maxOutputBytes
+          )
+            throw new Error('Guest exceeded buffered output limit');
           chunks[frame.kind].push(frame.bytes);
         } else {
           throw new Error('Unexpected guest output record');
@@ -564,9 +598,20 @@ async function dispatch(
         continue;
       }
       const status = frame.status;
+      const acknowledgedAction = phase.wire.steps[state.cursor];
+      if (
+        frame.outputTruncated &&
+        (kind !== 'buffered' ||
+          acknowledgedAction?.kind !== 'run' ||
+          acknowledgedAction.maxOutputBytes === undefined ||
+          outputBytes !== acknowledgedAction.maxOutputBytes)
+      )
+        throw new Error('Unexpected guest output truncation');
       const valid =
         kind === 'buffered' || kind === 'stream'
-          ? status === 'failed' || (status === 'completed' && frame.exit !== undefined)
+          ? status === 'failed' ||
+            status === 'indeterminate' ||
+            (status === 'completed' && frame.exit !== undefined)
           : frame.exit === undefined &&
             (kind === 'install-file'
               ? status !== 'completed'
@@ -574,8 +619,21 @@ async function dispatch(
       if (!valid) {
         throw new Error('Unexpected guest step acknowledgement');
       }
+      if (status === 'indeterminate') {
+        if (
+          acknowledgedAction?.kind !== 'run' ||
+          acknowledgedAction.timeoutSeconds === undefined ||
+          frame.reason !== 'Guest step time limit expired'
+        )
+          throw new Error('Unexpected guest timeout acknowledgement');
+        outcomes.push({ step, status, reason: 'Guest step time limit expired' });
+        state.stopped = true;
+        state.cursor += 1;
+        continue;
+      }
       const base = {
         step,
+        ...(frame.outputTruncated ? { outputTruncated: true as const } : {}),
         ...(kind === 'buffered' && frame.exit ? { result: buffered(frame.exit, chunks) } : {}),
       };
       const failed =
@@ -596,12 +654,28 @@ async function dispatch(
       );
       state.stopped = failed;
       state.cursor += 1;
+      outputBytes = 0;
     }
   };
 
   try {
+    const limits = phase.wire.steps.filter((step) => step.kind === 'run');
+    const bounded = limits.every((step) => step.maxOutputBytes !== undefined);
+    const payloadBound = limits.reduce((total, step) => total + (step.maxOutputBytes ?? 0), 0);
+    // Even one-byte output records fit within 64 transport bytes per payload
+    // byte. Reserve a full maximum-sized frame per acknowledgement, plus
+    // room for lock, completion, and retained transport diagnostics.
     const settings = {
       stdin: Buffer.from(JSON.stringify(phase.wire)),
+      ...(!phase.streaming ? { maxStderrBytes: 16_384 } : {}),
+      ...(!phase.streaming && bounded
+        ? {
+            maxCaptureBytes: Math.min(
+              Number.MAX_SAFE_INTEGER,
+              payloadBound * 64 + 65536 + phase.kinds.length * 32768,
+            ),
+          }
+        : {}),
       ...(signal ? { signal } : {}),
     };
     if (phase.streaming) {
@@ -610,7 +684,7 @@ async function dispatch(
           // Transport stderr is outside the supervisor protocol. Only framed
           // payload bytes are delivered to the caller's output sink.
           if (channel === 'stdout') await read(chunk);
-          else transportStderr.push(Buffer.from(chunk));
+          else retainDiagnostic(chunk);
         }),
       );
       termination = { exitCode: result.exitCode, signal: result.signal };
@@ -622,10 +696,13 @@ async function dispatch(
     } else {
       const result = await dispatchMutation(() => scope.exec(supervisor, settings));
       termination = { exitCode: result.exitCode, signal: result.signal };
-      if (result.stderr) transportStderr.push(Buffer.from(result.stderr, 'utf8'));
+      if (result.stderr) retainDiagnostic(Buffer.from(result.stderr, 'utf8'));
       await read(Buffer.from(result.stdout, 'utf8'));
       if (result.exitCode !== 0 || result.signal !== null)
-        throw providerError('Guest client failed', { ...termination, stderr: result.stderr });
+        throw providerError('Guest client failed', {
+          ...termination,
+          stderr: Buffer.concat(transportStderr).toString('utf8'),
+        });
     }
     decoder.finish();
   } catch (error) {
@@ -780,6 +857,8 @@ export async function probeGuestUpdate(plan: GuestPlan): Promise<GuestUpdateBloc
   if (phases.length === 0) return;
   try {
     const probe = await scope.exec(supervisor, {
+      maxCaptureBytes: 16_384,
+      maxStderrBytes: 16_384,
       stdin: JSON.stringify({
         probe: true,
         ...(phases.some((phase) => phase.kinds.includes('systemd')) ? { systemd: true } : {}),

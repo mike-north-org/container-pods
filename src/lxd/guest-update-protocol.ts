@@ -14,9 +14,11 @@ export type GuestUpdateFrame =
         | 'already-satisfied'
         | 'completed'
         | 'precondition-failed'
+        | 'indeterminate'
         | 'failed';
       readonly reason?: string;
       readonly exit?: Pick<ExecResult, 'exitCode' | 'signal'>;
+      readonly outputTruncated?: true;
     }
   | { readonly kind: 'lock'; readonly status: 'lock-busy' | 'failed' }
   | { readonly kind: 'done' };
@@ -28,7 +30,7 @@ const maxRecord = 32 * 1024;
 function decode(line: Buffer): GuestUpdateFrame {
   const value = parseProviderJson(line.toString('utf8'));
   if (!Array.isArray(value)) throw new Error('Invalid guest update record');
-  const [kind, index, data, detail, signal] = value as unknown[];
+  const [kind, index, data, detail, signal, truncated] = value as unknown[];
   if (kind === 'done' && value.length === 1) return { kind };
   if (kind === 'lock' && value.length === 2 && (index === 'lock-busy' || index === 'failed')) {
     return { kind, status: index };
@@ -49,6 +51,7 @@ function decode(line: Buffer): GuestUpdateFrame {
     }
     if (
       (data === 'precondition-failed' ||
+        data === 'indeterminate' ||
         data === 'failed' ||
         data === 'changed-with-cleanup-failure') &&
       typeof detail === 'string' &&
@@ -56,7 +59,10 @@ function decode(line: Buffer): GuestUpdateFrame {
     ) {
       return { kind, index, status: data, reason: detail };
     }
-    if ((data === 'completed' || data === 'failed') && value.length === 5) {
+    if (
+      (data === 'completed' || data === 'failed') &&
+      (value.length === 5 || (value.length === 6 && truncated === true))
+    ) {
       if (
         typeof detail === 'number' &&
         Number.isInteger(detail) &&
@@ -65,7 +71,13 @@ function decode(line: Buffer): GuestUpdateFrame {
         signal === null
       ) {
         if ((detail === 0) === (data === 'completed')) {
-          return { kind, index, status: data, exit: { exitCode: detail, signal } };
+          return {
+            kind,
+            index,
+            status: data,
+            exit: { exitCode: detail, signal },
+            ...(truncated === true ? { outputTruncated: true as const } : {}),
+          };
         }
       }
       if (
@@ -78,6 +90,7 @@ function decode(line: Buffer): GuestUpdateFrame {
           index,
           status: data,
           exit: { exitCode: null, signal: signal as NodeJS.Signals | null },
+          ...(truncated === true ? { outputTruncated: true as const } : {}),
         };
       }
     }

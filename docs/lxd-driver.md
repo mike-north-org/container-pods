@@ -176,6 +176,19 @@ const update = await updateGuest(driver, name, {
   `output: 'stream'` requires a configured `streamingExec` and `onOutput`.
   The awaited sink receives `{ step, channel, bytes }` before exit, in order
   within a channel. A sink rejection ends observation and can leave guest effects.
+  `timeoutSeconds` optionally bounds execution and output drain in the guest.
+  On expiry the supervisor kills the command's process group, reports the step
+  indeterminate, and stops later steps. A process that left the group may still
+  be running. `maxOutputBytes` optionally limits combined stdout and stderr for
+  buffered output; the command continues and `outputTruncated` reports omitted
+  bytes while preserving its exit evidence. Neither limit has a default.
+  For a buffered phase where every run has an output limit, the updater also
+  requests a transport capture bound. A supplied `Exec` must honor
+  `maxCaptureBytes` and reject when that bound is exceeded. If any run in a
+  batch omits its output limit, or the executor ignores the capture bound,
+  host memory can grow without bound before the protocol is decoded.
+  A run with a timeout starts in a separate session and process group and
+  therefore does not inherit a controlling terminal.
 - `locked` holds one exclusive guest `flock` across its file and run steps,
   including comparisons and synchronous commands. `waitSeconds: 0` tries once.
   The root-owned, regular, singly linked lock inode stays in place. `createMode`
@@ -185,6 +198,9 @@ const update = await updateGuest(driver, name, {
   command. A child receives no lock descriptor and must avoid waiting for
   another holder of that lock. The guest supervisor holds the lock through
   foreground payload completion if the client disconnects.
+  Without a timeout, a command that never ends or leaves output pipes open can
+  hold the lock indefinitely. To recover, identify and end the responsible guest
+  processes, then verify that the lock is available and inspect their effects.
 - `systemd` takes `daemon-reload` or one of `enable`, `disable`, `start`, `stop`,
   and `restart` with a literal unit name including its suffix. These actions run
   outside lock batches. Enable and disable use system scope with reload and

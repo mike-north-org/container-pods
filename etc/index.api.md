@@ -561,6 +561,8 @@ export interface ExecRequest {
     readonly env?: Readonly<Record<string, string>> | undefined;
     readonly killProcessGroup?: boolean | undefined;
     readonly killSignal?: NodeJS.Signals | undefined;
+    readonly maxCaptureBytes?: number | undefined;
+    readonly maxStderrBytes?: number | undefined;
     readonly signal?: AbortSignal | undefined;
     readonly stdin?: string | Uint8Array | undefined;
 }
@@ -617,8 +619,10 @@ export interface GuestRunStep<Identity extends GuestRunIdentity | 'template-user
     readonly cwd: string;
     readonly env?: Readonly<Record<string, string>>;
     readonly kind: 'run';
+    readonly maxOutputBytes?: number;
     readonly output: 'buffered' | 'stream';
     readonly stdin?: Uint8Array;
+    readonly timeoutSeconds?: number;
 }
 
 // @public
@@ -647,6 +651,7 @@ export interface GuestUpdateOptions<Identity extends GuestRunIdentity | 'templat
 
 // @public
 export type GuestUpdateOutcome = {
+    readonly outputTruncated?: true;
     readonly step: readonly number[];
     readonly result?: ExecResult;
     readonly providerDiagnostic?: unknown;

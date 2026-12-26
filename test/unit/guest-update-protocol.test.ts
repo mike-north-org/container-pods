@@ -2,6 +2,28 @@
 import { expect, it } from 'vitest';
 import { GuestUpdateFrames } from '../../src/lxd/guest-update-protocol.js';
 
+it('retains truncation and exit evidence in a command acknowledgement', () => {
+  const frames = new GuestUpdateFrames();
+  expect([...frames.push(Buffer.from('["result",0,"failed",7,null,true]\n'))]).toEqual([
+    {
+      kind: 'result',
+      index: 0,
+      status: 'failed',
+      exit: { exitCode: 7, signal: null },
+      outputTruncated: true,
+    },
+  ]);
+});
+
+it('decodes a time limit acknowledgement as indeterminate', () => {
+  const frames = new GuestUpdateFrames();
+  expect([
+    ...frames.push(Buffer.from('["result",0,"indeterminate","Guest step time limit expired"]\n')),
+  ]).toEqual([
+    { kind: 'result', index: 0, status: 'indeterminate', reason: 'Guest step time limit expired' },
+  ]);
+});
+
 it('keeps acknowledgement-shaped payloads separate across arbitrary byte boundaries', () => {
   const frames = new GuestUpdateFrames();
   const bytes = Buffer.from('["result",0,"changed"]\n\0');

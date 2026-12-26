@@ -3,10 +3,12 @@
 /** Python owns the lock descriptor, file publication and synchronous child lifetime. @internal */
 export const guestUpdateSource = String.raw`
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import fcntl
 import json
 import os
+import resource
+import select
 import secrets
 import selectors
 import signal
@@ -16,13 +18,158 @@ import sys
 import tempfile
 import time
 
+class StepExpired(Exception):
+    # A deadline interrupts whichever guest operation currently owns the lock.
+    pass
+
+active_pid = None
+active_gate = None
+active_lock_fd = None
+step_deadline = None
+saved_alarm_handler = None
+saved_signal_mask = None
+
+def expire_step(signum, frame):
+    remaining = step_deadline - time.monotonic()
+    if remaining > 0:
+        signal.setitimer(signal.ITIMER_REAL, min(remaining, 86400))
+    else:
+        try:
+            if active_gate is not None:
+                try:
+                    os.close(active_gate)
+                except OSError:
+                    pass
+            if active_pid is not None and not result_written:
+                try:
+                    os.kill(active_pid, signal.SIGKILL)
+                except OSError:
+                    pass
+                try:
+                    os.killpg(active_pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        finally:
+            if active_lock_fd is not None:
+                fcntl.flock(active_lock_fd, fcntl.LOCK_UN)
+        raise StepExpired()
+
+def spawn_step(step, env, input_file):
+    # Publish the PID to the lock owner before credentials, chdir, or exec.
+    stdout_read, stdout_write = os.pipe()
+    stderr_read, stderr_write = os.pipe()
+    error_read, error_write = os.pipe()
+    gate_read, gate_write = os.pipe()
+    global active_pid, active_gate
+    active_gate = gate_write
+    try:
+        pid = os.fork()
+    except OSError:
+        active_gate = None
+        for fd in (stdout_read, stdout_write, stderr_read, stderr_write, error_read, error_write, gate_read, gate_write):
+            os.close(fd)
+        raise
+    if pid == 0:
+        try:
+            os.close(gate_write)
+            if os.read(gate_read, 1) != b'1':
+                os._exit(1)
+            os.close(gate_read)
+            os.setsid()
+            signal.signal(signal.SIGALRM, saved_alarm_handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, saved_signal_mask)
+            # Match subprocess' default restoration of signals Python ignores.
+            for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
+                if hasattr(signal, name):
+                    signal.signal(getattr(signal, name), signal.SIG_DFL)
+            os.dup2(input_file.fileno(), 0)
+            os.dup2(stdout_write, 1)
+            os.dup2(stderr_write, 2)
+            # The error pipe closes on exec; no other descriptor, especially
+            # the lock, may survive into the payload.
+            os.set_inheritable(error_write, False)
+            descriptor_dir = next((path for path in ('/proc/self/fd', '/dev/fd') if os.path.isdir(path)), None)
+            if descriptor_dir is None:
+                limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+                if limit == resource.RLIM_INFINITY:
+                    limit = 1048576
+                os.closerange(3, error_write)
+                os.closerange(error_write + 1, limit)
+            else:
+                for name in os.listdir(descriptor_dir):
+                    if name.isdigit():
+                        fd = int(name)
+                        if fd > 2 and fd != error_write:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
+            identity = step['as']
+            os.setgroups(identity['supplementaryGroups'])
+            os.setgid(identity['gid'])
+            os.setuid(identity['uid'])
+            os.chdir(step['cwd'])
+            os.execvpe(step['argv'][0], step['argv'], env)
+        except BaseException:
+            try:
+                os.write(error_write, b'failed')
+            except OSError:
+                pass
+            os._exit(127)
+    active_pid = pid
+    os.close(gate_read)
+    os.write(gate_write, b'1')
+    active_gate = None
+    os.close(gate_write)
+    os.close(stdout_write)
+    os.close(stderr_write)
+    os.close(error_write)
+    return pid, os.fdopen(stdout_read, 'rb', buffering=0), os.fdopen(stderr_read, 'rb', buffering=0), os.fdopen(error_read, 'rb', buffering=0)
+
+output_available = True
+writing_record = False
+result_written = False
+
 def emit(*record):
     # The supervisor is the sole writer of the protocol. Both child channels
     # are data records, even when a child prints text that resembles control.
+    global output_available, writing_record, result_written
+    if not output_available:
+        return False
     try:
-        print(json.dumps(record, separators=(',', ':')), flush=True)
+        writing_record = True
+        data = (json.dumps(record, separators=(',', ':')) + '\n').encode()
+        if record[0] == 'result' and step_deadline is not None:
+            # Fixed result variants fit the POSIX minimum atomic pipe write.
+            if len(data) > 512:
+                raise ValueError('oversized result record')
+            # This supervisor is the sole writer. Once the pipe is writable,
+            # an atomic small write cannot lose capacity to another writer.
+            writing_record = False
+            select.select([], [sys.stdout.fileno()], [])
+            signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            try:
+                if step_deadline is not None and time.monotonic() >= step_deadline:
+                    expire_step(None, None)
+                writing_record = True
+                if os.write(sys.stdout.fileno(), data) != len(data):
+                    output_available = False
+                    return False
+                result_written = True
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, signal.SIG_IGN)
+            finally:
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            writing_record = False
+            return True
+        while data:
+            written = os.write(sys.stdout.fileno(), data)
+            data = data[written:]
+        writing_record = False
         return True
     except BrokenPipeError:
+        output_available = False
+        writing_record = False
         return False
 
 @contextmanager
@@ -176,49 +323,84 @@ def acquire(fd, wait):
                 return False
 
 def run(index, step):
-    identity = step['as']
     # Template execution supplies a complete account environment. Numeric
     # execution inherits the supervisor's environment with explicit overrides.
     env = step.get('env', {})
     if not step.get('replaceEnv', False):
         env = {**os.environ, **env}
-    # Popen installs the credentials before invoking this hook in the child.
-    # Resolve the directory there so access is checked under those credentials.
-    def enter():
-        os.chdir(step['cwd'])
-
     # A private seekable input lets the supervisor drain both output pipes
     # concurrently without deadlocking on a child that writes before reading.
     with tempfile.TemporaryFile() as input_file:
         input_file.write(base64.b64decode(step.get('stdin', '')))
         input_file.seek(0)
-        with subprocess.Popen(
-            step['argv'], preexec_fn=enter, env=env,
-            user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
-            stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
-        ) as child, selectors.DefaultSelector() as pipes:
-            # close_fds prevents the lock from leaking even to descendants that outlive the child.
+        with ExitStack() as resources:
+            if 'timeoutSeconds' in step:
+                pid, stdout, stderr, launch_error = spawn_step(step, env, input_file)
+                class Child:
+                    def __init__(self):
+                        self.pid = pid
+                        self.stdout = stdout
+                        self.stderr = stderr
+                    def wait(self):
+                        global active_pid
+                        while True:
+                            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                            try:
+                                waited, status = os.waitpid(pid, os.WNOHANG)
+                                if waited:
+                                    active_pid = None
+                                    return os.waitstatus_to_exitcode(status)
+                            finally:
+                                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+                            time.sleep(0.01)
+                child = Child()
+                resources.enter_context(stdout)
+                resources.enter_context(stderr)
+                resources.enter_context(launch_error)
+                if launch_error.read():
+                    child.wait()
+                    return 'failed', 'Guest could not perform the step'
+            else:
+                identity = step['as']
+                def enter():
+                    os.chdir(step['cwd'])
+                child = resources.enter_context(subprocess.Popen(
+                    step['argv'], preexec_fn=enter, env=env,
+                    user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
+                    stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+                ))
+            pipes = resources.enter_context(selectors.DefaultSelector())
+            # Only the output pipes survive into the executed payload; the
+            # lock remains under the supervisor's control.
             pipes.register(child.stdout, selectors.EVENT_READ, 'stdout')
             pipes.register(child.stderr, selectors.EVENT_READ, 'stderr')
             connected = True
+            remaining_output = step.get('maxOutputBytes')
+            truncated = False
             while pipes.get_map():
                 for key, _ in pipes.select():
                     chunk = os.read(key.fd, 16384)
                     if chunk:
+                        if remaining_output is not None:
+                            truncated = truncated or len(chunk) > remaining_output
+                            chunk = chunk[:remaining_output]
+                            remaining_output -= len(chunk)
                         # Keep draining even after disconnect so the foreground
                         # payload can finish under the supervisor's lock.
-                        if connected:
+                        if connected and chunk:
                             connected = emit(key.data, index, base64.b64encode(chunk).decode('ascii'))
                     else:
                         pipes.unregister(key.fileobj)
             code = child.wait()
     if code >= 0:
-        return ('completed' if code == 0 else 'failed'), code, None
+        result = (('completed' if code == 0 else 'failed'), code, None)
+        return (*result, True) if truncated else result
     try:
         name = signal.Signals(-code).name
     except ValueError:
         name = None
-    return 'failed', None, name
+    result = ('failed', None, name)
+    return (*result, True) if truncated else result
 
 def systemctl(*args):
     # Use the guest system manager and machine-readable properties. Keep
@@ -266,20 +448,58 @@ def systemd(step):
     # A job can complete without leaving a unit active (for example a oneshot).
     return 'completed',
 
-def execute(steps):
+def execute(steps, lock_fd=None):
     # A failed acknowledgement terminates this phase before the next step.
+    global output_available, result_written
     for index, step in enumerate(steps):
+        global active_pid, active_gate, active_lock_fd, step_deadline, saved_alarm_handler, saved_signal_mask
+        active_pid = None
+        active_gate = None
+        active_lock_fd = lock_fd
+        step_deadline = None
+        result_written = False
+        timed = step['kind'] == 'run' and 'timeoutSeconds' in step
+        if timed:
+            saved_signal_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            saved_alarm_handler = signal.getsignal(signal.SIGALRM)
         try:
-            if step['kind'] == 'install-file':
-                result = install(step)
-            elif step['kind'] == 'systemd':
-                result = systemd(step)
+            if timed:
+                signal.signal(signal.SIGALRM, expire_step)
+                step_deadline = time.monotonic() + step['timeoutSeconds']
+                signal.setitimer(signal.ITIMER_REAL, min(step['timeoutSeconds'], 86400))
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
+            try:
+                if step['kind'] == 'install-file':
+                    result = install(step)
+                elif step['kind'] == 'systemd':
+                    result = systemd(step)
+                else:
+                    result = run(index, step)
+            except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
+                result = ('failed', 'Guest could not perform the step')
+            delivered = emit('result', index, *result)
+            if timed:
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, signal.SIG_IGN)
+        except StepExpired:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            signal.signal(signal.SIGALRM, signal.SIG_IGN)
+            step_deadline = None
+            if result_written:
+                break
+            if writing_record:
+                output_available = False
             else:
-                result = run(index, step)
-        except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
-            result = ('failed', 'Guest could not perform the step')
-        if not emit('result', index, *result) or result[0] in (
-            'failed', 'precondition-failed', 'changed-with-cleanup-failure'
+                emit('result', index, 'indeterminate', 'Guest step time limit expired')
+            break
+        finally:
+            if timed:
+                signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, saved_alarm_handler)
+                signal.pthread_sigmask(signal.SIG_SETMASK, saved_signal_mask)
+        if not delivered or result[0] in (
+            'failed', 'indeterminate', 'precondition-failed', 'changed-with-cleanup-failure'
         ):
             break
 
@@ -291,7 +511,7 @@ def execute_locked(plan):
         with lock_file(plan['lock']) as fd:
             acquired = acquire(fd, plan['lock']['waitSeconds'])
             if acquired:
-                execute(plan['steps'])
+                execute(plan['steps'], fd)
     except OSError:
         if acquired:
             raise
