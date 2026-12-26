@@ -22,6 +22,62 @@ describe('LXD metadata key namespace', () => {
 });
 
 describe.each(['scoped', 'ambient'] as const)('%s metadata key contract', (mode) => {
+  it.each(['hidden', 'symbol'] as const)(
+    'refuses %s properties in both operations',
+    async (kind) => {
+      const calls: ExecRequest[] = [];
+      const entries: Record<string, string> = { 'user.label': 'value' };
+      if (kind === 'hidden') Object.defineProperty(entries, 'user.hidden', { value: 'value' });
+      else Object.defineProperty(entries, Symbol('metadata'), { value: 'value', enumerable: true });
+      const exec = (request: ExecRequest) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver =
+        mode === 'ambient'
+          ? createLxdDriver({ connection: { kind: 'ambient-cli' }, canStart: () => true, exec })
+          : createLxdDriver({ project: 'default', canStart: () => true, exec });
+      await expect(driver.create('image', 'pod', { config: entries })).rejects.toMatchObject({
+        outcome: 'not-applied',
+      });
+      await expect(driver.setMetadata('pod', entries)).rejects.toMatchObject({
+        outcome: 'not-applied',
+      });
+      expect(calls).toEqual([]);
+    },
+  );
+  it.each(['deleting', 'throwing'] as const)(
+    'refuses a %s getter without invoking it',
+    async (kind) => {
+      const calls: ExecRequest[] = [];
+      let invoked = false;
+      const entries: Record<string, string> = {};
+      Object.defineProperty(entries, 'user.label', {
+        enumerable: true,
+        get() {
+          invoked = true;
+          if (kind === 'throwing') throw new Error('secret');
+          delete entries['limits.cpu'];
+          return 'value';
+        },
+      });
+      entries['limits.cpu'] = '2';
+      const exec = (request: ExecRequest) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver =
+        mode === 'ambient'
+          ? createLxdDriver({ connection: { kind: 'ambient-cli' }, canStart: () => true, exec })
+          : createLxdDriver({ project: 'default', canStart: () => true, exec });
+      await expect(driver.setMetadata('pod', entries)).rejects.toMatchObject({
+        outcome: 'not-applied',
+        cause: { message: 'Invalid LXD config' },
+      });
+      expect(invoked).toBe(false);
+      expect(calls).toEqual([]);
+    },
+  );
   it('accepts a valid key in creation and metadata', async () => {
     const calls: ExecRequest[] = [];
     const exec = (request: ExecRequest) => {

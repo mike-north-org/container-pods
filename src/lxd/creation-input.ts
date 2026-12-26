@@ -16,15 +16,21 @@ export function captureCreationConfig(
   options?: LxdCreateOptions,
 ): Record<string, string> | undefined {
   if (options?.config === undefined) return undefined;
+  return captureMetadata(options.config);
+}
+
+/** Capture valid metadata without invoking accessors; the returned entries are immutable. */
+export function captureMetadata(input: unknown): Record<string, string> {
   const config: Record<string, string> = Object.create(null) as Record<string, string>;
-  const input: unknown = options.config;
   if (typeof input !== 'object' || input === null || Array.isArray(input))
     throw new TypeError('Invalid LXD config');
   const proto: unknown = Object.getPrototypeOf(input);
   if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid LXD config');
+  if (Object.getOwnPropertySymbols(input).length) throw new TypeError('Invalid LXD config');
   for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
     if (
       !('value' in descriptor) ||
+      !descriptor.enumerable ||
       typeof descriptor.value !== 'string' ||
       descriptor.value === '' ||
       descriptor.value.includes('\0') ||
@@ -36,7 +42,7 @@ export function captureCreationConfig(
     if (unpaired.test(descriptor.value)) throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
-  return config;
+  return Object.freeze(config);
 }
 
 /** Keep image operands literal and safe for client argv. */

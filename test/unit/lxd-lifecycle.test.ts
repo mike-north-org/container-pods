@@ -43,7 +43,7 @@ describe('LXD lifecycle boundaries', () => {
       >),
     ).rejects.toMatchObject({
       outcome: 'not-applied',
-      cause: { message: 'Invalid LXD metadata key' },
+      cause: { message: 'Invalid LXD config' },
     });
     expect(calls).toEqual([]);
   });

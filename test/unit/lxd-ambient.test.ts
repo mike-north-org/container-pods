@@ -30,11 +30,11 @@ describe('ambient LXD CLI selection', () => {
       >),
     ).rejects.toMatchObject({
       outcome: 'not-applied',
-      cause: { message: 'Invalid LXD metadata key' },
+      cause: { message: 'Invalid LXD config' },
     });
     expect(calls).toEqual([]);
   });
-  it('writes only the metadata entries captured for validation', async () => {
+  it('refuses metadata accessors without invoking them', async () => {
     const calls: ExecRequest[] = [];
     const driver = createLxdDriver({
       connection: { kind: 'ambient-cli' },
@@ -50,8 +50,11 @@ describe('ambient LXD CLI selection', () => {
         return 'value';
       },
     };
-    await driver.setMetadata('example', entries);
-    expect(calls[0]?.args).toEqual(['config', 'set', 'example', 'user.label=value']);
+    await expect(driver.setMetadata('example', entries)).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: { message: 'Invalid LXD config' },
+    });
+    expect(calls).toEqual([]);
   });
   it('documents the exact ambient argv emitted for inventory and lifecycle calls', async () => {
     const calls: ExecRequest[] = [];

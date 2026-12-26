@@ -2,7 +2,7 @@
 import { posix } from 'node:path';
 import { parse } from 'yaml';
 import { StartRefusedError, type PodIdentityOptions } from '../pod-driver.js';
-import { captureCreationConfig, isMetadataKey, validateImage } from './creation-input.js';
+import { captureCreationConfig, captureMetadata, validateImage } from './creation-input.js';
 import {
   type AmbientLxdDriverOptions,
   type LxdCreateOptions,
@@ -265,12 +265,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
     },
     async setMetadata(name, entries) {
       validateInstanceName(name);
-      const pairs = Object.entries(entries);
-      if (pairs.some(([key]) => !isMetadataKey(key)))
-        throw new TypeError('Invalid LXD metadata key');
-      if (pairs.some(([, value]) => typeof value !== 'string' || value.includes('\0')))
-        throw new TypeError('Invalid metadata');
-      await set(name, Object.fromEntries(pairs));
+      await set(name, captureMetadata(entries));
     },
     async setEnvironment(name, entries) {
       validateInstanceName(name);

@@ -1,6 +1,6 @@
 /** LXD command execution and lifecycle safety boundaries. */
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
-import { captureCreationConfig, isMetadataKey, validateImage } from './lxd/creation-input.js';
+import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { markLibraryError } from './error-ownership.js';
 import {
@@ -1671,10 +1671,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     /** Set caller metadata in the `user.*` namespace. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
-      const pairs = Object.entries(entries);
-      if (pairs.some(([key]) => !isMetadataKey(key))) {
-        throw new TypeError('Invalid LXD metadata key');
-      }
+      const pairs = Object.entries(captureMetadata(entries));
       if (pairs.length === 0) return;
       await command([
         'config',
