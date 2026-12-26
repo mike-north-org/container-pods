@@ -8,6 +8,9 @@ Each release has its own `## VERSION` heading, including prereleases.
 
 ## 0.1.0
 
+- Report missing and damaged bare pods accurately when refusing exec.
+- Recognize macOS bare pod processes across host time zone changes.
+- Before upgrading from a development build, stop the processes in bare macOS pods.
 - Manage workspace lifecycles and run commands on bare macOS and Linux hosts or in LXD containers.
 - Use the Docker Engine driver and node probe as a separate Linux cgroup v2 beta outside the supported driver set.
 - Configure supported settings, inspect nodes and observe workspace resource usage and boot identity.

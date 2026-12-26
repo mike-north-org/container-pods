@@ -2,6 +2,8 @@
 import { randomUUID } from 'node:crypto';
 import type { ExecResult } from '../exec.js';
 import type { GuestExecOptions } from '../pod-driver.js';
+import { classifyInvocation, structuredRefusal } from '../invocation-boundary.js';
+import { markLibraryError } from '../error-ownership.js';
 import { bareEnvironment } from './command.js';
 import { BareAdmissionError, BareExecutorError, BareLockError, BareSettingError } from './error.js';
 import { podControl } from './filesystem-source.js';
@@ -112,7 +114,7 @@ def admit(env):
         except FileNotFoundError:
             # A pod folder without readable state is damaged, not absent.
             if entry(pod) is not None:
-                raise
+                return 'invalid-state', None
             # Nothing was forked: the absence is a definite refusal.
             return 'missing', None
         if state['status'] != 'running':
@@ -216,10 +218,27 @@ export async function runPrioritized(
   const length = Buffer.alloc(4);
   length.writeUInt32BE(frame.length);
   const input = Buffer.concat([length, frame, Buffer.from(settings?.stdin ?? '')]);
-  const result = await node(admission, 'admit', name, argv, input).catch((cause: unknown) => {
-    if (cause instanceof BareLockError) throw new BareAdmissionError(name, { cause });
-    throw cause;
-  });
+  const result = await classifyInvocation(
+    'bare.exec.refusal',
+    async (boundary) => {
+      const result = await boundary.dispatch(() =>
+        node(admission, 'admit', name, argv, input).catch((cause: unknown) => ({ cause })),
+      );
+      if ('cause' in result) return result;
+      if (
+        result.stderrBytes &&
+        readTrailer(result, result.stderrBytes, nonce)?.receipt === 'invalid-state'
+      )
+        throw structuredRefusal(markLibraryError(new TypeError('Invalid bare state')));
+      return result;
+    },
+    (error): error is Error => error instanceof TypeError,
+  );
+  if ('cause' in result) {
+    if (result.cause instanceof BareLockError)
+      throw new BareAdmissionError(name, { cause: result.cause });
+    throw result.cause;
+  }
   if (!result.stdoutBytes || !result.stderrBytes) throw new BareExecutorError(result);
   const trailer = readTrailer(result, result.stderrBytes, nonce);
   if (!trailer) throw new BareAdmissionError(name, result);

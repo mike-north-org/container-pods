@@ -1340,6 +1340,16 @@ export function runBareIntegration(
       expect((failure as Error).message).toBe('Bare pod does not exist: absent');
     });
 
+    it('refuses exec when the pod state is missing', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      await expect(driver.exec('work', ['/usr/bin/true'])).rejects.toMatchObject({
+        name: 'TypeError',
+        message: 'Invalid bare state',
+        outcome: 'failed',
+      });
+    });
+
     it('keeps the node lock while removal runs after the caller loses its reply', async () => {
       await driver.create(image, 'work');
       const entered = join(directory, 'entered');
