@@ -358,7 +358,9 @@ describe.skipIf(!['darwin', 'linux'].includes(process.platform))('bare helper fa
     // Naming the pod recovers it; an inventory then shows the same pod and the neighbour.
     const pod = await at.fresh.get('work');
     const pods = await at.fresh.list();
-    expect(pods.find(({ name }) => name === 'work')).toEqual(pod);
+    // Drain counts every uninspectable process on the host, so it can differ between two calls.
+    const lasting = (item: PodInfo | undefined) => item && { ...item, drain: undefined };
+    expect(lasting(pods.find(({ name }) => name === 'work'))).toEqual(lasting(pod));
     expect(pods).toHaveLength(pod ? 2 : 1);
     const state = await test.settled(pod, at);
     if (failure === undefined) expect(state).toBe('after');
