@@ -81,7 +81,10 @@ stored but not yet observed in effect. Strings run through `/bin/sh -c`; argv
 commands pass through a shell `exec`. Named commands within a stage run in parallel; failures
 stop later stages, while interruptions are recorded and execution continues.
 The result records attempted steps, named hook
-exits and the apply result. A failure leaves the instance for the caller.
+exits and the apply result. A failed step carries the mutation `outcome` when one
+was established; after an `indeterminate` create the instance may exist, so use
+`resolveCreation` before retrying. A missing outcome does not mean the step had no
+effect. A failure leaves the instance for the caller.
 Hooks run in the remote user's home directory; `workspaceFolder` is refused.
 `postStartCommand` and `postAttachCommand` run once during this invocation;
 ordinary driver starts do not replay them.

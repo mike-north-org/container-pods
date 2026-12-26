@@ -1519,6 +1519,7 @@ export type TemplateStep = {
     readonly kind: 'create' | 'start' | 'mount' | 'proxy' | 'environment' | 'apply' | 'user';
     readonly status: 'ok' | 'failed';
     readonly error?: string;
+    readonly outcome?: MutationOutcome;
     readonly providerDiagnostic?: string;
     readonly device?: string;
     readonly applyResult?: ParsedApplyResult;
