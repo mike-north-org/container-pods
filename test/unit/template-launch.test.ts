@@ -288,7 +288,7 @@ it('continues after a hook exits with the interrupt status', async () => {
   ]);
 });
 
-it('continues after a hook is interrupted by SIGINT', async () => {
+it('stops when a hook has no observed exit after SIGINT', async () => {
   const invoke = templateExec((argv) =>
     Promise.resolve(
       argv[0] === 'interrupt'
@@ -312,9 +312,38 @@ it('continues after a hook is interrupted by SIGINT', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.filter((step) => step.kind === 'hook')).toMatchObject([
-    { hook: 'onCreateCommand', signal: 'SIGINT' },
-    { hook: 'postStartCommand', exitCode: 0 },
+    { hook: 'onCreateCommand', outcome: 'indeterminate' },
   ]);
+});
+
+it('does not expose a failed shared environment read or send a hook', async () => {
+  const execTerminal = vi.fn();
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    execTerminal,
+    exec: () =>
+      Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'secret-environment-sentinel',
+      }),
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod');
+  expect(result.steps.at(-1)).toMatchObject({
+    kind: 'user',
+    status: 'failed',
+    outcome: 'not-applied',
+  });
+  expect(JSON.stringify(result)).not.toContain('secret-environment-sentinel');
+  expect(execTerminal).not.toHaveBeenCalled();
 });
 
 it('runs post-attach after post-start and reports its failure', async () => {

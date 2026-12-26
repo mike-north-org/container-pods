@@ -420,6 +420,7 @@ export async function launchTemplate(
   const unsupportedProxy = new Error('Proxy devices are not supported by this driver');
   const steps: TemplateStep[] = [];
   let applyResult: ParsedApplyResult | undefined;
+  let preparingHooks = false;
   const result = (): TemplateLaunchResult => ({
     steps,
     ...(applyResult === undefined ? {} : { applyResult }),
@@ -444,18 +445,19 @@ export async function launchTemplate(
         ...(device ? { device } : {}),
         ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
-        error:
-          kind === 'create' && createOptions !== undefined
+        error: preparingHooks
+          ? 'Guest hook preparation failed'
+          : kind === 'create' && createOptions !== undefined
             ? error === unsupportedCreate
               ? 'Create options are not supported by this driver'
               : 'Creation with options failed'
             : 'Template step failed',
-        ...(error === unsupportedCreate || error === unsupportedProxy
+        ...(preparingHooks || error === unsupportedCreate || error === unsupportedProxy
           ? { outcome: 'not-applied' as const }
           : kind !== 'user' && isMutationError(error)
             ? { outcome: error.outcome }
             : {}),
-        providerDiagnostic: providerDiagnosticText(error),
+        ...(preparingHooks ? {} : { providerDiagnostic: providerDiagnosticText(error) }),
       });
       return false;
     }
@@ -535,6 +537,7 @@ export async function launchTemplate(
       return result();
   }
   if (hasHooks) {
+    preparingHooks = true;
     if (
       !(await run('user', async () => {
         if (!driver.getConfiguredEnvironment)
@@ -554,6 +557,7 @@ export async function launchTemplate(
       }))
     )
       return result();
+    preparingHooks = false;
   }
   for (const hook of templateHooks) {
     const value = template[hook];
@@ -584,8 +588,7 @@ export async function launchTemplate(
                 : prepared.environment,
             );
             const execution = await boundary.dispatch(() => execTerminal(name, command));
-            if (execution.exitCode === null && execution.signal === null)
-              throw new Error('Guest hook exit unavailable');
+            if (execution.exitCode === null) throw new Error('Guest hook exit unavailable');
             return {
               kind: 'hook',
               hook,

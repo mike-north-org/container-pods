@@ -330,8 +330,8 @@ it('records missing group switching before executing a hook', async () => {
   const last = result.steps.at(-1);
   expect(last).toMatchObject({ kind: 'user', status: 'failed' });
   expect(last).toMatchObject({
-    error: 'Template step failed',
-    providerDiagnostic: 'setpriv unavailable',
+    error: 'Guest hook preparation failed',
+    outcome: 'not-applied',
   });
   expect(result.steps.some((step) => step.kind === 'hook')).toBe(false);
 });
@@ -571,7 +571,7 @@ it('records probe failure and never runs a lifecycle command', async () => {
   const result = await launchTemplate(driver, parsed.value, 'pod');
   const last = result.steps.at(-1);
   expect(last).toMatchObject({ kind: 'user', status: 'failed' });
-  expect(last).toMatchObject({ error: 'Template step failed', providerDiagnostic: 'probe failed' });
+  expect(last).toMatchObject({ error: 'Guest hook preparation failed', outcome: 'not-applied' });
   expect(calls.some((argv) => argv.includes('must-not-run'))).toBe(false);
 });
 
@@ -665,8 +665,8 @@ it('records an unknown remote user and runs no lifecycle command', async () => {
   const last = result.steps.at(-1);
   expect(last).toHaveProperty('error');
   expect(last).toMatchObject({
-    error: 'Template step failed',
-    providerDiagnostic: expect.stringContaining('unknown user') as string,
+    error: 'Guest hook preparation failed',
+    outcome: 'not-applied',
   });
 });
 
