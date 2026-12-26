@@ -1293,6 +1293,15 @@ export function runBareIntegration(
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
     });
 
+    it('refuses exec for a pod that does not exist without calling it ambiguous', async () => {
+      const failure: unknown = await driver
+        .exec('absent', ['/usr/bin/true'])
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toMatchObject({ name: 'BareAdmissionError' });
+      expect((failure as Error).message).toBe('Bare pod does not exist: absent');
+    });
+
     it('keeps the node lock while removal runs after the caller loses its reply', async () => {
       await driver.create(image, 'work');
       const entered = join(directory, 'entered');

@@ -107,7 +107,11 @@ def admit(env):
     can_release = True
     try:
         clean_stage()
-        state = read_state(pod)
+        try:
+            state = read_state(pod)
+        except FileNotFoundError:
+            # Nothing was forked: the absence is a definite refusal.
+            return 'missing', None
         if state['status'] != 'running':
             return 'stopped', None
         os.chdir(os.path.join(pod, 'workspace'))
@@ -224,6 +228,7 @@ export async function runPrioritized(
   }
   if (receipt === 'nice' || receipt === 'darwinBackground') throw new BareSettingError(receipt);
   if (receipt === 'stopped') throw new Error(`Bare pod is not running: ${name}`);
+  if (receipt === 'missing') throw new Error(`Bare pod does not exist: ${name}`);
   if (receipt === 'exec failed') throw new Error(`Could not start bare guest command: ${name}`);
   if (receipt === 'exec' && termination !== '') {
     const exitCode = Number(termination);
