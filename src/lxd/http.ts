@@ -5,6 +5,7 @@ import { markLibraryError } from '../error-ownership.js';
 import type { LxdRemote } from './remote.js';
 import { providerError, withProviderDiagnostic } from '../mutation-error.js';
 import { dispatchMutation, mutationInProgress, structuredRefusal } from '../invocation-boundary.js';
+import { lxdDeadlineContext, withLxdDeadline } from './deadline.js';
 
 /** A single HTTP request exhausted its time budget. */
 export class LxdRequestTimeoutError extends Error {
@@ -72,6 +73,7 @@ export async function writeLxd(
   path: string,
   method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
   body?: string,
+  timeoutMs?: number,
 ): Promise<void> {
   const response = await requestLxd(exec, remote, path, {
     method,
@@ -83,7 +85,7 @@ export async function writeLxd(
       throw structuredRefusal(providerError('LXD refused the request', refusal));
     throw providerError('LXD request failed', response.body);
   }
-  await waitLxdOperation(exec, remote, project, response.body);
+  await waitLxdOperation(exec, remote, project, response.body, undefined, timeoutMs);
 }
 
 /** Parse final headers, skipping informational responses and rejecting transport failures. */
@@ -167,6 +169,8 @@ export async function requestLxd(
     ],
     ...(write?.body === undefined ? {} : { stdin: write.body }),
   };
+  const expired = lxdDeadlineContext.getStore()?.expired;
+  if (expired) throw expired;
   const result = await (write ? dispatchMutation(() => exec(request)) : exec(request)).catch(
     (error: unknown) => {
       if (timeout.aborted && error === timeout.reason)
@@ -248,7 +252,14 @@ export async function waitLxdOperation(
   project: string,
   body: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<void> {
+  if (timeoutMs !== undefined) {
+    await withLxdDeadline(timeoutMs, signal, (bounded) =>
+      waitLxdOperation(exec, remote, project, body, bounded),
+    );
+    return;
+  }
   let response: unknown;
   try {
     response = JSON.parse(body);

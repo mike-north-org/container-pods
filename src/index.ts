@@ -78,6 +78,7 @@ export type {
 } from './runtime.js';
 export type { LxdDriver, LxdDriverOptions, LxdCreateOptions } from './lxd-driver.js';
 export type { ScopedLxdDriverOptions, AmbientLxdDriverOptions } from './lxd-driver.js';
+export { LxdOperationDeadlineError } from './lxd/deadline.js';
 export { updateGuest } from './guest-update.js';
 export type {
   GuestFileInstall,

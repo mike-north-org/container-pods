@@ -12,6 +12,41 @@ import { createBareMacosDriver } from '../../src/bare-driver.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { createDockerDriver } from '../../src/docker-driver.js';
 import '../../src/guest-update.js';
+import { LxdOperationDeadlineError } from '../../src/lxd/deadline.js';
+
+it('keeps an undefined refusal after dispatch classified as failed', async () => {
+  const error = await classifyInvocation('fixture', async (boundary) => {
+    await boundary.dispatch(() => Promise.resolve());
+    throw boundary.refusal(undefined);
+  }).catch((value: unknown) => value);
+  expect((error as { outcome: string }).outcome).toBe('failed');
+});
+
+it('retains a frozen executor deadline from another call as its exact cause', async () => {
+  const foreign = Object.freeze(
+    markLibraryError(new LxdOperationDeadlineError('inner', 'not-applied')),
+  );
+  const error = await classifyInvocation('outer', () =>
+    dispatchMutation(() => Promise.reject(foreign)),
+  ).catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate', cause: foreign });
+  expect(foreign.outcome).toBe('not-applied');
+});
+
+it('treats an expired observation after a confirmed refusal as not applied', async () => {
+  const error = await classifyInvocation(
+    'fixture',
+    async (boundary) => {
+      await boundary.dispatch(() => Promise.resolve());
+      boundary.refusal(new Error('refused'));
+      throw boundary.deadline(
+        markLibraryError(new LxdOperationDeadlineError('fixture', 'not-applied')),
+      );
+    },
+    (value): value is Error => value instanceof LxdOperationDeadlineError,
+  ).catch((value: unknown) => value);
+  expect((error as { outcome: string }).outcome).toBe('not-applied');
+});
 
 it('registers every public mutation when the drivers are constructed', () => {
   const exec = () => Promise.reject(new Error('unexpected executor call'));

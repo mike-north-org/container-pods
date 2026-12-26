@@ -9,6 +9,220 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it('retains confirmed CPU when the concurrent memory observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let patched = false;
+  let states = 0;
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) patched = true;
+    if (patched && request.args?.at(-1)?.includes('/instances/pod/state?') && ++states === 1)
+      return new Promise(() => {});
+    if (request.command === 'sh' && request.args?.includes('cpu-weight'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { partial: unknown }).partial).toMatchObject({
+      memoryMax: { status: 'configured-only' },
+      cpuWeight: { status: 'enforced' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retains verified memory configuration when its live observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let patched = false;
+  let readsAfterPatch = 0;
+  let afterStall = 0;
+  let stalled = false;
+  const exec: Exec = (request) => {
+    if (stalled) afterStall++;
+    if (request.command === 'curl' && request.args?.includes('PATCH')) patched = true;
+    if (
+      patched &&
+      request.args?.at(-1)?.includes('/instances/pod/state?') &&
+      ++readsAfterPatch === 1
+    ) {
+      request.signal?.addEventListener(
+        'abort',
+        () => {
+          stalled = true;
+        },
+        { once: true },
+      );
+      return new Promise(() => {});
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { partial: unknown }).partial).toMatchObject({
+      memoryMax: { status: 'configured-only' },
+    });
+    expect(afterStall).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('retains confirmed memory when a later CPU write expires', async () => {
+  const fake = new FakeLxd('p');
+  fake.allowLowLevel = true;
+  let writes = 0;
+  let patchBody = '';
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) {
+      writes++;
+      patchBody = String(request.stdin);
+    }
+    if (request.command === 'sh' && request.args?.includes('cpu-weight')) {
+      writes++;
+      return new Promise(() => {});
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    const error = (await result) as { outcome: string; partial: { memoryMax?: unknown } };
+    expect(error.outcome).toBe('indeterminate');
+    expect(error.partial.memoryMax).toMatchObject({ status: 'enforced' });
+    expect(writes).toBe(2);
+    expect(JSON.parse(patchBody)).toMatchObject({
+      config: {
+        'limits.memory': '268435456',
+        'raw.lxc': expect.stringContaining('cpu.weight') as string,
+      },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not write memory after its preflight observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let writes = 0;
+  let hold = false;
+  const exec: Exec = (request) => {
+    if (request.args?.includes('PATCH')) writes++;
+    if (hold && request.args?.at(-1)?.includes('/instances/pod/state?'))
+      return new Promise(() => {});
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.create('image', 'pod');
+  const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+  if (!parsed.ok) throw new Error(parsed.error);
+  hold = true;
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { outcome: string }).outcome).toBe('not-applied');
+    expect(writes).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each(['settings', 'pinIPv4'] as const)(
+  'reports a pending %s write as indeterminate at its deadline',
+  async (operation) => {
+    const fake = new FakeLxd('p');
+    let writes = 0;
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('PATCH')) {
+        writes++;
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"async","operation":"/1.0/operations/fixture"}',
+        });
+      }
+      if (request.args?.at(-1)?.includes('/operations/fixture/wait?'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+        });
+      return fake.exec(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    await driver.create('image', 'pod');
+    const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    vi.useFakeTimers();
+    try {
+      const call =
+        operation === 'settings'
+          ? driver.apply('pod', parsed.value)
+          : driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' });
+      const result = expect(call).rejects.toMatchObject({ outcome: 'indeterminate' });
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      expect(writes).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each([412, 500])(
   'treats unstructured HTTP %i at a settings write as indeterminate',
   async (status) => {

@@ -18,10 +18,26 @@ fingerprints, and fingerprint prefixes on the verified endpoint and send the
 exact resolved fingerprint to that daemon's instance API. Launch requires
 `instance_create_start` so the daemon creates and starts the instance in one
 operation. The driver waits in bounded requests until that operation finishes
-or the caller aborts. An absent image raises
+or the caller aborts. Without an overall bound, observation can wait forever.
+Set the scoped driver's `operationTimeoutMs` to a positive finite number to
+bound each daemon operation wait and mutating CLI step in milliseconds. This is
+a per-step bound, including image downloads and archive transfers; choose a
+duration that allows those transfers to complete. Expiry after dispatch means
+the outcome is indeterminate; the daemon operation is neither cancelled nor
+retried. Once a step expires, the call sends no further daemon requests.
+`LxdOperationDeadlineError` reports `not-applied` before any mutation dispatch,
+otherwise `indeterminate`. Its `partial` field contains preparation outcomes or
+settings established before expiry when available. A creation signal can end
+observation sooner. Stop's `timeoutSeconds`
+remains the daemon's own stop timeout. An absent image raises
 `LxdImageNotFoundError` before creation is dispatched. Explicitly qualified
 references such as `images:alpine` retain their named source through the CLI
 and fall outside this exact-image guarantee.
+
+Guest commands, including streaming and interactive execution, are not bounded
+by `operationTimeoutMs`. Buffered and streaming execution accept a caller-supplied
+abort signal; executor cancellation semantics determine when the client settles.
+Interactive execution has no signal option in this interface.
 
 ### Host tools
 
@@ -260,7 +276,10 @@ Use `createLxdDriver({ connection: { kind: 'ambient-cli' }, exec, canStart })` w
 the executor should use the same daemon and project as its ordinary `lxc`
 commands. Omit `project` and `canStartIdentity`. Trust the executor, the client
 binary, its configuration, aliases, and credentials. If you supply a streaming
-executor, it must use the same client environment. Ambient commands take the
+executor, it must use the same client environment. The caller can supply an
+executor that imposes a deadline on each command; terminating the client leaves
+the daemon outcome potentially unknown. The scoped `operationTimeoutMs` option
+is not accepted in ambient mode. Ambient commands take the
 form a user types at the prompt, so the host's configured `lxc` aliases apply
 to the same ordered arguments. Executors must pass argv literally. Any shell
 layer must quote each argument individually. LXD splits alias keys on literal spaces

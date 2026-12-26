@@ -1,7 +1,8 @@
 /** Classify public mutation failures from evidence owned by one invocation. */
 import { MutationError, type MutationOutcome } from './mutation-error.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isLibraryError as isOwned } from './error-ownership.js';
+import { isLibraryError as isOwned, markLibraryError } from './error-ownership.js';
+import { lxdDeadlineContext, LxdOperationDeadlineError } from './lxd/deadline.js';
 export { markLibraryError } from './error-ownership.js';
 
 /** Associate nested write requests with their public invocation. */
@@ -22,6 +23,8 @@ export const mutationBoundaryRegistry = new Set<string>();
 
 /** Evidence available to a mutation while its public invocation is active. */
 export interface InvocationBoundary {
+  /** Associate an expiry with this invocation for final classification. */
+  deadline(error: LxdOperationDeadlineError): LxdOperationDeadlineError;
   /** Record a mutating dispatch immediately before invoking its executor. */
   dispatch<T>(execute: () => Promise<T>): Promise<T>;
   /** Record a structured pre-effect refusal of the most recent request. */
@@ -40,6 +43,8 @@ export interface InvocationBoundary {
 
 /** Record dispatch at a nested write boundary when a public mutation is active. */
 export function dispatchMutation<T>(execute: () => Promise<T>): Promise<T> {
+  const expired = lxdDeadlineContext.getStore()?.expired;
+  if (expired) return Promise.reject(expired);
   const boundary = activeBoundary.getStore();
   return boundary ? boundary.dispatch(execute) : execute();
 }
@@ -119,9 +124,12 @@ export async function classifyInvocation<T>(
 ): Promise<T> {
   mutationBoundaryRegistry.add(name);
   let dispatched = 0;
+  const refusedDispatches = new Set<number>();
+  let ownDeadline: LxdOperationDeadlineError | undefined;
   const executorRejections: unknown[] = [];
   const refusals = new WeakMap<object, { cause: unknown; dispatch: number; preEffect: boolean }>();
   const boundary: InvocationBoundary = {
+    deadline: (error) => (ownDeadline = error),
     dispatch: async (execute) => {
       dispatched++;
       try {
@@ -132,11 +140,13 @@ export async function classifyInvocation<T>(
       }
     },
     refusal: (cause) => {
+      refusedDispatches.add(dispatched);
       const evidence = {};
       refusals.set(evidence, { cause, dispatch: dispatched, preEffect: false });
       return evidence;
     },
     preEffectRefusal: (cause) => {
+      refusedDispatches.add(dispatched);
       const evidence = {};
       refusals.set(evidence, { cause, dispatch: dispatched, preEffect: true });
       return evidence;
@@ -165,7 +175,19 @@ export async function classifyInvocation<T>(
   try {
     return await activeBoundary.run(boundary, () => operation(boundary));
   } catch (caught) {
-    const { cause, outcome } = boundary.finalize(caught);
+    const finalized = boundary.finalize(caught);
+    const cause = finalized.cause;
+    if (cause === ownDeadline && ownDeadline) {
+      const outcome = refusedDispatches.size === dispatched ? 'not-applied' : finalized.outcome;
+      throw markLibraryError(
+        new LxdOperationDeadlineError(
+          name.replace(/^lxd\./, ''),
+          outcome === 'not-applied' ? 'not-applied' : 'indeterminate',
+          ownDeadline.partial,
+        ),
+      );
+    }
+    const outcome = finalized.outcome;
     let annotated = false;
     try {
       if (

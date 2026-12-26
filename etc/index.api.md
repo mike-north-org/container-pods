@@ -18,6 +18,7 @@ export type AmbientLxdDriverOptions = Pick<ScopedLxdDriverOptions, 'exec' | 'str
     readonly connection: AmbientLxdConnection;
     readonly project?: never;
     readonly canStartIdentity?: never;
+    readonly operationTimeoutMs?: never;
 };
 
 // @public
@@ -960,6 +961,15 @@ export class LxdInventoryError extends Error {
 }
 
 // @public
+export class LxdOperationDeadlineError extends Error {
+    constructor(operation: string,
+    outcome: 'not-applied' | 'indeterminate',
+    partial?: (readonly PrepareOutcome[] | ApplyResult) | undefined);
+    readonly outcome: 'not-applied' | 'indeterminate';
+    readonly partial?: (readonly PrepareOutcome[] | ApplyResult) | undefined;
+}
+
+// @public
 export class LxdOperationObservationError extends Error {
     constructor(
     reason: 'invalid-response' | 'invalid-resource' | 'untrusted-origin' | 'read-failed');
@@ -1396,6 +1406,7 @@ export interface ScopedLxdDriverOptions {
         };
     };
     readonly exec: Exec;
+    readonly operationTimeoutMs?: number;
     readonly project: string;
     readonly streamingExec?: StreamingExec;
 }
