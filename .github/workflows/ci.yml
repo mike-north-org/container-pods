@@ -303,6 +303,7 @@ jobs:
       - run: npm run build
       - name: Verify fresh host
         run: |
+          sudo locale-gen de_DE.UTF-8
           snap version
           if snap list lxd >/dev/null 2>&1; then
             echo 'Fresh bootstrap requires a host without LXD installed' >&2

@@ -15,6 +15,9 @@ export function encodeBootstrapHostInput(options: ValidatedBootstrapOptions): st
     preseed: Buffer.from(options.preseed.bytes).toString('base64'),
     exclusiveInitialization: options.exclusiveInitialization,
     readyTimeoutSeconds: options.readyTimeoutSeconds,
+    ...(options.hostTimeoutSeconds === undefined
+      ? {}
+      : { hostTimeoutSeconds: options.hostTimeoutSeconds }),
     ...(options.membership ? { membership: options.membership } : {}),
     accessRequested: options.accessExec !== undefined,
   });
@@ -220,6 +223,9 @@ export function decodeBootstrapHostInput(text: string): BootstrapHostOptions {
     preseed: options.preseed,
     exclusiveInitialization: true,
     readyTimeoutSeconds: options.readyTimeoutSeconds,
+    ...(options.hostTimeoutSeconds === undefined
+      ? {}
+      : { hostTimeoutSeconds: options.hostTimeoutSeconds }),
     ...(options.membership ? { membership: options.membership } : {}),
     accessRequested: data.accessRequested,
   };

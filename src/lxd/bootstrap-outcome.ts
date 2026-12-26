@@ -57,6 +57,7 @@ export interface BootstrapPristineDifference {
 
 /** Why a requested stage could not be confirmed. @public */
 export type BootstrapReason =
+  | 'lock-busy'
   | 'wrong-channel'
   | 'unsupported-host'
   | 'unsupported-daemon'

@@ -1,9 +1,23 @@
 /** Dispatch a lock-held host worker and conservatively report lost responses. */
 import { verifyBootstrapAccess } from './bootstrap-access.js';
-import { lockedBootstrapRequest } from './bootstrap-lock.js';
+import { bootstrapLockConflictExitCode, lockedBootstrapRequest } from './bootstrap-lock.js';
 import type { ValidatedBootstrapOptions } from './bootstrap-options.js';
 import { finishBootstrapOutcomes, type BootstrapOutcome } from './bootstrap-outcome.js';
 import { decodeBootstrapHostResult, encodeBootstrapHostInput } from './bootstrap-wire.js';
+
+/** Pause between nonblocking attempts, ending promptly on caller cancellation. */
+function lockPause(milliseconds: number, signal?: AbortSignal): Promise<void> {
+  return new Promise((resolve) => {
+    const finish = (): void => {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', finish);
+      resolve();
+    };
+    const timer = setTimeout(finish, milliseconds);
+    signal?.addEventListener('abort', finish, { once: true });
+    if (signal?.aborted) finish();
+  });
+}
 
 /** A host transport loss leaves every dispatched mutation potentially effective. */
 function unknownResult(options: ValidatedBootstrapOptions): readonly BootstrapOutcome[] {
@@ -36,9 +50,48 @@ export async function dispatchBootstrapHost(
     );
   let result;
   try {
-    result = await options.rootExec(
-      lockedBootstrapRequest(helper, encodeBootstrapHostInput(options), options.signal),
-    );
+    const started = performance.now();
+    let finalAttempt = false;
+    for (;;) {
+      result = await options.rootExec(
+        lockedBootstrapRequest(
+          helper,
+          encodeBootstrapHostInput(options),
+          options.signal,
+          options.lockWaitSeconds,
+        ),
+      );
+      if (
+        options.lockWaitSeconds !== undefined &&
+        result.exitCode === bootstrapLockConflictExitCode &&
+        result.signal === null
+      ) {
+        if (options.signal?.aborted)
+          return finishBootstrapOutcomes(
+            [{ step: 'snapd', status: 'failed', reason: 'aborted', mayHaveChanged: false }],
+            options.membership !== undefined,
+          );
+        const remaining = options.lockWaitSeconds * 1000 - (performance.now() - started);
+        if (remaining <= 0 && !finalAttempt && options.lockWaitSeconds > 0) {
+          finalAttempt = true;
+          continue;
+        }
+        if (remaining <= 0)
+          return finishBootstrapOutcomes(
+            [{ step: 'snapd', status: 'failed', reason: 'lock-busy', mayHaveChanged: false }],
+            options.membership !== undefined,
+          );
+        await lockPause(Math.min(100, remaining), options.signal);
+        if (options.signal?.aborted)
+          return finishBootstrapOutcomes(
+            [{ step: 'snapd', status: 'failed', reason: 'aborted', mayHaveChanged: false }],
+            options.membership !== undefined,
+          );
+        if (performance.now() - started >= options.lockWaitSeconds * 1000) finalAttempt = true;
+        continue;
+      }
+      break;
+    }
     if (result.exitCode !== 0 || result.signal !== null) return unknownResult(options);
     const report = decodeBootstrapHostResult(result.stdout);
     if (options.snapd.kind === 'require-present' && report.outcomes[0]?.status === 'changed')

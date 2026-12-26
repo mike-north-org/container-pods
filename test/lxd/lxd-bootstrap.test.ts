@@ -1,7 +1,12 @@
 /** Fresh-host bootstrap must install once and preserve requested state on repeat. */
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { bootstrapLxd } from '../../src/lxd/bootstrap.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtemp, writeFile, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 
 const enabled = process.env.CONTAINER_PODS_BOOTSTRAP_FRESH === '1';
 const local = createLocalExec();
@@ -19,6 +24,181 @@ const rootExec: Exec = (request) =>
   });
 
 describe.skipIf(!enabled)('fresh-host bootstrap', () => {
+  it.each([undefined, 60])(
+    'forwards outer cancellation with host timeout %s',
+    async (hostTimeoutSeconds) => {
+      const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
+      if (!channel) throw new Error('The snap channel must be supplied');
+      const directory = await mkdtemp(join(tmpdir(), 'bootstrap-abort-'));
+      const parent = join(directory, 'parent');
+      const child = join(directory, 'child');
+      const ready = join(directory, 'ready');
+      const pidFile = join(directory, 'pid');
+      const source = `#!/bin/sh\necho $$ > "${pidFile}"\ntrap 'echo yes > "${parent}"; exit 0' TERM\nsh -c 'trap "echo yes > ${child}; exit 0" TERM; echo yes > ${ready}; while :; do sleep 1; done' &\nwait\n`;
+      await writeFile(join(directory, 'curl'), source, { mode: 0o755 });
+      const exec: Exec = (request) =>
+        local({
+          ...request,
+          command: 'sudo',
+          args: [
+            '--',
+            'env',
+            `PATH=${directory}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+            request.command,
+            ...(request.args ?? []),
+          ],
+        });
+      const controller = new AbortController();
+      try {
+        const pending = bootstrapLxd({
+          rootExec: exec,
+          snapd: { kind: 'require-present' },
+          channel,
+          preseed: 'storage_pools: [{name: pool, driver: dir}]',
+          exclusiveInitialization: true,
+          readyTimeoutSeconds: 300,
+          lockWaitSeconds: 0,
+          ...(hostTimeoutSeconds === undefined ? {} : { hostTimeoutSeconds }),
+          signal: controller.signal,
+        });
+        await vi.waitFor(async () => {
+          expect(await readFile(ready, 'utf8')).toContain('yes');
+        });
+        controller.abort();
+        expect((await pending)[0]).toMatchObject({ reason: 'aborted' });
+        await vi.waitFor(async () => {
+          expect(await readFile(parent, 'utf8')).toContain('yes');
+        });
+        await vi.waitFor(async () => {
+          expect(await readFile(child, 'utf8')).toContain('yes');
+        });
+      } finally {
+        controller.abort();
+        const pid = await readFile(pidFile, 'utf8').catch(() => '');
+        if (/^\d+\s*$/.test(pid))
+          await rootExec({ command: 'kill', args: ['-KILL', '--', `-${pid.trim()}`] });
+        await rm(directory, { recursive: true, force: true });
+      }
+    },
+  );
+  it('releases the production lock while a signalled command survives', async () => {
+    const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
+    if (!channel) throw new Error('The snap channel must be supplied');
+    const directory = await mkdtemp(join(tmpdir(), 'bootstrap-stall-'));
+    const marker = join(directory, 'pid');
+    await writeFile(
+      join(directory, 'curl'),
+      `#!/bin/sh\necho $$ > '${marker}'\ntrap '' TERM\nwhile :; do sleep 1; done\n`,
+      { mode: 0o755 },
+    );
+    const exec: Exec = (request) =>
+      local({
+        ...request,
+        command: 'sudo',
+        args: [
+          '--',
+          'env',
+          `PATH=${directory}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+          request.command,
+          ...(request.args ?? []),
+        ],
+      });
+    try {
+      const outcomes = await bootstrapLxd({
+        rootExec: exec,
+        snapd: { kind: 'require-present' },
+        channel,
+        preseed: 'storage_pools: [{name: pool, driver: dir}]',
+        exclusiveInitialization: true,
+        readyTimeoutSeconds: 300,
+        lockWaitSeconds: 0,
+        hostTimeoutSeconds: 1,
+      });
+      expect(outcomes[0]).toMatchObject({
+        status: 'failed',
+        reason: 'timed-out',
+        mayHaveChanged: false,
+      });
+      const pid = (await readFile(marker, 'utf8')).trim();
+      const alive = await rootExec({ command: 'kill', args: ['-0', pid] });
+      expect(alive.exitCode).toBe(0);
+      const unlocked = await rootExec({
+        command: 'flock',
+        args: ['--nonblock', '/run/container-pods-lxd-bootstrap.lock', 'true'],
+      });
+      expect(unlocked.exitCode).toBe(0);
+    } finally {
+      const pid = await readFile(marker, 'utf8').catch(() => '');
+      if (/^\d+\s*$/.test(pid)) await rootExec({ command: 'kill', args: ['-KILL', pid.trim()] });
+      await rm(directory, { recursive: true, force: true });
+    }
+  });
+
+  it.each([0, 0.1])(
+    'reports a busy lock with wait %s without changing the host',
+    async (lockWaitSeconds) => {
+      const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
+      if (!channel) throw new Error('The snap channel must be supplied');
+      const holder = spawn(
+        'sudo',
+        [
+          '--',
+          'flock',
+          '--exclusive',
+          '/run/container-pods-lxd-bootstrap.lock',
+          'sh',
+          '-c',
+          'echo locked; read line',
+        ],
+        { stdio: ['pipe', 'pipe', 'pipe'] },
+      );
+      const closed = once(holder, 'close');
+      try {
+        await new Promise<void>((resolve, reject) => {
+          holder.stdout.once('data', (data: Buffer) => {
+            if (data.toString().includes('locked')) resolve();
+            else reject(new Error('Lock holder did not start'));
+          });
+          holder.once('error', reject);
+          holder.once('close', () => {
+            reject(new Error('Lock holder exited before acquiring the lock'));
+          });
+        });
+        const outcomes = await bootstrapLxd({
+          rootExec: (request) =>
+            local({
+              ...request,
+              command: 'sudo',
+              args: [
+                '--',
+                'env',
+                'LC_NUMERIC=de_DE.UTF-8',
+                `PATH=${process.env.PATH ?? '/usr/bin:/bin'}`,
+                request.command,
+                ...(request.args ?? []),
+              ],
+            }),
+          snapd: { kind: 'require-present' },
+          channel,
+          preseed: 'storage_pools: [{name: pool, driver: dir}]',
+          exclusiveInitialization: true,
+          readyTimeoutSeconds: 300,
+          lockWaitSeconds,
+          hostTimeoutSeconds: 600,
+        });
+        expect(outcomes[0]).toMatchObject({
+          status: 'failed',
+          reason: 'lock-busy',
+          mayHaveChanged: false,
+        });
+        expect(outcomes[1]).toMatchObject({ status: 'skipped', reason: 'blocked' });
+      } finally {
+        holder.stdin.end('\n');
+        await closed;
+      }
+    },
+  );
+
   it('installs on the selected channel and repeats without changing the pool or profile', async () => {
     const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
     if (!channel) throw new Error('The snap channel must be supplied');
@@ -31,6 +211,8 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
       exclusiveInitialization: true as const,
       readyTimeoutSeconds: 300,
+      lockWaitSeconds: 600,
+      hostTimeoutSeconds: 600,
     };
     const concurrent = await Promise.all([bootstrapLxd(options), bootstrapLxd(options)]);
     // Readiness reports the actual server version, so a channel promotion cannot silently
@@ -151,6 +333,8 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
         preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
         exclusiveInitialization: true as const,
         readyTimeoutSeconds: 300,
+        lockWaitSeconds: 600,
+        hostTimeoutSeconds: 600,
         membership: { account, group },
         accessExec,
       };

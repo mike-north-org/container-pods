@@ -12,7 +12,8 @@ it('wraps the complete host helper in one exclusive lock and keeps data on stdin
   expect(request.command).toBe('flock');
   expect(request.args).toEqual([
     '--exclusive',
-    '/run/lock/container-pods-lxd-bootstrap.lock',
+    '--close',
+    '/run/container-pods-lxd-bootstrap.lock',
     'node',
     '-e',
     'worker',
@@ -22,6 +23,20 @@ it('wraps the complete host helper in one exclusive lock and keeps data on stdin
   expect(request.stdin).toBe('private input');
   expect(request.args?.join(' ')).not.toContain('private input');
   expect(request.signal).toBe(signal);
+});
+
+it('passes a zero lock wait and dedicated conflict status to flock', () => {
+  expect(lockedBootstrapRequest(['-e', 'worker'], '', undefined, 0).args).toEqual([
+    '--exclusive',
+    '--close',
+    '--nonblock',
+    '--conflict-exit-code',
+    '75',
+    '/run/container-pods-lxd-bootstrap.lock',
+    'node',
+    '-e',
+    'worker',
+  ]);
 });
 
 it('snapshots byte input so a caller cannot change the pending request', () => {

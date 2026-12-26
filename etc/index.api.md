@@ -232,7 +232,7 @@ export interface BootstrapPristineDifference {
 }
 
 // @public
-export type BootstrapReason = 'wrong-channel' | 'unsupported-host' | 'unsupported-daemon' | 'existing-state' | 'read-failed' | 'write-failed' | 'readback-mismatch' | 'wrong-account' | 'stale-session' | 'wrong-group' | 'permission-denied' | 'timed-out' | 'aborted';
+export type BootstrapReason = 'lock-busy' | 'wrong-channel' | 'unsupported-host' | 'unsupported-daemon' | 'existing-state' | 'read-failed' | 'write-failed' | 'readback-mismatch' | 'wrong-account' | 'stale-session' | 'wrong-group' | 'permission-denied' | 'timed-out' | 'aborted';
 
 // @public
 export type BootstrapStep = 'snapd' | 'install' | 'ready' | 'initialize' | 'membership' | 'verify-access';
@@ -827,6 +827,8 @@ export interface LxdBootstrapOptions {
     readonly accessExec?: Exec;
     readonly channel: string;
     readonly exclusiveInitialization: true;
+    readonly hostTimeoutSeconds?: number;
+    readonly lockWaitSeconds?: number;
     readonly membership?: {
         readonly account: string;
         readonly group: string;

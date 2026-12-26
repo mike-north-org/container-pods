@@ -2,6 +2,7 @@
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { ensureBootstrapInstall } from '../../src/lxd/bootstrap-install.js';
+import { BootstrapDeadlineBeforeDispatch } from '../../src/lxd/bootstrap-deadline.js';
 
 const inventory = (channel?: string): string =>
   JSON.stringify({
@@ -9,6 +10,19 @@ const inventory = (channel?: string): string =>
     'status-code': 200,
     result: channel ? [{ name: 'lxd', revision: '123', 'tracking-channel': channel }] : [],
   });
+
+it('retains uncertainty when the deadline refuses snap read-back', async () => {
+  let written = false;
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && written) throw new BootstrapDeadlineBeforeDispatch();
+    if (request.command === 'snap') written = true;
+    return Promise.resolve({ exitCode: 0, signal: null, stdout: inventory(), stderr: '' });
+  };
+  expect(await ensureBootstrapInstall(exec, '5.21/stable')).toMatchObject({
+    status: 'unverified',
+    mayHaveChanged: true,
+  });
+});
 
 function host(channel: string | undefined, lost = false): { exec: Exec; calls: ExecRequest[] } {
   const calls: ExecRequest[] = [];

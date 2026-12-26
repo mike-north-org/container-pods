@@ -25,11 +25,33 @@ it('accepts explicit inputs and snapshots the preseed', () => {
   expect(new TextDecoder().decode(result.preseed.bytes)).toContain('pool');
 });
 
+it('accepts zero lock wait and a large finite host deadline', () => {
+  const options = validateBootstrapOptions({
+    ...valid,
+    lockWaitSeconds: 0,
+    hostTimeoutSeconds: 3_000_000,
+  });
+  expect(options.lockWaitSeconds).toBe(0);
+  expect(options.hostTimeoutSeconds).toBe(3_000_000);
+});
+
 it.each([
   { channel: '-danger' },
+  { channel: 'stable' },
+  { channel: '5.21' },
+  { channel: 'latest/unknown' },
+  { channel: 'latest/stable/' },
   { channel: 'latest/stable\nother' },
   { readyTimeoutSeconds: 0 },
   { readyTimeoutSeconds: Infinity },
+  { lockWaitSeconds: -1 },
+  { lockWaitSeconds: Infinity },
+  { lockWaitSeconds: '1' },
+  { lockWaitSeconds: NaN },
+  { hostTimeoutSeconds: 0 },
+  { hostTimeoutSeconds: NaN },
+  { hostTimeoutSeconds: '1' },
+  { hostTimeoutSeconds: Infinity },
   { exclusiveInitialization: false },
   { membership: { account: '-root', group: 'lxd' } },
   { membership: { account: 'user', group: '' } },
@@ -39,3 +61,10 @@ it.each([
     TypeError,
   );
 });
+
+it.each(['latest/stable', '5.21/candidate/branch', '6/beta', 'latest/edge'])(
+  'accepts an exact channel %s',
+  (channel) => {
+    expect(validateBootstrapOptions({ ...valid, channel }).channel).toBe(channel);
+  },
+);
