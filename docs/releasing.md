@@ -12,6 +12,13 @@ and generated changelog, then merge it. Merging does not publish. The manifest
 version is the release version; stable versioning also updates the README and
 checkout pins.
 
+To reproduce the version proposal locally, run `npm run version-packages` from
+a clean checkout. It applies pending changesets, synchronizes the lockfile and
+updates stable documentation pins. Review the resulting diff before committing.
+
+In the repository Actions settings, enable **Allow GitHub Actions to create and
+approve pull requests** so the workflow can open the version pull request.
+
 The repository is initially in `rc` prerelease mode. To prepare the stable
 release, run `npx changeset pre exit`, commit the resulting state on a pull
 request, and merge it. The version workflow then proposes the stable version.
@@ -29,7 +36,8 @@ Review and merge that version pull request before creating the release.
    publish, including releases from older tagged commits. Verify the commit and
    workflow before approving. No npm token is needed.
 3. Create and publish a GitHub release targeting the intended commit with a tag
-   such as `v0.1.0-rc.1` (mark it as a prerelease). Approve the waiting `npm`
+   matching the exact committed manifest version prefixed with `v`. For the
+   initial candidate this is `v0.1.0-rc.0` (mark it as a prerelease). Approve the waiting `npm`
    environment job. The workflow checks the exact changelog heading, tests the
    packed archive, and publishes that archive with provenance. Prereleases go
    to `next`; versions without a prerelease suffix go to `latest`.

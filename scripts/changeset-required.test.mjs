@@ -28,3 +28,25 @@ test('manifest comparison covers runtime contract, not development metadata', ()
     assert.equal(publishedManifestChanged(base, { ...base, [field]: {} }), true);
   }
 });
+
+test('all shipped manifest fields require a release decision', () => {
+  for (const field of [
+    'files',
+    'exports',
+    'types',
+    'engines',
+    'bin',
+    'sideEffects',
+    'dependencies',
+    'optionalDependencies',
+    'peerDependencies',
+    'bundledDependencies',
+    'bundleDependencies',
+  ]) {
+    assert.equal(publishedManifestChanged({}, { [field]: 'changed' }), true, field);
+  }
+});
+
+test('lockfile-only changes do not require a changeset', () => {
+  assert.equal(requiresChangeset(['package-lock.json'], false, false, []), false);
+});

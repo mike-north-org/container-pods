@@ -5,12 +5,23 @@ import { readFileSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import process from 'node:process';
 import console from 'node:console';
+import { readChangesets } from '@changesets/read';
 
 /** Compare the manifest fields that determine the installed runtime contract. */
 export function publishedManifestChanged(before, after) {
-  return ['dependencies', 'optionalDependencies', 'peerDependencies', 'exports', 'engines'].some(
-    (field) => !isDeepStrictEqual(before[field], after[field]),
-  );
+  return [
+    'dependencies',
+    'optionalDependencies',
+    'peerDependencies',
+    'bundledDependencies',
+    'bundleDependencies',
+    'files',
+    'exports',
+    'types',
+    'engines',
+    'bin',
+    'sideEffects',
+  ].some((field) => !isDeepStrictEqual(before[field], after[field]));
 }
 
 /** Require a new changeset for published changes, except on the version pull request. */
@@ -39,9 +50,12 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       .filter(Boolean);
   const before = JSON.parse(git('show', `${mergeBase}:package.json`));
   const after = JSON.parse(readFileSync('package.json', 'utf8'));
-  if (
-    requiresChangeset(names(false), publishedManifestChanged(before, after), false, names(true))
-  ) {
+  const added = names(true);
+  const notes = await readChangesets(process.cwd());
+  const validAdded = added.filter((file) =>
+    notes.some((note) => `.changeset/${note.id}.md` === file),
+  );
+  if (requiresChangeset(names(false), publishedManifestChanged(before, after), false, validAdded)) {
     console.error('Published changes require an added changeset.');
     process.exitCode = 1;
   }

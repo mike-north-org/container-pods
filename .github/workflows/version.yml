@@ -4,67 +4,69 @@ on:
   push:
     branches: [main]
 
-permissions:
-  contents: write
-  pull-requests: write
-  actions: write
+permissions: {}
 
 concurrency:
   group: version-packages
   cancel-in-progress: false
 
 jobs:
-  version:
+  generate:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.patch.outputs.changed }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          persist-credentials: false
           fetch-depth: 0
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
           cache: npm
       - run: npm ci
-      - name: Check for pending version changes
-        id: pending
+      - run: npm run version-packages
+      - name: Capture generated tree
+        id: patch
         run: |
-          npm exec changeset version
-          node scripts/version-pins.mjs
-          if git diff --quiet && git diff --cached --quiet; then
-            echo 'changed=false' >> "$GITHUB_OUTPUT"
-          else
+          git add -A
+          git diff --cached --binary > "$RUNNER_TEMP/version.patch"
+          if test -s "$RUNNER_TEMP/version.patch"; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
           fi
-          git restore --worktree --staged .
-      - name: Create or update version pull request
-        if: steps.pending.outputs.changed == 'true'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.patch.outputs.changed == 'true'
+        with:
+          name: version-patch
+          path: ${{ runner.temp }}/version.patch
+          if-no-files-found: error
+
+  propose:
+    needs: generate
+    if: needs.generate.outputs.changed == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      actions: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: version-patch
+          path: ${{ runner.temp }}
+      - name: Reconcile proposal
         env:
           GH_TOKEN: ${{ github.token }}
+          BASE_SHA: ${{ github.sha }}
         run: |
-          git config user.name 'github-actions[bot]'
-          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
-          if git ls-remote --exit-code --heads origin changeset-version-packages >/dev/null; then
-            git fetch origin changeset-version-packages:refs/remotes/origin/changeset-version-packages
-            git switch -c changeset-version-packages origin/changeset-version-packages
-            git merge -s ours --no-edit origin/main
-            git restore --source=origin/main --worktree --staged .
-          else
-            git switch -c changeset-version-packages
-          fi
-          npm exec changeset version
-          node scripts/version-pins.mjs
-          if git diff --quiet; then
-            if git diff --cached --quiet; then
-              exit 0
-            fi
-          fi
-          if git diff --quiet origin/main && git diff --cached --quiet origin/main; then
-            exit 0
-          fi
-          git add -A
-          git commit -m 'Version packages'
-          git push origin changeset-version-packages
-          if [ -z "$(gh pr list --state open --base main --head changeset-version-packages --json number --jq '.[0].number')" ]; then
-            gh pr create --base main --head changeset-version-packages --title 'Version packages' --body 'Update package versions and changelog.'
-          fi
-          gh workflow run ci.yml --ref changeset-version-packages
+          cp scripts/version-proposal.mjs "$RUNNER_TEMP/version-proposal.mjs"
+          git apply --index "$RUNNER_TEMP/version.patch"
+          tree=$(git write-tree)
+          node "$RUNNER_TEMP/version-proposal.mjs" "$BASE_SHA" "$tree"
