@@ -217,7 +217,7 @@ export function dockerLifecycle(input: Options): Methods & ReturnType<typeof doc
         if (Object.hasOwn(receipt, 'replaced')) {
           const actual = receipt.replaced;
           if (id !== undefined && (actual === null || (canonical(actual) && actual !== id)))
-            throw markLibraryError(new PodReplacedError(id, actual ?? undefined));
+            throw preEffectRefusal(markLibraryError(new PodReplacedError(id, actual ?? undefined)));
         } else {
           if (
             receipt.reason === 'bind' &&

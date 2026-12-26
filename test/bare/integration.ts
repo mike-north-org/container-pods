@@ -614,32 +614,51 @@ export function runBareIntegration(
       expect(await driver.get('work')).toBeUndefined();
     });
 
-    it.each(['invalid state', 'missing state', 'missing workspace', 'interrupted deletion'])(
-      'force removes a pod with %s',
-      async (damage) => {
-        await driver.create(image, 'work');
-        const id = (await driver.get('work'))?.instanceId;
-        if (!id) throw new Error('Missing identity');
-        const pod = join(root, 'work');
-        if (damage === 'invalid state') await writeFile(join(pod, 'state.json'), '{bad');
-        if (damage !== 'invalid state' && damage !== 'missing workspace')
-          await rm(join(pod, 'state.json'));
-        if (damage === 'missing workspace' || damage === 'interrupted deletion')
-          await rm(join(pod, 'workspace'), { recursive: true });
-        await expect(driver.remove('work')).rejects.toBeDefined();
-        // An unreadable identity cannot satisfy an identity expectation.
-        await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
-        await access(pod);
-        await driver.forceRemove('work');
-        expect(await readdir(root)).toEqual([]);
+    it.each([
+      'invalid state',
+      'deeply nested state',
+      'missing state',
+      'missing workspace',
+      'no contents',
+    ])('force removes a pod with %s', async (damage) => {
+      await driver.create(image, 'work');
+      const id = (await driver.get('work'))?.instanceId;
+      if (!id) throw new Error('Missing identity');
+      const pod = join(root, 'work');
+      // An interrupted state write can leave its temporary behind.
+      if (damage !== 'no contents') await writeFile(join(pod, `.state-${id}`), '');
+      if (damage === 'invalid state') await writeFile(join(pod, 'state.json'), '{bad');
+      if (damage === 'deeply nested state')
+        await writeFile(join(pod, 'state.json'), '['.repeat(200_000));
+      if (damage === 'missing state' || damage === 'no contents') await rm(join(pod, 'state.json'));
+      if (damage === 'missing workspace' || damage === 'no contents')
+        await rm(join(pod, 'workspace'), { recursive: true });
+      await expect(driver.remove('work')).rejects.toBeDefined();
+      // An unreadable identity cannot satisfy an identity expectation.
+      await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
+      await access(pod);
+      await driver.forceRemove('work');
+      expect(await readdir(root)).toEqual([]);
+    });
+
+    it.each([[], ['workspace'], ['state.json'], ['.state-backup']])(
+      'refuses to force remove a damaged directory holding unrelated files beside %j',
+      async (...entries: string[]) => {
+        await mkdir(join(root, 'work'));
+        await writeFile(join(root, 'work', 'notes'), 'keep');
+        for (const entry of entries)
+          if (entry === 'workspace') await mkdir(join(root, 'work', entry));
+          else await writeFile(join(root, 'work', entry), '{"unrelated":true}');
+        await expect(driver.forceRemove('work')).rejects.toBeDefined();
+        expect((await readdir(join(root, 'work'))).sort()).toEqual(['notes', ...entries].sort());
       },
     );
 
-    it('refuses to force remove a directory that never held a pod', async () => {
-      await mkdir(join(root, 'work'));
-      await writeFile(join(root, 'work', 'notes'), 'keep');
-      await expect(driver.forceRemove('work')).rejects.toBeDefined();
-      expect(await readFile(join(root, 'work', 'notes'), 'utf8')).toBe('keep');
+    it('force removes a readable pod that also holds unrelated files', async () => {
+      await driver.create(image, 'work');
+      await writeFile(join(root, 'work', '.DS_Store'), 'metadata');
+      await driver.forceRemove('work');
+      expect(await readdir(root)).toEqual([]);
       await expect(driver.forceRemove('absent')).rejects.toMatchObject({
         providerDiagnostic: expect.stringMatching(/does not exist/) as string,
       });

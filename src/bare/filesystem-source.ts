@@ -906,14 +906,19 @@ def staged_operation():
                     raise
 
 def require_pod_slot():
-    """Refuse forced deletion of a directory with no evidence that it held a pod."""
+    """Accept a readable pod, or a damaged one holding only entries this library creates."""
     if name not in os.listdir(root):
         raise FileNotFoundError('Bare pod does not exist: ' + name)
     directory(pod)
-    children = os.listdir(pod)
-    if ('state.json' not in children and 'workspace' not in children
-        and any(not child.startswith(('.state-', '.quarantine-', '.remove-')) for child in children)):
-        raise ValueError('Not a bare pod: ' + name)
+    try:
+        read_state(pod)
+    except (OSError, ValueError, RecursionError) as error:
+        import re
+        token = '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        owned = re.compile('state[.]json|workspace|[.]remove-journal|[.](state|quarantine|remove-journal|remove-initial)-' + token)
+        # An interrupted deletion can leave the directory empty.
+        if any(owned.fullmatch(child) is None for child in os.listdir(pod)):
+            raise ValueError('Not a bare pod: ' + name) from error
 
 def manage():
     """Run one management operation, returning whether its continuation needs the lock."""

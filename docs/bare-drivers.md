@@ -68,7 +68,7 @@ Stopped describes admission, not process drainage. Ordinary removal refuses if
 live processes are observed or drainage cannot be established; force removal
 does not require a drained workspace. Without `expectedInstanceId`, force removal
 also deletes a pod whose saved state is missing or invalid or whose workspace is
-missing; it refuses a directory with no trace of a pod. Guest admission records the
+missing. It refuses such a directory if it holds anything the library does not create. Guest admission records the
 PID, process group and start time; a matching PID and start time identifies the
 recorded incarnation. Linux reads start time from `/proc/<pid>/stat` and scans
 `/proc/<pid>/task/<tid>/status` and `cwd`. macOS reads start time with `ps` and

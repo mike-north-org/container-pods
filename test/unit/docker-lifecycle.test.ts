@@ -97,6 +97,9 @@ it('pins the observed identity across a fence and rejects a replacement', async 
     dockerLifecycle({ ...config, exec, canStartIdentity: fence }).start('pod'),
   ).rejects.toBeInstanceOf(PodReplacedError);
   expect(fence).toHaveBeenCalledWith({ name: 'pod', instanceId: id });
+  await expect(
+    dockerLifecycle({ ...config, exec }).forceStop('pod', { expectedInstanceId: id }),
+  ).rejects.toMatchObject({ name: 'PodReplacedError', outcome: 'not-applied' });
   expect(Buffer.from(exec.mock.calls[1]?.[0].stdin ?? '').toString()).toContain(id);
 });
 it('never dispatches a second write after uncertain graceful stop', async () => {
