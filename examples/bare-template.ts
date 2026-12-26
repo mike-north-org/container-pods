@@ -48,9 +48,10 @@ try {
   });
   for (const step of steps) {
     if ('error' in step) throw new Error(`${step.kind}: ${step.error ?? ''}`);
-    if ('exitCode' in step)
+    if ('exitCode' in step) {
+      if (step.exitCode !== 0) throw new Error(`${step.hook} failed: ${step.stderr}`);
       console.log(`${step.hook}=${String(step.exitCode)} ${step.stdout.trimEnd()}`);
-    else console.log(`${step.kind}=ok`);
+    } else console.log(`${step.kind}=ok`);
   }
   await driver.stop('example', { timeoutSeconds: 60 });
   await driver.remove('example');
