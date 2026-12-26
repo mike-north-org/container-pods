@@ -47,3 +47,15 @@ test('validates bare observations and rejects missing or incorrect values', () =
     assert.throws(() => validateExampleOutput(invalid, 'bare', 'linux'));
   }
 });
+
+test('validates template observations and rejects a skipped command', () => {
+  const output =
+    'create=ok\napply=ok\nstart=ok\nuser=ok\nonCreateCommand=0 hello from the folder\npostCreateCommand=0 hello from a template\nremoved\n';
+  assert.doesNotThrow(() => validateExampleOutput(output, 'bare-template'));
+  assert.throws(() =>
+    validateExampleOutput(
+      output.replace('postCreateCommand=0 hello from a template\n', ''),
+      'bare-template',
+    ),
+  );
+});

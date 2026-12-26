@@ -461,6 +461,7 @@ jobs:
           npm run clean
           npm run build
           node scripts/run-lxd-example.mjs --bare
+          node scripts/run-lxd-example.mjs --bare-template
 
   bare-linux:
     name: Bare Linux
@@ -497,3 +498,4 @@ jobs:
           npm run clean
           npm run build
           node scripts/run-lxd-example.mjs --bare
+          node scripts/run-lxd-example.mjs --bare-template

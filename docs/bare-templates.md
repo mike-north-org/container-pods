@@ -34,6 +34,9 @@ const { steps } = await launchBareTemplate(driver, parsed.value, 'web', {
 });
 ```
 
+[`examples/bare-template.ts`](../examples/bare-template.ts) is a complete program
+that CI runs from the installed package on Linux and macOS.
+
 ## Commands have the host user's full access
 
 A bare pod has no isolation. Lifecycle commands run on the node as the account

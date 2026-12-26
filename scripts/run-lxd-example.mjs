@@ -7,7 +7,11 @@ import process from 'node:process';
 import { validateExampleOutput } from './example-output.mjs';
 
 const root = resolve(import.meta.dirname, '..');
-const example = process.argv.includes('--bare') ? 'bare' : 'lxd';
+const example = process.argv.includes('--bare-template')
+  ? 'bare-template'
+  : process.argv.includes('--bare')
+    ? 'bare'
+    : 'lxd';
 const retained = process.env.EXAMPLE_CONSUMER_DIR;
 const temp = retained ? resolve(retained) : mkdtempSync(join(tmpdir(), 'container-pods-example-'));
 if (retained) mkdirSync(temp, { recursive: true });
