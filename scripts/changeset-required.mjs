@@ -1,7 +1,7 @@
 /** Decide whether published behavior needs an accompanying release note. */
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
-import { readFileSync, mkdtempSync, rmSync, symlinkSync } from 'node:fs';
+import { readFileSync, mkdtempSync, rmSync, symlinkSync, readdirSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -52,6 +52,13 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const before = JSON.parse(git('show', `${mergeBase}:package.json`));
   const after = JSON.parse(readFileSync('package.json', 'utf8'));
   const added = names(true);
+  for (const file of readdirSync('.changeset')) {
+    if (file.endsWith('.md') && file !== 'README.md' && !isChangesetNote(`.changeset/${file}`)) {
+      throw new Error(
+        `Invalid changeset filename ${file}: use lowercase letters, digits and hyphens, excluding readme; README.md is allowed`,
+      );
+    }
+  }
   const notes = await readChangesets(process.cwd());
   const temp = mkdtempSync(join(tmpdir(), 'changeset-pr-'));
   try {

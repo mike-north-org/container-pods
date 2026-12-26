@@ -78,6 +78,17 @@ test('a published change fails until an empty changeset is added', () => {
     git('add', '.');
     git('commit', '-m', 'ignored file');
     assert.equal(check().status, 1);
+    writeFileSync(
+      join(root, '.changeset/feature.md'),
+      "---\n'container-pods': patch\n---\n\nFeature\n",
+    );
+    git('add', '.');
+    git('commit', '-m', 'valid note alongside invalid name');
+    const naming = check();
+    assert.notEqual(naming.status, 0);
+    assert.match(naming.stderr.toString(), /lowercase letters, digits and hyphens/);
+    git('rm', '.changeset/NOTES.md', '.changeset/readme.md', '.changeset/feature.md');
+    git('commit', '-m', 'remove invalid names');
     writeFileSync(join(root, '.changeset/broken.md'), 'not a changeset\n');
     git('add', '.');
     git('commit', '-m', 'invalid note');
