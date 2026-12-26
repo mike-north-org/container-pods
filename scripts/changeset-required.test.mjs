@@ -1,6 +1,21 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { requiresChangeset, publishedManifestChanged } from './changeset-required.mjs';
+import { isChangesetNote } from './changeset-note.mjs';
+
+test('note paths match reader exclusions for pending and archived notes', () => {
+  for (const file of ['.changeset/note.md', '.changeset/pre/note.md', '.changeset/a-123.md'])
+    assert.equal(isChangesetNote(file), true);
+  for (const file of [
+    '.changeset/README.md',
+    '.changeset/readme.md',
+    '.changeset/NOTES.md',
+    '.changeset/bad_name.md',
+    '.changeset/.hidden.md',
+    '.changeset/pre/README.md',
+  ])
+    assert.equal(isChangesetNote(file), false);
+});
 
 test('published changes need a newly added changeset', () => {
   assert.equal(requiresChangeset(['src/index.ts'], false, false), true);

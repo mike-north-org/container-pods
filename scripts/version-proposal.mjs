@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
 import { isDeepStrictEqual } from 'node:util';
+import { isChangesetNote } from './changeset-note.mjs';
 
 const [base, tree] = process.argv.slice(2);
 if (!base || !tree) throw new Error('Expected generated base and tree');
@@ -34,8 +35,10 @@ for (const file of changed) {
   const entry = run('git', 'ls-tree', '-z', tree, '--', file);
   const original = run('git', 'ls-tree', '-z', base, '--', file);
   const mode = (line) => (line ? line.split(' ')[0] : '');
-  if (!entry && !/^\.changeset\/(?:pre\.json|(?:[^/]+\/)*[^/]+\.md)$/.test(file))
-    throw new Error(`Required release file deleted: ${file}`);
+  if (!entry && file !== '.changeset/pre.json' && !isChangesetNote(file))
+    throw new Error(
+      `Required release file deleted: ${file}; changeset note names must use lowercase letters, digits and hyphens, excluding readme`,
+    );
   if (
     entry &&
     (!['100644', '100755'].includes(mode(entry)) ||

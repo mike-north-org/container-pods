@@ -73,6 +73,7 @@ jobs:
           BASE_SHA: ${{ needs.generate.outputs.base }}
         run: |
           cp scripts/version-proposal.mjs "$RUNNER_TEMP/version-proposal.mjs"
+          cp scripts/changeset-note.mjs "$RUNNER_TEMP/changeset-note.mjs"
           git apply --index "$RUNNER_TEMP/version.patch"
           tree=$(git write-tree)
           node "$RUNNER_TEMP/version-proposal.mjs" "$BASE_SHA" "$tree"

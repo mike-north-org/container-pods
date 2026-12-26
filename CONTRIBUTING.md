@@ -12,6 +12,8 @@ lint, formatting and unit tests. On macOS the archive publisher unit test needs
 GNU `mv` installed as `gmv`.
 
 Include a changeset with each pull request that changes published behavior.
+Changeset note basenames use lowercase letters, digits and hyphens; `readme`
+is reserved and does not count as a note.
 Run `npx changeset` and describe the user-visible change; use `npx changeset
 --empty` when there is nothing to announce. During 0.x, select a minor bump
 for breaking changes and a patch bump for other changes. See the

@@ -8,6 +8,7 @@ import { join, resolve } from 'node:path';
 import process from 'node:process';
 import console from 'node:console';
 import { readChangesets } from '@changesets/read';
+import { isChangesetNote } from './changeset-note.mjs';
 
 /** Compare the manifest fields that determine the installed runtime contract. */
 export function publishedManifestChanged(before, after) {
@@ -34,7 +35,7 @@ export function requiresChangeset(files, manifestChanged, versionPullRequest, ad
       file === 'examples/docker/devcontainer.json',
   );
   const hasChangeset = addedFiles.some(
-    (file) => /^\.changeset\/[^/]+\.md$/.test(file) && file !== '.changeset/README.md',
+    (file) => !file.startsWith('.changeset/pre/') && isChangesetNote(file),
   );
   return (published || manifestChanged) && !hasChangeset;
 }
@@ -67,7 +68,9 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
     notes.some((note) => `.changeset/${note.id}.md` === file),
   );
   if (requiresChangeset(names(false), publishedManifestChanged(before, after), false, validAdded)) {
-    console.error('Published changes require an added changeset.');
+    console.error(
+      'Published changes require an added changeset named with lowercase letters, digits and hyphens, excluding readme.',
+    );
     process.exitCode = 1;
   }
 }

@@ -74,7 +74,7 @@ test('a published change fails until an empty changeset is added', () => {
     git('commit', '-m', 'feature');
     assert.equal(check().status, 1);
     writeFileSync(join(root, '.changeset/readme.md'), 'ignored\n');
-    writeFileSync(join(root, '.changeset/AGENTS.md'), 'ignored\n');
+    writeFileSync(join(root, '.changeset/NOTES.md'), '---\n---\n');
     git('add', '.');
     git('commit', '-m', 'ignored file');
     assert.equal(check().status, 1);

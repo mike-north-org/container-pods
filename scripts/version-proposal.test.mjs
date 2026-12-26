@@ -9,6 +9,7 @@ import {
   chmodSync,
   readFileSync,
   symlinkSync,
+  existsSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -36,6 +37,8 @@ test('first proposal and retry reconcile a missing pull request', () => {
       '{"version":"0.0.0","packages":{"":{"version":"0.0.0"}}}\n',
     );
     mkdirSync(join(work, '.changeset'));
+    writeFileSync(join(work, '.changeset/README.md'), 'guidance\n');
+    writeFileSync(join(work, '.changeset/NOTES.md'), 'guidance\n');
     writeFileSync(join(work, '.changeset/consumed.md'), 'note\n');
     writeFileSync(join(work, '.changeset/pre.json'), '{}\n');
     git(work, 'add', '.');
@@ -89,6 +92,15 @@ fs.writeFileSync(statePath, JSON.stringify(state));
       );
     assert.equal(execute(base, git(work, 'rev-parse', `${base}^{tree}`)).status, 0);
     assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'rm', '.changeset/README.md');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    assert.equal(existsSync(env.FAKE_STATE), false);
+    git(work, 'restore', '--staged', '--worktree', '.changeset/README.md');
+    git(work, 'rm', '.changeset/NOTES.md');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'restore', '--staged', '--worktree', '.changeset/NOTES.md');
     git(work, 'rm', '-f', 'CHANGELOG.md');
     assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
     assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
