@@ -71,6 +71,7 @@ describe('documentation sample checks', () => {
     }
   });
   it('ignores hidden changelog headings and rejects whole-tag mismatches', () => {
+    expect(stableRelease('# Changelog\n')).toBeUndefined();
     expect(stableRelease('<!--\n## 9.9.9\n-->\n## 0.1.0\n- release\n')).toBe('0.1.0');
     const changelog = '## 9.9.9 ##\n- notes\n## 0.1.0\n- notes\n';
     expect(hasRelease(changelog, '9.9.9')).toBe(false);
@@ -199,12 +200,6 @@ describe('documentation sample checks', () => {
     expect(readme).toContain('`5.21/stable`');
     expect(readme).toContain('`latest/stable`');
     expect(readme).toContain('`6.10-rc1`');
-    const changes = readFileSync('CHANGELOG.md', 'utf8');
-    const release = changes.split('## 0.1.0\n')[1]?.split('\n## ')[0] ?? '';
-    expect(release.match(/Docker/g)).toHaveLength(1);
-    expect(changes).toContain('Bootstrap local LXD');
-    expect(changes).toContain('converge supported templates');
-    expect(changes).toContain('interactive terminal');
   });
   it('states the limits of ambient recovery', () => {
     const guide = readFileSync('docs/failure-outcomes.md', 'utf8');

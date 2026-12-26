@@ -46,10 +46,6 @@ jobs:
       - run: npm ci
       - run: npm run check
       - run: npm run build
-      - name: Set package version
-        env:
-          VERSION: ${{ steps.version.outputs.version }}
-        run: npm version "$VERSION" --no-git-tag-version
       - name: Check changelog
         env:
           VERSION: ${{ steps.version.outputs.version }}

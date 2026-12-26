@@ -19,6 +19,24 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changeset:
+    name: Changeset
+    if: github.event_name == 'pull_request' && !(github.head_ref == 'changeset-version-packages' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'github-actions[bot]')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - run: npm ci
+      - run: node --test scripts/changeset-required.test.mjs scripts/changeset-required-integration.test.mjs
+      - run: node scripts/changeset-required.mjs "$BASE_SHA"
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+
   docs-links:
     name: Documentation links
     runs-on: ubuntu-24.04
@@ -68,11 +86,17 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify dispatched checkout
+        if: github.event_name == 'workflow_dispatch'
+        run: test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
+      - run: node --test scripts/changeset-version.test.mjs scripts/current-release-notes.test.mjs scripts/version-pins.test.mjs scripts/version-proposal.test.mjs scripts/version-workflow.test.mjs
+      - run: node --test scripts/release-version.test.mjs scripts/check-changelog.test.mjs scripts/check-proposal-changelog.test.mjs
+      - run: node scripts/check-proposal-changelog.mjs
       - run: npm run typecheck
       - run: npm run check:api
       - run: node scripts/check-source.mjs

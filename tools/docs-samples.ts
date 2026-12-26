@@ -50,10 +50,8 @@ export function checkReadmeRecipes(text: string): void {
 }
 
 /** Select the newest stable release announced by the changelog. */
-export function stableRelease(changelog: string): string {
-  const stable = releaseSections(changelog).find((version) => /^\d+\.\d+\.\d+$/.test(version));
-  if (stable) return stable;
-  throw new Error('No stable changelog release');
+export function stableRelease(changelog: string): string | undefined {
+  return releaseSections(changelog).find((version) => /^\d+\.\d+\.\d+$/.test(version));
 }
 
 /** Keep release install and checkout pins aligned with the stable release. */
@@ -67,7 +65,7 @@ export function checkQuickstart(script: string, kind: 'bare' | 'lxd', version: s
 }
 
 /** Keep release install and checkout pins aligned with the stable release. */
-export function checkReleasePins(text: string, version: string): void {
+export function checkReleasePins(text: string, version: string | undefined): void {
   const parts = markdown
     .parse(text, {})
     .flatMap((token) =>
@@ -77,6 +75,9 @@ export function checkReleasePins(text: string, version: string): void {
     );
   const content = parts.map((part) => part.text).join('\n');
   const installs = [...content.matchAll(/container-pods@([\w.+-]+)/g)].map((match) => match[1]);
+  version ??= installs[0];
+  if (!version || !/^\d+\.\d+\.\d+$/.test(version))
+    throw new Error('README requires a stable release pin');
   if (!installs.length || installs.some((pin) => pin !== version))
     throw new Error('README release pins do not match package version');
   for (const kind of ['bare', 'lxd'] as const) {
