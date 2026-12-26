@@ -75,6 +75,21 @@ export class FakeLxd {
     if (!this.instances.has(name)) throw new Error('Instance not found');
     this.ephemeral.add(name);
   }
+  /** Stored provider state without the live cgroup value, for comparing effects independently of driver observations. */
+  snapshot(): string {
+    return JSON.stringify([[...this.instances.values()], [...this.tunDevices], this.templateDisks]);
+  }
+  /** Replace an instance with a new incarnation of the same name, status and configuration. */
+  replaceIncarnation(name: string): void {
+    const instance = this.instances.get(name);
+    if (!instance) throw new Error('Instance not found');
+    const id = String(this.nextId++);
+    this.instances.set(name, {
+      ...structuredClone(instance),
+      config: { ...instance.config, 'volatile.uuid': id },
+      volumeId: id,
+    });
+  }
   /** Simulate an instance whose provider does not report an identity. */
   omitIdentity(name: string): void {
     const instance = this.instances.get(name);

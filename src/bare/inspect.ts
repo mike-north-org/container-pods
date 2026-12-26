@@ -140,8 +140,11 @@ export async function inspectBareNode({
       args: ['-s'],
       env: bareEnvironment,
     });
-    if (uname.exitCode === 0 && uname.signal === null) {
-      system = uname.stdout.trim().toLowerCase();
+    const reported = uname.stdout.trim().toLowerCase();
+    if (uname.exitCode === 0 && uname.signal === null && !reported)
+      os = { status: 'unknown', value: null, reason: 'Operating system observation unavailable' };
+    else if (uname.exitCode === 0 && uname.signal === null) {
+      system = reported;
       os = {
         status: system === 'darwin' || system === 'linux' ? 'ok' : 'unsupported',
         value: system,

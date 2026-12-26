@@ -1326,7 +1326,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
      */
     async import(archive: string, name: string, storage: string): Promise<void> {
       validateInstanceName(name);
-      if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-')) {
+      if (
+        !archive ||
+        archive.startsWith('-') ||
+        // Without an explicit remote operand, LXD reads a colon-terminated archive as one.
+        (!connection && archive.endsWith(':')) ||
+        !storage ||
+        storage.startsWith('-')
+      ) {
         throw new TypeError('Invalid archive path or storage pool');
       }
       await command(['import', '--storage', storage, '--', archive, name]);
@@ -1606,7 +1613,12 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw new Error('Invalid instance configuration');
       return configuredEnvironment(instance.expanded_config);
     },
-    /** Persist literal guest environment values through the project-scoped API. */
+    /**
+     * Persist literal guest environment values through the project-scoped API.
+     * On LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile change
+     * since the instance was read is refused with LxdConflictError and not retried; older
+     * servers can miss such a change. A concurrent description-only edit can be lost.
+     */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       if (
@@ -1619,18 +1631,38 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         )
       )
         throw new TypeError('Invalid environment');
+      if (Object.keys(entries).length === 0) return;
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      await command([
-        'query',
-        instancePath(name),
-        '--request',
-        'PATCH',
-        '--data',
-        JSON.stringify({ config }),
-        '--wait',
-      ]);
+      // LXD's PATCH clears an omitted description, so send the one just read; the ETag excludes it.
+      // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
+      const remote = explicitRemote ?? (await resolveLxdRemote(transport));
+      await verifyLxdIdentity(transport, remote, project, connection?.remote);
+      const read = await requestLxd(transport, remote, instancePath(name));
+      if (read.status !== 200)
+        throw providerError('LXD read failed', { status: read.status, body: read.body });
+      if (!read.etag) throw new Error('Instance read lacks ETag');
+      const envelope = parseProviderJson(read.body);
+      const instance =
+        typeof envelope === 'object' && envelope !== null && 'metadata' in envelope
+          ? envelope.metadata
+          : undefined;
+      if (
+        typeof instance !== 'object' ||
+        instance === null ||
+        !('description' in instance) ||
+        typeof instance.description !== 'string'
+      )
+        throw new Error('Invalid instance description');
+      const outcome = await patchInstanceConfig(
+        remote,
+        name,
+        read.etag,
+        config,
+        instance.description,
+      );
+      if (outcome === 'conflict') throw structuredRefusal(markLibraryError(new LxdConflictError()));
     },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -2067,6 +2099,7 @@ export interface LxdDriver {
    * Import a node-local archive into the caller-selected storage pool. LXD
    * archives carry config tokens, so a match after import does not prove the
    * original incarnation. A caller restoring an archive should stamp a fresh token.
+   * Without an explicit connection, an archive path cannot end in a colon.
    */
   import(archive: string, name: string, storage: string): Promise<void>;
   /** Observe the LXD inventory. */
@@ -2145,7 +2178,12 @@ export interface LxdDriver {
   listDevices(name: string): Promise<string[]>;
   /** Read effective instance and profile environment configuration. */
   getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
-  /** Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context. */
+  /**
+   * Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context.
+   * In scoped mode on LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile
+   * change since the instance was read is refused with LxdConflictError and not retried; older
+   * servers can miss such a change. A concurrent description-only edit can be lost.
+   */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   /** Set LXD configuration entries without interpreting their values. */
   setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
