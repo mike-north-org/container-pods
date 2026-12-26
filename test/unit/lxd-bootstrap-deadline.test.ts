@@ -1,7 +1,10 @@
 /** A host deadline bounds waiting even when a command ignores termination. */
 import { expect, it, vi } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
-import { bootstrapDeadline } from '../../src/lxd/bootstrap-deadline.js';
+import {
+  bootstrapDeadline,
+  BootstrapDeadlineBeforeDispatch,
+} from '../../src/lxd/bootstrap-deadline.js';
 import { ensureBootstrapMembership } from '../../src/lxd/bootstrap-membership.js';
 import { createLocalExec } from '../../src/exec.js';
 import { mkdtemp, readFile, rm } from 'node:fs/promises';
@@ -58,6 +61,23 @@ it('bounds a stalled membership write and preserves its uncertainty', async () =
   }
 });
 
+it('does not claim a membership write that the deadline refused', async () => {
+  const exec: Exec = (request) => {
+    if (request.command === 'usermod') throw new BootstrapDeadlineBeforeDispatch();
+    let stdout = '';
+    if (request.command === 'getent')
+      stdout = request.args?.includes('passwd')
+        ? 'worker:x:1001:1001::/home/worker:/bin/sh\n'
+        : 'lxd:x:125:\n';
+    if (request.command === 'stat') stdout = 'c1ff:125\n';
+    if (request.command === 'id') stdout = '1001\n';
+    return Promise.resolve({ exitCode: 0, signal: null, stdout, stderr: '' });
+  };
+  expect(
+    (await ensureBootstrapMembership(exec, { account: 'worker', group: 'lxd' })).outcome,
+  ).toMatchObject({ status: 'failed', mayHaveChanged: false });
+});
+
 it('does not expire a large valid duration early', async () => {
   vi.useFakeTimers();
   try {
@@ -85,6 +105,20 @@ it('refuses a new command when the deadline elapsed before the timer callback', 
     deadline.close();
   } finally {
     vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it('never dispatches a write after the deadline has expired', async () => {
+  vi.useFakeTimers();
+  try {
+    const exec = vi.fn<Exec>();
+    const deadline = bootstrapDeadline(exec, 1);
+    await vi.advanceTimersByTimeAsync(1000);
+    await expect(deadline.exec({ command: 'usermod' })).rejects.toThrow('Host deadline expired');
+    expect(exec).not.toHaveBeenCalled();
+    deadline.close();
+  } finally {
     vi.useRealTimers();
   }
 });

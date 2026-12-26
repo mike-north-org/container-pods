@@ -119,6 +119,49 @@ it('preserves snapd evidence when snap installation times out', async () => {
   }
 });
 
+it('does not claim a change when the deadline passes immediately before snap dispatch', async () => {
+  vi.useFakeTimers();
+  try {
+    const now = vi.spyOn(performance, 'now');
+    let reads = 0;
+    const exec: Exec = (request) => {
+      if (request.command !== 'curl') throw new Error('unexpected write');
+      reads++;
+      if (reads === 2) now.mockReturnValue(2000);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout:
+          reads === 1
+            ? JSON.stringify({ type: 'sync', 'status-code': 200, result: { version: '2.65' } })
+            : JSON.stringify({ type: 'sync', 'status-code': 200, result: [] }),
+      });
+    };
+    now.mockReturnValue(0);
+    const options = validateBootstrapOptions({
+      rootExec: exec,
+      snapd: { kind: 'require-present' },
+      channel: '5.21/stable',
+      preseed: 'storage_pools: [{name: pool, driver: dir}]',
+      exclusiveInitialization: true,
+      readyTimeoutSeconds: 60,
+      hostTimeoutSeconds: 1,
+    });
+    const output = await executeBootstrapWorker(encodeBootstrapHostInput(options), exec, {}, () => {
+      throw new Error('unexpected');
+    });
+    expect(decodeBootstrapHostResult(output).outcomes[1]).toMatchObject({
+      status: 'failed',
+      reason: 'timed-out',
+      mayHaveChanged: false,
+    });
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
 it('reports a failed prerequisite as a complete ordered host result', async () => {
   const exec: Exec = () => Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });
   const options = validateBootstrapOptions({

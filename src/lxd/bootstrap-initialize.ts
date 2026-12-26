@@ -1,5 +1,6 @@
 /** Gate preseed on a fresh pristine observation and verify requested state after dispatch. */
 import type { Exec } from '../exec.js';
+import { BootstrapDeadlineBeforeDispatch } from './bootstrap-deadline.js';
 import {
   isCompleteBootstrapObservation,
   matchesBootstrapPreseed,
@@ -118,7 +119,8 @@ export async function ensureBootstrapInitialized(
     if (!isCompleteBootstrapObservation(after.requested)) return failed('read-failed');
     if (!matchesBootstrapPreseed(wanted, after.requested)) return failed('readback-mismatch');
     return { step: 'initialize', status: 'changed', evidence: evidence() };
-  } catch {
+  } catch (error) {
+    if (error instanceof BootstrapDeadlineBeforeDispatch && !acknowledged) dispatched = false;
     return failed(
       signal?.aborted ? 'aborted' : dispatched && !acknowledged ? 'write-failed' : 'read-failed',
     );

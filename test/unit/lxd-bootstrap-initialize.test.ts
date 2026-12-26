@@ -3,6 +3,7 @@ import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { pristine521, pristine610 } from '../../src/lxd/bootstrap-fixtures.js';
 import { parseBootstrapPreseed } from '../../src/lxd/bootstrap-preseed.js';
+import { BootstrapDeadlineBeforeDispatch } from '../../src/lxd/bootstrap-deadline.js';
 import { ensureBootstrapInitialized } from '../../src/lxd/bootstrap-initialize.js';
 
 const wanted = parseBootstrapPreseed('storage_pools: [{name: pool, driver: dir}]');
@@ -39,6 +40,17 @@ const matching = {
   storagePools: [{ name: 'pool', driver: 'dir', config: {}, status: 'Created' }],
 };
 const identity = { fingerprint: 'fixture', pid: 42 };
+
+it('does not claim a preseed refused before dispatch', async () => {
+  const exec: Exec = () => {
+    throw new BootstrapDeadlineBeforeDispatch();
+  };
+  const read = () => Promise.resolve({ requested: empty, pristine: baseline, identity });
+  expect(await ensureBootstrapInitialized(exec, wanted, baseline, read)).toMatchObject({
+    status: 'failed',
+    mayHaveChanged: false,
+  });
+});
 
 it('does not preseed a network whose name belongs to an unmanaged interface', async () => {
   const requested = parseBootstrapPreseed(

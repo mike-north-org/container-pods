@@ -1,5 +1,6 @@
 /** Install the requested LXD snap only when inventory establishes absence. */
 import type { Exec } from '../exec.js';
+import { BootstrapDeadlineBeforeDispatch } from './bootstrap-deadline.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 import { parseSnapdInventory, type InstalledLxdSnap } from './bootstrap-snap.js';
 
@@ -68,7 +69,8 @@ export async function ensureBootstrapInstall(
     installed = await inventory();
     if (!installed || installed.channel !== channel) return failed('readback-mismatch');
     return { step: 'install', status: 'changed', evidence: { kind: 'snap', ...installed } };
-  } catch {
+  } catch (error) {
+    if (error instanceof BootstrapDeadlineBeforeDispatch && !acknowledged) dispatched = false;
     return failed(
       signal?.aborted ? 'aborted' : dispatched && !acknowledged ? 'write-failed' : 'read-failed',
     );

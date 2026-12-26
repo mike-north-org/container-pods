@@ -1,6 +1,13 @@
 /** Bound command observation while signalling the whole command process group. */
 import type { Exec } from '../exec.js';
 
+/** Signals that a deadline refused a command before the executor was invoked. */
+export class BootstrapDeadlineBeforeDispatch extends Error {
+  constructor() {
+    super('Host deadline expired');
+  }
+}
+
 /** A worker-wide deadline refuses commands after expiry and can release its timer. */
 export function bootstrapDeadline(
   exec: Exec,
@@ -20,7 +27,7 @@ export function bootstrapDeadline(
     exec: async (request) => {
       if (!controller.signal.aborted && performance.now() - started >= seconds * 1000)
         controller.abort(error);
-      if (controller.signal.aborted) throw error;
+      if (controller.signal.aborted) throw new BootstrapDeadlineBeforeDispatch();
       const signal = request.signal
         ? AbortSignal.any([request.signal, controller.signal])
         : controller.signal;

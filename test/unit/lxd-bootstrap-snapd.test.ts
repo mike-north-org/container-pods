@@ -2,6 +2,29 @@
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { ensureBootstrapSnapd } from '../../src/lxd/bootstrap-snapd.js';
+import { BootstrapDeadlineBeforeDispatch } from '../../src/lxd/bootstrap-deadline.js';
+
+it.each([false, true])(
+  'accounts for prior apt writes when install is refused (update=%s)',
+  async (update) => {
+    const exec: Exec = (request) => {
+      if (request.command === 'apt-get' && request.args?.includes('install'))
+        throw new BootstrapDeadlineBeforeDispatch();
+      return Promise.resolve({
+        exitCode: request.command === 'curl' ? 1 : 0,
+        signal: null,
+        stderr: '',
+        stdout: request.command === 'dpkg-query' ? 'other\tinstall ok installed\n' : '',
+      });
+    };
+    expect(
+      await ensureBootstrapSnapd(exec, { kind: 'apt', updatePackageIndex: update }),
+    ).toMatchObject({
+      status: update ? 'unverified' : 'failed',
+      mayHaveChanged: update,
+    });
+  },
+);
 
 function host(
   installed: boolean,

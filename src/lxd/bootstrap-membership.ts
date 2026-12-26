@@ -1,5 +1,6 @@
 /** Append a local account to the daemon socket group with read-back. */
 import type { Exec, ExecRequest } from '../exec.js';
+import { BootstrapDeadlineBeforeDispatch } from './bootstrap-deadline.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 
 /** Identity verified from local records for subsequent session checking. */
@@ -17,6 +18,7 @@ export async function ensureBootstrapMembership(
   signal?: AbortSignal,
 ): Promise<{ readonly outcome: BootstrapOutcome; readonly identity?: MembershipIdentity }> {
   let writing = false;
+  let acknowledged = false;
   const failed = (
     reason: BootstrapReason,
     changed: boolean,
@@ -96,6 +98,7 @@ export async function ensureBootstrapMembership(
       });
       if (result.exitCode !== 0 || result.signal !== null)
         return failed(signal?.aborted ? 'aborted' : 'write-failed', true);
+      acknowledged = true;
       if (!(await groups()).includes(gid)) return failed('readback-mismatch', true);
     }
     return {
@@ -106,7 +109,8 @@ export async function ensureBootstrapMembership(
       },
       identity: { ...membership, uid, gid },
     };
-  } catch {
+  } catch (error) {
+    if (error instanceof BootstrapDeadlineBeforeDispatch && !acknowledged) writing = false;
     return failed(signal?.aborted ? 'aborted' : writing ? 'write-failed' : 'read-failed', writing);
   }
 }

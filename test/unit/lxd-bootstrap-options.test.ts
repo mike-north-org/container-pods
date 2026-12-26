@@ -25,6 +25,16 @@ it('accepts explicit inputs and snapshots the preseed', () => {
   expect(new TextDecoder().decode(result.preseed.bytes)).toContain('pool');
 });
 
+it('accepts zero lock wait and a large finite host deadline', () => {
+  const options = validateBootstrapOptions({
+    ...valid,
+    lockWaitSeconds: 0,
+    hostTimeoutSeconds: 3_000_000,
+  });
+  expect(options.lockWaitSeconds).toBe(0);
+  expect(options.hostTimeoutSeconds).toBe(3_000_000);
+});
+
 it.each([
   { channel: '-danger' },
   { channel: 'stable' },

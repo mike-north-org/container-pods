@@ -1,5 +1,6 @@
 /** Observe or explicitly install snapd on an apt-based target host. */
 import type { Exec } from '../exec.js';
+import { BootstrapDeadlineBeforeDispatch } from './bootstrap-deadline.js';
 import type { LxdBootstrapOptions } from './bootstrap-options.js';
 import type { BootstrapOutcome, BootstrapReason } from './bootstrap-outcome.js';
 
@@ -53,6 +54,7 @@ export async function ensureBootstrapSnapd(
   signal?: AbortSignal,
 ): Promise<BootstrapOutcome> {
   let changed = false;
+  let previousWrite = false;
   const failed = (reason: BootstrapReason): BootstrapOutcome => ({
     step: 'snapd',
     status: changed ? 'unverified' : 'failed',
@@ -93,16 +95,19 @@ export async function ensureBootstrapSnapd(
       const update = await exec({ command: 'apt-get', args: ['update'], signal });
       if (update.exitCode !== 0 || update.signal !== null)
         return failed(signal?.aborted ? 'aborted' : 'write-failed');
+      previousWrite = true;
     }
     if (signal?.aborted) return failed('aborted');
     changed = true;
     const install = await exec({ command: 'apt-get', args: ['install', '-y', 'snapd'], signal });
     if (install.exitCode !== 0 || install.signal !== null)
       return failed(signal?.aborted ? 'aborted' : 'write-failed');
+    previousWrite = true;
     observed = await version(exec, signal);
     if (!observed) return failed('read-failed');
     return { step: 'snapd', status: 'changed', evidence: { kind: 'snapd', version: observed } };
-  } catch {
+  } catch (error) {
+    if (error instanceof BootstrapDeadlineBeforeDispatch) changed = previousWrite;
     return failed(signal?.aborted ? 'aborted' : changed ? 'write-failed' : 'read-failed');
   }
 }
