@@ -3,7 +3,7 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
-it('ends a stalled streaming execution at its deadline', async () => {
+it('does not interrupt a guest command at the daemon deadline', async () => {
   vi.useFakeTimers();
   try {
     let signal: AbortSignal | undefined;
@@ -17,15 +17,28 @@ it('ends a stalled streaming execution at its deadline', async () => {
       canStart: () => true,
       operationTimeoutMs: 100,
     });
-    const result = driver
-      .execStream('pod', ['true'], {}, () => {})
-      .catch((error: unknown) => error);
+    const result = driver.execStream('pod', ['true'], {}, () => {});
     await vi.advanceTimersByTimeAsync(100);
-    expect(((await result) as Error).message).toContain('timed out');
-    expect(signal?.aborted).toBe(true);
+    expect(await Promise.race([result, Promise.resolve('pending')])).toBe('pending');
+    expect(signal?.aborted ?? false).toBe(false);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('invokes an unbounded streaming executor with its options receiver', async () => {
+  const options = {
+    project: 'p',
+    canStart: () => true,
+    exec: () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+    delegate: () => Promise.resolve({ exitCode: 0, signal: null }),
+    streamingExec() {
+      return this.delegate();
+    },
+  };
+  await expect(createLxdDriver(options).execStream('pod', ['true'], {}, () => {})).resolves.toEqual(
+    { exitCode: 0, signal: null },
+  );
 });
 
 it('reports expiry instead of hiding a stalled pending-operation read', async () => {
@@ -40,7 +53,9 @@ it('reports expiry instead of hiding a stalled pending-operation read', async ()
     });
     const result = driver.pendingOperations('pod').catch((error: unknown) => error);
     await vi.advanceTimersByTimeAsync(100);
-    expect(((await result) as Error).message).toContain('timed out');
+    const error = (await result) as Error & { outcome: string };
+    expect(error.message).toContain('timed out');
+    expect(error.outcome).toBe('not-applied');
   } finally {
     vi.useRealTimers();
   }

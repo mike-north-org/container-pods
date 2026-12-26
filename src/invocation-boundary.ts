@@ -179,6 +179,10 @@ export async function classifyInvocation<T>(
       refusedDispatches.size === dispatched
         ? 'not-applied'
         : finalized.outcome;
+    if (isOwned(cause) && cause instanceof LxdOperationDeadlineError) {
+      Object.defineProperty(cause, 'outcome', { value: outcome, enumerable: true });
+      throw cause;
+    }
     let annotated = false;
     try {
       if (

@@ -257,7 +257,7 @@ function memoryOutcome(
 
 /** Dependencies required to run LXD commands. @public */
 export interface ScopedLxdDriverOptions {
-  /** Positive finite milliseconds per daemon operation wait or mutating CLI step; omitted means unbounded. */
+  /** Positive finite milliseconds per daemon step; guest commands are excluded. Omitted means unbounded. */
   readonly operationTimeoutMs?: number;
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
@@ -814,12 +814,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     if (!options.streamingExec || typeof sink !== 'function') {
       throw new TypeError('Streaming transport and sink are required');
     }
-    const streaming = options.streamingExec;
-    return operationTimeoutMs === undefined
-      ? streaming(scopeRequest(request), sink)
-      : withLxdDeadline(operationTimeoutMs, request.signal, (signal) =>
-          streaming(scopeRequest({ ...request, signal }), sink),
-        );
+    return options.streamingExec(scopeRequest(request), sink);
   }
   /** Both create capabilities share the stopped-create path regardless of receiver. */
   async function createStopped(
@@ -1221,6 +1216,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
               )
                 throw providerError('Post-write memory configuration differs', effective);
               memoryWritten = true;
+              result.memoryMax = {
+                status: 'configured-only',
+                reason: 'Live memory enforcement has not been observed',
+              };
             }
           }
         } catch (error) {
@@ -1245,9 +1244,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
             cpu.reject(error);
           }
         }
-        if (!result.memoryMax && memory.action === 'clear')
+        if (memoryWritten && memory.action === 'clear')
           result.memoryMax = memoryOutcome(undefined, undefined, undefined);
-        if (!result.memoryMax) {
+        if (memoryWritten && memory.action !== 'clear') {
           try {
             if (!remote) throw new Error('Remote unavailable');
             const state = await queryRemote(remote, instancePath(name, true));
@@ -1281,12 +1280,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
                 typeof hostMemory === 'object' && hostMemory !== null && 'total' in hostMemory
                   ? hostMemory.total
                   : undefined;
-              result.memoryMax = memoryOutcome(
-                value,
-                hostTotal,
-                memory.action === 'set' ? memory.value : undefined,
-                before,
-              );
+              result.memoryMax = memoryOutcome(value, hostTotal, memory.value, before);
             }
           } catch (error) {
             result.memoryMax = {
@@ -1746,7 +1740,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       } = {},
     ): Promise<ExecResult> {
       validateInstanceName(name);
-      return run(guestExecRequest(name, argv, settings));
+      return observeExecutor(() =>
+        options.exec(scopeRequest(guestExecRequest(name, argv, settings))),
+      );
     },
     /** Stream a guest command; noninteractive mode defaults to true and can be disabled per call. */
     async execStream(
@@ -1772,17 +1768,21 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     ): Promise<ExecResult> {
       validateInstanceName(name);
       if (argv.length === 0) throw new TypeError('Guest command is empty');
-      return run({
-        command: 'lxc',
-        args: [
-          'exec',
-          '--force-interactive',
-          ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
-          '--',
-          name,
-          ...argv,
-        ],
-      });
+      return observeExecutor(() =>
+        options.exec(
+          scopeRequest({
+            command: 'lxc',
+            args: [
+              'exec',
+              '--force-interactive',
+              ...(settings.cwd === undefined ? [] : ['--cwd', settings.cwd]),
+              '--',
+              name,
+              ...argv,
+            ],
+          }),
+        ),
+      );
     },
     /**
      * Launch after the caller permits it. Supply a unique user.* config token
@@ -2060,7 +2060,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
               return value;
             } catch (error) {
               if (context.expired)
-                throw markLibraryError(new LxdOperationDeadlineError(name, context.expiredPartial));
+                throw markLibraryError(
+                  new LxdOperationDeadlineError(name, 'not-applied', context.expiredPartial),
+                );
               throw error;
             }
           });
@@ -2069,7 +2071,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           return await fn(...args);
         } catch (error) {
           if (isLibraryError(error) && error instanceof LxdOperationDeadlineError)
-            throw markLibraryError(new LxdOperationDeadlineError(name));
+            throw markLibraryError(new LxdOperationDeadlineError(name, 'not-applied'));
           throw error;
         }
       },
@@ -2125,7 +2127,8 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           if (context.expired) throw context.expired;
           return result;
         } catch (error) {
-          if (context.expired) throw markLibraryError(new LxdOperationDeadlineError(name));
+          if (context.expired)
+            throw markLibraryError(new LxdOperationDeadlineError(name, 'not-applied'));
           throw error;
         }
       });
@@ -2145,9 +2148,6 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     'getConfiguredEnvironment',
     driver.getConfiguredEnvironment.bind(driver),
   );
-  driver.exec = boundedRead('exec', driver.exec.bind(driver));
-  driver.execStream = boundedRead('execStream', driver.execStream.bind(driver));
-  driver.execTerminal = boundedRead('execTerminal', driver.execTerminal.bind(driver));
   registerGuestUpdateDriver(driver, {
     canStream: typeof options.streamingExec === 'function',
     async open(name, signal) {
@@ -2178,7 +2178,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         apply: classify('scopedApply', (request) =>
           settingsOperations.apply(name, request, remote),
         ),
-        exec: (argv, settings) => run(guestExecRequest(target, argv, settings)),
+        exec: (argv, settings) =>
+          observeExecutor(() =>
+            options.exec(scopeRequest(guestExecRequest(target, argv, settings))),
+          ),
         execStream: (argv, settings, sink) =>
           streamGuest(guestExecRequest(target, argv, settings), sink),
       };

@@ -34,6 +34,11 @@ remains the daemon's own stop timeout. An absent image raises
 references such as `images:alpine` retain their named source through the CLI
 and fall outside this exact-image guarantee.
 
+Guest commands, including streaming and interactive execution, are not bounded
+by `operationTimeoutMs`. Buffered and streaming execution accept a caller-supplied
+abort signal; executor cancellation semantics determine when the client settles.
+Interactive execution has no signal option in this interface.
+
 ### Host tools
 
 Remote discovery uses `printenv`, `env`, `lxc`, `which`, `readlink -f`, `test`, and (for HTTPS) `cat`. Conditional HTTP uses `curl` 7.76.0 or later with `--fail-with-body`. Live CPU enforcement uses `sh`, `curl` with Unix-socket support, POSIX `awk`, util-linux `nsenter`, and host cgroup write access. Export uses `sh`, `mktemp`, `rm`, and `mv` supporting `-fT`. These tools run where the supplied `Exec` runs.

@@ -20,7 +20,7 @@ it('treats an expired observation after a confirmed refusal as not applied', asy
     async (boundary) => {
       await boundary.dispatch(() => Promise.resolve());
       boundary.refusal(new Error('refused'));
-      throw markLibraryError(new LxdOperationDeadlineError('fixture'));
+      throw markLibraryError(new LxdOperationDeadlineError('fixture', 'not-applied'));
     },
     (value): value is Error => value instanceof LxdOperationDeadlineError,
   ).catch((value: unknown) => value);

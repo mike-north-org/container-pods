@@ -9,6 +9,56 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it('retains verified memory configuration when its live observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let patched = false;
+  let readsAfterPatch = 0;
+  let afterStall = 0;
+  let stalled = false;
+  const exec: Exec = (request) => {
+    if (stalled) afterStall++;
+    if (request.command === 'curl' && request.args?.includes('PATCH')) patched = true;
+    if (
+      patched &&
+      request.args?.at(-1)?.includes('/instances/pod/state?') &&
+      ++readsAfterPatch === 1
+    ) {
+      request.signal?.addEventListener(
+        'abort',
+        () => {
+          stalled = true;
+        },
+        { once: true },
+      );
+      return new Promise(() => {});
+    }
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { partial: unknown }).partial).toMatchObject({
+      memoryMax: { status: 'configured-only' },
+    });
+    expect(afterStall).toBe(0);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('retains confirmed memory when a later CPU write expires', async () => {
   const fake = new FakeLxd('p');
   fake.allowLowLevel = true;

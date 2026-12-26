@@ -1,6 +1,11 @@
 /** Deadline observation ends independently of the executor's eventual settlement. */
 import { expect, it, vi } from 'vitest';
 import { withLxdDeadline } from '../../src/lxd/deadline.js';
+import { LxdOperationDeadlineError } from '../../src/lxd/deadline.js';
+
+it('requires and exposes the outcome supplied to the public error constructor', () => {
+  expect(new LxdOperationDeadlineError('observation', 'not-applied').outcome).toBe('not-applied');
+});
 
 it('does not invoke observation for an already aborted signal', async () => {
   const controller = new AbortController();

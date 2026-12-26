@@ -14,10 +14,11 @@ export const lxdDeadlineContext = new AsyncLocalStorage<{
 /** A bounded LXD call expired; no further daemon steps are dispatched by that call. @public */
 export class LxdOperationDeadlineError extends Error {
   /** Dispatch evidence: not-applied before any mutation, otherwise indeterminate. */
-  declare readonly outcome: 'not-applied' | 'indeterminate';
   /** Create an expiry for the named operation and its partial results. */
   constructor(
-    operation = 'operation',
+    operation: string,
+    /** Dispatch evidence for the expired call. */
+    readonly outcome: 'not-applied' | 'indeterminate',
     /** Preparation outcomes or settings established before expiry, when available. */
     readonly partial?: readonly PrepareOutcome[] | ApplyResult,
   ) {
@@ -54,7 +55,7 @@ export async function withLxdDeadline<T>(
     timer = setTimeout(() => {
       remaining -= BigInt(interval);
       if (remaining <= 0n) {
-        const error = markLibraryError(new LxdOperationDeadlineError());
+        const error = markLibraryError(new LxdOperationDeadlineError('operation', 'not-applied'));
         if (context && !context.expired) {
           context.expired = error;
           if (context.partial)
