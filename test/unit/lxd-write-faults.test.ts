@@ -50,7 +50,12 @@ it.each(Object.keys(lxdWrites))(
         );
         if (faulted && isWrite(faulted)) {
           expect(result.calls.slice(k).filter(isWrite), context).toEqual([]);
-          expect(result.error, context).toBeDefined();
+          // Once the memory change is confirmed, apply reports a lost CPU write in its result.
+          if (result.error === undefined)
+            expect(result.value, context).toMatchObject({
+              memoryMax: { status: 'enforced' },
+              cpuWeight: { status: 'failed' },
+            });
         }
         if (result.error === undefined) {
           // Only a lost observation can be tolerated, and never at the cost of the write.
