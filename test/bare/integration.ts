@@ -589,6 +589,62 @@ export function runBareIntegration(
       await driver.remove('work');
     });
 
+    it('does not let a foreign process holding a reused PID block removal', async () => {
+      await driver.create(image, 'work');
+      const statePath = join(root, 'work', 'state.json');
+      const saved = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+      const record = async (start: string) => {
+        saved.processes = [{ pid: 1, pgid: 1, start }];
+        await writeFile(statePath, JSON.stringify(saved));
+      };
+      const observed =
+        platform === 'linux'
+          ? (await readFile('/proc/1/stat', 'utf8')).replace(/^.*\) /s, '').split(' ')[19]
+          : (await exec({ command: '/bin/ps', args: ['-o', 'lstart=', '-p', '1'] })).stdout.trim();
+      if (!observed) throw new Error('Missing start time');
+      await record(observed);
+      // An uninspectable process with the recorded start may be the guest itself.
+      await expect(driver.remove('work')).rejects.toMatchObject({
+        name: 'BareDrainRefusedError',
+        outcome: 'not-applied',
+      });
+      await record('different incarnation');
+      expect((await driver.get('work'))?.drain?.status).toBe('drained');
+      await driver.remove('work');
+      expect(await driver.get('work')).toBeUndefined();
+    });
+
+    it.each(['invalid state', 'missing state', 'missing workspace', 'interrupted deletion'])(
+      'force removes a pod with %s',
+      async (damage) => {
+        await driver.create(image, 'work');
+        const id = (await driver.get('work'))?.instanceId;
+        if (!id) throw new Error('Missing identity');
+        const pod = join(root, 'work');
+        if (damage === 'invalid state') await writeFile(join(pod, 'state.json'), '{bad');
+        if (damage !== 'invalid state' && damage !== 'missing workspace')
+          await rm(join(pod, 'state.json'));
+        if (damage === 'missing workspace' || damage === 'interrupted deletion')
+          await rm(join(pod, 'workspace'), { recursive: true });
+        await expect(driver.remove('work')).rejects.toBeDefined();
+        // An unreadable identity cannot satisfy an identity expectation.
+        await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
+        await access(pod);
+        await driver.forceRemove('work');
+        expect(await readdir(root)).toEqual([]);
+      },
+    );
+
+    it('refuses to force remove a directory that never held a pod', async () => {
+      await mkdir(join(root, 'work'));
+      await writeFile(join(root, 'work', 'notes'), 'keep');
+      await expect(driver.forceRemove('work')).rejects.toBeDefined();
+      expect(await readFile(join(root, 'work', 'notes'), 'utf8')).toBe('keep');
+      await expect(driver.forceRemove('absent')).rejects.toMatchObject({
+        providerDiagnostic: expect.stringMatching(/does not exist/) as string,
+      });
+    });
+
     it('observes an independent process in the workspace', async () => {
       await driver.create(image, 'work');
       const child = spawn(
