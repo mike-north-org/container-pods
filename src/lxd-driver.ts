@@ -112,7 +112,11 @@ export class LxdForceRemovePartialError extends Error {
 
 /** Configuration and cancellation scoped to the initial instance creation. @public */
 export interface LxdCreateOptions {
-  /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
+  /**
+   * Nonempty values stored at creation. Keys start with `user.` followed by at
+   * least one character, without `=`, NUL or unpaired surrogates. Values must
+   * not contain NUL or unpaired surrogates.
+   */
   readonly config?: Readonly<Record<string, string>>;
   /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
   readonly signal?: AbortSignal;
@@ -1664,7 +1668,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       );
       if (outcome === 'conflict') throw structuredRefusal(markLibraryError(new LxdConflictError()));
     },
-    /** Set LXD configuration entries without interpreting their values. */
+    /** Set caller metadata in the `user.*` namespace. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       const pairs = Object.entries(entries);
@@ -2188,7 +2192,11 @@ export interface LxdDriver {
    * servers can miss such a change. A concurrent description-only edit can be lost.
    */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
-  /** Set `user.*` metadata entries. Use `apply` for supported resource settings. */
+  /**
+   * Set metadata whose keys start with `user.` followed by at least one character,
+   * without `=`, NUL or unpaired surrogates. Use `apply` for supported resource
+   * settings and `setEnvironment` for guest environment variables.
+   */
   setMetadata(name: string, entries: Readonly<Record<`user.${string}`, string>>): Promise<void>;
   /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
   exec(

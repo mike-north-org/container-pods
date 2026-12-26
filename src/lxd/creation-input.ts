@@ -1,9 +1,14 @@
 /** Validate LXD creation inputs before dispatch or asynchronous authorization. */
 import type { LxdCreateOptions } from '../lxd-driver.js';
 
-/** Identify configuration keys reserved for caller metadata. */
+/** Identify metadata keys: a nonempty user suffix without equals, NUL or unpaired surrogates. */
 export function isMetadataKey(key: string): boolean {
-  return key.startsWith('user.');
+  return (
+    key.startsWith('user.') &&
+    key.length > 5 &&
+    !/[=\0]/u.test(key) &&
+    !/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u.test(key)
+  );
 }
 
 /** Detach configuration before any asynchronous fence can change the input. */
@@ -23,14 +28,12 @@ export function captureCreationConfig(
       typeof descriptor.value !== 'string' ||
       descriptor.value === '' ||
       descriptor.value.includes('\0') ||
-      key.includes('\0') ||
       !isMetadataKey(key)
     )
       throw new TypeError('Invalid LXD config');
     // Unpaired surrogates cannot be represented as Unicode in YAML.
     const unpaired = /[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/u;
-    if (unpaired.test(descriptor.value) || unpaired.test(key))
-      throw new TypeError('Invalid LXD config');
+    if (unpaired.test(descriptor.value)) throw new TypeError('Invalid LXD config');
     config[key] = descriptor.value;
   }
   return config;
