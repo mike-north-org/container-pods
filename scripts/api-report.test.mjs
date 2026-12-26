@@ -10,6 +10,13 @@ import process from 'node:process';
 import ts from 'typescript';
 import { undocumentedMembers } from './public-docs.mjs';
 
+test('the LXD API report states the metadata key contract', () => {
+  const report = readFileSync('etc/index.api.md', 'utf8');
+  assert.match(report, /user\.\s+followed by at least one character/);
+  assert.match(report, /no equals sign, NUL or unpaired surrogates/);
+  assert.match(report, /apply.*setEnvironment/);
+});
+
 test('public nested members and constructors require summaries', () => {
   const fixture = ts.createSourceFile(
     'fixture.d.ts',
@@ -107,7 +114,11 @@ test('each published declaration entry has an API Extractor report configuration
     assert.equal(config.apiReport.enabled, true);
     assert.equal(config.apiReport.reportFileName, `${name}.api.md`);
     assert.ok(
-      pkg.scripts['check:api'].includes(`--config api-extractor.${name}.json`),
+      pkg.scripts['check:api'].includes(
+        name === 'index'
+          ? 'node scripts/lxd-api-report.mjs'
+          : `--config api-extractor.${name}.json`,
+      ),
       `check:api must invoke the ${name} report`,
     );
   }

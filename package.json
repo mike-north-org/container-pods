@@ -58,7 +58,7 @@
     "clean": "rm -rf dist",
     "typecheck": "npm run build && tsc -p tsconfig.json --noEmit && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes true && tsc -p test/consumer/tsconfig.json --exactOptionalPropertyTypes false",
     "check:docs": "node --experimental-strip-types tools/docs-samples.ts",
-    "check:api": "npm run build && node --test scripts/api-report.test.mjs && api-extractor run --config api-extractor.index.json && api-extractor run --config api-extractor.conformance.json && api-extractor run --config api-extractor.readers.json && api-extractor run --config api-extractor.process.json",
+    "check:api": "npm run build && node --test scripts/api-report.test.mjs && node scripts/lxd-api-report.mjs && api-extractor run --config api-extractor.conformance.json && api-extractor run --config api-extractor.readers.json && api-extractor run --config api-extractor.process.json",
     "lint": "eslint .",
     "format": "prettier --write .",
     "format:check": "prettier --check .",

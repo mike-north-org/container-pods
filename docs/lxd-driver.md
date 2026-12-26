@@ -390,3 +390,9 @@ They give up library ETag protection and read-back enforcement checks.
 # Mutation failures
 
 See [failure outcomes](failure-outcomes.md) for dispatch classifications and recovery observations.
+
+# Metadata
+
+Creation configuration and `setMetadata` accept keys starting with `user.` followed
+by at least one character, with no `=`, NUL or unpaired surrogates. Use `apply`
+for supported resource settings and `setEnvironment` for guest environment variables.
