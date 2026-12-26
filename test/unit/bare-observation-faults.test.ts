@@ -196,6 +196,41 @@ it('keeps the executor rejection behind an indeterminate guest admission', async
   });
 });
 
+it('ignores executor metadata named cause when interpreting admission', async () => {
+  const driver = driverWith((call) => {
+    const input = Buffer.from(call.stdin ?? '');
+    const frame = JSON.parse(input.subarray(4, 4 + input.readUInt32BE()).toString()) as {
+      nonce: string;
+    };
+    const stderr = `\ncontainer-pods-admission:${frame.nonce} exec\t0\n`;
+    return Promise.resolve({
+      ...ok('guest'),
+      cause: 'metadata',
+      stdoutBytes: Buffer.from('guest'),
+      stderrBytes: Buffer.from(stderr),
+      stderr,
+    });
+  });
+  await expect(driver.exec('work', ['/bin/true'])).resolves.toMatchObject({
+    stdout: 'guest',
+    exitCode: 0,
+  });
+  const noBytes = driverWith(() => Promise.resolve({ ...ok('guest'), cause: 'metadata' }));
+  await expect(noBytes.exec('work', ['/bin/true'])).rejects.toMatchObject({
+    name: 'BareExecutorError',
+  });
+});
+
+it('uses the supervisor record after a refusal-shaped guest record', async () => {
+  await expect(
+    admission(
+      (nonce) =>
+        `\ncontainer-pods-admission:${nonce} missing\t\n` +
+        `\ncontainer-pods-admission:${nonce} exec\t0\n`,
+    ),
+  ).resolves.toMatchObject({ exitCode: 0, stdout: 'guest output' });
+});
+
 const facts = {
   version: '3.12.1',
   supported: true,

@@ -1350,6 +1350,56 @@ export function runBareIntegration(
       });
     });
 
+    it('refuses exec when the pod directory is empty', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      await rm(join(root, 'work', 'workspace'), { recursive: true });
+      await expect(driver.exec('work', ['/usr/bin/true'])).rejects.toMatchObject({
+        name: 'TypeError',
+        message: 'Invalid bare state',
+        outcome: 'failed',
+      });
+    });
+
+    it('does not treat a differently cased slot as the requested pod', async (context) => {
+      await driver.create(image, 'work');
+      try {
+        await lstat(join(root, 'WORK'));
+      } catch {
+        context.skip();
+      }
+      await expect(driver.exec('WORK', ['/usr/bin/true'])).rejects.toThrow(
+        'Bare pod does not exist: WORK',
+      );
+    });
+
+    it('does not diagnose a replaced slot as missing state', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      const pair = interleave(
+        'admit',
+        "        data = json.loads(read_private(os.path.join(place, 'state.json')))",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await rm(join(root, 'work'), { recursive: true });
+      await mkdir(join(root, 'work'));
+      await pair.proceed();
+      await expect(pending).rejects.toMatchObject({ name: 'BareAdmissionError' });
+    });
+
+    it('reports the observed absence when a slot is published afterward', async () => {
+      const pair = interleave(
+        'admit',
+        "        raise MissingSlot('Bare pod does not exist: ' + name)",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await mkdir(join(root, 'work'));
+      await pair.proceed();
+      await expect(pending).rejects.toThrow('Bare pod does not exist: work');
+    });
+
     it('keeps the node lock while removal runs after the caller loses its reply', async () => {
       await driver.create(image, 'work');
       const entered = join(directory, 'entered');

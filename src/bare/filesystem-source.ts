@@ -65,13 +65,35 @@ def write_exclusive(path, data):
         os.unlink(path)
         raise
 
-def read_state(place, workspace=None):
+class MissingSlot(FileNotFoundError):
+    """The exact slot name was absent from the root."""
+
+class MissingState(FileNotFoundError):
+    """The observed slot directory has no state file."""
+
+def read_state(place, workspace=None, admission=False):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
-        raise FileNotFoundError('Bare pod does not exist: ' + name)
+        raise MissingSlot('Bare pod does not exist: ' + name)
     directory(place)
+    if not admission:
+        directory(os.path.join(place, 'workspace') if workspace is None else workspace)
+        state_text = read_private(os.path.join(place, 'state.json'))
+        data = json.loads(state_text)
+        return validate_state(data)
+    observed = os.lstat(place)
+    try:
+        data = json.loads(read_private(os.path.join(place, 'state.json')))
+    except FileNotFoundError as error:
+        current = os.lstat(place)
+        if (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino):
+            raise ValueError('Bare pod changed during observation') from error
+        raise MissingState('Invalid bare state') from error
     directory(os.path.join(place, 'workspace') if workspace is None else workspace)
-    data = json.loads(read_private(os.path.join(place, 'state.json')))
+    return validate_state(data)
+
+def validate_state(data):
+    """Require the complete saved state contract before returning it."""
     if (not isinstance(data, dict)
         or set(data) - {'status', 'metadata', 'nice', 'background', 'instanceId', 'creationInstanceId', 'processes'}
         or ('processes' in data and (not isinstance(data['processes'], list) or any(

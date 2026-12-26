@@ -110,13 +110,11 @@ def admit(env):
     try:
         clean_stage()
         try:
-            state = read_state(pod)
-        except FileNotFoundError:
-            # A pod folder without readable state is damaged, not absent.
-            if entry(pod) is not None:
-                return 'invalid-state', None
-            # Nothing was forked: the absence is a definite refusal.
+            state = read_state(pod, admission=True)
+        except MissingSlot:
             return 'missing', None
+        except MissingState:
+            return 'invalid-state', None
         if state['status'] != 'running':
             return 'stopped', None
         os.chdir(os.path.join(pod, 'workspace'))
@@ -221,27 +219,30 @@ export async function runPrioritized(
   const result = await classifyInvocation(
     'bare.exec.refusal',
     async (boundary) => {
-      const result = await boundary.dispatch(() =>
-        node(admission, 'admit', name, argv, input).catch((cause: unknown) => ({ cause })),
+      const observation = await boundary.dispatch(() =>
+        node(admission, 'admit', name, argv, input).then(
+          (result) => ({ kind: 'result' as const, result }),
+          (cause: unknown) => ({ kind: 'rejection' as const, cause }),
+        ),
       );
-      if ('cause' in result) return result;
-      if (
-        result.stderrBytes &&
-        readTrailer(result, result.stderrBytes, nonce)?.receipt === 'invalid-state'
-      )
+      if (observation.kind === 'rejection') return observation;
+      const result = observation.result;
+      if (!result.stdoutBytes || !result.stderrBytes) return observation;
+      if (readTrailer(result, result.stderrBytes, nonce)?.receipt === 'invalid-state')
         throw structuredRefusal(markLibraryError(new TypeError('Invalid bare state')));
-      return result;
+      return observation;
     },
     (error): error is Error => error instanceof TypeError,
   );
-  if ('cause' in result) {
+  if (result.kind === 'rejection') {
     if (result.cause instanceof BareLockError)
       throw new BareAdmissionError(name, { cause: result.cause });
     throw result.cause;
   }
-  if (!result.stdoutBytes || !result.stderrBytes) throw new BareExecutorError(result);
-  const trailer = readTrailer(result, result.stderrBytes, nonce);
-  if (!trailer) throw new BareAdmissionError(name, result);
+  const execution = result.result;
+  if (!execution.stdoutBytes || !execution.stderrBytes) throw new BareExecutorError(execution);
+  const trailer = readTrailer(execution, execution.stderrBytes, nonce);
+  if (!trailer) throw new BareAdmissionError(name, execution);
   const { receipt, termination, output } = trailer;
   const controlError = bareControlError(root, name, receipt);
   if (controlError) {
@@ -257,7 +258,7 @@ export async function runPrioritized(
     if (exitCode >= 0 && exitCode <= 255) return { ...output, exitCode, signal: null };
     if (
       termination.startsWith('SIG') &&
-      (result.stdoutBytes.length > 0 || output.stderrBytes.length > 0)
+      (execution.stdoutBytes.length > 0 || output.stderrBytes.length > 0)
     ) {
       return { ...output, exitCode: null, signal: termination as NodeJS.Signals };
     }
@@ -269,15 +270,29 @@ export async function runPrioritized(
 function readTrailer(result: ExecResult, bytes: Uint8Array, nonce: string) {
   const stderr = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const prefix = trailerPrefix + nonce + ' ';
-  const start = stderr.indexOf(prefix);
-  if (start < 0) return;
-  const body = start + prefix.length;
-  const end = stderr.indexOf('\n', body);
-  if (end < 0) return;
-  const match = /^([a-zA-Z -]+)\t(\d{1,3}|SIG[A-Z0-9]+)?$/.exec(
-    stderr.subarray(body, end).toString(),
-  );
-  const receipt = match?.[1];
+  const records: { start: number; end: number; match: RegExpExecArray }[] = [];
+  let position = 0;
+  for (;;) {
+    const start = stderr.indexOf(prefix, position);
+    if (start < 0) break;
+    const body = start + prefix.length;
+    const end = stderr.indexOf('\n', body);
+    if (end < 0) break;
+    const match = /^([a-zA-Z -]+)\t(\d{1,3}|SIG[A-Z0-9]+)?$/.exec(
+      stderr.subarray(body, end).toString(),
+    );
+    if (match) records.push({ start, end, match });
+    position = end + 1;
+  }
+  const selected =
+    records.find(
+      (record) =>
+        record.match[2] !== undefined ||
+        ['exec', 'exec failed', 'indeterminate'].includes(record.match[1] ?? ''),
+    ) ?? (records.length === 1 ? records[0] : undefined);
+  if (!selected) return;
+  const { start, end, match } = selected;
+  const receipt = match[1];
   if (!receipt) return;
   const termination = match[2] ?? '';
   const stderrBytes = Buffer.concat([stderr.subarray(0, start), stderr.subarray(end + 1)]);
