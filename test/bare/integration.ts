@@ -12,6 +12,7 @@ import {
   readFile,
   readdir,
   readlink,
+  rename,
   rm,
   symlink,
   utimes,
@@ -592,6 +593,35 @@ export function runBareIntegration(
       await driver.remove('work');
     });
 
+    it.skipIf(platform !== 'darwin')(
+      'still attributes a live recorded process after the time zone changes',
+      async () => {
+        await driver.create(image, 'work');
+        const fixed = { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' };
+        const start = (
+          await exec({
+            command: '/bin/ps',
+            args: ['-o', 'lstart=', '-p', String(process.pid)],
+            env: fixed,
+          })
+        ).stdout.trim();
+        if (!start) throw new Error('Missing start time');
+        const statePath = join(root, 'work', 'state.json');
+        const state = JSON.parse(await readFile(statePath, 'utf8')) as Record<string, unknown>;
+        state.processes = [{ pid: process.pid, pgid: process.pid, start }];
+        await writeFile(statePath, JSON.stringify(state));
+        // Every helper call now runs as if the host had moved to another zone.
+        const moved = create({
+          python,
+          root,
+          startFence: () => true,
+          exec: (request) => exec({ ...request, env: { ...request.env, TZ: 'Asia/Tokyo' } }),
+        });
+        expect((await moved.get('work'))?.drain).toMatchObject({ status: 'not-drained' });
+        await driver.forceRemove('work');
+      },
+    );
+
     it('does not let a foreign process holding a reused PID block removal', async () => {
       await driver.create(image, 'work');
       const statePath = join(root, 'work', 'state.json');
@@ -603,7 +633,13 @@ export function runBareIntegration(
       const observed =
         platform === 'linux'
           ? (await readFile('/proc/1/stat', 'utf8')).replace(/^.*\) /s, '').split(' ')[19]
-          : (await exec({ command: '/bin/ps', args: ['-o', 'lstart=', '-p', '1'] })).stdout.trim();
+          : (
+              await exec({
+                command: '/bin/ps',
+                args: ['-o', 'lstart=', '-p', '1'],
+                env: { PATH: '/usr/bin:/bin', LC_ALL: 'C', TZ: 'UTC' },
+              })
+            ).stdout.trim();
       if (!observed) throw new Error('Missing start time');
       await record(observed);
       // An uninspectable process with the recorded start may be the guest itself.
@@ -883,8 +919,8 @@ export function runBareIntegration(
             request.args?.[5] === 'creation-read'
               ? injectBareSource(
                   request,
-                  '    directory(place)',
-                  `    if operation == 'creation-read':\n        write_exclusive(${JSON.stringify(ready)}, b'')\n        while entry(${JSON.stringify(proceed)}) is None:\n            time.sleep(.01)\n    directory(place)`,
+                  '\n        directory(place)\n        directory(os.path.join(place,',
+                  `\n        if operation == 'creation-read':\n            write_exclusive(${JSON.stringify(ready)}, b'')\n            while entry(${JSON.stringify(proceed)}) is None:\n                time.sleep(.01)\n        directory(place)\n        directory(os.path.join(place,`,
                 )
               : request,
           ),
@@ -1294,6 +1330,116 @@ export function runBareIntegration(
       await expect(fenced.restart('work')).rejects.toMatchObject({ name: 'StartRefusedError' });
       await expect(driver.exec('work', ['/usr/bin/touch', 'late'])).rejects.toThrow(/not running/);
       expect(await readdir(join(root, 'work', 'workspace'))).toEqual([]);
+    });
+
+    it('refuses exec for a pod that does not exist without calling it ambiguous', async () => {
+      const failure: unknown = await driver
+        .exec('absent', ['/usr/bin/true'])
+        .catch((error: unknown) => error);
+      expect(failure).toBeInstanceOf(Error);
+      expect(failure).not.toMatchObject({ name: 'BareAdmissionError' });
+      expect((failure as Error).message).toBe('Bare pod does not exist: absent');
+    });
+
+    it('refuses exec when the pod state is missing', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      await expect(driver.exec('work', ['/usr/bin/true'])).rejects.toMatchObject({
+        name: 'TypeError',
+        message: 'Invalid bare state',
+        outcome: 'failed',
+      });
+    });
+
+    it('refuses exec when the pod directory is empty', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      await rm(join(root, 'work', 'workspace'), { recursive: true });
+      await expect(driver.exec('work', ['/usr/bin/true'])).rejects.toMatchObject({
+        name: 'TypeError',
+        message: 'Invalid bare state',
+        outcome: 'failed',
+      });
+    });
+
+    it('does not treat a differently cased slot as the requested pod', async (context) => {
+      await driver.create(image, 'work');
+      try {
+        await lstat(join(root, 'WORK'));
+      } catch {
+        context.skip();
+      }
+      await expect(driver.exec('WORK', ['/usr/bin/true'])).rejects.toThrow(
+        'Bare pod does not exist: WORK',
+      );
+    });
+
+    it('does not diagnose a replaced slot as missing state', async () => {
+      await driver.create(image, 'work');
+      await rm(join(root, 'work', 'state.json'));
+      const pair = interleave(
+        'admit',
+        "            data = json.loads(read_private('state.json', dir_fd=fd))",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await rm(join(root, 'work'), { recursive: true });
+      await mkdir(join(root, 'work'));
+      await pair.proceed();
+      await expect(pending).rejects.toMatchObject({ name: 'BareAdmissionError' });
+    });
+
+    it('reads state from the observed directory when its name moves away', async () => {
+      await driver.launch(image, 'work');
+      const pair = interleave(
+        'admit',
+        "            data = json.loads(read_private('state.json', dir_fd=fd))",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await rename(join(root, 'work'), join(root, 'held'));
+      await pair.proceed();
+      await expect(pending).rejects.not.toMatchObject({ message: 'Invalid bare state' });
+      await rename(join(root, 'held'), join(root, 'work'));
+    });
+
+    it('reads the held directory when the slot moves away and is restored during lookup', async () => {
+      await driver.launch(image, 'work');
+      const statement = "            data = json.loads(read_private('state.json', dir_fd=fd))";
+      const moved = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          if (request.args?.[5] !== 'admit') return exec(request);
+          return exec(
+            injectBareSource(
+              request,
+              statement,
+              [
+                "            os.rename(place, place + '-held')",
+                '            try:',
+                "                data = json.loads(read_private('state.json', dir_fd=fd))",
+                '            finally:',
+                "                os.rename(place + '-held', place)",
+              ].join('\n'),
+            ),
+          );
+        },
+      });
+      await expect(moved.exec('work', ['/usr/bin/true'])).resolves.toMatchObject({ exitCode: 0 });
+    });
+
+    it('reports the observed absence when a slot is published afterward', async () => {
+      const pair = interleave(
+        'admit',
+        "        raise MissingSlot('Bare pod does not exist: ' + name)",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await mkdir(join(root, 'work'));
+      await pair.proceed();
+      await expect(pending).rejects.toThrow('Bare pod does not exist: work');
     });
 
     it('keeps the node lock while removal runs after the caller loses its reply', async () => {
