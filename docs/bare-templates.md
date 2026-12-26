@@ -9,8 +9,12 @@ from: the caller supplies the starting `folder` at launch, so a template cannot
 choose which host directory is copied. `image` is refused, because in every
 other tool it names a container image.
 
-```json
-{
+```ts
+import { launchBareTemplate, parseBareTemplate, type BareDriver } from 'container-pods';
+
+declare const driver: BareDriver;
+
+const template = `{
   "name": "web app",
   "remoteEnv": { "NODE_ENV": "development" },
   "userEnvProbe": "loginShell",
@@ -20,16 +24,9 @@ other tool it names a container image.
   "customizations": {
     "container-pods": { "settings": { "nice": { "action": "set", "value": 10 } } }
   }
-}
-```
+}`;
 
-```ts
-import { launchBareTemplate, parseBareTemplate, type BareDriver } from 'container-pods';
-
-declare const driver: BareDriver;
-declare const json: string;
-
-const parsed = parseBareTemplate(json);
+const parsed = parseBareTemplate(template);
 if (!parsed.ok) throw new Error(parsed.error);
 const { steps } = await launchBareTemplate(driver, parsed.value, 'web', {
   folder: '/srv/checkouts/web',
@@ -41,7 +38,7 @@ const { steps } = await launchBareTemplate(driver, parsed.value, 'web', {
 
 A bare pod has no isolation. Lifecycle commands run on the node as the account
 behind the driver's executor and can read or change anything that account can,
-including its credentials. If the template comes from a repository, launching it
+including its credentials, startup files and other pods. If the template comes from a repository, launching it
 runs that repository's code on the host. A plan with commands is refused before
 the node is contacted unless the caller passes `allowHostCommands: true`. The
 library does not judge whether a template is trustworthy.
@@ -52,7 +49,9 @@ pod has started and before any template command or shell startup file runs.
 
 ## Launch order
 
-1. Create a stopped pod from `folder`, then apply settings.
+1. Create a stopped pod from `folder`, then apply settings. The whole folder is
+   copied, including hidden files. Symlinks stay links, so a command that writes
+   through a link pointing outside the folder changes the original file.
 2. Start through the driver's fence.
 3. If there are commands or a `remoteUser`, look up the account. If there are
    commands, probe its shell unless the mode is `none`.
@@ -60,16 +59,19 @@ pod has started and before any template command or shell startup file runs.
 
 A command string runs through `/bin/sh -c` and an array runs directly. Named
 commands within a stage run in parallel. A failed command stops later stages.
-Exit status 130 or `SIGINT` is recorded and later stages continue. All stages
+Exit status 130 or an observed `SIGINT` is recorded and later stages continue. A
+command killed by any signal before it writes output is recorded as failed,
+because the driver cannot tell whether it started. All stages
 run once, during launch; ordinary starts do not repeat `postStartCommand`.
 
-The environment starts with `HOME`, `USER`, `LOGNAME`, `SHELL` and a system
-`PATH`. The shell probe is applied over it, then `remoteEnv`. These variables
+The environment starts with `HOME`, `USER`, `LOGNAME`, `SHELL`, a system `PATH`
+and an empty `LC_ALL`, so the account's locale can apply. The shell probe is applied over it, then `remoteEnv`. These variables
 are not stored: later `driver.exec` calls receive only the environment passed to
 them. The probe runs the account's real startup files. If the template omits
 `userEnvProbe`, the caller must supply `probeWhenOmitted`. Probes support `sh`,
 `bash`, `dash`, `ash`, `ksh` and `zsh`, and need an `env` that accepts `-0`.
-Linux account lookup uses `/usr/bin/getent`.
+Linux account lookup uses `/usr/bin/getent`. The account needs a passwd entry,
+even when the probe mode is `none`.
 
 Commands have no terminal. The library sets no time limit; the driver's executor
 controls command lifetime. The caller serializes lifecycle changes. A failure
@@ -81,12 +83,12 @@ command output, which can include secrets.
 
 | Key                                                                                                  | Result              | Meaning on a bare host                                                                                            |
 | ---------------------------------------------------------------------------------------------------- | ------------------- | ----------------------------------------------------------------------------------------------------------------- |
-| The five `onCreate` to `postAttach` commands                                                         | Honoured            | Run on the host as described above.                                                                               |
+| The five `onCreate` to `postAttach` commands                                                         | Honoured            | Run once, at launch, as described above.                                                                          |
 | `remoteEnv`                                                                                          | Honoured            | Applies to lifecycle commands. Values must be nonempty strings.                                                   |
 | `userEnvProbe`                                                                                       | Honoured            | Selects the shell startup files to run.                                                                           |
 | `remoteUser`                                                                                         | Honoured as a check | Must be the host account.                                                                                         |
 | `forwardPorts`                                                                                       | Honoured            | Pod and node share loopback, so nothing is configured. Ports are not reserved, and pods using the same one clash. |
-| `customizations.container-pods.settings`                                                             | Honoured            | `nice`, and `darwinBackground` on macOS. Others are refused before creation.                                      |
+| `customizations.container-pods.settings`                                                             | Honoured            | `nice`, and `darwinBackground` on macOS. Setting or clearing any other is refused before creation.                |
 | `updateRemoteUserUID`                                                                                | Ignored             | There is no second user to align.                                                                                 |
 | `name`, `$schema`, `shutdownAction`, `portsAttributes`, `otherPortsAttributes`, `waitFor`, `secrets` | Ignored             | No launch effect. Reported in `ignoredKeys`.                                                                      |
 | Other tools' `customizations`                                                                        | Ignored             | Reported by qualified name.                                                                                       |

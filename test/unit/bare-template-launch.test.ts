@@ -80,7 +80,7 @@ it('creates from the caller folder, applies settings, starts, then runs stages i
     'apply',
     'start',
     './first a b',
-    '/bin/sh -c last',
+    '/bin/sh -c -- last',
   ]);
   expect(result.steps.map((step) => ('status' in step ? step.status : step.kind))).toEqual([
     'ok',
@@ -154,7 +154,7 @@ it.each(['create', 'apply', 'start'] as const)('stops after a failed %s', async 
 it.each(['dev', '501'])('accepts the host account declared as %s', async (remoteUser) => {
   const { driver, calls } = fixture();
   await launchBareTemplate(driver, plan({ remoteUser, onCreateCommand: 'go' }), 'work', options);
-  expect(calls.at(-1)).toBe('/bin/sh -c go');
+  expect(calls.at(-1)).toBe('/bin/sh -c -- go');
 });
 
 it('runs nothing when the template requires another user', async () => {
@@ -179,7 +179,10 @@ it.each([
       const marker = /printf %s ([0-9a-f-]+);/.exec(argv[2] ?? '')?.[1];
       return Promise.resolve(
         marker
-          ? { ...ok, stdout: `welcome\n${marker}PATH=/probed\0A=probe\0B=probe\0${marker}` }
+          ? {
+              ...ok,
+              stdout: `welcome\n${marker}PATH=/probed\0A=probe\0B=probe\0_=/usr/bin/env\0SHLVL=1\0OLDPWD=/\0${marker}`,
+            }
           : ok,
       );
     },
@@ -199,6 +202,7 @@ it.each([
     USER: 'dev',
     LOGNAME: 'dev',
     SHELL: '/bin/bash',
+    LC_ALL: '',
   });
 });
 
@@ -212,14 +216,14 @@ it('runs no commands after a failed probe or for an unrecognized shell', async (
       ...options,
       probeWhenOmitted: 'loginShell',
     });
-    expect(calls).not.toContain('/bin/sh -c go');
+    expect(calls).not.toContain('/bin/sh -c -- go');
     expect(result.steps.at(-1)).toMatchObject({ kind: 'user', status: 'failed' });
   }
 });
 
 it('finishes parallel siblings, then stops before the next stage on failure', async () => {
   const { driver, calls } = fixture({
-    command: (argv) => Promise.resolve({ ...ok, exitCode: argv[2] === 'bad' ? 3 : 0 }),
+    command: (argv) => Promise.resolve({ ...ok, exitCode: argv[3] === 'bad' ? 3 : 0 }),
   });
   const result = await launchBareTemplate(
     driver,
@@ -227,7 +231,7 @@ it('finishes parallel siblings, then stops before the next stage on failure', as
     'work',
     options,
   );
-  expect(calls).not.toContain('/bin/sh -c never');
+  expect(calls).not.toContain('/bin/sh -c -- never');
   expect(result.steps.slice(-2)).toMatchObject([
     { member: 'x', exitCode: 3 },
     { member: 'y', exitCode: 0 },
@@ -236,13 +240,13 @@ it('finishes parallel siblings, then stops before the next stage on failure', as
 
 it('continues after an interruption but not after an uncertain command', async () => {
   const interrupted = fixture({
-    command: (argv) => Promise.resolve({ ...ok, exitCode: argv[2] === 'one' ? 130 : 0 }),
+    command: (argv) => Promise.resolve({ ...ok, exitCode: argv[3] === 'one' ? 130 : 0 }),
   });
   const uncertain = fixture({ command: () => Promise.reject(new Error('reply lost')) });
   const template = plan({ onCreateCommand: 'one', postCreateCommand: 'two' });
   await launchBareTemplate(interrupted.driver, template, 'work', options);
   const result = await launchBareTemplate(uncertain.driver, template, 'work', options);
-  expect(interrupted.calls.at(-1)).toBe('/bin/sh -c two');
-  expect(uncertain.calls.at(-1)).toBe('/bin/sh -c one');
+  expect(interrupted.calls.at(-1)).toBe('/bin/sh -c -- two');
+  expect(uncertain.calls.at(-1)).toBe('/bin/sh -c -- one');
   expect(result.steps.at(-1)).toMatchObject({ kind: 'hook', error: 'Host command failed' });
 });

@@ -123,14 +123,19 @@ async function probe(
   const script = `printf %s ${marker}; /usr/bin/env -0; printf %s ${marker}`;
   const result = await driver.exec(name, [account.shell, probeFlags[mode], script], { env });
   if (result.exitCode !== 0) throw providerError('Shell probe failed', result.stderr);
-  return parseProbeOutput(result.stdout, marker);
+  const probed = parseProbeOutput(result.stdout, marker);
+  // These describe the probe's own shell process, not the account's environment.
+  for (const key of ['_', 'SHLVL', 'OLDPWD']) Reflect.deleteProperty(probed, key);
+  return probed;
 }
 
 /**
  * Create a stopped pod from the caller's folder, apply settings, start through
  * the driver's fence and run lifecycle stages in the pod's workspace. Named
  * commands within a stage run in parallel. A failure stops later stages, while
- * an interruption is recorded and allows them to continue.
+ * an observed interruption is recorded and allows them to continue. The driver
+ * cannot attribute a signal that ends a command before it writes output, so
+ * that command is a failure.
  *
  * Commands run on the host as the account behind the driver's executor, with
  * its full access and no isolation. `allowHostCommands` records the caller's
@@ -157,7 +162,7 @@ export async function launchBareTemplate(
   // Untyped callers must not authorize host execution with a merely truthy value.
   if (hasHooks && (allowHostCommands as unknown) !== true)
     throw new TypeError('Template commands run on the host and require allowHostCommands');
-  if (hasHooks && mode !== 'none' && (mode === undefined || !Object.hasOwn(probeFlags, mode)))
+  if (hasHooks && mode !== 'none' && (typeof mode !== 'string' || !Object.hasOwn(probeFlags, mode)))
     throw new TypeError('Template omits userEnvProbe; supply a valid probeWhenOmitted');
   if (plan.settings) requireSupportedSettings(driver, plan.settings);
 
@@ -232,6 +237,8 @@ export async function launchBareTemplate(
       USER: account.name,
       LOGNAME: account.name,
       SHELL: account.shell,
+      // Empty means unset to locale lookup, so a driver default cannot force the C locale.
+      LC_ALL: '',
     };
     env = {
       ...base,
@@ -255,7 +262,7 @@ export async function launchBareTemplate(
           hook,
           ...(member === undefined ? {} : { member }),
         } as const;
-        const command = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
+        const command = typeof item === 'string' ? ['/bin/sh', '-c', '--', item] : item;
         try {
           const { exitCode, signal, stdout, stderr }: ExecResult = await driver.exec(
             name,
