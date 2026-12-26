@@ -57,8 +57,13 @@ it('reports a pending resume as indeterminate when observation expires', async (
         stderr: '',
       });
     };
+    const fixture = lxdHttpFixture(exec, 'p', true);
+    const transport: ExecRequest[] = [];
     const driver = createLxdDriver({
-      exec: lxdHttpFixture(exec, 'p', true),
+      exec: (request) => {
+        transport.push(request);
+        return fixture(request);
+      },
       project: 'p',
       canStart: () => true,
       operationTimeoutMs: 100,
@@ -70,6 +75,8 @@ it('reports a pending resume as indeterminate when observation expires', async (
     await vi.advanceTimersByTimeAsync(1000);
     await result;
     expect(requests.filter((request) => request.args?.includes('PUT'))).toHaveLength(1);
+    expect(transport.filter((request) => request.args?.includes('PUT'))).toHaveLength(1);
+    expect(transport.some((request) => request.args?.includes('DELETE'))).toBe(false);
   } finally {
     vi.useRealTimers();
   }

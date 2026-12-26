@@ -11,6 +11,43 @@ import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 import { classifyInvocation } from '../../src/invocation-boundary.js';
 
+it.each([true, false])(
+  'uses the first observation limit (caller first: %s)',
+  async (callerFirst) => {
+    vi.useFakeTimers();
+    try {
+      const controller = new AbortController();
+      const reason = new Error('caller stopped observation');
+      const result = waitLxdOperation(
+        () =>
+          Promise.resolve({
+            exitCode: 0,
+            signal: null,
+            stderr: '',
+            stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+          }),
+        { baseUrl: 'http://lxd', curlArgs: [] },
+        'p',
+        '{"type":"async","operation":"/1.0/operations/abc"}',
+        controller.signal,
+        100,
+      );
+      const caught = result.catch((error: unknown) => error);
+      if (callerFirst) {
+        await vi.advanceTimersByTimeAsync(50);
+        controller.abort(reason);
+        expect(await caught).toBe(reason);
+      } else {
+        await vi.advanceTimersByTimeAsync(100);
+        expect(await caught).toMatchObject({ message: 'LXD operation observation timed out' });
+        controller.abort(reason);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it('accepts a successful observation immediately before the deadline', async () => {
   vi.useFakeTimers();
   try {
