@@ -9,6 +9,55 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it.each(['settings', 'pinIPv4'] as const)(
+  'reports a pending %s write as indeterminate at its deadline',
+  async (operation) => {
+    const fake = new FakeLxd('p');
+    let writes = 0;
+    const exec: Exec = (request) => {
+      if (request.command === 'curl' && request.args?.includes('PATCH')) {
+        writes++;
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"async","operation":"/1.0/operations/fixture"}',
+        });
+      }
+      if (request.args?.at(-1)?.includes('/operations/fixture/wait?'))
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+        });
+      return fake.exec(request);
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    await driver.create('image', 'pod');
+    const parsed = parseApplyRequest({ memoryMax: { action: 'set', value: 268435456 } });
+    if (!parsed.ok) throw new Error(parsed.error);
+    vi.useFakeTimers();
+    try {
+      const call =
+        operation === 'settings'
+          ? driver.apply('pod', parsed.value)
+          : driver.pinIPv4('pod', { device: 'eth0', address: '203.0.113.7' });
+      const result = expect(call).rejects.toMatchObject({ outcome: 'indeterminate' });
+      await vi.advanceTimersByTimeAsync(1000);
+      await result;
+      expect(writes).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  },
+);
+
 it.each([412, 500])(
   'treats unstructured HTTP %i at a settings write as indeterminate',
   async (status) => {

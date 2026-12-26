@@ -2,7 +2,7 @@
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
 import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
-import { markLibraryError } from './error-ownership.js';
+import { isLibraryError, markLibraryError } from './error-ownership.js';
 import {
   dispatchMutation,
   finalizeMutationFailure,
@@ -60,6 +60,7 @@ import { resolveLxdRemote, type LxdRemote } from './lxd/remote.js';
 import {
   LxdCompletedOperationError,
   LxdRequestTimeoutError,
+  LxdOperationDeadlineError,
   LxdWaitError,
   lxdRefusal,
   requestLxd,
@@ -256,6 +257,8 @@ function memoryOutcome(
 
 /** Dependencies required to run LXD commands. @public */
 export interface ScopedLxdDriverOptions {
+  /** Maximum time in milliseconds to observe a dispatched daemon operation; omitted means unbounded. */
+  readonly operationTimeoutMs?: number;
   /** Runs commands on the node containing the instances. */
   readonly exec: Exec;
   /**
@@ -324,6 +327,9 @@ export type LxdDriverOptions = ScopedLxdDriverOptions | AmbientLxdDriverOptions;
  * @public
  */
 export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
+  const timeout = (options as ScopedLxdDriverOptions).operationTimeoutMs;
+  if (timeout !== undefined && (!Number.isFinite(timeout) || timeout <= 0))
+    throw new TypeError('Invalid LXD operation timeout');
   if (options.connection?.kind === 'ambient-cli') {
     if (
       options.project !== undefined ||
@@ -342,6 +348,7 @@ export function createLxdDriver(options: LxdDriverOptions): LxdDriver {
 
 /** Construct the project-scoped driver with its existing validation and safety checks. */
 function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
+  const operationTimeoutMs = options.operationTimeoutMs;
   const transport: Exec = (request) => observeExecutor(() => options.exec(request));
   const project = options.project;
   // Retain the selected alias even if the caller later mutates its options.
@@ -472,6 +479,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         scoped,
         method as 'PUT' | 'POST' | 'PATCH' | 'DELETE',
         dataIndex < 0 ? undefined : args[dataIndex + 1],
+        operationTimeoutMs,
       );
       return;
     }
@@ -593,7 +601,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
             body: result.body,
           });
         }
-        await waitLxdOperation(transport, explicitRemote, project, result.body, signal);
+        await waitLxdOperation(
+          transport,
+          explicitRemote,
+          project,
+          result.body,
+          signal,
+          operationTimeoutMs,
+        );
       } catch (cause) {
         if (mutationCheckpoint() === checkpoint) throw cause;
         if (finalizeMutationFailure(cause, checkpoint).outcome === 'failed') throw cause;
@@ -666,7 +681,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       const failure = providerError('LXD write failed', response.body);
       throw refusal === undefined ? failure : structuredRefusal(failure);
     }
-    await waitLxdOperation(transport, remote, project, response.body);
+    await waitLxdOperation(
+      transport,
+      remote,
+      project,
+      response.body,
+      undefined,
+      operationTimeoutMs,
+    );
     return 'written';
   }
   /** Read identity and provider fields together, optionally on a pinned remote. */
@@ -1498,7 +1520,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw refusal === undefined ? failure : structuredRefusal(failure);
       }
       {
-        await waitLxdOperation(transport, remote, project, response.body);
+        await waitLxdOperation(
+          transport,
+          remote,
+          project,
+          response.body,
+          undefined,
+          operationTimeoutMs,
+        );
         const observed = await requestLxd(transport, remote, path);
         if (observed.status !== 200) throw new Error('Post-write instance read failed');
         const envelope = parseProviderJson(observed.body);
@@ -1998,7 +2027,15 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   function classify<A extends unknown[], R>(name: string, fn: (...args: A) => Promise<R>) {
     return wrapMutation(
       `lxd.${name}`,
-      (_boundary, ...args: A) => fn(...args),
+      async (_boundary, ...args: A) => {
+        try {
+          return await fn(...args);
+        } catch (error) {
+          if (isLibraryError(error) && error instanceof LxdOperationDeadlineError)
+            throw markLibraryError(new LxdOperationDeadlineError(name));
+          throw error;
+        }
+      },
       (error): error is Error =>
         isProviderError(error) ||
         error instanceof StartRefusedError ||
@@ -2012,6 +2049,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         error instanceof LxdConflictError ||
         error instanceof LxdCompletedOperationError ||
         error instanceof LxdRequestTimeoutError ||
+        error instanceof LxdOperationDeadlineError ||
         error instanceof LxdWaitError ||
         error instanceof UnsupportedLxdVersionError ||
         error instanceof LxdVolumeObservationError ||

@@ -19,6 +19,45 @@ function identityResponse(request: ExecRequest, extensions = identity.api_extens
   return undefined;
 }
 
+it('reports creation as indeterminate when its accepted operation remains running', async () => {
+  vi.useFakeTimers();
+  try {
+    let writes = 0;
+    const exec: Exec = (request) => {
+      const observed = identityResponse(request);
+      const path = request.args?.at(-1) ?? '';
+      if (request.args?.includes('POST')) writes++;
+      const body = path.includes('/images/aliases/')
+        ? JSON.stringify({ metadata: { target: 'a'.repeat(64) } })
+        : path.includes('/operations/')
+          ? '{"metadata":{"status_code":103}}'
+          : '{"type":"async","operation":"/1.0/operations/fixture"}';
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: observed ?? `HTTP/1.1 200 OK\r\n\r\n${body}`,
+      });
+    };
+    const driver = createLxdDriver({
+      exec,
+      project: 'chosen',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+      connection: { remote: 'target', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+    });
+    const result = expect(driver.create('base', 'pod')).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      name: 'LxdCreateIndeterminateError',
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+    expect(writes).toBe(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('retains the exact executor rejection after a creation deadline', async () => {
   const deadline = new AbortController();
   const reason = new Error('deadline');

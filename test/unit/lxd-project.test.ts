@@ -1,7 +1,89 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
+
+it('preserves deadline wording when the pending executor rejects on abort', async () => {
+  vi.useFakeTimers();
+  try {
+    const base: Exec = (request) =>
+      Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: request.args?.includes('PUT') ? '{"type":"sync"}' : '{"status":"Frozen"}',
+      });
+    const fixture = lxdHttpFixture(base, 'p', true);
+    const exec: Exec = (request) =>
+      request.args?.at(-1)?.includes('/operations/fixture/wait?')
+        ? new Promise((_resolve, reject) =>
+            request.signal?.addEventListener(
+              'abort',
+              () => {
+                const reason: unknown = request.signal?.reason;
+                reject(reason instanceof Error ? reason : new Error('Aborted'));
+              },
+              { once: true },
+            ),
+          )
+        : fixture(request);
+    const driver = createLxdDriver({
+      exec,
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = expect(driver.resume('ctr-1')).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'LXD resume observation timed out',
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports a pending resume as indeterminate when observation expires', async () => {
+  vi.useFakeTimers();
+  try {
+    const requests: ExecRequest[] = [];
+    const exec: Exec = (request) => {
+      requests.push(request);
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stdout: request.args?.includes('PUT') ? '{"type":"sync"}' : '{"status":"Frozen"}',
+        stderr: '',
+      });
+    };
+    const driver = createLxdDriver({
+      exec: lxdHttpFixture(exec, 'p', true),
+      project: 'p',
+      canStart: () => true,
+      operationTimeoutMs: 100,
+    });
+    const result = expect(driver.resume('ctr-1')).rejects.toMatchObject({
+      outcome: 'indeterminate',
+      message: 'LXD resume observation timed out',
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    await result;
+    expect(requests.filter((request) => request.args?.includes('PUT'))).toHaveLength(1);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it.each([0, -1, NaN, Infinity, -Infinity])('rejects invalid operation timeout %s', (timeout) => {
+  const options = {
+    exec: () => Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: timeout,
+  };
+  expect(() => createLxdDriver(options)).toThrow(TypeError);
+});
 
 it('captures the validated project rather than reading mutable options later', async () => {
   const calls: ExecRequest[] = [];

@@ -12,6 +12,12 @@ export class LxdRequestTimeoutError extends Error {
     super('LXD operation timed out', cause === undefined ? undefined : { cause });
   }
 }
+/** Observation ended without determining whether the daemon operation completed. */
+export class LxdOperationDeadlineError extends Error {
+  constructor(operation = 'operation') {
+    super(`LXD ${operation} observation timed out`);
+  }
+}
 /** A completed asynchronous operation returned a failure from the daemon. */
 export class LxdCompletedOperationError extends Error {
   /** Untrusted daemon operation detail, which may contain submitted configuration. */
@@ -72,6 +78,7 @@ export async function writeLxd(
   path: string,
   method: 'PUT' | 'POST' | 'PATCH' | 'DELETE',
   body?: string,
+  timeoutMs?: number,
 ): Promise<void> {
   const response = await requestLxd(exec, remote, path, {
     method,
@@ -83,7 +90,7 @@ export async function writeLxd(
       throw structuredRefusal(providerError('LXD refused the request', refusal));
     throw providerError('LXD request failed', response.body);
   }
-  await waitLxdOperation(exec, remote, project, response.body);
+  await waitLxdOperation(exec, remote, project, response.body, undefined, timeoutMs);
 }
 
 /** Parse final headers, skipping informational responses and rejecting transport failures. */
@@ -248,7 +255,30 @@ export async function waitLxdOperation(
   project: string,
   body: string,
   signal?: AbortSignal,
+  timeoutMs?: number,
 ): Promise<void> {
+  if (timeoutMs !== undefined) {
+    const controller = new AbortController();
+    // Integer milliseconds avoid losing interval deductions for very large finite values.
+    let remaining = BigInt(Math.ceil(timeoutMs));
+    let timeout: ReturnType<typeof setTimeout> | undefined;
+    const schedule = (): void => {
+      const interval = Number(remaining > 2_147_483_647n ? 2_147_483_647n : remaining);
+      timeout = setTimeout(() => {
+        remaining -= BigInt(interval);
+        if (remaining <= 0n) controller.abort(markLibraryError(new LxdOperationDeadlineError()));
+        else schedule();
+      }, interval);
+    };
+    schedule();
+    const combined = signal ? AbortSignal.any([signal, controller.signal]) : controller.signal;
+    try {
+      await waitLxdOperation(exec, remote, project, body, combined);
+      return;
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
   let response: unknown;
   try {
     response = JSON.parse(body);

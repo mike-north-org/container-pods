@@ -3,7 +3,7 @@ import type { Exec } from '../../src/exec.js';
 import { FakeLxd } from './fake-lxd.js';
 
 /** Keep provider observations in the fixture while answering connection identity probes independently. */
-export function lxdHttpFixture(exec: Exec, project: string): Exec {
+export function lxdHttpFixture(exec: Exec, project: string, holdOperation = false): Exec {
   const identity = new FakeLxd(project);
   return (request) => {
     const args = request.args ?? [];
@@ -19,6 +19,13 @@ export function lxdHttpFixture(exec: Exec, project: string): Exec {
     if (request.command !== 'curl') return exec(request);
     const url = new URL(path);
     if (url.pathname === '/1.0') return identity.exec(request);
+    if (holdOperation && url.pathname === '/1.0/operations/fixture/wait')
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+      });
     const methodIndex = args.indexOf('--request');
     if (methodIndex < 0) return identity.exec(request);
     const method = args[methodIndex + 1] ?? '';
@@ -27,7 +34,12 @@ export function lxdHttpFixture(exec: Exec, project: string): Exec {
     query.push('--raw', '--', `${url.pathname}${url.search}`);
     return exec({ command: 'env', args: query }).then((response) => {
       if (response.exitCode === 0 && response.signal === null)
-        return { ...response, stdout: 'HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}' };
+        return {
+          ...response,
+          stdout: holdOperation
+            ? 'HTTP/1.1 200 OK\r\n\r\n{"type":"async","operation":"/1.0/operations/fixture"}'
+            : 'HTTP/1.1 200 OK\r\n\r\n{"type":"sync"}',
+        };
       return {
         ...response,
         exitCode: 22,

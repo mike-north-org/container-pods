@@ -11,6 +11,91 @@ import { createServer } from 'node:http';
 import { createLocalExec } from '../../src/exec.js';
 import { classifyInvocation } from '../../src/invocation-boundary.js';
 
+it.each([undefined, 100])('observes completion before deadline %s', async (timeout) => {
+  vi.useFakeTimers();
+  try {
+    let calls = 0;
+    const result = waitLxdOperation(
+      () => {
+        calls++;
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: `HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":${calls === 1 ? '103' : '200'}}}`,
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      undefined,
+      timeout,
+    );
+    await vi.advanceTimersByTimeAsync(25);
+    await expect(result).resolves.toBeUndefined();
+    expect(calls).toBe(2);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not expire a large finite deadline immediately', async () => {
+  vi.useFakeTimers();
+  try {
+    const controller = new AbortController();
+    const result = waitLxdOperation(
+      () =>
+        Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+        }),
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      controller.signal,
+      3_000_000_000,
+    );
+    const reason = new Error('caller stopped observation');
+    const rejection = expect(result).rejects.toBe(reason);
+    await vi.advanceTimersByTimeAsync(100);
+    controller.abort(reason);
+    await rejection;
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('stops observing a running operation at the configured deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const requests: string[] = [];
+    const result = waitLxdOperation(
+      (request) => {
+        requests.push(request.args?.at(-1) ?? '');
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stderr: '',
+          stdout: 'HTTP/1.1 200 OK\r\n\r\n{"metadata":{"status_code":103}}',
+        });
+      },
+      { baseUrl: 'http://lxd', curlArgs: [] },
+      'p',
+      '{"type":"async","operation":"/1.0/operations/abc"}',
+      undefined,
+      100,
+    );
+    const rejection = expect(result).rejects.toThrow('LXD operation observation timed out');
+    await vi.advanceTimersByTimeAsync(100);
+    await rejection;
+    expect(requests.every((path) => path.includes('/operations/abc/wait?'))).toBe(true);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('does not infer a timeout from daemon text', async () => {
   const diagnostic = 'context deadline exceeded: provider detail';
   await expect(

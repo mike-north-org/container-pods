@@ -1396,6 +1396,7 @@ export interface ScopedLxdDriverOptions {
         };
     };
     readonly exec: Exec;
+    readonly operationTimeoutMs?: number;
     readonly project: string;
     readonly streamingExec?: StreamingExec;
 }
