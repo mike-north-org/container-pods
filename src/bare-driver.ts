@@ -322,6 +322,19 @@ function createBareDriver(
     }
     await fs(operation, name, ['allow'], undefined, holder);
   };
+  /** Prepared work retains its lock, so a damaged identity must not reach an identity-aware fence. */
+  const preparedIdentity = (name: string, encoded: string | undefined): string | undefined => {
+    if (!encoded && !startFenceIdentity) return undefined;
+    let cause: unknown;
+    try {
+      const identity = parseProviderJson(encoded ?? '');
+      if (identity === null) return undefined;
+      if (typeof identity === 'string') return identity;
+    } catch (error) {
+      cause = error;
+    }
+    throw markLibraryError(new BareLockError(bareLockPath(root, name), { cause }));
+  };
   const expectation = (options?: PodIdentityOptions): string[] => {
     const expected = observeInput(() => options?.expectedInstanceId);
     return expected === undefined ? [] : [`expected:${expected}`];
@@ -407,10 +420,8 @@ function createBareDriver(
       validateInstanceName(name);
       const holder = randomUUID();
       const identity = await fs('prepare-restart', name, expectation(options), undefined, holder);
-      const actual = identity === '' ? undefined : parseProviderJson(identity);
-      if (actual !== undefined && actual !== null && typeof actual !== 'string')
-        throw new TypeError('Invalid bare identity');
-      await finishFenced('finish-restart', name, holder, true, actual ?? undefined);
+      const actual = preparedIdentity(name, identity);
+      await finishFenced('finish-restart', name, holder, true, actual);
     },
     remove: (name, options) => remove(name, false, options),
     forceRemove: (name, options) => remove(name, true, options),
@@ -486,10 +497,8 @@ function createBareDriver(
       if (status !== 'running' && status !== 'stopped') {
         throw markLibraryError(new BareLockError(bareLockPath(root, name)));
       }
-      const actual = identity === undefined ? undefined : parseProviderJson(identity);
-      if (actual !== undefined && actual !== null && typeof actual !== 'string')
-        throw new TypeError('Invalid bare identity');
-      await finishFenced('finish-import', name, holder, status === 'running', actual ?? undefined);
+      const actual = preparedIdentity(name, identity);
+      await finishFenced('finish-import', name, holder, status === 'running', actual);
     },
     async apply(name, request) {
       validateInstanceName(name);

@@ -111,7 +111,9 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       result.stdout.startsWith('quarantine-error:')
     ) {
       const path: unknown = parseProviderJson(result.stdout.slice('quarantine-error:'.length));
-      if (typeof path === 'string') throw markLibraryError(new BareQuarantineError(path));
+      // The error message names this path, so accept only this pod's reserved entry.
+      if (typeof path === 'string' && path.startsWith(posix.join(root, name, '.quarantine-')))
+        throw markLibraryError(new BareQuarantineError(path));
     }
     if (operation === 'remove' && result.exitCode === 3) {
       if (result.stdout.startsWith('drain-refused:')) {
@@ -128,11 +130,14 @@ export function bareFilesystem(node: ReturnType<typeof bareNode>, root: string) 
       }
     }
     if (result.exitCode === 2 && result.stdout.startsWith('replaced:')) {
-      const [expected, actual] = parseProviderJson(result.stdout.slice('replaced:'.length)) as [
-        string,
-        string | null,
-      ];
-      throw markLibraryError(new PodReplacedError(expected, actual ?? undefined));
+      const pair = parseProviderJson(result.stdout.slice('replaced:'.length));
+      const [expected, actual] = Array.isArray(pair) ? (pair as unknown[]) : [];
+      if (
+        typeof expected === 'string' &&
+        operands[0] === `expected:${expected}` &&
+        (actual === null || typeof actual === 'string')
+      )
+        throw markLibraryError(new PodReplacedError(expected, actual ?? undefined));
     }
     if (
       ['create', 'export', 'finish-import'].includes(operation) &&
