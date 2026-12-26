@@ -1586,7 +1586,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw new Error('Invalid instance configuration');
       return configuredEnvironment(instance.expanded_config);
     },
-    /** Persist literal guest environment values through the project-scoped API. */
+    /**
+     * Persist literal guest environment values through the project-scoped API.
+     * A change since the instance was read is refused with LxdConflictError and not retried.
+     */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       if (
@@ -1602,15 +1605,34 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      await command([
-        'query',
-        instancePath(name),
-        '--request',
-        'PATCH',
-        '--data',
-        JSON.stringify({ config }),
-        '--wait',
-      ]);
+      // LXD's PATCH clears an omitted description, so send the one belonging to this version.
+      // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
+      const remote = explicitRemote ?? (await resolveLxdRemote(transport));
+      await verifyLxdIdentity(transport, remote, project, connection?.remote);
+      const read = await requestLxd(transport, remote, instancePath(name));
+      if (read.status !== 200)
+        throw providerError('LXD read failed', { status: read.status, body: read.body });
+      if (!read.etag) throw new Error('Instance read lacks ETag');
+      const envelope = parseProviderJson(read.body);
+      const instance =
+        typeof envelope === 'object' && envelope !== null && 'metadata' in envelope
+          ? envelope.metadata
+          : undefined;
+      if (
+        typeof instance !== 'object' ||
+        instance === null ||
+        !('description' in instance) ||
+        typeof instance.description !== 'string'
+      )
+        throw new Error('Invalid instance description');
+      const outcome = await patchInstanceConfig(
+        remote,
+        name,
+        read.etag,
+        config,
+        instance.description,
+      );
+      if (outcome === 'conflict') throw structuredRefusal(markLibraryError(new LxdConflictError()));
     },
     /** Set LXD configuration entries without interpreting their values. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
@@ -2125,7 +2147,10 @@ export interface LxdDriver {
   listDevices(name: string): Promise<string[]>;
   /** Read effective instance and profile environment configuration. */
   getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
-  /** Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context. */
+  /**
+   * Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context.
+   * In scoped mode, a change since the instance was read is refused with LxdConflictError and not retried.
+   */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   /** Set LXD configuration entries without interpreting their values. */
   setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;

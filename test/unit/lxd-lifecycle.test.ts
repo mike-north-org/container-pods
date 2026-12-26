@@ -137,7 +137,21 @@ describe('LXD lifecycle boundaries', () => {
     );
     const driver = createLxdDriver({
       project: 'chosen',
-      exec,
+      exec: (request) => {
+        if (
+          request.command !== 'curl' ||
+          request.args?.includes('--request') ||
+          request.args?.at(-1) !== 'http://lxd/1.0/instances/ctr-1?project=chosen'
+        )
+          return exec(request);
+        expect(request.args).toContain('/run/lxd/socket');
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: 'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n{"metadata":{"description":"kept"}}',
+          stderr: '',
+        });
+      },
       canStart: () => true,
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
@@ -150,7 +164,10 @@ describe('LXD lifecycle boundaries', () => {
       (call) => call.command === 'curl' && call.args?.includes('--request'),
     );
     expect(writes.map((call) => [call.args?.at(-1), call.stdin])).toEqual([
-      ['http://lxd/1.0/instances/ctr-1?project=chosen', '{"config":{"environment.TEST":"value"}}'],
+      [
+        'http://lxd/1.0/instances/ctr-1?project=chosen',
+        '{"config":{"environment.TEST":"value"},"description":"kept"}',
+      ],
       ['http://lxd/1.0/instances/ctr-1/state?project=chosen', '{"action":"stop","force":true}'],
       [
         'http://lxd/1.0/instances/ctr-1/state?project=chosen',
