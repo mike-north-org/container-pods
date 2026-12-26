@@ -110,6 +110,9 @@ def admit(env):
         try:
             state = read_state(pod)
         except FileNotFoundError:
+            # A pod folder without readable state is damaged, not absent.
+            if entry(pod) is not None:
+                raise
             # Nothing was forked: the absence is a definite refusal.
             return 'missing', None
         if state['status'] != 'running':
