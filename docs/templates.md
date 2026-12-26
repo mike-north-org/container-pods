@@ -23,7 +23,8 @@ Templates use an LXD image booted by its own init. There is no local workspace,
 OCI image metadata or image user, or attaching editor. Consequently, implicit
 workspace mounts, OCI metadata labels and image user defaults, Docker's default
 command override, and UID or GID synchronization with a local user do not apply.
-The absent remote user is root. `updateRemoteUserUID` has no effect because
+The absent remote user is root. `updateRemoteUserUID: true` is reported in
+`ignoredKeys` and has no effect because
 there is no local user to synchronize with.
 
 `parseTemplate` accepts devcontainer JSONC with `image`, `containerEnv`, bind

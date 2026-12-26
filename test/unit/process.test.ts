@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { describe, it } from 'vitest';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { parseSettings } from '../../src/settings.js';
+import { isMutationError } from '../../src/mutation-error.js';
 import {
   launchSystemdProcess,
   observeSystemdProcess,
@@ -25,6 +26,42 @@ const withFreshUnit =
     request.command === 'systemctl' ? Promise.resolve(fresh) : exec(request);
 
 describe('systemd process launch', () => {
+  it.each([1, null])(
+    'classifies an unsuccessful dispatched launch with exit %s',
+    async (exitCode) => {
+      const error: unknown = await launchSystemdProcess({
+        exec: () => Promise.resolve({ exitCode, signal: null, stdout: '', stderr: '' }),
+        unit: 'test',
+        user: 'root',
+        argv: ['/bin/true'],
+      }).catch((caught: unknown) => caught);
+      assert.ok(isMutationError(error));
+      assert.equal(error.outcome, 'indeterminate');
+      assert.ok(!(error instanceof ProcessLaunchRefusedError));
+    },
+  );
+
+  it('classifies executor rejection after dispatch and validation before dispatch', async () => {
+    const exec: Exec = () => Promise.reject(new Error('secret transport value'));
+    const dispatched: unknown = await launchSystemdProcess({
+      exec,
+      unit: 'test',
+      user: 'root',
+      argv: ['/bin/true'],
+    }).catch((error: unknown) => error);
+    assert.ok(isMutationError(dispatched));
+    assert.equal(dispatched.outcome, 'indeterminate');
+    assert.ok(!String(dispatched.cause).includes('secret transport value'));
+    const refused: unknown = await launchSystemdProcess({
+      exec,
+      unit: '',
+      user: 'root',
+      argv: ['/bin/true'],
+    }).catch((error: unknown) => error);
+    assert.ok(refused instanceof ProcessLaunchRefusedError);
+    assert.ok(isMutationError(refused));
+    assert.equal(refused.outcome, 'not-applied');
+  });
   it('keeps provider output outside a launch refusal message', async () => {
     const sentinel = 'provider-sentinel-42';
     const exec = withFreshUnit(() =>
@@ -36,12 +73,9 @@ describe('systemd process launch', () => {
       user: 'root',
       argv: ['/bin/true'],
     }).catch((caught: unknown) => caught);
-    assert.ok(error instanceof ProcessLaunchRefusedError);
+    assert.ok(isMutationError(error));
+    assert.ok(!JSON.stringify(error).includes(sentinel));
     assert.ok(!error.message.includes(sentinel));
-    assert.equal(
-      (error as ProcessLaunchRefusedError & { providerDiagnostic: unknown }).providerDiagnostic,
-      sentinel,
-    );
   });
   it('checks cgroup membership regardless of later PIDs and refuses missing files', async () => {
     let script = '';

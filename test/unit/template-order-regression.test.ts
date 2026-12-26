@@ -128,7 +128,8 @@ it.each(['mount', 'environment', 'apply', 'start', 'hook'] as const)(
     expect(events.at(-1)).toBe(failure);
     expect(result.steps.at(-1)?.kind).toBe(failure);
     const failed = result.steps.at(-1);
-    expect(failed).toMatchObject({ providerDiagnostic: 'injected' });
+    if (failure === 'hook') expect(failed).toMatchObject({ outcome: 'indeterminate' });
+    else expect(failed).toMatchObject({ providerDiagnostic: 'injected' });
     if (!failed || !('error' in failed)) throw new Error('Expected failed step');
     expect(failed.error).not.toContain('injected');
     expect(instances.get('pod')).toBe(failure === 'hook' ? 'running' : 'stopped');

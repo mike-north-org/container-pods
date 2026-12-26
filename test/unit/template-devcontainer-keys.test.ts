@@ -192,10 +192,10 @@ it.each(['line one\nline two', 'line one\rline two'])(
   },
 );
 
-it.each([true, false])('accepts updateRemoteUserUID %s without reporting it ignored', (value) => {
+it.each([true, false])('reports ignored updateRemoteUserUID when true: %s', (value) => {
   const result = parseTemplate(JSON.stringify({ image: 'image', updateRemoteUserUID: value }));
   expect(result.ok).toBe(true);
-  if (result.ok) expect(result.value.ignoredKeys).not.toContain('updateRemoteUserUID');
+  if (result.ok) expect(result.value.ignoredKeys.includes('updateRemoteUserUID')).toBe(value);
 });
 
 it('runs a non-root hook with resolved groups and a probed value', async () => {

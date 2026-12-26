@@ -2,7 +2,7 @@
 import type { Exec } from './exec.js';
 import { isParsedSettings } from './settings.js';
 import type { Settings, SettingResult } from './settings.js';
-import { withProviderDiagnostic } from './mutation-error.js';
+import { classifyInvocation, markLibraryError } from './invocation-boundary.js';
 
 /** Inputs to a system-manager transient service launch. @public */
 export interface SystemdProcessOptions {
@@ -34,8 +34,14 @@ export interface SystemdProcessHandle {
   readonly settings: Readonly<Record<string, SettingResult>>;
 }
 
-/** Refuses invalid inputs, unsafe unit configuration, or a failed start. @public */
-export class ProcessLaunchRefusedError extends Error {}
+/** Refuses invalid launch inputs before dispatch. @public */
+export class ProcessLaunchRefusedError extends Error {
+  /** Identify a validation refusal that occurred before dispatch. */
+  constructor(message: string) {
+    super(message);
+    markLibraryError(this);
+  }
+}
 
 // v255 quotes each ExecStart argument and escapes specifiers and shell syntax;
 // control characters and trailing backslashes are refused conservatively.
@@ -84,167 +90,181 @@ exec /usr/bin/systemd-notify --ready --status="container-pods verified $INVOCATI
  * choose a unit-name prefix that no drop-in targets. Enforcement is reported only
  * when a subsequent read finds the verifier's exact status for that invocation.
  * A payload status update before the read leaves enforcement unconfirmed.
+ * A requested memoryMax must be aligned to the target node's kernel page size.
  * @public
  */
 export async function launchSystemdProcess(
   options: SystemdProcessOptions,
 ): Promise<SystemdProcessHandle> {
-  const { exec, unit, user } = options;
-  const argv = Object.freeze([...options.argv]);
-  const env = Object.freeze({ ...options.env });
-  const workingDirectory = options.workingDirectory;
-  const inputSettings = options.settings;
-  if (inputSettings !== undefined && !isParsedSettings(inputSettings))
-    throw new ProcessLaunchRefusedError('expected parsed settings');
-  const settings = inputSettings === undefined ? undefined : Object.freeze({ ...inputSettings });
-  if (
-    !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(unit) ||
-    unit.length > 240 ||
-    unit.endsWith('.service.service')
-  )
-    throw new ProcessLaunchRefusedError('invalid unit');
-  if (
-    !user ||
-    hasControl(user) ||
-    user.includes('\\') ||
-    !argv.length ||
-    !argv[0] ||
-    argv[0].startsWith('-') ||
-    argv[0].includes('=') ||
-    (argv[0].includes('/') && !argv[0].startsWith('/')) ||
-    argv.some((value) => hasControl(value) || value.endsWith('\\'))
-  )
-    throw new ProcessLaunchRefusedError('invalid user or argv');
-  const props: string[] = [];
-  const outcomes: Record<string, SettingResult> = {};
-  for (const [key, value] of Object.entries(settings ?? {})) {
-    const valid =
-      typeof value === 'number' &&
-      Number.isSafeInteger(value) &&
-      (key === 'cpuWeight'
-        ? value >= 1 && value <= 10000
-        : key === 'memoryMax'
-          ? value > 0
-          : key === 'nice'
-            ? value >= -20 && value <= 19
-            : false);
-    if (!valid) throw new ProcessLaunchRefusedError(`unsupported or invalid setting ${key}`);
-    const property = key === 'cpuWeight' ? 'CPUWeight' : key === 'memoryMax' ? 'MemoryMax' : 'Nice';
-    props.push('-p', `${property}=${String(value)}`);
-    outcomes[key] = { status: 'enforced' };
-  }
-  const name = unit.endsWith('.service') ? unit : `${unit}.service`;
-  // systemd-run(1), version 255: a transient service is detached from its client;
-  // --property, --unit, --uid and --working-directory configure it.
-  // --collect permits collection of completed units, so observation may be unknown.
-  // systemd-notify --exec requires systemd 254 and a semicolon argument.
-  // https://www.freedesktop.org/software/systemd/man/255/systemd-notify.html
-  // https://www.freedesktop.org/software/systemd/man/255/systemd-run.html
-  const args = [
-    '--system',
-    '--no-ask-password',
-    '--collect',
-    '--expand-environment=no',
-    `--unit=${name}`,
-    `--description=${name}`,
-    `--uid=${user}`,
-    '-p',
-    'Type=notify',
-    '-p',
-    'NotifyAccess=main',
-    ...props,
-  ];
-  if (workingDirectory !== undefined) {
-    if (
-      !workingDirectory.startsWith('/') ||
-      hasControl(workingDirectory) ||
-      workingDirectory.trim() !== workingDirectory ||
-      workingDirectory.includes('\\')
-    )
-      throw new ProcessLaunchRefusedError('invalid working directory');
-    args.push(`--working-directory=${workingDirectory}`);
-  }
-  const assignments: string[] = [];
-  for (const [key, value] of Object.entries(env)) {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || hasControl(value) || value.endsWith('\\'))
-      throw new ProcessLaunchRefusedError('invalid environment');
-    assignments.push(`${key}=${value}`);
-  }
-  const commandArgs = [
-    ...args,
-    '--',
-    '/bin/sh',
-    '-c',
-    verifyScript,
-    'container-pods-launch',
-    String(settings?.nice ?? '-'),
-    String(settings?.memoryMax ?? '-'),
-    String(settings?.cpuWeight ?? '-'),
-    '--',
-    '/usr/bin/env',
-    '--',
-    ...assignments,
-    ...argv,
-  ];
-  // v255's LINE_MAX is 1 MiB. Four bytes per input byte plus quoting is a
-  // conservative bound for its escaped ExecStart serialization.
-  // https://github.com/systemd/systemd/blob/v255/src/basic/fileio.h#L13
-  if (commandArgs.reduce((size, arg) => size + 4 * Buffer.byteLength(arg) + 3, 10) >= 1024 * 1024)
-    throw new ProcessLaunchRefusedError('escaped ExecStart too long');
-  const result = await exec({ command: 'systemd-run', args: commandArgs });
-  if (result.exitCode !== 0)
-    throw withProviderDiagnostic(
-      new ProcessLaunchRefusedError('systemd-run failed'),
-      result.stderr,
-    );
-  // systemd 255 reads the unit's InvocationID after its start job completes.
-  // Concurrent replacement can race even that read, so callers must serialize
-  // lifecycle changes during launch. Do not add a later, wider-race read.
-  // https://github.com/systemd/systemd/blob/v255/src/run/run.c
-  const lines = `${result.stdout}\n${result.stderr}`.split('\n');
-  const ids = lines.flatMap((line) => {
-    const match = /^Running as unit: ([^;]+); invocation ID: ([0-9a-f]{32})$/i.exec(line);
-    return match && match[1] === name && match[2] ? [match[2].toLowerCase()] : [];
-  });
-  const invocationId = ids.length === 1 ? (ids[0] ?? null) : null;
-  // The verifier's status is an acknowledgement tied to its service invocation.
-  // Readiness must gate the start job; a status alone does not establish that.
-  // A later payload status update or collection makes confirmation unavailable.
-  // systemd supplies INVOCATION_ID to service processes:
-  // https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html
-  let confirmed = false;
-  try {
-    const show = await exec({
-      command: 'systemctl',
-      args: [
-        'show',
-        '--no-pager',
-        '--property=InvocationID,Type,NotifyAccess,StatusText',
+  return classifyInvocation(
+    'launchSystemdProcess',
+    async (boundary) => {
+      const { exec, unit, user } = options;
+      const argv = Object.freeze([...options.argv]);
+      const env = Object.freeze({ ...options.env });
+      const workingDirectory = options.workingDirectory;
+      const inputSettings = options.settings;
+      if (inputSettings !== undefined && !isParsedSettings(inputSettings))
+        throw new ProcessLaunchRefusedError('expected parsed settings');
+      const settings =
+        inputSettings === undefined ? undefined : Object.freeze({ ...inputSettings });
+      if (
+        !/^[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(unit) ||
+        unit.length > 240 ||
+        unit.endsWith('.service.service')
+      )
+        throw new ProcessLaunchRefusedError('invalid unit');
+      if (
+        !user ||
+        hasControl(user) ||
+        user.includes('\\') ||
+        !argv.length ||
+        !argv[0] ||
+        argv[0].startsWith('-') ||
+        argv[0].includes('=') ||
+        (argv[0].includes('/') && !argv[0].startsWith('/')) ||
+        argv.some((value) => hasControl(value) || value.endsWith('\\'))
+      )
+        throw new ProcessLaunchRefusedError('invalid user or argv');
+      const props: string[] = [];
+      const outcomes: Record<string, SettingResult> = {};
+      for (const [key, value] of Object.entries(settings ?? {})) {
+        const valid =
+          typeof value === 'number' &&
+          Number.isSafeInteger(value) &&
+          (key === 'cpuWeight'
+            ? value >= 1 && value <= 10000
+            : key === 'memoryMax'
+              ? value > 0
+              : key === 'nice'
+                ? value >= -20 && value <= 19
+                : false);
+        if (!valid) throw new ProcessLaunchRefusedError(`unsupported or invalid setting ${key}`);
+        const property =
+          key === 'cpuWeight' ? 'CPUWeight' : key === 'memoryMax' ? 'MemoryMax' : 'Nice';
+        props.push('-p', `${property}=${String(value)}`);
+        outcomes[key] = { status: 'enforced' };
+      }
+      const name = unit.endsWith('.service') ? unit : `${unit}.service`;
+      // systemd-run(1), version 255: a transient service is detached from its client;
+      // --property, --unit, --uid and --working-directory configure it.
+      // --collect permits collection of completed units, so observation may be unknown.
+      // systemd-notify --exec requires systemd 254 and a semicolon argument.
+      // https://www.freedesktop.org/software/systemd/man/255/systemd-notify.html
+      // https://www.freedesktop.org/software/systemd/man/255/systemd-run.html
+      const args = [
+        '--system',
+        '--no-ask-password',
+        '--collect',
+        '--expand-environment=no',
+        `--unit=${name}`,
+        `--description=${name}`,
+        `--uid=${user}`,
+        '-p',
+        'Type=notify',
+        '-p',
+        'NotifyAccess=main',
+        ...props,
+      ];
+      if (workingDirectory !== undefined) {
+        if (
+          !workingDirectory.startsWith('/') ||
+          hasControl(workingDirectory) ||
+          workingDirectory.trim() !== workingDirectory ||
+          workingDirectory.includes('\\')
+        )
+          throw new ProcessLaunchRefusedError('invalid working directory');
+        args.push(`--working-directory=${workingDirectory}`);
+      }
+      const assignments: string[] = [];
+      for (const [key, value] of Object.entries(env)) {
+        if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(key) || hasControl(value) || value.endsWith('\\'))
+          throw new ProcessLaunchRefusedError('invalid environment');
+        assignments.push(`${key}=${value}`);
+      }
+      const commandArgs = [
+        ...args,
         '--',
-        name,
-      ],
-    });
-    const fields = show.stdout.split('\n');
-    if (fields.at(-1) === '') fields.pop();
-    confirmed =
-      show.exitCode === 0 &&
-      invocationId !== null &&
-      fields.length === 4 &&
-      fields.includes(`InvocationID=${invocationId}`) &&
-      fields.includes('Type=notify') &&
-      fields.includes('NotifyAccess=main') &&
-      fields.includes(`StatusText=container-pods verified ${invocationId}`);
-  } catch {
-    /* A failed read cannot confirm the boundary. */
-  }
-  if (!confirmed)
-    for (const key of Object.keys(outcomes))
-      outcomes[key] = { status: 'configured-only', reason: 'readiness boundary not confirmed' };
-  return {
-    unit: name,
-    invocationId,
-    settings: outcomes,
-  };
+        '/bin/sh',
+        '-c',
+        verifyScript,
+        'container-pods-launch',
+        String(settings?.nice ?? '-'),
+        String(settings?.memoryMax ?? '-'),
+        String(settings?.cpuWeight ?? '-'),
+        '--',
+        '/usr/bin/env',
+        '--',
+        ...assignments,
+        ...argv,
+      ];
+      // v255's LINE_MAX is 1 MiB. Four bytes per input byte plus quoting is a
+      // conservative bound for its escaped ExecStart serialization.
+      // https://github.com/systemd/systemd/blob/v255/src/basic/fileio.h#L13
+      if (
+        commandArgs.reduce((size, arg) => size + 4 * Buffer.byteLength(arg) + 3, 10) >=
+        1024 * 1024
+      )
+        throw new ProcessLaunchRefusedError('escaped ExecStart too long');
+      const result = await boundary.dispatch(async () => {
+        try {
+          return await exec({ command: 'systemd-run', args: commandArgs });
+        } catch {
+          throw new Error('systemd-run transport failed');
+        }
+      });
+      if (result.exitCode !== 0) throw new Error('systemd-run failed');
+      // systemd 255 reads the unit's InvocationID after its start job completes.
+      // Concurrent replacement can race even that read, so callers must serialize
+      // lifecycle changes during launch. Do not add a later, wider-race read.
+      // https://github.com/systemd/systemd/blob/v255/src/run/run.c
+      const lines = `${result.stdout}\n${result.stderr}`.split('\n');
+      const ids = lines.flatMap((line) => {
+        const match = /^Running as unit: ([^;]+); invocation ID: ([0-9a-f]{32})$/i.exec(line);
+        return match && match[1] === name && match[2] ? [match[2].toLowerCase()] : [];
+      });
+      const invocationId = ids.length === 1 ? (ids[0] ?? null) : null;
+      // The verifier's status is an acknowledgement tied to its service invocation.
+      // Readiness must gate the start job; a status alone does not establish that.
+      // A later payload status update or collection makes confirmation unavailable.
+      // systemd supplies INVOCATION_ID to service processes:
+      // https://www.freedesktop.org/software/systemd/man/255/systemd.exec.html
+      let confirmed = false;
+      try {
+        const show = await exec({
+          command: 'systemctl',
+          args: [
+            'show',
+            '--no-pager',
+            '--property=InvocationID,Type,NotifyAccess,StatusText',
+            '--',
+            name,
+          ],
+        });
+        const fields = show.stdout.split('\n');
+        if (fields.at(-1) === '') fields.pop();
+        confirmed =
+          show.exitCode === 0 &&
+          invocationId !== null &&
+          fields.length === 4 &&
+          fields.includes(`InvocationID=${invocationId}`) &&
+          fields.includes('Type=notify') &&
+          fields.includes('NotifyAccess=main') &&
+          fields.includes(`StatusText=container-pods verified ${invocationId}`);
+      } catch {
+        /* A failed read cannot confirm the boundary. */
+      }
+      if (!confirmed)
+        for (const key of Object.keys(outcomes))
+          outcomes[key] = { status: 'configured-only', reason: 'readiness boundary not confirmed' };
+      return {
+        unit: name,
+        invocationId,
+        settings: outcomes,
+      };
+    },
+    (error): error is ProcessLaunchRefusedError => error instanceof ProcessLaunchRefusedError,
+  );
 }
 
 /** Read-only observation, scoped to one service invocation. For an exit, code

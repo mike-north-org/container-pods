@@ -8,6 +8,53 @@ import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
+it.each(['before', 'after'] as const)('classifies hook failure %s dispatch', async (where) => {
+  const invoke = templateExec(() =>
+    Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+  );
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    exec: invoke,
+    ...(where === 'after' ? { execTerminal: () => Promise.reject(new Error('lost')) } : {}),
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const step = (await launchTemplate(driver, template.value, 'pod')).steps.at(-1);
+  expect(step).toMatchObject({
+    kind: 'hook',
+    outcome: where === 'before' ? 'not-applied' : 'indeterminate',
+  });
+});
+
+it('reports an ignored request to update the remote user UID', () => {
+  const template = parseTemplate('{"image":"image","updateRemoteUserUID":true}');
+  if (!template.ok) throw new Error(template.error);
+  expect(template.value.ignoredKeys).toContain('updateRemoteUserUID');
+});
+
+it('reports a missing proxy capability before dispatch', async () => {
+  const template = parseTemplate('{"image":"image","forwardPorts":[8080]}');
+  if (!template.ok) throw new Error(template.error);
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    apply: vi.fn(),
+    exec: vi.fn(),
+  };
+  expect((await launchTemplate(driver, template.value, 'pod')).steps.at(-1)).toMatchObject({
+    kind: 'proxy',
+    status: 'failed',
+    outcome: 'not-applied',
+  });
+});
+
 it.each([false, true])(
   'guards lazy capability lookup when options supplied: %s',
   async (withOptions) => {

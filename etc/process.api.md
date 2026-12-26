@@ -14,6 +14,7 @@ export function observeSystemdProcess(exec: Exec, handle: SystemdProcessHandle):
 
 // @public
 export class ProcessLaunchRefusedError extends Error {
+    constructor(message: string);
 }
 
 // @public
