@@ -12,6 +12,7 @@ import {
   readFile,
   readdir,
   readlink,
+  rename,
   rm,
   symlink,
   utimes,
@@ -1378,7 +1379,7 @@ export function runBareIntegration(
       await rm(join(root, 'work', 'state.json'));
       const pair = interleave(
         'admit',
-        "        data = json.loads(read_private(os.path.join(place, 'state.json')))",
+        "            data = json.loads(read_private('state.json', dir_fd=fd))",
       );
       const pending = pair.first.exec('work', ['/usr/bin/true']);
       await pair.entered;
@@ -1386,6 +1387,47 @@ export function runBareIntegration(
       await mkdir(join(root, 'work'));
       await pair.proceed();
       await expect(pending).rejects.toMatchObject({ name: 'BareAdmissionError' });
+    });
+
+    it('reads state from the observed directory when its name moves away', async () => {
+      await driver.launch(image, 'work');
+      const pair = interleave(
+        'admit',
+        "            data = json.loads(read_private('state.json', dir_fd=fd))",
+      );
+      const pending = pair.first.exec('work', ['/usr/bin/true']);
+      await pair.entered;
+      await rename(join(root, 'work'), join(root, 'held'));
+      await pair.proceed();
+      await expect(pending).rejects.not.toMatchObject({ message: 'Invalid bare state' });
+      await rename(join(root, 'held'), join(root, 'work'));
+    });
+
+    it('reads the held directory when the slot moves away and is restored during lookup', async () => {
+      await driver.launch(image, 'work');
+      const statement = "            data = json.loads(read_private('state.json', dir_fd=fd))";
+      const moved = create({
+        python,
+        root,
+        startFence: () => true,
+        exec: (request) => {
+          if (request.args?.[5] !== 'admit') return exec(request);
+          return exec(
+            injectBareSource(
+              request,
+              statement,
+              [
+                "            os.rename(place, place + '-held')",
+                '            try:',
+                "                data = json.loads(read_private('state.json', dir_fd=fd))",
+                '            finally:',
+                "                os.rename(place + '-held', place)",
+              ].join('\n'),
+            ),
+          );
+        },
+      });
+      await expect(moved.exec('work', ['/usr/bin/true'])).resolves.toMatchObject({ exitCode: 0 });
     });
 
     it('reports the observed absence when a slot is published afterward', async () => {

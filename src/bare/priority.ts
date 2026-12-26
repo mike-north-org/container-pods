@@ -282,7 +282,7 @@ function readTrailer(result: ExecResult, bytes: Uint8Array, nonce: string) {
       stderr.subarray(body, end).toString(),
     );
     if (match) records.push({ start, end, match });
-    position = end + 1;
+    position = end;
   }
   const selected =
     records.find(

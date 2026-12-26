@@ -231,6 +231,16 @@ it('uses the supervisor record after a refusal-shaped guest record', async () =>
   ).resolves.toMatchObject({ exitCode: 0, stdout: 'guest output' });
 });
 
+it('recognizes a supervisor trailer sharing the refusal delimiter', async () => {
+  await expect(
+    admission(
+      (nonce) =>
+        `\ncontainer-pods-admission:${nonce} invalid-state\t` +
+        `\ncontainer-pods-admission:${nonce} exec\t0\n`,
+    ),
+  ).resolves.toMatchObject({ exitCode: 0, stdout: 'guest output' });
+});
+
 const facts = {
   version: '3.12.1',
   supported: true,

@@ -42,14 +42,14 @@ def absent(path):
     if entry(path) is not None:
         raise FileExistsError('Destination already exists: ' + path)
 
-def read_private(path):
+def read_private(path, dir_fd=None):
     """Read library-owned data without opening foreign links, pipes or devices."""
     def regular(current):
         return stat.S_ISREG(current.st_mode) and current.st_nlink == 1
 
-    if not regular(os.lstat(path)):
+    if not regular(os.stat(path, dir_fd=dir_fd, follow_symlinks=False)):
         raise ValueError('Invalid bare control file: ' + path)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=dir_fd)
     with os.fdopen(fd, encoding='utf-8') as stream:
         if not regular(os.fstat(stream.fileno())):
             raise ValueError('Invalid bare control file: ' + path)
@@ -75,20 +75,26 @@ def read_state(place, workspace=None, admission=False):
     """Validate the whole saved state before it can authorize a mutation or guest."""
     if place == pod and name not in os.listdir(root):
         raise MissingSlot('Bare pod does not exist: ' + name)
-    directory(place)
     if not admission:
+        directory(place)
         directory(os.path.join(place, 'workspace') if workspace is None else workspace)
         state_text = read_private(os.path.join(place, 'state.json'))
         data = json.loads(state_text)
         return validate_state(data)
-    observed = os.lstat(place)
+    fd = os.open(place, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        data = json.loads(read_private(os.path.join(place, 'state.json')))
-    except FileNotFoundError as error:
-        current = os.lstat(place)
-        if (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino):
-            raise ValueError('Bare pod changed during observation') from error
-        raise MissingState('Invalid bare state') from error
+        observed = os.fstat(fd)
+        try:
+            data = json.loads(read_private('state.json', dir_fd=fd))
+        except FileNotFoundError as error:
+            if name not in os.listdir(root):
+                raise ValueError('Bare pod changed during observation') from error
+            current = os.lstat(place)
+            if (current.st_dev, current.st_ino) != (observed.st_dev, observed.st_ino):
+                raise ValueError('Bare pod changed during observation') from error
+            raise MissingState('Invalid bare state') from error
+    finally:
+        os.close(fd)
     directory(os.path.join(place, 'workspace') if workspace is None else workspace)
     return validate_state(data)
 
