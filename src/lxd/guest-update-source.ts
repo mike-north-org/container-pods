@@ -3,10 +3,11 @@
 /** Python owns the lock descriptor, file publication and synchronous child lifetime. @internal */
 export const guestUpdateSource = String.raw`
 import base64
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 import fcntl
 import json
 import os
+import resource
 import select
 import secrets
 import selectors
@@ -25,7 +26,8 @@ active_pid = None
 active_gate = None
 active_lock_fd = None
 step_deadline = None
-finished_children = []
+saved_alarm_handler = None
+saved_signal_mask = None
 
 def expire_step(signum, frame):
     remaining = step_deadline - time.monotonic()
@@ -40,11 +42,11 @@ def expire_step(signum, frame):
                     pass
             if active_pid is not None and not result_written:
                 try:
-                    os.killpg(active_pid, signal.SIGKILL)
+                    os.kill(active_pid, signal.SIGKILL)
                 except OSError:
                     pass
                 try:
-                    os.kill(active_pid, signal.SIGKILL)
+                    os.killpg(active_pid, signal.SIGKILL)
                 except OSError:
                     pass
         finally:
@@ -74,6 +76,8 @@ def spawn_step(step, env, input_file):
                 os._exit(1)
             os.close(gate_read)
             os.setsid()
+            signal.signal(signal.SIGALRM, saved_alarm_handler)
+            signal.pthread_sigmask(signal.SIG_SETMASK, saved_signal_mask)
             # Match subprocess' default restoration of signals Python ignores.
             for name in ('SIGPIPE', 'SIGXFZ', 'SIGXFSZ'):
                 if hasattr(signal, name):
@@ -84,15 +88,22 @@ def spawn_step(step, env, input_file):
             # The error pipe closes on exec; no other descriptor, especially
             # the lock, may survive into the payload.
             os.set_inheritable(error_write, False)
-            descriptor_dir = '/proc/self/fd' if os.path.isdir('/proc/self/fd') else '/dev/fd'
-            for name in os.listdir(descriptor_dir):
-                if name.isdigit():
-                    fd = int(name)
-                    if fd > 2 and fd != error_write:
-                        try:
-                            os.close(fd)
-                        except OSError:
-                            pass
+            descriptor_dir = next((path for path in ('/proc/self/fd', '/dev/fd') if os.path.isdir(path)), None)
+            if descriptor_dir is None:
+                limit = resource.getrlimit(resource.RLIMIT_NOFILE)[0]
+                if limit == resource.RLIM_INFINITY:
+                    limit = 1048576
+                os.closerange(3, error_write)
+                os.closerange(error_write + 1, limit)
+            else:
+                for name in os.listdir(descriptor_dir):
+                    if name.isdigit():
+                        fd = int(name)
+                        if fd > 2 and fd != error_write:
+                            try:
+                                os.close(fd)
+                            except OSError:
+                                pass
             identity = step['as']
             os.setgroups(identity['supplementaryGroups'])
             os.setgid(identity['gid'])
@@ -128,7 +139,7 @@ def emit(*record):
     try:
         writing_record = True
         data = (json.dumps(record, separators=(',', ':')) + '\n').encode()
-        if record[0] == 'result':
+        if record[0] == 'result' and step_deadline is not None:
             # Fixed result variants fit the POSIX minimum atomic pipe write.
             if len(data) > 512:
                 raise ValueError('oversized result record')
@@ -322,24 +333,43 @@ def run(index, step):
     with tempfile.TemporaryFile() as input_file:
         input_file.write(base64.b64decode(step.get('stdin', '')))
         input_file.seek(0)
-        pid, stdout, stderr, launch_error = spawn_step(step, env, input_file)
-        class Child:
-            def __init__(self):
-                self.pid = pid
-                self.stdout = stdout
-                self.stderr = stderr
-            def wait(self):
-                if hasattr(os, 'waitid'):
-                    info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)
-                    finished_children.append(pid)
-                    return info.si_status if info.si_code == os.CLD_EXITED else -info.si_status
-                _, status = os.waitpid(pid, 0)
-                return os.waitstatus_to_exitcode(status)
-        child = Child()
-        with stdout, stderr, launch_error, selectors.DefaultSelector() as pipes:
-            if launch_error.read():
-                child.wait()
-                return 'failed', 'Guest could not perform the step'
+        with ExitStack() as resources:
+            if 'timeoutSeconds' in step:
+                pid, stdout, stderr, launch_error = spawn_step(step, env, input_file)
+                class Child:
+                    def __init__(self):
+                        self.pid = pid
+                        self.stdout = stdout
+                        self.stderr = stderr
+                    def wait(self):
+                        global active_pid
+                        while True:
+                            old_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                            try:
+                                waited, status = os.waitpid(pid, os.WNOHANG)
+                                if waited:
+                                    active_pid = None
+                                    return os.waitstatus_to_exitcode(status)
+                            finally:
+                                signal.pthread_sigmask(signal.SIG_SETMASK, old_mask)
+                            time.sleep(0.01)
+                child = Child()
+                resources.enter_context(stdout)
+                resources.enter_context(stderr)
+                resources.enter_context(launch_error)
+                if launch_error.read():
+                    child.wait()
+                    return 'failed', 'Guest could not perform the step'
+            else:
+                identity = step['as']
+                def enter():
+                    os.chdir(step['cwd'])
+                child = resources.enter_context(subprocess.Popen(
+                    step['argv'], preexec_fn=enter, env=env,
+                    user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
+                    stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+                ))
+            pipes = resources.enter_context(selectors.DefaultSelector())
             # Only the output pipes survive into the executed payload; the
             # lock remains under the supervisor's control.
             pipes.register(child.stdout, selectors.EVENT_READ, 'stdout')
@@ -422,18 +452,22 @@ def execute(steps, lock_fd=None):
     # A failed acknowledgement terminates this phase before the next step.
     global output_available, result_written
     for index, step in enumerate(steps):
-        global active_pid, active_gate, active_lock_fd, step_deadline
+        global active_pid, active_gate, active_lock_fd, step_deadline, saved_alarm_handler, saved_signal_mask
         active_pid = None
         active_gate = None
         active_lock_fd = lock_fd
         step_deadline = None
         result_written = False
         timed = step['kind'] == 'run' and 'timeoutSeconds' in step
+        if timed:
+            saved_signal_mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+            saved_alarm_handler = signal.getsignal(signal.SIGALRM)
         try:
             if timed:
                 signal.signal(signal.SIGALRM, expire_step)
                 step_deadline = time.monotonic() + step['timeoutSeconds']
                 signal.setitimer(signal.ITIMER_REAL, min(step['timeoutSeconds'], 86400))
+                signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGALRM})
             try:
                 if step['kind'] == 'install-file':
                     result = install(step)
@@ -458,6 +492,12 @@ def execute(steps, lock_fd=None):
             else:
                 emit('result', index, 'indeterminate', 'Guest step time limit expired')
             break
+        finally:
+            if timed:
+                signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGALRM})
+                signal.setitimer(signal.ITIMER_REAL, 0)
+                signal.signal(signal.SIGALRM, saved_alarm_handler)
+                signal.pthread_sigmask(signal.SIG_SETMASK, saved_signal_mask)
         if not delivered or result[0] in (
             'failed', 'indeterminate', 'precondition-failed', 'changed-with-cleanup-failure'
         ):
@@ -481,14 +521,6 @@ def execute_locked(plan):
             emit('lock', 'lock-busy')
     emit('done')
 
-def reap_finished():
-    # Acknowledgement and lock release precede cleanup of observed children.
-    for pid in finished_children:
-        try:
-            os.waitpid(pid, os.WNOHANG)
-        except ChildProcessError:
-            pass
-
 def relay_locked(plan):
     # LXD can kill the attached PID on disconnect. A separate session owns
     # the lock and waits for its foreground payloads. Only the relay inherits
@@ -505,7 +537,6 @@ def relay_locked(plan):
             os.dup2(writer, 1)
             os.close(writer)
             execute_locked(plan)
-            reap_finished()
             os._exit(0)
         finally:
             os._exit(1)
@@ -525,8 +556,6 @@ def relay_locked(plan):
 def main(plan):
     if sys.version_info < (3, 9) or os.geteuid() != 0 or not (
         hasattr(fcntl, 'flock') and hasattr(os, 'O_NOFOLLOW') and
-        (sys.platform != 'linux' or hasattr(os, 'waitid')) and
-        (os.path.isdir('/proc/self/fd') or os.path.isdir('/dev/fd')) and
         {os.open, os.mkdir, os.rename, os.rmdir, os.stat, os.unlink} <= os.supports_dir_fd
     ):
         sys.exit(1)
@@ -540,7 +569,6 @@ def main(plan):
     else:
         execute(plan['steps'])
         emit('done')
-        reap_finished()
 
 main(json.load(sys.stdin))
 `;

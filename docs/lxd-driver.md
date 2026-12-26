@@ -187,8 +187,8 @@ const update = await updateGuest(driver, name, {
   `maxCaptureBytes` and reject when that bound is exceeded. If any run in a
   batch omits its output limit, or the executor ignores the capture bound,
   host memory can grow without bound before the protocol is decoded.
-  Every run starts in a separate session and process group, including runs
-  without a timeout; commands therefore do not inherit a controlling terminal.
+  A run with a timeout starts in a separate session and process group and
+  therefore does not inherit a controlling terminal.
 - `locked` holds one exclusive guest `flock` across its file and run steps,
   including comparisons and synchronous commands. `waitSeconds: 0` tries once.
   The root-owned, regular, singly linked lock inode stays in place. `createMode`

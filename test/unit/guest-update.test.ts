@@ -110,7 +110,7 @@ it('retains a transport bound for the largest valid output limit', async () => {
 });
 
 it('allows worst-case small output records within the transport bound', async () => {
-  const records = Array.from({ length: 1000 }, () => ['stdout', 0, 'eA==']);
+  const records = Array.from({ length: 5000 }, () => ['stdout', 0, 'eA==']);
   const response = frames(...records, ['result', 0, 'completed', 0, null], ['done']);
   const { driver } = fixture({
     write: (request) => {
@@ -124,11 +124,11 @@ it('allows worst-case small output records within the transport bound', async ()
   });
   const outcome = await updateGuest(driver, 'guest', {
     expectedInstanceId: id,
-    steps: [{ ...run, maxOutputBytes: 1000 }],
+    steps: [{ ...run, maxOutputBytes: 5000 }],
   });
   expect(outcome).toMatchObject({
     status: 'completed',
-    steps: [{ result: { stdout: 'x'.repeat(1000) } }],
+    steps: [{ result: { stdout: 'x'.repeat(5000) } }],
   });
 });
 
