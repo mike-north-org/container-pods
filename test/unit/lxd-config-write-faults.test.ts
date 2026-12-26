@@ -78,3 +78,12 @@ it.each(writes)('keeps the instance description when writing %s', async (_name, 
   expect(result.error).toBeUndefined();
   expect(result.after).toContain('"description":"existing description"');
 });
+
+it('sends nothing when setEnvironment has no entries', async () => {
+  const result = await runWrite(
+    { status: 'running', run: (driver) => driver.setEnvironment('pod', {}) },
+    (request, _call, fake) => fake.exec(request),
+  );
+  expect(result.error).toBeUndefined();
+  expect(result.calls).toEqual([]);
+});

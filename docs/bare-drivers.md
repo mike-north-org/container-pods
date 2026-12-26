@@ -131,9 +131,9 @@ and verifies its name, type and ownership before recovery. An invalid
 journal raises `BareJournalError` with its path. A removal that stops partway
 leaves `.container-pods-<name>.retired-<uuid>` and a matching `.receipt` under
 `root`; `list` omits that pod, and later operations on the name raise
-`BareJournalError` while its files cannot be deleted. Clear what prevents the
-deletion, then repeat `forceRemove`. Acknowledged publication
-succeeds even when stage cleanup fails. The next locked operation retries
+`BareJournalError` while its files cannot be deleted. That error names the stage
+journal path, not these files. Clear what prevents the deletion, then repeat
+`forceRemove`. Acknowledged publication succeeds even when stage cleanup fails. The next locked operation retries
 that cleanup. A confirmed export failure before publication leaves the old
 archive intact. A lost publication reply leaves the outcome unknown.
 

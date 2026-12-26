@@ -506,7 +506,7 @@ def recover_retired(force=False, expected=None):
                 raise ValueError('Cannot verify retired incarnation')
             os.unlink(receipt)
             completed = True
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, RecursionError) as error:
             raise JournalError() from error
     return completed
 

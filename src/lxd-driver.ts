@@ -1615,9 +1615,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     },
     /**
      * Persist literal guest environment values through the project-scoped API.
-     * On LXD 5.18 or the 5.0.3 backport, a configuration, device or profile change since the
-     * instance was read is refused with LxdConflictError and not retried. A concurrent
-     * description-only edit can be lost.
+     * On LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile change
+     * since the instance was read is refused with LxdConflictError and not retried; older
+     * servers can miss such a change. A concurrent description-only edit can be lost.
      */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
