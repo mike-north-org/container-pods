@@ -919,8 +919,8 @@ export function runBareIntegration(
             request.args?.[5] === 'creation-read'
               ? injectBareSource(
                   request,
-                  '    directory(place)',
-                  `    if operation == 'creation-read':\n        write_exclusive(${JSON.stringify(ready)}, b'')\n        while entry(${JSON.stringify(proceed)}) is None:\n            time.sleep(.01)\n    directory(place)`,
+                  '\n        directory(place)\n        directory(os.path.join(place,',
+                  `\n        if operation == 'creation-read':\n            write_exclusive(${JSON.stringify(ready)}, b'')\n            while entry(${JSON.stringify(proceed)}) is None:\n                time.sleep(.01)\n        directory(place)\n        directory(os.path.join(place,`,
                 )
               : request,
           ),
