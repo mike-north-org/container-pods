@@ -346,6 +346,42 @@ it('does not expose a failed shared environment read or send a hook', async () =
   expect(execTerminal).not.toHaveBeenCalled();
 });
 
+it('reports a library-established missing account home without guest text', async () => {
+  const base = templateExec(() =>
+    Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+  );
+  const execTerminal = vi.fn();
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    execTerminal,
+    exec: (name: string, argv: readonly string[]) => {
+      if (argv.includes('/usr/bin/test') && argv.includes('/root'))
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: '',
+          stderr: 'untrusted-sentinel',
+        });
+      return base(name, argv);
+    },
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod');
+  expect(result.steps.at(-1)).toMatchObject({
+    kind: 'user',
+    outcome: 'not-applied',
+    providerDiagnostic: 'Guest account home is unavailable: /root',
+  });
+  expect(JSON.stringify(result)).not.toContain('untrusted-sentinel');
+  expect(execTerminal).not.toHaveBeenCalled();
+});
+
 it('runs post-attach after post-start and reports its failure', async () => {
   const commands: string[] = [];
   const invoke = templateExec((argv) => {

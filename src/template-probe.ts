@@ -197,6 +197,9 @@ export async function readGuestEnvironment(
   return environment;
 }
 
+/** A preparation reason established by a library-selected guest check. */
+export class GuestPreparationError extends Error {}
+
 /** Resolve the account and combine its probed environment with explicit overrides. */
 export async function prepareGuest(
   exec: (
@@ -216,6 +219,10 @@ export async function prepareGuest(
   const resolved = await resolveGuestAccount(exec, name, user);
   const groups = resolveGuestGroups(exec, name, resolved);
   const account = { ...resolved, groups, shell: configured.SHELL || resolved.shell };
+  const home = await exec(name, ['/usr/bin/test', '-d', account.home]);
+  if (home.exitCode === 1 && home.signal === null)
+    throw new GuestPreparationError(`Guest account home is unavailable: ${account.home}`);
+  if (home.exitCode !== 0 || home.signal !== null) throw new Error('Guest home check failed');
   await verifyGuestCredentials(exec, name, account);
   const baseline: Record<string, string> = {
     ...container,

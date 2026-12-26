@@ -23,6 +23,7 @@ import {
   readGuestEnvironment,
   resolveGuestAccount,
   resolveGuestGroups,
+  GuestPreparationError,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
 import { mountDevice, portDevice } from './lxd/template-config.js';
@@ -397,8 +398,8 @@ export interface TemplateLaunchResult {
  * Nothing runs inside the instance until mounts, environment and settings are
  * in place. Only enforced or configured-only settings permit start;
  * configured-only means stored without observed enforcement and can continue.
- * Named hook members run concurrently. A failure stops later stages, while an
- * interruption is recorded and allows them to continue.
+ * Named hook members run concurrently. A failure stops later stages; a numeric
+ * interrupt exit allows them to continue, while an unobserved exit stops them.
  * Hooks run in the remote user's home; workspaceFolder is not supported.
  * The caller owns cleanup after any failure. postStartCommand runs only here,
  * not on subsequent ordinary starts.
@@ -457,7 +458,11 @@ export async function launchTemplate(
           : kind !== 'user' && isMutationError(error)
             ? { outcome: error.outcome }
             : {}),
-        ...(preparingHooks ? {} : { providerDiagnostic: providerDiagnosticText(error) }),
+        ...(preparingHooks
+          ? error instanceof GuestPreparationError
+            ? { providerDiagnostic: error.message }
+            : {}
+          : { providerDiagnostic: providerDiagnosticText(error) }),
       });
       return false;
     }
@@ -609,7 +614,7 @@ export async function launchTemplate(
       }),
     );
     steps.push(...outcomes);
-    // Interruptions are recorded but do not prevent subsequent lifecycle stages.
+    // A numeric interrupt exit retains the existing lifecycle continuation behavior.
     // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L490-L505
     if (
       outcomes.some(

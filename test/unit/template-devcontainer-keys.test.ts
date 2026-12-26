@@ -23,6 +23,7 @@ it('fails a default root hook when setpriv is unavailable', async () => {
     },
     exec: async (_name: string, argv: readonly string[]) => {
       calls.push([...argv]);
+      if (argv[0] === '/usr/bin/test') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
       if (argv.at(-1) === '/etc/passwd')
@@ -57,6 +58,7 @@ it('re-resolves user credentials for each lifecycle command', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
+      if (argv[0] === '/usr/bin/test') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOSTNAME=guest\0', stderr: '' };
       if (argv.at(-1) === '/etc/passwd')
@@ -210,6 +212,7 @@ it('runs a non-root hook with resolved groups and a probed value', async () => {
       throw new Error('unexpected');
     },
     exec: async (_name: string, argv: readonly string[]) => {
+      if (argv[0] === '/usr/bin/test') return { exitCode: 0, signal: null, stdout: '', stderr: '' };
       if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
         return { exitCode: 0, signal: null, stdout: 'HOME=/root\0HOSTNAME=guest\0', stderr: '' };
       if (argv.at(-1) === '/etc/passwd')
@@ -441,6 +444,7 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
     '/usr/bin/env',
     '/usr/bin/env',
     '/usr/bin/env',
+    '/usr/bin/test',
     '/usr/bin/env',
     '/usr/bin/env',
     '/usr/bin/env',
@@ -894,7 +898,7 @@ it('runs update content between creation and post-creation hooks', async () => {
         return { exitCode: 0, signal: null, stdout: 'root:x:0:0:root:/root:/bin/sh\n', stderr: '' };
       if (argv.at(-1) === '/etc/group')
         return { exitCode: 0, signal: null, stdout: 'root:x:0:root\n', stderr: '' };
-      if (argv.at(-1) !== '/bin/true') calls.push(argv.at(-1) ?? '');
+      if (argv[0] !== '/usr/bin/test' && argv.at(-1) !== '/bin/true') calls.push(argv.at(-1) ?? '');
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     },
   };

@@ -5,6 +5,7 @@ import type { ExecResult } from '../../src/exec.js';
 export function templateExec(hook: (argv: readonly string[]) => Promise<ExecResult>) {
   return async (_name: string, argv: readonly string[]): Promise<ExecResult> => {
     const ok = (stdout = ''): ExecResult => ({ exitCode: 0, signal: null, stdout, stderr: '' });
+    if (argv[0] === '/usr/bin/test') return ok();
     if (argv[0] === '/usr/bin/env' && argv[1] === '-0')
       return ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0');
     if (argv.at(-1) === '/etc/passwd') return ok('root:x:0:0:root:/root:/bin/sh\n');

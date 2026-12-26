@@ -696,7 +696,7 @@ it('prepares account and environment before any lifecycle command', async () => 
         ? 'dev:x:1001:1002::/home/dev:/bin/sh\n'
         : calls.length === 2
           ? 'dev:x:1002:dev\n'
-          : calls.length === 3
+          : calls.length <= 4
             ? ''
             : 'MARKA=probe\0B=probe\0MARK';
     return { exitCode: 0, signal: null, stdout, stderr: '' };
@@ -718,8 +718,8 @@ it('prepares account and environment before any lifecycle command', async () => 
     TERM: 'xterm',
     PATH: '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
   });
-  expect(calls).toHaveLength(4);
-  expect(calls[2]).toContain('--groups');
+  expect(calls).toHaveLength(5);
+  expect(calls[3]).toContain('--groups');
 });
 
 it('stops preparation before probing if credentials cannot be set', async () => {
@@ -734,6 +734,7 @@ it('stops preparation before probing if credentials cannot be set', async () => 
         stderr: '',
       };
     if (calls === 2) return { exitCode: 0, signal: null, stdout: 'dev:x:1002:dev\n', stderr: '' };
+    if (calls === 3) return { exitCode: 0, signal: null, stdout: '', stderr: '' };
     return { exitCode: 127, signal: null, stdout: '', stderr: 'setpriv unavailable' };
   };
   await expect(
@@ -742,7 +743,7 @@ it('stops preparation before probing if credentials cannot be set', async () => 
     message: 'Guest credential setup failed',
     providerDiagnostic: 'setpriv unavailable',
   });
-  expect(calls).toBe(3);
+  expect(calls).toBe(4);
 });
 
 it('supplies an exact environment without inheriting root-only variables', () => {
