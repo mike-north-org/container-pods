@@ -41,6 +41,34 @@ async function checked(argv: readonly string[]) {
 const install = (path: string, bytes: Uint8Array) =>
   ({ kind: 'install-file', path, bytes, mode: 0o644, uid: 0, gid: 0 }) as const;
 
+it('reacquires a lock after a timed-out step', async () => {
+  const command = {
+    kind: 'run',
+    argv: ['/bin/sleep', '10'],
+    as: root,
+    cwd: '/',
+    output: 'buffered',
+    timeoutSeconds: 0.2,
+  } as const;
+  const locked = {
+    kind: 'locked',
+    path: lock,
+    createMode: 0o600,
+    waitSeconds: 0,
+    steps: [command],
+  } as const;
+  expect(await updateGuest(driver, name, { expectedInstanceId, steps: [locked] })).toMatchObject({
+    status: 'indeterminate',
+    steps: [{ status: 'indeterminate' }],
+  });
+  expect(
+    await updateGuest(driver, name, {
+      expectedInstanceId,
+      steps: [{ ...locked, steps: [{ ...command, argv: ['/bin/true'], timeoutSeconds: 2 }] }],
+    }),
+  ).toMatchObject({ status: 'completed', steps: [{ status: 'completed' }] });
+});
+
 it('checks CAS and ownership, rejects symlinks, and publishes whole files to a concurrent reader', async () => {
   const path = `${directory}/data`;
   const old = Buffer.alloc(128 * 1024, 65);

@@ -42,6 +42,176 @@ const batch = {
 
 const result = (stdout: string): ExecResult => ({ stdout, stderr: '', exitCode: 0, signal: null });
 
+it.each([0, -1, Infinity, NaN])(
+  'rejects invalid timeout %s before dispatch',
+  async (timeoutSeconds) => {
+    const { driver, writes } = fixture();
+    await expect(
+      updateGuest(driver, 'guest', {
+        expectedInstanceId: id,
+        steps: [{ ...run, timeoutSeconds }],
+      }),
+    ).rejects.toMatchObject({ cause: expect.any(TypeError) as unknown });
+    expect(writes).toHaveLength(0);
+  },
+);
+
+it.each([-1, 0.5, Infinity, NaN, Number.MAX_SAFE_INTEGER + 1])(
+  'rejects invalid output limit %s before dispatch',
+  async (maxOutputBytes) => {
+    const { driver, writes } = fixture();
+    await expect(
+      updateGuest(driver, 'guest', {
+        expectedInstanceId: id,
+        steps: [{ ...run, maxOutputBytes }],
+      }),
+    ).rejects.toMatchObject({ cause: expect.any(TypeError) as unknown });
+    expect(writes).toHaveLength(0);
+  },
+);
+
+it('rejects an output limit for streaming before dispatch', async () => {
+  const { driver, writes } = fixture();
+  await expect(
+    updateGuest(driver, 'guest', {
+      expectedInstanceId: id,
+      steps: [{ ...run, output: 'stream', maxOutputBytes: 0 }],
+      onOutput: () => {},
+    }),
+  ).rejects.toMatchObject({ cause: expect.any(TypeError) as unknown });
+  expect(writes).toHaveLength(0);
+});
+
+it('sends the selected run limits to the supervisor', async () => {
+  const { driver, writes } = fixture({
+    write: () => Promise.resolve(result(frames(['result', 0, 'completed', 0, null], ['done']))),
+  });
+  await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, timeoutSeconds: 2.5, maxOutputBytes: 0 }],
+  });
+  expect(writes).toHaveLength(1);
+  expect(body(writes[0] as ExecRequest)).toMatchObject({
+    steps: [{ timeoutSeconds: 2.5, maxOutputBytes: 0 }],
+  });
+  expect(writes[0]?.maxCaptureBytes).toEqual(expect.any(Number));
+});
+
+it('retains a transport bound for the largest valid output limit', async () => {
+  const { driver, writes } = fixture({
+    write: () => Promise.resolve(result(frames(['result', 0, 'completed', 0, null], ['done']))),
+  });
+  await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: Number.MAX_SAFE_INTEGER }],
+  });
+  expect(writes[0]?.maxCaptureBytes).toBe(Number.MAX_SAFE_INTEGER);
+});
+
+it('does not impose a capture bound on an unlimited buffered step', async () => {
+  const { driver, writes } = fixture({
+    write: () => Promise.resolve(result(frames(['result', 0, 'completed', 0, null], ['done']))),
+  });
+  await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [run] });
+  expect(writes[0]?.maxCaptureBytes).toBeUndefined();
+  expect(writes[0]?.maxStderrBytes).toBe(16_384);
+});
+
+it('fails the phase when the guest exceeds the buffered output limit', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['stdout', 0, 'YWJj'], ['result', 0, 'completed', 0, null], ['done'])),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 2 }],
+  });
+  expect(outcome.status).toBe('indeterminate');
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.transportFailures).toHaveLength(1);
+});
+
+it('counts both output channels together against the limit', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(
+          frames(
+            ['stdout', 0, 'YWI='],
+            ['stderr', 0, 'Yw=='],
+            ['result', 0, 'completed', 0, null],
+            ['done'],
+          ),
+        ),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 2 }],
+  });
+  expect(outcome.status).toBe('indeterminate');
+});
+
+it('returns truncated output with its actual nonzero exit code', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['stdout', 0, 'YWJj'], ['result', 0, 'failed', 7, null, true], ['done'])),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 3 }],
+  });
+  expect(outcome).toMatchObject({
+    status: 'partial',
+    steps: [{ status: 'failed', outputTruncated: true, result: { exitCode: 7, stdout: 'abc' } }],
+  });
+});
+
+it('rejects a truncation claim for an unlimited command', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(result(frames(['result', 0, 'completed', 0, null, true], ['done']))),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [run] });
+  expect(outcome.status).toBe('indeterminate');
+});
+
+it('reports a timed-out step and skips later steps after lock release', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['result', 0, 'indeterminate', 'Guest step time limit expired'], ['done'])),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...batch, steps: [{ ...run, timeoutSeconds: 1 }, run] }],
+  });
+  expect(outcome).toMatchObject({
+    status: 'indeterminate',
+    steps: [
+      { step: [0, 0], status: 'indeterminate', reason: 'Guest step time limit expired' },
+      { step: [0, 1], status: 'skipped' },
+    ],
+  });
+});
+
+it('rejects a timeout acknowledgement for a step without a time limit', async () => {
+  const { driver } = fixture({
+    write: () =>
+      Promise.resolve(
+        result(frames(['result', 0, 'indeterminate', 'Guest step time limit expired'], ['done'])),
+      ),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [run] });
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(outcome.transportFailures).toHaveLength(1);
+});
+
 it.each(['buffered', 'stream'] as const)(
   'reports exactly one transport record for each incomplete %s phase',
   async (mode) => {
@@ -717,6 +887,32 @@ it('preserves stderr from a failed client exit without supervisor frames', async
       },
     ],
   });
+});
+
+it('bounds retained transport diagnostics', async () => {
+  const { driver } = fixture({
+    write: () => Promise.resolve({ ...result(''), exitCode: 1, stderr: 'x'.repeat(100_000) }),
+  });
+  const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(String(outcome.steps[0]?.providerDiagnostic).length).toBeLessThanOrEqual(16_384);
+});
+
+it('bounds streaming transport diagnostics across chunks', async () => {
+  const { driver } = fixture({
+    stream: async (_request, sink) => {
+      await sink('stderr', Buffer.alloc(20_000, 120));
+      await sink('stderr', Buffer.alloc(20_000, 121));
+      return { exitCode: 1, signal: null };
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, output: 'stream' }],
+    onOutput: () => {},
+  });
+  if (outcome.status === 'refused') throw new Error('unexpected refusal');
+  expect(String(outcome.steps[0]?.providerDiagnostic).length).toBeLessThanOrEqual(16_384);
 });
 
 it('retains client stderr even when buffered frame decoding fails', async () => {

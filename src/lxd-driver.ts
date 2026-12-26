@@ -783,7 +783,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
   function guestExecRequest(
     target: string,
     argv: readonly string[],
-    settings: Pick<Parameters<Exec>[0], 'stdin' | 'signal'> & {
+    settings: Pick<
+      Parameters<Exec>[0],
+      'stdin' | 'signal' | 'maxCaptureBytes' | 'maxStderrBytes'
+    > & {
       env?: Readonly<Record<string, string>>;
       cwd?: string;
       forceNoninteractive?: boolean;
@@ -806,6 +809,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       ],
       ...(settings.stdin === undefined ? {} : { stdin: settings.stdin }),
       ...(settings.signal === undefined ? {} : { signal: settings.signal }),
+      ...(settings.maxCaptureBytes === undefined
+        ? {}
+        : { maxCaptureBytes: settings.maxCaptureBytes }),
+      ...(settings.maxStderrBytes === undefined ? {} : { maxStderrBytes: settings.maxStderrBytes }),
     };
   }
 

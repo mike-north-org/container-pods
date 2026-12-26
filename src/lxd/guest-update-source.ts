@@ -7,6 +7,7 @@ from contextlib import contextmanager
 import fcntl
 import json
 import os
+import select
 import secrets
 import selectors
 import signal
@@ -16,11 +17,36 @@ import sys
 import tempfile
 import time
 
-def emit(*record):
+output_available = True
+
+def emit(*record, deadline=None):
     # The supervisor is the sole writer of the protocol. Both child channels
     # are data records, even when a child prints text that resembles control.
+    global output_available
+    if not output_available:
+        return False
     try:
-        print(json.dumps(record, separators=(',', ':')), flush=True)
+        data = (json.dumps(record, separators=(',', ':')) + '\n').encode()
+        if deadline is None:
+            sys.stdout.buffer.write(data)
+            sys.stdout.buffer.flush()
+        else:
+            fd = sys.stdout.fileno()
+            os.set_blocking(fd, False)
+            try:
+                while data:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        output_available = False
+                        return False
+                    if not select.select([], [fd], [], min(remaining, 3600))[1]:
+                        continue
+                    try:
+                        data = data[os.write(fd, data):]
+                    except BlockingIOError:
+                        continue
+            finally:
+                os.set_blocking(fd, True)
         return True
     except BrokenPipeError:
         return False
@@ -192,33 +218,64 @@ def run(index, step):
     with tempfile.TemporaryFile() as input_file:
         input_file.write(base64.b64decode(step.get('stdin', '')))
         input_file.seek(0)
+        started = time.monotonic()
         with subprocess.Popen(
             step['argv'], preexec_fn=enter, env=env,
             user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],
             stdin=input_file, stdout=subprocess.PIPE, stderr=subprocess.PIPE, close_fds=True,
+            start_new_session=True,
         ) as child, selectors.DefaultSelector() as pipes:
             # close_fds prevents the lock from leaking even to descendants that outlive the child.
             pipes.register(child.stdout, selectors.EVENT_READ, 'stdout')
             pipes.register(child.stderr, selectors.EVENT_READ, 'stderr')
             connected = True
+            remaining_output = step.get('maxOutputBytes')
+            truncated = False
+            deadline = started + step['timeoutSeconds'] if 'timeoutSeconds' in step else None
             while pipes.get_map():
-                for key, _ in pipes.select():
+                remaining = None if deadline is None else deadline - time.monotonic()
+                if remaining is not None and remaining <= 0:
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    child.wait()
+                    return 'indeterminate', 'Guest step time limit expired'
+                for key, _ in pipes.select(None if remaining is None else min(remaining, 3600)):
                     chunk = os.read(key.fd, 16384)
                     if chunk:
+                        if remaining_output is not None:
+                            truncated = truncated or len(chunk) > remaining_output
+                            chunk = chunk[:remaining_output]
+                            remaining_output -= len(chunk)
                         # Keep draining even after disconnect so the foreground
                         # payload can finish under the supervisor's lock.
-                        if connected:
-                            connected = emit(key.data, index, base64.b64encode(chunk).decode('ascii'))
+                        if connected and chunk:
+                            connected = emit(key.data, index, base64.b64encode(chunk).decode('ascii'), deadline=deadline)
                     else:
                         pipes.unregister(key.fileobj)
-            code = child.wait()
+            while True:
+                try:
+                    code = child.wait(timeout=None if deadline is None else min(3600, max(0, deadline - time.monotonic())))
+                    break
+                except subprocess.TimeoutExpired:
+                    if time.monotonic() < deadline:
+                        continue
+                    try:
+                        os.killpg(child.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    child.wait()
+                    return 'indeterminate', 'Guest step time limit expired'
     if code >= 0:
-        return ('completed' if code == 0 else 'failed'), code, None
+        result = (('completed' if code == 0 else 'failed'), code, None)
+        return (*result, True) if truncated else result
     try:
         name = signal.Signals(-code).name
     except ValueError:
         name = None
-    return 'failed', None, name
+    result = ('failed', None, name)
+    return (*result, True) if truncated else result
 
 def systemctl(*args):
     # Use the guest system manager and machine-readable properties. Keep
@@ -279,7 +336,7 @@ def execute(steps):
         except (OSError, ValueError, OverflowError, subprocess.SubprocessError):
             result = ('failed', 'Guest could not perform the step')
         if not emit('result', index, *result) or result[0] in (
-            'failed', 'precondition-failed', 'changed-with-cleanup-failure'
+            'failed', 'indeterminate', 'precondition-failed', 'changed-with-cleanup-failure'
         ):
             break
 

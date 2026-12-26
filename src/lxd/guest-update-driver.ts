@@ -22,7 +22,7 @@ export interface GuestUpdateScope {
 }
 
 /** The supervisor's only per-dispatch input is its protocol body and cancellation signal. */
-type GuestExecInput = Pick<ExecRequest, 'stdin' | 'signal'>;
+type GuestExecInput = Pick<ExecRequest, 'stdin' | 'signal' | 'maxCaptureBytes' | 'maxStderrBytes'>;
 
 /** Resolve the remote once per operation, after validating the requested capabilities. */
 interface GuestUpdateDriver {
