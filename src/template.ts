@@ -25,6 +25,7 @@ import {
   resolveGuestGroups,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
+import { commandMayContinue, runTemplateStages } from './template-stages.js';
 import { mountDevice, portDevice } from './lxd/template-config.js';
 
 /** A bind mount from the node into the container. @public */
@@ -514,15 +515,10 @@ export async function launchTemplate(
     )
       return result();
   }
-  for (const hook of templateHooks) {
-    const value = template[hook];
-    if (value === undefined) continue;
-    const commands: [string | undefined, string | readonly string[]][] =
-      typeof value === 'string' || Array.isArray(value)
-        ? [[undefined, value as string | readonly string[]]]
-        : Object.entries(value);
-    const outcomes = await Promise.all(
-      commands.map(async ([member, item]): Promise<TemplateStep> => {
+  steps.push(
+    ...(await runTemplateStages(
+      template,
+      async (position, item): Promise<TemplateStep> => {
         const argv = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
         try {
           if (!prepared) throw new Error('Guest environment is unavailable');
@@ -543,35 +539,18 @@ export async function launchTemplate(
                 : prepared.environment,
             ),
           );
-          return {
-            kind: 'hook',
-            hook,
-            ...(member === undefined ? {} : { member }),
-            command: argv,
-            ...execution,
-          };
+          return { kind: 'hook', ...position, command: argv, ...execution };
         } catch (error) {
           return {
             kind: 'hook',
-            hook,
-            ...(member === undefined ? {} : { member }),
+            ...position,
             error: 'Guest hook failed',
             providerDiagnostic: providerDiagnosticText(error),
           };
         }
-      }),
-    );
-    steps.push(...outcomes);
-    // Interruptions are recorded but do not prevent subsequent lifecycle stages.
-    // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L490-L505
-    if (
-      outcomes.some(
-        (outcome) =>
-          !('exitCode' in outcome) ||
-          (outcome.exitCode !== 0 && outcome.exitCode !== 130 && outcome.signal !== 'SIGINT'),
-      )
-    )
-      return result();
-  }
+      },
+      commandMayContinue,
+    )),
+  );
   return result();
 }

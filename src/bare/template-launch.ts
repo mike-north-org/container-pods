@@ -1,7 +1,6 @@
 /** Launch a bare pod from an explicit folder, then run authorized host commands in lifecycle order. */
 import { randomUUID } from 'node:crypto';
 import type { BareCreateOptions, BareDriver } from '../bare-driver.js';
-import type { ExecResult } from '../exec.js';
 import { providerDiagnosticText, providerError } from '../mutation-error.js';
 import {
   isApplyResultForRequest,
@@ -11,7 +10,7 @@ import {
   type SettingResult,
 } from '../settings.js';
 import { parseProbeOutput, type UserEnvProbe } from '../template-probe.js';
-import { templateHooks } from '../template-syntax.js';
+import { commandMayContinue, runTemplateStages } from '../template-stages.js';
 import type { TemplateLaunchResult, TemplateStep } from '../template.js';
 import { validateBarePath } from './path.js';
 import { isBareTemplate, type BareTemplatePlan } from './template.js';
@@ -248,47 +247,25 @@ export async function launchBareTemplate(
   });
   if (!prepared) return result();
 
-  for (const hook of templateHooks) {
-    const value = plan.hooks[hook];
-    if (value === undefined) continue;
-    const commands: [string | undefined, string | readonly string[]][] =
-      typeof value === 'string' || Array.isArray(value)
-        ? [[undefined, value as string | readonly string[]]]
-        : Object.entries(value);
-    const outcomes = await Promise.all(
-      commands.map(async ([member, item]): Promise<TemplateStep> => {
-        const position = {
-          kind: 'hook',
-          hook,
-          ...(member === undefined ? {} : { member }),
-        } as const;
+  steps.push(
+    ...(await runTemplateStages(
+      plan.hooks,
+      async (position, item): Promise<TemplateStep> => {
         const command = typeof item === 'string' ? ['/bin/sh', '-c', '--', item] : item;
         try {
-          const { exitCode, signal, stdout, stderr }: ExecResult = await driver.exec(
-            name,
-            command,
-            { env },
-          );
-          return { ...position, command, exitCode, signal, stdout, stderr };
+          const { exitCode, signal, stdout, stderr } = await driver.exec(name, command, { env });
+          return { kind: 'hook', ...position, command, exitCode, signal, stdout, stderr };
         } catch (error) {
           return {
+            kind: 'hook',
             ...position,
             error: 'Host command failed',
             providerDiagnostic: providerDiagnosticText(error),
           };
         }
-      }),
-    );
-    steps.push(...outcomes);
-    // An interrupted command ends its own stage only, as in container templates.
-    if (
-      outcomes.some(
-        (outcome) =>
-          !('exitCode' in outcome) ||
-          (outcome.exitCode !== 0 && outcome.exitCode !== 130 && outcome.signal !== 'SIGINT'),
-      )
-    )
-      break;
-  }
+      },
+      commandMayContinue,
+    )),
+  );
   return result();
 }
