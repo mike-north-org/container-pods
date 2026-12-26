@@ -720,6 +720,7 @@ it('prepares account and environment before any lifecycle command', async () => 
   });
   expect(calls).toHaveLength(4);
   expect(calls[2]).toContain('--groups');
+  expect(calls.some((argv) => argv[0] === '/usr/bin/test')).toBe(false);
 });
 
 it('stops preparation before probing if credentials cannot be set', async () => {
@@ -742,7 +743,7 @@ it('stops preparation before probing if credentials cannot be set', async () => 
     message: 'Guest credential setup failed',
     providerDiagnostic: 'setpriv unavailable',
   });
-  expect(calls).toBe(3);
+  expect(calls).toBe(4);
 });
 
 it('supplies an exact environment without inheriting root-only variables', () => {

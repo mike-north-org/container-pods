@@ -8,6 +8,53 @@ import type { ExecRequest } from '../../src/exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
 import { templateExec } from '../support/template-exec.js';
 
+it.each(['before', 'after'] as const)('classifies hook failure %s dispatch', async (where) => {
+  const invoke = templateExec(() =>
+    Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+  );
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    exec: invoke,
+    ...(where === 'after' ? { execTerminal: () => Promise.reject(new Error('lost')) } : {}),
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const step = (await launchTemplate(driver, template.value, 'pod')).steps.at(-1);
+  expect(step).toMatchObject({
+    kind: 'hook',
+    outcome: where === 'before' ? 'not-applied' : 'indeterminate',
+  });
+});
+
+it('reports an ignored request to update the remote user UID', () => {
+  const template = parseTemplate('{"image":"image","updateRemoteUserUID":true}');
+  if (!template.ok) throw new Error(template.error);
+  expect(template.value.ignoredKeys).toContain('updateRemoteUserUID');
+});
+
+it('reports a missing proxy capability before dispatch', async () => {
+  const template = parseTemplate('{"image":"image","forwardPorts":[8080]}');
+  if (!template.ok) throw new Error(template.error);
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    apply: vi.fn(),
+    exec: vi.fn(),
+  };
+  expect((await launchTemplate(driver, template.value, 'pod')).steps.at(-1)).toMatchObject({
+    kind: 'proxy',
+    status: 'failed',
+    outcome: 'not-applied',
+  });
+});
+
 it.each([false, true])(
   'guards lazy capability lookup when options supplied: %s',
   async (withOptions) => {
@@ -241,7 +288,7 @@ it('continues after a hook exits with the interrupt status', async () => {
   ]);
 });
 
-it('continues after a hook is interrupted by SIGINT', async () => {
+it('stops when a hook has no observed exit after SIGINT', async () => {
   const invoke = templateExec((argv) =>
     Promise.resolve(
       argv[0] === 'interrupt'
@@ -265,9 +312,81 @@ it('continues after a hook is interrupted by SIGINT', async () => {
   if (!parsed.ok) throw new Error(parsed.error);
   const result = await launchTemplate(driver, parsed.value, 'pod');
   expect(result.steps.filter((step) => step.kind === 'hook')).toMatchObject([
-    { hook: 'onCreateCommand', signal: 'SIGINT' },
-    { hook: 'postStartCommand', exitCode: 0 },
+    { hook: 'onCreateCommand', outcome: 'indeterminate' },
   ]);
+});
+
+it('does not expose a failed shared environment read or send a hook', async () => {
+  const execTerminal = vi.fn();
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    execTerminal,
+    exec: () =>
+      Promise.resolve({
+        exitCode: 1,
+        signal: null,
+        stdout: '',
+        stderr: 'secret-environment-sentinel',
+      }),
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod');
+  expect(result.steps.at(-1)).toMatchObject({
+    kind: 'user',
+    status: 'failed',
+    outcome: 'not-applied',
+  });
+  expect(JSON.stringify(result)).not.toContain('secret-environment-sentinel');
+  expect(execTerminal).not.toHaveBeenCalled();
+});
+
+it('reports a library-established missing account home without guest text', async () => {
+  const base = templateExec(() =>
+    Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' }),
+  );
+  const execTerminal = vi.fn();
+  const driver = {
+    create: async () => {},
+    start: async () => {},
+    addDiskDevice: async () => {},
+    setEnvironment: async () => {},
+    getConfiguredEnvironment: () => Promise.resolve({}),
+    apply: vi.fn(),
+    execTerminal,
+    exec: (name: string, argv: readonly string[]) => {
+      if (argv.includes('/usr/bin/test') && argv.includes('/root'))
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: '',
+          stderr: 'untrusted-sentinel',
+        });
+      if (argv.includes('/usr/bin/setpriv') && argv.at(-1) === '/bin/true')
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: '',
+          stderr: 'untrusted-sentinel',
+        });
+      return base(name, argv);
+    },
+  };
+  const template = parseTemplate('{"image":"image","onCreateCommand":"true"}');
+  if (!template.ok) throw new Error(template.error);
+  const result = await launchTemplate(driver, template.value, 'pod');
+  expect(result.steps.at(-1)).toMatchObject({
+    kind: 'user',
+    outcome: 'not-applied',
+    providerDiagnostic: 'Guest account home is unavailable: /root',
+  });
+  expect(JSON.stringify(result)).not.toContain('untrusted-sentinel');
+  expect(execTerminal).not.toHaveBeenCalled();
 });
 
 it('runs post-attach after post-start and reports its failure', async () => {

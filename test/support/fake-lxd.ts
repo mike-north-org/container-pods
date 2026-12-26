@@ -842,6 +842,7 @@ export class FakeLxd {
         env[pair.slice(0, index)] = pair.slice(index + 1);
       }
       let guest = args.slice(delimiter + 1);
+      if (guest[0] === '/usr/bin/test') return Promise.resolve(ok(''));
       if (guest.join(' ') === '/usr/bin/env -0')
         return Promise.resolve(ok('HOME=/root\0PATH=/usr/bin:/bin\0HOSTNAME=guest\0'));
       if (guest.at(-1) === '/etc/passwd')

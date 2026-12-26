@@ -1551,6 +1551,7 @@ export type TemplateStep = {
     readonly hook: string;
     readonly member?: string;
     readonly error: string;
+    readonly outcome: MutationOutcome;
     readonly providerDiagnostic?: string;
 };
 

@@ -14,6 +14,7 @@ import { isApplyResultForRequest, type ParsedApplyRequest, type ParseResult } fr
 import type { ParsedApplyResult } from './settings.js';
 import type { ExecResult } from './exec.js';
 import { isMutationError, providerDiagnosticText, type MutationOutcome } from './mutation-error.js';
+import { classifyInvocation } from './invocation-boundary.js';
 import { randomUUID } from 'node:crypto';
 import {
   guestCommand,
@@ -22,6 +23,7 @@ import {
   readGuestEnvironment,
   resolveGuestAccount,
   resolveGuestGroups,
+  GuestPreparationError,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
 import { mountDevice, portDevice } from './lxd/template-config.js';
@@ -59,7 +61,7 @@ export interface ParsedTemplate extends RemoteOptions {
   readonly postCreateCommand?: TemplateCommand;
   /** Commands run after the initial start. */
   readonly postStartCommand?: TemplateCommand;
-  /** Commands retained for the attach stage. */
+  /** Commands run once during launch after the initial start. */
   readonly postAttachCommand?: TemplateCommand;
   /** Parser-owned requested resource settings. */
   readonly settings?: ParsedApplyRequest;
@@ -268,7 +270,10 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
         );
     output.ignoredKeys = Object.freeze(
       Object.keys(input).filter(
-        (key) => ignoredKeys.includes(key) || (key === 'customizations' && ignoredCustomizations),
+        (key) =>
+          ignoredKeys.includes(key) ||
+          (key === 'customizations' && ignoredCustomizations) ||
+          (key === 'updateRemoteUserUID' && input[key] === true),
       ),
     );
     const value = Object.freeze(output) as unknown as ParsedTemplate;
@@ -375,6 +380,8 @@ export type TemplateStep =
       readonly member?: string;
       /** Failure description. */
       readonly error: string;
+      /** Evidence of whether the hook was dispatched. */
+      readonly outcome: MutationOutcome;
       /** Untrusted provider output that can include submitted configuration. */
       readonly providerDiagnostic?: string;
     };
@@ -391,8 +398,8 @@ export interface TemplateLaunchResult {
  * Nothing runs inside the instance until mounts, environment and settings are
  * in place. Only enforced or configured-only settings permit start;
  * configured-only means stored without observed enforcement and can continue.
- * Named hook members run concurrently. A failure stops later stages, while an
- * interruption is recorded and allows them to continue.
+ * Named hook members run concurrently. A failure stops later stages; a numeric
+ * interrupt exit allows them to continue, while an unobserved exit stops them.
  * Hooks run in the remote user's home; workspaceFolder is not supported.
  * The caller owns cleanup after any failure. postStartCommand runs only here,
  * not on subsequent ordinary starts.
@@ -411,8 +418,10 @@ export async function launchTemplate(
   const createOptions = options?.create;
   // Only this library-owned sentinel identifies a missing capability safely.
   const unsupportedCreate = new Error('Create options are not supported by this driver');
+  const unsupportedProxy = new Error('Proxy devices are not supported by this driver');
   const steps: TemplateStep[] = [];
   let applyResult: ParsedApplyResult | undefined;
+  let preparingHooks = false;
   const result = (): TemplateLaunchResult => ({
     steps,
     ...(applyResult === undefined ? {} : { applyResult }),
@@ -437,18 +446,23 @@ export async function launchTemplate(
         ...(device ? { device } : {}),
         ...(kind === 'apply' && applyResult ? { applyResult } : {}),
         status: 'failed',
-        error:
-          kind === 'create' && createOptions !== undefined
+        error: preparingHooks
+          ? 'Guest hook preparation failed'
+          : kind === 'create' && createOptions !== undefined
             ? error === unsupportedCreate
               ? 'Create options are not supported by this driver'
               : 'Creation with options failed'
             : 'Template step failed',
-        ...(error === unsupportedCreate
+        ...(preparingHooks || error === unsupportedCreate || error === unsupportedProxy
           ? { outcome: 'not-applied' as const }
           : kind !== 'user' && isMutationError(error)
             ? { outcome: error.outcome }
             : {}),
-        providerDiagnostic: providerDiagnosticText(error),
+        ...(preparingHooks
+          ? error instanceof GuestPreparationError
+            ? { providerDiagnostic: error.message }
+            : {}
+          : { providerDiagnostic: providerDiagnosticText(error) }),
       });
       return false;
     }
@@ -469,8 +483,7 @@ export async function launchTemplate(
       !(await run(
         'proxy',
         async () => {
-          if (!driver.addProxyDevice)
-            throw new Error('Proxy devices are not supported by this driver');
+          if (!driver.addProxyDevice) throw unsupportedProxy;
           await driver.addProxyDevice(name, device, port);
         },
         device,
@@ -529,6 +542,7 @@ export async function launchTemplate(
       return result();
   }
   if (hasHooks) {
+    preparingHooks = true;
     if (
       !(await run('user', async () => {
         if (!driver.getConfiguredEnvironment)
@@ -548,6 +562,7 @@ export async function launchTemplate(
       }))
     )
       return result();
+    preparingHooks = false;
   }
   for (const hook of templateHooks) {
     const value = template[hook];
@@ -560,44 +575,46 @@ export async function launchTemplate(
       commands.map(async ([member, item]): Promise<TemplateStep> => {
         const argv = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
         try {
-          if (!prepared) throw new Error('Guest environment is unavailable');
-          if (!driver.execTerminal) throw new Error('Terminal guest execution is unavailable');
-          const resolved = await resolveGuestAccount(
-            driver.exec.bind(driver),
-            name,
-            template.remoteUser ?? 'root',
-          );
-          const groups = resolveGuestGroups(driver.exec.bind(driver), name, resolved);
-          const execution = await driver.execTerminal(
-            name,
-            guestCommand(
+          return await classifyInvocation('template.hook', async (boundary) => {
+            if (!prepared) throw new Error('Guest environment is unavailable');
+            const execTerminal = driver.execTerminal?.bind(driver);
+            if (!execTerminal) throw new Error('Terminal guest execution is unavailable');
+            const resolved = await resolveGuestAccount(
+              driver.exec.bind(driver),
+              name,
+              template.remoteUser ?? 'root',
+            );
+            const groups = resolveGuestGroups(driver.exec.bind(driver), name, resolved);
+            const command = guestCommand(
               { ...resolved, groups },
               argv,
               prepared.implicitHome
                 ? { ...prepared.environment, HOME: resolved.home }
                 : prepared.environment,
-            ),
-          );
-          return {
-            kind: 'hook',
-            hook,
-            ...(member === undefined ? {} : { member }),
-            command: argv,
-            ...execution,
-          };
+            );
+            const execution = await boundary.dispatch(() => execTerminal(name, command));
+            if (execution.exitCode === null) throw new Error('Guest hook exit unavailable');
+            return {
+              kind: 'hook',
+              hook,
+              ...(member === undefined ? {} : { member }),
+              command: argv,
+              ...execution,
+            };
+          });
         } catch (error) {
           return {
             kind: 'hook',
             hook,
             ...(member === undefined ? {} : { member }),
             error: 'Guest hook failed',
-            providerDiagnostic: providerDiagnosticText(error),
+            outcome: isMutationError(error) ? error.outcome : 'indeterminate',
           };
         }
       }),
     );
     steps.push(...outcomes);
-    // Interruptions are recorded but do not prevent subsequent lifecycle stages.
+    // A numeric interrupt exit retains the existing lifecycle continuation behavior.
     // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L490-L505
     if (
       outcomes.some(
