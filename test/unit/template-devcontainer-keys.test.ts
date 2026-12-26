@@ -444,7 +444,6 @@ it('uses terminal execution for hooks and ordinary execution for preparation', a
     '/usr/bin/env',
     '/usr/bin/env',
     '/usr/bin/env',
-    '/usr/bin/test',
     '/usr/bin/env',
     '/usr/bin/env',
     '/usr/bin/env',

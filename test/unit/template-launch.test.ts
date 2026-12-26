@@ -367,6 +367,13 @@ it('reports a library-established missing account home without guest text', asyn
           stdout: '',
           stderr: 'untrusted-sentinel',
         });
+      if (argv.includes('/usr/bin/setpriv') && argv.at(-1) === '/bin/true')
+        return Promise.resolve({
+          exitCode: 1,
+          signal: null,
+          stdout: '',
+          stderr: 'untrusted-sentinel',
+        });
       return base(name, argv);
     },
   };
