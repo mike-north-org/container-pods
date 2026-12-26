@@ -1,5 +1,6 @@
 /** Run a validated host request within the privileged lock holder. */
 import type { Exec } from '../exec.js';
+import { bootstrapDeadline } from './bootstrap-deadline.js';
 import { runBootstrapHost } from './bootstrap-host.js';
 import type { InitializationObservation } from './bootstrap-initialize.js';
 import { decodeBootstrapHostInput } from './bootstrap-wire.js';
@@ -9,9 +10,27 @@ export async function executeBootstrapWorker(
   input: string,
   exec: Exec,
   baseline: unknown,
-  read: () => Promise<InitializationObservation>,
+  read: (exec: Exec) => Promise<InitializationObservation>,
 ): Promise<string> {
   const options = decodeBootstrapHostInput(input);
-  const result = await runBootstrapHost(exec, options, baseline, read);
-  return JSON.stringify(result);
+  const deadline =
+    options.hostTimeoutSeconds === undefined
+      ? undefined
+      : bootstrapDeadline(exec, options.hostTimeoutSeconds);
+  const boundedExec = deadline?.exec ?? exec;
+  try {
+    const result = await runBootstrapHost(boundedExec, options, baseline, () => read(boundedExec));
+    if (!deadline?.expired()) return JSON.stringify(result);
+    return JSON.stringify({
+      ...result,
+      outcomes: result.outcomes.map((outcome) =>
+        (outcome.status === 'failed' || outcome.status === 'unverified') &&
+        outcome.reason !== 'aborted'
+          ? { ...outcome, reason: 'timed-out' }
+          : outcome,
+      ),
+    });
+  } finally {
+    deadline?.close();
+  }
 }

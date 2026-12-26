@@ -18,7 +18,7 @@ export interface LxdBootstrapOptions {
         /** Whether apt refreshes its package index before installation. */
         readonly updatePackageIndex: boolean;
       };
-  /** Snap tracking channel, selected by the caller. */
+  /** Exact snap tracking channel in track/risk or track/risk/branch form. */
   readonly channel: string;
   /** Single-member configuration, supplied as YAML. */
   readonly preseed: string | Uint8Array;
@@ -26,6 +26,10 @@ export interface LxdBootstrapOptions {
   readonly exclusiveInitialization: true;
   /** Bound passed to the daemon readiness command. */
   readonly readyTimeoutSeconds: number;
+  /** Maximum finite seconds to wait for the host lock; zero makes one attempt. Omit to wait indefinitely. */
+  readonly lockWaitSeconds?: number;
+  /** Positive finite seconds for host worker commands after acquiring the lock. Omit for no deadline. */
+  readonly hostTimeoutSeconds?: number;
   /** Caller-controlled cancellation of host operations. */
   readonly signal?: AbortSignal;
   /** Existing local account and the daemon's socket-access group. */
@@ -59,10 +63,25 @@ export function validateBootstrapOptions(options: LxdBootstrapOptions): Validate
     throw new TypeError('Invalid snapd choice');
   if (options.snapd.kind === 'apt' && typeof options.snapd.updatePackageIndex !== 'boolean')
     throw new TypeError('Invalid apt choice');
-  if (typeof options.channel !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9.+/-]*$/.test(options.channel))
-    throw new TypeError('Invalid channel');
+  if (
+    typeof options.channel !== 'string' ||
+    !/^[A-Za-z0-9][A-Za-z0-9.+-]*\/(stable|candidate|beta|edge)(\/[A-Za-z0-9][A-Za-z0-9.+-]*)?$/.test(
+      options.channel,
+    )
+  )
+    throw new TypeError('Invalid channel: expected track/risk or track/risk/branch');
   if (!Number.isSafeInteger(options.readyTimeoutSeconds) || options.readyTimeoutSeconds <= 0)
     throw new TypeError('Invalid readiness timeout');
+  if (
+    options.lockWaitSeconds !== undefined &&
+    (!Number.isFinite(options.lockWaitSeconds) || options.lockWaitSeconds < 0)
+  )
+    throw new TypeError('Invalid lock wait');
+  if (
+    options.hostTimeoutSeconds !== undefined &&
+    (!Number.isFinite(options.hostTimeoutSeconds) || options.hostTimeoutSeconds <= 0)
+  )
+    throw new TypeError('Invalid host timeout');
   if (options.membership !== undefined) {
     const validName = (name: string): boolean =>
       typeof name === 'string' && /^[a-z_][a-z0-9_.-]*\$?$/i.test(name);

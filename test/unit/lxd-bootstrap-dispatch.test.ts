@@ -4,6 +4,70 @@ import type { Exec } from '../../src/exec.js';
 import { validateBootstrapOptions } from '../../src/lxd/bootstrap-options.js';
 import { dispatchBootstrapHost } from '../../src/lxd/bootstrap-dispatch.js';
 
+it.each([75, 74, 1])('distinguishes lock conflict from other exit status %s', async (exitCode) => {
+  const exec: Exec = () => Promise.resolve({ exitCode, signal: null, stdout: '', stderr: '' });
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+    lockWaitSeconds: 0,
+  });
+  const outcomes = await dispatchBootstrapHost(options, ['-e', 'worker']);
+  if (exitCode === 75) {
+    expect(outcomes[0]).toMatchObject({
+      status: 'failed',
+      reason: 'lock-busy',
+      mayHaveChanged: false,
+    });
+    expect(outcomes[1]).toMatchObject({ status: 'skipped', reason: 'blocked' });
+  } else {
+    expect(outcomes[0]).toMatchObject({ status: 'unverified', mayHaveChanged: true });
+  }
+});
+
+it('does not treat the conflict exit code as a lock timeout without a lock limit', async () => {
+  const exec: Exec = () => Promise.resolve({ exitCode: 75, signal: null, stdout: '', stderr: '' });
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+  });
+  expect((await dispatchBootstrapHost(options, ['-e', 'worker']))[0]).toMatchObject({
+    status: 'unverified',
+    reason: 'read-failed',
+    mayHaveChanged: true,
+  });
+});
+
+it('reports caller cancellation instead of a simultaneous lock conflict', async () => {
+  const controller = new AbortController();
+  const exec: Exec = () => {
+    controller.abort();
+    return Promise.resolve({ exitCode: 75, signal: null, stdout: '', stderr: '' });
+  };
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+    lockWaitSeconds: 1,
+    signal: controller.signal,
+  });
+  expect((await dispatchBootstrapHost(options, ['-e', 'worker']))[0]).toMatchObject({
+    status: 'unverified',
+    reason: 'aborted',
+    mayHaveChanged: true,
+  });
+});
+
 it('preserves initialization conflict evidence from the host worker', async () => {
   const outcomes = [
     { step: 'snapd', status: 'already-satisfied', evidence: { kind: 'snapd', version: '2' } },

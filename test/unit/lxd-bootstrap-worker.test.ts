@@ -1,5 +1,5 @@
 /** The host worker validates its input before it invokes host commands. */
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { Exec } from '../../src/exec.js';
 import { validateBootstrapOptions } from '../../src/lxd/bootstrap-options.js';
 import {
@@ -7,6 +7,117 @@ import {
   decodeBootstrapHostResult,
 } from '../../src/lxd/bootstrap-wire.js';
 import { executeBootstrapWorker } from '../../src/lxd/bootstrap-worker.js';
+
+it('reports a timed out read without claiming a change', async () => {
+  vi.useFakeTimers();
+  try {
+    const exec: Exec = () => new Promise(() => {});
+    const options = validateBootstrapOptions({
+      rootExec: exec,
+      snapd: { kind: 'require-present' },
+      channel: '5.21/stable',
+      preseed: 'storage_pools: [{name: pool, driver: dir}]',
+      exclusiveInitialization: true,
+      readyTimeoutSeconds: 60,
+      hostTimeoutSeconds: 1,
+    });
+    const pending = executeBootstrapWorker(encodeBootstrapHostInput(options), exec, {}, () => {
+      throw new Error('unexpected');
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(decodeBootstrapHostResult(await pending).outcomes[0]).toMatchObject({
+      status: 'failed',
+      reason: 'timed-out',
+      mayHaveChanged: false,
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('reports uncertain effects when apt installation exceeds the deadline', async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: string[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request.command);
+      if (request.command === 'apt-get') return new Promise(() => {});
+      return Promise.resolve({
+        exitCode: request.command === 'curl' ? 1 : 0,
+        signal: null,
+        stdout: request.command === 'dpkg-query' ? 'other\tinstall ok installed\n' : '',
+        stderr: '',
+      });
+    };
+    const options = validateBootstrapOptions({
+      rootExec: exec,
+      snapd: { kind: 'apt', updatePackageIndex: false },
+      channel: '5.21/stable',
+      preseed: 'storage_pools: [{name: pool, driver: dir}]',
+      exclusiveInitialization: true,
+      readyTimeoutSeconds: 60,
+      hostTimeoutSeconds: 1,
+    });
+    const pending = executeBootstrapWorker(encodeBootstrapHostInput(options), exec, {}, () => {
+      throw new Error('unexpected');
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(decodeBootstrapHostResult(await pending).outcomes[0]).toMatchObject({
+      status: 'unverified',
+      reason: 'timed-out',
+      mayHaveChanged: true,
+    });
+    expect(calls).toEqual(['curl', 'dpkg-query', 'apt-get']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('preserves snapd evidence when snap installation times out', async () => {
+  vi.useFakeTimers();
+  try {
+    const calls: string[] = [];
+    const exec: Exec = (request) => {
+      calls.push(request.command);
+      if (request.command === 'snap') return new Promise(() => {});
+      const systemInfo = request.args?.includes('http://./v2/system-info');
+      return Promise.resolve({
+        exitCode: 0,
+        signal: null,
+        stderr: '',
+        stdout: systemInfo
+          ? JSON.stringify({ type: 'sync', 'status-code': 200, result: { version: '2.65' } })
+          : JSON.stringify({ type: 'sync', 'status-code': 200, result: [] }),
+      });
+    };
+    const options = validateBootstrapOptions({
+      rootExec: exec,
+      snapd: { kind: 'require-present' },
+      channel: '5.21/stable',
+      preseed: 'storage_pools: [{name: pool, driver: dir}]',
+      exclusiveInitialization: true,
+      readyTimeoutSeconds: 60,
+      hostTimeoutSeconds: 1,
+    });
+    const pending = executeBootstrapWorker(encodeBootstrapHostInput(options), exec, {}, () => {
+      throw new Error('unexpected');
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    const outcomes = decodeBootstrapHostResult(await pending).outcomes;
+    expect(outcomes[0]).toMatchObject({
+      status: 'already-satisfied',
+      evidence: { version: '2.65' },
+    });
+    expect(outcomes[1]).toMatchObject({
+      status: 'unverified',
+      reason: 'timed-out',
+      mayHaveChanged: true,
+    });
+    expect(calls).toEqual(['curl', 'curl', 'snap']);
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it('reports a failed prerequisite as a complete ordered host result', async () => {
   const exec: Exec = () => Promise.resolve({ exitCode: 1, signal: null, stdout: '', stderr: '' });

@@ -1,6 +1,6 @@
 /** Dispatch a lock-held host worker and conservatively report lost responses. */
 import { verifyBootstrapAccess } from './bootstrap-access.js';
-import { lockedBootstrapRequest } from './bootstrap-lock.js';
+import { bootstrapLockConflictExitCode, lockedBootstrapRequest } from './bootstrap-lock.js';
 import type { ValidatedBootstrapOptions } from './bootstrap-options.js';
 import { finishBootstrapOutcomes, type BootstrapOutcome } from './bootstrap-outcome.js';
 import { decodeBootstrapHostResult, encodeBootstrapHostInput } from './bootstrap-wire.js';
@@ -37,8 +37,23 @@ export async function dispatchBootstrapHost(
   let result;
   try {
     result = await options.rootExec(
-      lockedBootstrapRequest(helper, encodeBootstrapHostInput(options), options.signal),
+      lockedBootstrapRequest(
+        helper,
+        encodeBootstrapHostInput(options),
+        options.signal,
+        options.lockWaitSeconds,
+      ),
     );
+    if (
+      options.lockWaitSeconds !== undefined &&
+      result.exitCode === bootstrapLockConflictExitCode &&
+      result.signal === null &&
+      !options.signal?.aborted
+    )
+      return finishBootstrapOutcomes(
+        [{ step: 'snapd', status: 'failed', reason: 'lock-busy', mayHaveChanged: false }],
+        options.membership !== undefined,
+      );
     if (result.exitCode !== 0 || result.signal !== null) return unknownResult(options);
     const report = decodeBootstrapHostResult(result.stdout);
     if (options.snapd.kind === 'require-present' && report.outcomes[0]?.status === 'changed')

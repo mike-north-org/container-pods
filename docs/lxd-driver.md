@@ -256,6 +256,9 @@ caller supplies the channel, preseed and readiness timeout; bootstrap does not
 choose networking, storage, firewall rules or guest workloads. The preseed must
 declare a storage pool. Supported server configuration in the preseed is
 limited to nonempty `user.*` values, which can be verified on read-back.
+The channel must be `track/risk` or `track/risk/branch`, with risk one of
+`stable`, `candidate`, `beta`, or `edge`. Short channel names are refused;
+the requested channel is compared exactly with snapd's tracking channel.
 
 The target host needs Node.js 22 or newer, `flock`, `curl`, and a working snapd,
 or an apt installation when explicitly selected. The root executor must run
@@ -263,6 +266,16 @@ on that host with the required authority. A host-local lock serializes
 cooperating bootstrap calls. The caller must also exclude other administrators
 and local or remote daemon writers throughout initialization; preseed itself
 does not offer an atomic empty-database condition.
+
+The lock is `/run/container-pods-lxd-bootstrap.lock`; root can hold it, as
+can any process that already has access to its file. `flock` must support
+`--wait`, `--close`, and `--conflict-exit-code`. The optional `lockWaitSeconds` bounds
+lock acquisition, with zero making one attempt. The optional positive
+`hostTimeoutSeconds` bounds worker commands after lock acquisition. Neither
+limit has a default. On expiry a command's process group receives SIGTERM,
+but the command may still run after the lock is free. Inspect its effects
+before another run. `flock`, `node`, and other host commands are found via
+the executor's `PATH`; that path must contain only directories root controls.
 
 The result reports every step in order. `changed` and `already-satisfied`
 carry read-back evidence; `conflict`, `failed` and `unverified` include a

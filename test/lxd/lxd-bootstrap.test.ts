@@ -2,6 +2,8 @@
 import { describe, expect, it } from 'vitest';
 import { bootstrapLxd } from '../../src/lxd/bootstrap.js';
 import { createLocalExec, type Exec } from '../../src/exec.js';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 
 const enabled = process.env.CONTAINER_PODS_BOOTSTRAP_FRESH === '1';
 const local = createLocalExec();
@@ -19,6 +21,67 @@ const rootExec: Exec = (request) =>
   });
 
 describe.skipIf(!enabled)('fresh-host bootstrap', () => {
+  it('releases the lock when a worker exits while its child remains alive', async () => {
+    const result = await rootExec({
+      command: 'sh',
+      args: [
+        '-c',
+        'flock --exclusive --close /run/container-pods-lxd-bootstrap.lock sh -c "sleep 10 </dev/null >/dev/null 2>&1 &"; flock --exclusive --nonblock /run/container-pods-lxd-bootstrap.lock true',
+      ],
+    });
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('reports a busy lock without changing the host', async () => {
+    const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
+    if (!channel) throw new Error('The snap channel must be supplied');
+    const holder = spawn(
+      'sudo',
+      [
+        '--',
+        'flock',
+        '--exclusive',
+        '/run/container-pods-lxd-bootstrap.lock',
+        'sh',
+        '-c',
+        'echo locked; read line',
+      ],
+      { stdio: ['pipe', 'pipe', 'pipe'] },
+    );
+    const closed = once(holder, 'close');
+    try {
+      await new Promise<void>((resolve, reject) => {
+        holder.stdout.once('data', (data: Buffer) => {
+          if (data.toString().includes('locked')) resolve();
+          else reject(new Error('Lock holder did not start'));
+        });
+        holder.once('error', reject);
+        holder.once('close', () => {
+          reject(new Error('Lock holder exited before acquiring the lock'));
+        });
+      });
+      const outcomes = await bootstrapLxd({
+        rootExec,
+        snapd: { kind: 'require-present' },
+        channel,
+        preseed: 'storage_pools: [{name: pool, driver: dir}]',
+        exclusiveInitialization: true,
+        readyTimeoutSeconds: 300,
+        lockWaitSeconds: 0.1,
+        hostTimeoutSeconds: 600,
+      });
+      expect(outcomes[0]).toMatchObject({
+        status: 'failed',
+        reason: 'lock-busy',
+        mayHaveChanged: false,
+      });
+      expect(outcomes[1]).toMatchObject({ status: 'skipped', reason: 'blocked' });
+    } finally {
+      holder.stdin.end('\n');
+      await closed;
+    }
+  });
+
   it('installs on the selected channel and repeats without changing the pool or profile', async () => {
     const channel = process.env.CONTAINER_PODS_BOOTSTRAP_CHANNEL;
     if (!channel) throw new Error('The snap channel must be supplied');
@@ -31,6 +94,8 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
       preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
       exclusiveInitialization: true as const,
       readyTimeoutSeconds: 300,
+      lockWaitSeconds: 600,
+      hostTimeoutSeconds: 600,
     };
     const concurrent = await Promise.all([bootstrapLxd(options), bootstrapLxd(options)]);
     // Readiness reports the actual server version, so a channel promotion cannot silently
@@ -151,6 +216,8 @@ describe.skipIf(!enabled)('fresh-host bootstrap', () => {
         preseed: `storage_pools:\n  - name: bootstrap-pool\n    driver: dir\nprofiles:\n  - name: default\n    devices:\n      root:\n        type: disk\n        path: /\n        pool: bootstrap-pool\n`,
         exclusiveInitialization: true as const,
         readyTimeoutSeconds: 300,
+        lockWaitSeconds: 600,
+        hostTimeoutSeconds: 600,
         membership: { account, group },
         accessExec,
       };

@@ -19,6 +19,7 @@ it('round-trips preseed bytes and caller choices without serializing executors',
     preseed: new TextEncoder().encode('storage_pools: [{name: pool, driver: dir}]\n'),
     exclusiveInitialization: true,
     readyTimeoutSeconds: 30,
+    hostTimeoutSeconds: 120,
     membership: { account: 'worker', group: 'lxd' },
     accessExec: rootExec,
   });
@@ -27,9 +28,33 @@ it('round-trips preseed bytes and caller choices without serializing executors',
   expect(encoded).not.toContain('accessExec');
   const decoded = decodeBootstrapHostInput(encoded);
   expect(decoded.accessRequested).toBe(true);
+  expect(decoded.hostTimeoutSeconds).toBe(120);
   expect(decoded.preseed.bytes).toEqual(options.preseed.bytes);
   expect(decoded.preseed.storagePools).toEqual(options.preseed.storagePools);
   expect(decoded.membership).toEqual(options.membership);
+});
+
+it('revalidates a worker deadline received over the wire', () => {
+  const rootExec: Exec = () => {
+    throw new Error('unexpected');
+  };
+  const input = JSON.parse(
+    encodeBootstrapHostInput(
+      validateBootstrapOptions({
+        rootExec,
+        snapd: { kind: 'require-present' },
+        channel: '5.21/stable',
+        preseed: 'storage_pools: [{name: pool, driver: dir}]',
+        exclusiveInitialization: true,
+        readyTimeoutSeconds: 30,
+      }),
+    ),
+  ) as Record<string, unknown>;
+  input.hostTimeoutSeconds = -1;
+  expect(() => decodeBootstrapHostInput(JSON.stringify(input))).toThrow(TypeError);
+  delete input.hostTimeoutSeconds;
+  input.lockWaitSeconds = -1;
+  expect(() => decodeBootstrapHostInput(JSON.stringify(input))).toThrow(TypeError);
 });
 
 it('accepts a complete ordered failure report', () => {
