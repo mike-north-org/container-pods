@@ -63,7 +63,11 @@ export interface GuestRunStep<
   readonly stdin?: Uint8Array;
   /** Maximum elapsed seconds for the command and its output drain; omitted means no limit. */
   readonly timeoutSeconds?: number;
-  /** Maximum combined buffered stdout and stderr bytes; omitted means no limit. */
+  /**
+   * Maximum combined buffered stdout and stderr bytes; omitted means no limit.
+   * Host capture is bounded only when every run in the batch sets a limit
+   * and the executor honours the capture bound.
+   */
   readonly maxOutputBytes?: number;
   /**
    * Exact numeric guest credentials, including the entire supplementary group list.
@@ -853,6 +857,8 @@ export async function probeGuestUpdate(plan: GuestPlan): Promise<GuestUpdateBloc
   if (phases.length === 0) return;
   try {
     const probe = await scope.exec(supervisor, {
+      maxCaptureBytes: 16_384,
+      maxStderrBytes: 16_384,
       stdin: JSON.stringify({
         probe: true,
         ...(phases.some((phase) => phase.kinds.includes('systemd')) ? { systemd: true } : {}),

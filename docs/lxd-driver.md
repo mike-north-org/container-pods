@@ -184,7 +184,9 @@ const update = await updateGuest(driver, name, {
   bytes while preserving its exit evidence. Neither limit has a default.
   For a buffered phase where every run has an output limit, the updater also
   requests a transport capture bound. A supplied `Exec` must honor
-  `maxCaptureBytes` and reject when that bound is exceeded.
+  `maxCaptureBytes` and reject when that bound is exceeded. If any run in a
+  batch omits its output limit, or the executor ignores the capture bound,
+  host memory can grow without bound before the protocol is decoded.
   Every run starts in a separate session and process group, including runs
   without a timeout; commands therefore do not inherit a controlling terminal.
 - `locked` holds one exclusive guest `flock` across its file and run steps,

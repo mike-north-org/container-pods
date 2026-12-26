@@ -1,10 +1,868 @@
 /** Exercise the supervisor's child lifetime independently of the LXD transport. */
 import { execFileSync, spawn } from 'node:child_process';
-import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { guestUpdateSource } from '../../src/lxd/guest-update-source.js';
+
+it('reports an immediate launch error under a time limit', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/missing-executable'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(
+    output
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown[]),
+  ).toEqual([['result', 0, 'failed', 'Guest could not perform the step'], ['done']]);
+});
+
+it('reports a failed fork as a failed step', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace('        pid = os.fork()', "        raise OSError('fork failed')");
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toContain('Guest could not perform the step');
+});
+
+it('closes the launch gate before a stalled done write', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-gate-')));
+  const marker = join(directory, 'ran');
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace('    active_pid = pid\n', '    time.sleep(0.3)\n    active_pid = pid\n')
+    .replace("emit('done')", "time.sleep(5); emit('done')");
+  const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    child.stdin.end(
+      JSON.stringify({
+        steps: [
+          {
+            kind: 'run',
+            argv: ['/bin/sh', '-c', 'touch "$1"', 'sh', marker],
+            cwd: '/',
+            as: { uid: 0, gid: 0, supplementaryGroups: [] },
+            timeoutSeconds: 0.1,
+          },
+        ],
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 800));
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    child.stdout.destroy();
+    child.kill('SIGKILL');
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not allow a child to run if the deadline expires before PID publication', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-pid-race-')));
+  try {
+    const marker = join(directory, 'ran');
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replace('    active_pid = pid\n', '    time.sleep(0.3)\n    active_pid = pid\n');
+    const plan = {
+      lock: { path: join(directory, 'lock'), waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'sleep 0.5; touch "$1"', 'sh', marker],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(
+      output
+        .split('\n')
+        .filter(Boolean)
+        .map((line) => JSON.parse(line) as unknown[]),
+    ).toEqual([['result', 0, 'indeterminate', 'Guest step time limit expired'], ['done']]);
+    execFileSync('python3', [
+      '-c',
+      'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+      plan.lock.path,
+    ]);
+    execFileSync('/bin/sleep', ['1']);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('starts a command with SIGPIPE at its default disposition', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'kill -PIPE $$; exit 7'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toContain('["result",0,"failed",null,"SIGPIPE"]');
+});
+
+it('releases the lock when the launch fork is delayed', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-fork-')));
+  try {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace('        pid = os.fork()', '        time.sleep(5)\n        pid = os.fork()');
+    const plan = {
+      lock: { path: join(directory, 'lock'), waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'true'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('expires if the deadline passes before the atomic result write', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      'if step_deadline is not None and time.monotonic() >= step_deadline:',
+      'time.sleep(0.3)\n                if step_deadline is not None and time.monotonic() >= step_deadline:',
+    );
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 0.1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toContain('indeterminate');
+});
+
+it('reports timeout when interrupted before any result bytes are written', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      'select.select([], [sys.stdout.fileno()], [])',
+      'time.sleep(0.3); select.select([], [sys.stdout.fileno()], [])',
+    );
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 0.1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toContain('indeterminate');
+});
+
+it('refuses a Linux probe without non-reaping wait support', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace(
+      'main(json.load(sys.stdin))',
+      "sys.platform = 'linux'\nif hasattr(os, 'waitid'): del os.waitid\nmain(json.load(sys.stdin))",
+    );
+  expect(() =>
+    execFileSync('python3', ['-c', source], {
+      input: JSON.stringify({ probe: true }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }),
+  ).toThrow();
+});
+
+it('refuses the probe without descriptor enumeration', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.path.isdir('/proc/self/fd')", 'False')
+    .replace("os.path.isdir('/dev/fd')", 'False');
+  expect(() =>
+    execFileSync('python3', ['-c', source], {
+      input: JSON.stringify({ probe: true }),
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }),
+  ).toThrow();
+});
+
+it('suppresses subsequent records after a short result write', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      'if os.write(sys.stdout.fileno(), data) != len(data):',
+      'if os.write(sys.stdout.fileno(), data[:3]) != len(data):',
+    );
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toBe('["r');
+});
+
+it('refuses an oversized result rather than writing a non-atomic frame', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace('result = run(index, step)', "result = ('failed', 'x' * 600)");
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 1,
+      },
+    ],
+  };
+  expect(() =>
+    execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    }),
+  ).toThrow();
+});
+
+it('keeps a signaled command result within the atomic frame bound', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'kill -TERM $$'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  const first = output.split('\n')[0];
+  expect(first).toBe('["result",0,"failed",null,"SIGTERM"]');
+  expect(Buffer.byteLength(first ?? '') + 1).toBeLessThanOrEqual(512);
+});
+
+it('runs a later unlimited step after a timed step completes', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const action = {
+    kind: 'run',
+    argv: ['/bin/sh', '-c', 'true'],
+    cwd: '/',
+    as: { uid: 0, gid: 0, supplementaryGroups: [] },
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify({ steps: [{ ...action, timeoutSeconds: 0.5 }, action] }),
+    encoding: 'utf8',
+    timeout: 2000,
+  });
+  expect(
+    output
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown[]),
+  ).toEqual([['result', 0, 'completed', 0, null], ['result', 1, 'completed', 0, null], ['done']]);
+});
+
+it.each([0.000001, Number.MIN_VALUE])(
+  'handles an immediately expiring step timer %s',
+  (timeoutSeconds) => {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass');
+    const plan = {
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sleep', '2'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+  },
+);
+
+it('times out while delivering a failure acknowledgement', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace('result = run(index, step)', "raise OSError('test')")
+    .replace(
+      "delivered = emit('result', index, *result)",
+      "time.sleep(5)\n            delivered = emit('result', index, *result)",
+    );
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 0.1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toContain('indeterminate');
+});
+
+it('releases the lock before a stalled done write', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-done-')));
+  const path = join(directory, 'lock');
+  const marker = join(directory, 'done-started');
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      "emit('done')",
+      `open(${JSON.stringify(marker)}, 'w').close(); time.sleep(5); emit('done')`,
+    );
+  const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    child.stdin.end(
+      JSON.stringify({
+        lock: { path, waitSeconds: 0, createMode: 0o600 },
+        steps: [
+          {
+            kind: 'run',
+            argv: ['/bin/sh', '-c', 'true'],
+            cwd: '/',
+            as: { uid: 0, gid: 0, supplementaryGroups: [] },
+            timeoutSeconds: 1,
+          },
+        ],
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(existsSync(marker)).toBe(true);
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+        path,
+      ],
+      { timeout: 1000 },
+    );
+  } finally {
+    child.stdout.destroy();
+    child.kill('SIGKILL');
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not replace a fully written result when the timer fires immediately afterward', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace('result_written = True', 'time.sleep(0.3)\n                result_written = True');
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'true'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 0.1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(
+    output
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown[]),
+  ).toEqual([['result', 0, 'completed', 0, null], ['done']]);
+});
+
+it('does not signal the process group after a complete result frame', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-result-complete-')));
+  try {
+    const marker = join(directory, 'signaled');
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replace(
+        'os.killpg(active_pid, signal.SIGKILL)',
+        `open(${JSON.stringify(marker)}, 'w').close()`,
+      )
+      .replace('result_written = True', 'time.sleep(0.3)\n                result_written = True');
+    const plan = {
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'true'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('releases a lock while its result stream is backpressured', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-pressure-')));
+  const path = join(directory, 'lock');
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    const plan = {
+      lock: { path, waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/usr/bin/yes'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.2,
+        },
+      ],
+    };
+    child.stdin.end(JSON.stringify(plan));
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+        path,
+      ],
+      { timeout: 1000 },
+    );
+  } finally {
+    child.stdout.destroy();
+    child.kill('SIGKILL');
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('releases the lock when the result write is blocked by a full pipe', async () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-result-pressure-')));
+  const path = join(directory, 'lock');
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      'select.select([], [sys.stdout.fileno()], [])',
+      `open(${JSON.stringify(join(directory, 'waiting'))}, 'w').close(); select.select([], [sys.stdout.fileno()], []); open(${JSON.stringify(join(directory, 'writable'))}, 'w').close()`,
+    )
+    .replace(
+      "delivered = emit('result', index, *result)",
+      `os.set_blocking(1, False)\n            for _ in range(5):\n                try:\n                    while True: os.write(1, b'x' * 4096)\n                except BlockingIOError:\n                    time.sleep(0.05)\n            os.set_blocking(1, True)\n            open(${JSON.stringify(join(directory, 'ready'))}, 'w').close()\n            delivered = emit('result', index, *result)`,
+    );
+  const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'ignore'] });
+  try {
+    child.stdin.end(
+      JSON.stringify({
+        lock: { path, waitSeconds: 0, createMode: 0o600 },
+        steps: [
+          {
+            kind: 'run',
+            argv: ['/bin/sh', '-c', 'true'],
+            cwd: '/',
+            as: { uid: 0, gid: 0, supplementaryGroups: [] },
+            timeoutSeconds: 1,
+          },
+        ],
+      }),
+    );
+    await new Promise((resolve) => setTimeout(resolve, 1500));
+    expect(existsSync(join(directory, 'ready'))).toBe(true);
+    expect(existsSync(join(directory, 'waiting'))).toBe(true);
+    expect(existsSync(join(directory, 'writable'))).toBe(false);
+    execFileSync(
+      'python3',
+      [
+        '-c',
+        'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+        path,
+      ],
+      { timeout: 1000 },
+    );
+  } finally {
+    child.stdout.destroy();
+    child.kill('SIGKILL');
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('unlocks even if signaling the process group fails', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-signal-')));
+  try {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replace('os.killpg(active_pid, signal.SIGKILL)', "raise OSError('test failure')");
+    const path = join(directory, 'lock');
+    const plan = {
+      lock: { path, waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sleep', '5'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+    execFileSync('python3', [
+      '-c',
+      'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)',
+      path,
+    ]);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('does not append records after an interrupted partial frame', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass')
+    .replace(
+      'while data:\n            written = os.write(sys.stdout.fileno(), data)',
+      "if record[0] == 'stdout':\n            os.write(sys.stdout.fileno(), data[:3])\n            time.sleep(5)\n        while data:\n            written = os.write(sys.stdout.fileno(), data)",
+    );
+  const plan = {
+    steps: [
+      {
+        kind: 'run',
+        argv: ['/bin/sh', '-c', 'printf x'],
+        cwd: '/',
+        as: { uid: 0, gid: 0, supplementaryGroups: [] },
+        timeoutSeconds: 0.1,
+      },
+    ],
+  };
+  const output = execFileSync('python3', ['-c', source], {
+    input: JSON.stringify(plan),
+    encoding: 'utf8',
+    timeout: 1500,
+  });
+  expect(output).toBe('["s');
+});
+
+it('releases the lock when reaping stalls', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-reap-')));
+  try {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replaceAll('except ProcessLookupError:', 'except (ProcessLookupError, PermissionError):')
+      .replace(
+        'info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)',
+        'time.sleep(5); info = os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)',
+      )
+      .replace('_, status = os.waitpid(pid, 0)', 'time.sleep(5); _, status = os.waitpid(pid, 0)');
+    const plan = {
+      lock: { path: join(directory, 'lock'), waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'true'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+    const lockCheck =
+      'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)';
+    execFileSync('python3', ['-c', lockCheck, plan.lock.path], { timeout: 1000 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('distinguishes launch failure from a command exiting 127', () => {
+  const source = guestUpdateSource
+    .replace('os.geteuid() != 0', 'False')
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
+  const run = (argv: string[]): unknown[][] => {
+    const plan = {
+      steps: [{ kind: 'run', argv, cwd: '/', as: { uid: 0, gid: 0, supplementaryGroups: [] } }],
+    };
+    return execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 2000,
+    })
+      .split('\n')
+      .filter(Boolean)
+      .map((line) => JSON.parse(line) as unknown[]);
+  };
+  expect(run(['/path/does-not-exist'])).toEqual([
+    ['result', 0, 'failed', 'Guest could not perform the step'],
+    ['done'],
+  ]);
+  expect(run(['/bin/sh', '-c', 'exit 127'])).toEqual([
+    ['result', 0, 'failed', 127, null],
+    ['done'],
+  ]);
+});
+
+it('releases the lock if the result write stalls', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-result-')));
+  try {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replace(
+        "delivered = emit('result', index, *result)",
+        "time.sleep(5)\n            delivered = emit('result', index, *result)",
+      );
+    const plan = {
+      lock: { path: join(directory, 'lock'), waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'true'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+it('releases the lock when launch stalls before exec', () => {
+  const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-launch-')));
+  try {
+    const source = guestUpdateSource
+      .replace('os.geteuid() != 0', 'False')
+      .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass')
+      .replace("os.chdir(step['cwd'])", "time.sleep(5); os.chdir(step['cwd'])");
+    const plan = {
+      lock: { path: join(directory, 'lock'), waitSeconds: 0, createMode: 0o600 },
+      steps: [
+        {
+          kind: 'run',
+          argv: ['/bin/sh', '-c', 'true'],
+          cwd: '/',
+          as: { uid: 0, gid: 0, supplementaryGroups: [] },
+          timeoutSeconds: 0.1,
+        },
+      ],
+    };
+    const output = execFileSync('python3', ['-c', source], {
+      input: JSON.stringify(plan),
+      encoding: 'utf8',
+      timeout: 1500,
+    });
+    expect(output).toContain('indeterminate');
+    const lockCheck =
+      'import fcntl,sys; f=open(sys.argv[1]); fcntl.flock(f,fcntl.LOCK_EX|fcntl.LOCK_NB)';
+    execFileSync('python3', ['-c', lockCheck, plan.lock.path], { timeout: 1000 });
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
 
 it('releases its lock after timeout and permits another batch', () => {
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'guest-lock-')));
@@ -12,10 +870,9 @@ it('releases its lock after timeout and permits another batch', () => {
     const source = guestUpdateSource
       .replace('os.geteuid() != 0', 'False')
       .replace('info.st_uid != os.geteuid() or info.st_mode & 0o022', 'False')
-      .replace(
-        "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-        '',
-      );
+      .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+      .replace("os.setgid(identity['gid'])", 'pass')
+      .replace("os.setuid(identity['uid'])", 'pass');
     const action = {
       kind: 'run',
       argv: ['/bin/sleep', '5'],
@@ -45,10 +902,9 @@ it('releases its lock after timeout and permits another batch', () => {
 it('honours a deadline when the output consumer stops reading', async () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'ignore'] });
   child.stdin.end(
     JSON.stringify({
@@ -83,10 +939,9 @@ it('honours a deadline when the output consumer stops reading', async () => {
 it('preserves command output and exit evidence without limits', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -113,10 +968,9 @@ it('preserves command output and exit evidence without limits', () => {
 it('accepts a large finite timeout for a promptly exiting command', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -144,10 +998,9 @@ it('accepts a large finite timeout for a promptly exiting command', () => {
 it('reports a sleeping command as indeterminate when its deadline expires', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -179,10 +1032,9 @@ it('reports a sleeping command as indeterminate when its deadline expires', () =
 it('expires while a background child keeps output pipes open', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -215,10 +1067,9 @@ it('stops waiting for pipes held by a descendant that left the process group', (
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
     .replaceAll('except ProcessLookupError:', 'except (ProcessLookupError, PermissionError):')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const script = 'import os,time\nif os.fork()==0:\n os.setsid()\n time.sleep(1)\n os._exit(0)';
   const plan = {
     steps: [
@@ -247,10 +1098,9 @@ it('stops waiting for pipes held by a descendant that left the process group', (
 it('truncates output without changing the command exit evidence', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -282,10 +1132,9 @@ it('truncates output without changing the command exit evidence', () => {
 it('continues draining output after reaching the limit', () => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {
@@ -322,10 +1171,9 @@ it.each([
 ] as const)('reports output at limit %i accurately', (limit, expected, truncated) => {
   const source = guestUpdateSource
     .replace('os.geteuid() != 0', 'False')
-    .replace(
-      "user=identity['uid'], group=identity['gid'], extra_groups=identity['supplementaryGroups'],",
-      '',
-    );
+    .replace("os.setgroups(identity['supplementaryGroups'])", 'pass')
+    .replace("os.setgid(identity['gid'])", 'pass')
+    .replace("os.setuid(identity['uid'])", 'pass');
   const plan = {
     steps: [
       {

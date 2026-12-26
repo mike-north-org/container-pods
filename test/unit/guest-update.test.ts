@@ -2,6 +2,7 @@
 import { readFileSync } from 'node:fs';
 import { expect, it } from 'vitest';
 import type { Exec, ExecRequest, ExecResult, StreamingExec } from '../../src/exec.js';
+import { createLocalExec } from '../../src/exec.js';
 import { updateGuest } from '../../src/guest-update.js';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import { guestUpdateLatch } from '../support/guest-update.js';
@@ -106,6 +107,29 @@ it('retains a transport bound for the largest valid output limit', async () => {
     steps: [{ ...run, maxOutputBytes: Number.MAX_SAFE_INTEGER }],
   });
   expect(writes[0]?.maxCaptureBytes).toBe(Number.MAX_SAFE_INTEGER);
+});
+
+it('allows worst-case small output records within the transport bound', async () => {
+  const records = Array.from({ length: 1000 }, () => ['stdout', 0, 'eA==']);
+  const response = frames(...records, ['result', 0, 'completed', 0, null], ['done']);
+  const { driver } = fixture({
+    write: (request) => {
+      if (
+        request.maxCaptureBytes === undefined ||
+        Buffer.byteLength(response) > request.maxCaptureBytes
+      )
+        return Promise.reject(new Error('Command output capture limit exceeded'));
+      return Promise.resolve(result(response));
+    },
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 1000 }],
+  });
+  expect(outcome).toMatchObject({
+    status: 'completed',
+    steps: [{ result: { stdout: 'x'.repeat(1000) } }],
+  });
 });
 
 it('does not impose a capture bound on an unlimited buffered step', async () => {
@@ -692,6 +716,44 @@ it('probes before mutating and rechecks identity after the probe and before ever
   ).toEqual(['list', 'list', 'exec', 'list', 'list', 'exec', 'list']);
 });
 
+it('bounds probe capture and refuses mutation if the executor reports overflow', async () => {
+  const { driver, probes, writes } = fixture({
+    probe: () => Promise.reject(new Error('Command output capture limit exceeded')),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 1 }],
+  });
+  expect(outcome).toMatchObject({
+    status: 'refused',
+    blockers: [{ kind: 'uncertain-observation' }],
+  });
+  expect(probes).toHaveLength(1);
+  expect(probes[0]).toMatchObject({ maxCaptureBytes: 16_384, maxStderrBytes: 16_384 });
+  expect(writes).toHaveLength(0);
+});
+
+it('refuses before dispatch when an actual executor overflows the probe capture', async () => {
+  const local = createLocalExec();
+  const { driver, writes } = fixture({
+    probe: (request) =>
+      local({
+        ...request,
+        command: process.execPath,
+        args: ['-e', "process.stdout.write('x'.repeat(20000))"],
+      }),
+  });
+  const outcome = await updateGuest(driver, 'guest', {
+    expectedInstanceId: id,
+    steps: [{ ...run, maxOutputBytes: 1 }],
+  });
+  expect(outcome).toMatchObject({
+    status: 'refused',
+    blockers: [{ kind: 'uncertain-observation' }],
+  });
+  expect(writes).toHaveLength(0);
+});
+
 it('snapshots the plan before reading and sends literal argv and binary input through one scoped batch', async () => {
   const bytes = Uint8Array.of(0, 255);
   const argv: string[] = [...run.argv];
@@ -891,17 +953,22 @@ it('preserves stderr from a failed client exit without supervisor frames', async
 
 it('bounds retained transport diagnostics', async () => {
   const { driver } = fixture({
-    write: () => Promise.resolve({ ...result(''), exitCode: 1, stderr: 'x'.repeat(100_000) }),
+    write: () =>
+      Promise.resolve({
+        ...result(''),
+        exitCode: 1,
+        stderr: 'x'.repeat(8000) + 'y'.repeat(20_000),
+      }),
   });
   const outcome = await updateGuest(driver, 'guest', { expectedInstanceId: id, steps: [install] });
   if (outcome.status === 'refused') throw new Error('unexpected refusal');
-  expect(String(outcome.steps[0]?.providerDiagnostic).length).toBeLessThanOrEqual(16_384);
+  expect(outcome.steps[0]?.providerDiagnostic).toBe('x'.repeat(8000) + 'y'.repeat(8384));
 });
 
 it('bounds streaming transport diagnostics across chunks', async () => {
   const { driver } = fixture({
     stream: async (_request, sink) => {
-      await sink('stderr', Buffer.alloc(20_000, 120));
+      await sink('stderr', Buffer.alloc(8000, 120));
       await sink('stderr', Buffer.alloc(20_000, 121));
       return { exitCode: 1, signal: null };
     },
@@ -912,7 +979,7 @@ it('bounds streaming transport diagnostics across chunks', async () => {
     onOutput: () => {},
   });
   if (outcome.status === 'refused') throw new Error('unexpected refusal');
-  expect(String(outcome.steps[0]?.providerDiagnostic).length).toBeLessThanOrEqual(16_384);
+  expect(outcome.steps[0]?.providerDiagnostic).toBe('x'.repeat(8000) + 'y'.repeat(8384));
 });
 
 it('retains client stderr even when buffered frame decoding fails', async () => {

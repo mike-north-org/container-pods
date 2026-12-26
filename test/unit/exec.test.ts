@@ -3,10 +3,26 @@ import { chmod, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createLocalExec } from '../../src/index.js';
 
 const exec = createLocalExec();
+
+it('retains no stderr chunks after a zero-byte cap', async () => {
+  const concat = vi.spyOn(Buffer, 'concat');
+  try {
+    await exec({
+      command: process.execPath,
+      args: ['-e', "for (let i = 0; i < 2000; i++) process.stderr.write('z'.repeat(1024))"],
+      maxStderrBytes: 0,
+    });
+    const finalCalls = concat.mock.calls.slice(-2);
+    expect(finalCalls).toHaveLength(2);
+    expect(finalCalls[1]?.[0]).toHaveLength(0);
+  } finally {
+    concat.mockRestore();
+  }
+});
 
 it('rejects when captured stdout exceeds its requested bound', async () => {
   await expect(
@@ -38,6 +54,59 @@ it('caps captured stderr independently while preserving stdout and exit status',
     maxStderrBytes: 3,
   });
   expect(result).toMatchObject({ stdout: 'hello', stderr: 'abc', exitCode: 0 });
+});
+
+it('discards sustained stderr after retaining the exact prefix', async () => {
+  const result = await exec({
+    command: process.execPath,
+    args: [
+      '-e',
+      "process.stderr.write('prefix'); for (let i = 0; i < 2000; i++) process.stderr.write('z'.repeat(1024));",
+    ],
+    maxStderrBytes: 6,
+  });
+  expect(result.stderr).toBe('prefix');
+  expect(result.exitCode).toBe(0);
+});
+
+it('discards sustained stderr with a zero-byte cap', async () => {
+  const result = await exec({
+    command: process.execPath,
+    args: ['-e', "for (let i = 0; i < 2000; i++) process.stderr.write('z'.repeat(1024));"],
+    maxStderrBytes: 0,
+    captureOutputBytes: true,
+  });
+  expect(result.stderr).toBe('');
+  expect(result.stderrBytes).toEqual(Buffer.alloc(0));
+  expect(result.exitCode).toBe(0);
+});
+
+it('counts retained bytes rather than discarded stderr against the capture limit', async () => {
+  const result = await exec({
+    command: process.execPath,
+    args: ['-e', "process.stderr.write('z'.repeat(100000)); process.stdout.write('abc')"],
+    maxStderrBytes: 0,
+    maxCaptureBytes: 3,
+  });
+  expect(result).toMatchObject({ stdout: 'abc', stderr: '', exitCode: 0 });
+});
+
+it('kills the process group on capture overflow', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'exec-group-'));
+  const marker = join(directory, 'survived');
+  try {
+    const request = exec({
+      command: '/bin/sh',
+      args: ['-c', '(sleep 1; touch "$1") & printf abcdef; exit', 'sh', marker],
+      maxCaptureBytes: 3,
+      killProcessGroup: true,
+    });
+    await expect(request).rejects.toThrow('output capture limit');
+    await sleep(1500);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });
 
 it('settles a capture-limit failure even when a descendant holds output open', async () => {

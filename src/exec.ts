@@ -91,7 +91,8 @@ export interface ExecResult {
  * and the caller decides what the status means. The promise rejects only
  * when the command could not be started (for example, the program or the
  * working directory does not exist), when the request is invalid, or when
- * the request was aborted.
+ * the request was aborted, or when `maxCaptureBytes` is exceeded. Executors
+ * must honour capture limits for those limits to bound memory.
  *
  * Buffered node commands use an `Exec`, so a host process
  * can substitute its own (to add logging, run over SSH, or record calls in
@@ -124,8 +125,9 @@ export type StreamingExec = (
  * An {@link Exec} that runs commands as child processes of the current
  * process.
  *
- * Output is buffered in memory in full, so it suits commands with modest
- * output. The promise settles only once standard output and standard error
+ * Output is buffered in memory in full unless capture limits are supplied.
+ * Overflow of `maxCaptureBytes` rejects; `maxStderrBytes` discards excess
+ * stderr while continuing to drain it. The promise settles only once standard output and standard error
  * are closed by every process holding them. A child that leaves a
  * background process running with those streams open (for example
  * `sh -c 'daemon &'`) keeps the promise pending until that process exits
@@ -211,11 +213,16 @@ export function createLocalExec(): Exec {
       };
 
       const collect = (chunks: Buffer[], chunk: Buffer): void => {
-        if (exceeded) return;
+        if (exceeded || chunk.length === 0) return;
         captured += chunk.length;
         if (request.maxCaptureBytes !== undefined && captured > request.maxCaptureBytes) {
           exceeded = true;
-          child.kill('SIGKILL');
+          try {
+            if (group && child.pid !== undefined) process.kill(-child.pid, 'SIGKILL');
+            else child.kill('SIGKILL');
+          } catch {
+            // The child or its group has already exited.
+          }
           child.stdout.destroy();
           child.stderr.destroy();
           return;
@@ -230,8 +237,9 @@ export function createLocalExec(): Exec {
           request.maxStderrBytes === undefined
             ? chunk
             : chunk.subarray(0, Math.max(0, request.maxStderrBytes - retainedStderr));
+        if (retained.length === 0) return;
         retainedStderr += retained.length;
-        collect(stderr, retained);
+        collect(stderr, retained.length === chunk.length ? retained : Buffer.from(retained));
       });
 
       // A child that exits without reading its input makes the write fail
