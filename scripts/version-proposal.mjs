@@ -2,10 +2,56 @@
 import { execFileSync } from 'node:child_process';
 import process from 'node:process';
 import { setTimeout } from 'node:timers';
+import { isDeepStrictEqual } from 'node:util';
 
 const [base, tree] = process.argv.slice(2);
 if (!base || !tree) throw new Error('Expected generated base and tree');
 const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
+const allowed = new Set([
+  'CHANGELOG.md',
+  'package.json',
+  'package-lock.json',
+  'README.md',
+  'examples/bare/quickstart.sh',
+  'examples/lxd/quickstart.sh',
+]);
+const changed = run(
+  'git',
+  'diff-tree',
+  '--no-renames',
+  '--no-commit-id',
+  '--name-only',
+  '-r',
+  '-z',
+  base,
+  tree,
+)
+  .split('\0')
+  .filter(Boolean);
+for (const file of changed) {
+  if (!allowed.has(file) && !/^\.changeset\/(?:pre\.json|(?:[^/]+\/)*[^/]+\.md)$/.test(file))
+    throw new Error(`Unexpected generated path: ${file}`);
+  const entry = run('git', 'ls-tree', '-z', tree, '--', file);
+  if (entry && !entry.startsWith('100644 blob '))
+    throw new Error(`Unexpected generated file mode: ${file}`);
+  if (file === 'package.json' || file === 'package-lock.json') {
+    const before = JSON.parse(run('git', 'show', `${base}:${file}`));
+    const after = JSON.parse(run('git', 'show', `${tree}:${file}`));
+    delete before.version;
+    delete after.version;
+    if (file === 'package-lock.json') {
+      delete before.packages[''].version;
+      delete after.packages[''].version;
+    }
+    if (!isDeepStrictEqual(before, after)) throw new Error(`Unexpected manifest change: ${file}`);
+  }
+}
+if (changed.includes('package.json') || changed.includes('package-lock.json')) {
+  const manifest = JSON.parse(run('git', 'show', `${tree}:package.json`));
+  const lock = JSON.parse(run('git', 'show', `${tree}:package-lock.json`));
+  if (manifest.version !== lock.version || manifest.version !== lock.packages[''].version)
+    throw new Error('Generated versions disagree');
+}
 const readMain = () => {
   const value = run('git', 'ls-remote', 'origin', 'refs/heads/main').split(/\s+/)[0];
   if (!value) throw new Error('Remote main is missing');
@@ -81,14 +127,18 @@ const listRuns = () =>
       '--branch',
       'changeset-version-packages',
       '--json',
-      'databaseId,headSha,event',
+      'databaseId,headSha,event,status,conclusion',
       '--limit',
       '100',
     ),
   );
 const runs = listRuns();
 if (!Array.isArray(runs)) throw new Error('Invalid workflow run response');
-if (!runs.some((entry) => entry.headSha === head && entry.event === 'workflow_dispatch')) {
+const coversHead = (entry) =>
+  entry.headSha === head &&
+  entry.event === 'workflow_dispatch' &&
+  !['cancelled', 'timed_out', 'startup_failure'].includes(entry.conclusion);
+if (!runs.some(coversHead)) {
   run('gh', 'workflow', 'run', 'ci.yml', '--ref', 'changeset-version-packages');
   const previous = new Set(runs.map((entry) => entry.databaseId));
   let verified = false;
@@ -98,7 +148,7 @@ if (!runs.some((entry) => entry.headSha === head && entry.event === 'workflow_di
     const created = current.filter(
       (entry) => !previous.has(entry.databaseId) && entry.event === 'workflow_dispatch',
     );
-    if (created.some((entry) => entry.headSha === head)) {
+    if (created.some(coversHead)) {
       verified = true;
       break;
     }

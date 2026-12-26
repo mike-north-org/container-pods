@@ -9,6 +9,9 @@ test('generation is read-only and proposal does not install dependencies', () =>
   assert.match(generate, /contents: read/);
   assert.match(generate, /persist-credentials: false/);
   assert.match(generate, /npm run version-packages/);
+  assert.match(generate, /ref: main/);
+  assert.match(propose, /ref: \$\{\{ needs\.generate\.outputs\.base \}\}/);
+  assert.match(propose, /BASE_SHA: \$\{\{ needs\.generate\.outputs\.base \}\}/);
   assert.doesNotMatch(propose, /npm (?:ci|install|run)/);
   assert.doesNotMatch(workflow, /id-token:/);
 });

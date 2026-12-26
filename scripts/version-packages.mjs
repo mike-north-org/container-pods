@@ -1,6 +1,6 @@
 /** Generate the release tree while keeping the npm lockfile and stable pins aligned. */
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync, chmodSync } from 'node:fs';
 import process from 'node:process';
 import { updatePins } from './version-pins.mjs';
 
@@ -25,6 +25,9 @@ if (version !== previousVersion) {
   for (const file of ['README.md', 'examples/bare/quickstart.sh', 'examples/lxd/quickstart.sh']) {
     const before = readFileSync(file, 'utf8');
     const after = updatePins(before, version);
-    if (before !== after) writeFileSync(file, after);
+    if (before !== after) {
+      writeFileSync(file, after);
+      if (file.endsWith('/quickstart.sh')) chmodSync(file, 0o644);
+    }
   }
 }

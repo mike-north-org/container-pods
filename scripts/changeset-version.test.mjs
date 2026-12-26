@@ -1,6 +1,14 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  cpSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+  statSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -77,6 +85,7 @@ test('candidate notes are retained, repeat versioning is inert, and exit produce
     assert.match(read('README.md'), /--branch v0\.1\.0/);
     for (const file of ['examples/bare/quickstart.sh', 'examples/lxd/quickstart.sh']) {
       assert.match(read(file), /--branch v0\.1\.0/);
+      assert.equal(statSync(join(root, file)).mode & 0o111, 0);
     }
     version();
     const stable = snapshot();

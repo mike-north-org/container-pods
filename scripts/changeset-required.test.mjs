@@ -23,7 +23,16 @@ test('manifest comparison covers runtime contract, not development metadata', ()
     exports: { '.': './index.js' },
     engines: { node: '>=22' },
   };
-  assert.equal(publishedManifestChanged(base, { ...base, version: '1.0.0' }), false);
+  assert.equal(
+    publishedManifestChanged(base, {
+      ...base,
+      devDependencies: { x: '1' },
+      scripts: { test: 'test' },
+    }),
+    false,
+  );
+  assert.equal(publishedManifestChanged(base, { ...base, scripts: { install: 'install' } }), true);
+  assert.equal(publishedManifestChanged(base, { ...base, version: '1.0.0' }), true);
   for (const field of ['dependencies', 'exports', 'engines']) {
     assert.equal(publishedManifestChanged(base, { ...base, [field]: {} }), true);
   }

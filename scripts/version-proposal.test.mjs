@@ -1,7 +1,15 @@
 /** The proposal reconciler must recover from partial remote operations. */
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, chmodSync, readFileSync } from 'node:fs';
+import {
+  mkdtempSync,
+  mkdirSync,
+  writeFileSync,
+  rmSync,
+  chmodSync,
+  readFileSync,
+  symlinkSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
@@ -21,17 +29,20 @@ test('first proposal and retry reconcile a missing pull request', () => {
     git(work, 'init', '-b', 'main');
     git(work, 'config', 'user.name', 'Test');
     git(work, 'config', 'user.email', 'test@example.com');
-    writeFileSync(join(work, 'file'), 'main');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'main');
+    writeFileSync(join(work, 'package.json'), '{"name":"example","version":"0.0.0"}\n');
+    writeFileSync(
+      join(work, 'package-lock.json'),
+      '{"version":"0.0.0","packages":{"":{"version":"0.0.0"}}}\n',
+    );
     git(work, 'add', '.');
     git(work, 'commit', '-m', 'main');
     git(work, 'remote', 'add', 'origin', remote);
     git(work, 'push', 'origin', 'main');
     const base = git(work, 'rev-parse', 'HEAD');
-    writeFileSync(join(work, 'file'), 'version');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'version');
     mkdirSync(join(work, '.changeset/pre'), { recursive: true });
     writeFileSync(join(work, '.changeset/pre/note.md'), 'archived note\n');
-    writeFileSync(join(work, 'executable'), '#!/bin/sh\n');
-    chmodSync(join(work, 'executable'), 0o755);
     git(work, 'add', '.');
     const tree = git(work, 'write-tree');
     const patch = git(work, 'diff', '--cached', '--binary');
@@ -74,6 +85,58 @@ fs.writeFileSync(statePath, JSON.stringify(state));
       );
     assert.equal(execute(base, git(work, 'rev-parse', `${base}^{tree}`)).status, 0);
     assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    mkdirSync(join(work, '.github/workflows'), { recursive: true });
+    writeFileSync(join(work, '.github/workflows/unsafe.yml'), 'unexpected\n');
+    git(work, 'add', '.');
+    const unsafeTree = git(work, 'write-tree');
+    assert.notEqual(execute(base, unsafeTree).status, 0);
+    assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'rm', '--cached', '.github/workflows/unsafe.yml');
+    rmSync(join(work, '.github'), { recursive: true, force: true });
+    writeFileSync(join(work, 'package.json'), '{"name":"changed","version":"0.1.0"}\n');
+    git(work, 'add', '.');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    assert.equal(git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages'), '');
+    git(work, 'restore', '--staged', '--worktree', 'package.json');
+    git(work, 'rm', 'package.json');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    git(work, 'restore', '--staged', '--worktree', 'package.json');
+    writeFileSync(
+      join(work, 'package-lock.json'),
+      '{"version":"0.1.0","packages":{"":{"version":"0.1.0"},"node_modules/evil":{}}}\n',
+    );
+    git(work, 'add', '.');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    git(work, 'restore', '--staged', '--worktree', 'package-lock.json');
+    writeFileSync(join(work, 'package.json'), '{"name":"example","version":"0.1.0"}\n');
+    writeFileSync(
+      join(work, 'package-lock.json'),
+      '{"version":"0.2.0","packages":{"":{"version":"0.2.0"}}}\n',
+    );
+    git(work, 'add', '.');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    writeFileSync(join(work, 'package.json'), '{"name":"example","version":"0.1.0"}\n');
+    writeFileSync(
+      join(work, 'package-lock.json'),
+      '{"version":"0.1.0","packages":{"":{"version":"0.1.0"}}}\n',
+    );
+    git(work, 'add', '.');
+    const allowedVersionTree = git(work, 'write-tree');
+    chmodSync(join(work, 'CHANGELOG.md'), 0o755);
+    git(work, 'add', '.');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    chmodSync(join(work, 'CHANGELOG.md'), 0o644);
+    git(work, 'add', 'CHANGELOG.md');
+    rmSync(join(work, 'CHANGELOG.md'));
+    symlinkSync('package.json', join(work, 'CHANGELOG.md'));
+    git(work, 'add', 'CHANGELOG.md');
+    assert.notEqual(execute(base, git(work, 'write-tree')).status, 0);
+    rmSync(join(work, 'CHANGELOG.md'));
+    writeFileSync(join(work, 'CHANGELOG.md'), 'version');
+    git(work, 'add', 'CHANGELOG.md');
+    assert.equal(git(work, 'write-tree'), allowedVersionTree);
+    assert.equal(execute(base, allowedVersionTree).status, 0);
+    rmSync(env.FAKE_STATE);
     const result = execute();
     assert.equal(result.status, 0, result.stderr?.toString());
     const head = git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages').split(
@@ -82,7 +145,6 @@ fs.writeFileSync(statePath, JSON.stringify(state));
     git(work, 'fetch', 'origin', head);
     assert.equal(git(work, 'rev-parse', `${head}^{tree}`), tree);
     assert.equal(git(work, 'show', `${head}:.changeset/pre/note.md`), 'archived note');
-    assert.match(git(work, 'ls-tree', head, 'executable'), /^100755 /);
     const hook = join(remote, 'hooks/pre-receive');
     writeFileSync(hook, '#!/bin/sh\nexit 1\n');
     chmodSync(hook, 0o755);
@@ -92,6 +154,40 @@ fs.writeFileSync(statePath, JSON.stringify(state));
       git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages').split(/\s+/)[0],
       head,
     );
+    assert.equal(JSON.parse(readFileSync(env.FAKE_STATE, 'utf8')).runs.length, 1);
+    writeFileSync(
+      env.FAKE_STATE,
+      JSON.stringify({
+        pr: true,
+        runs: [
+          {
+            databaseId: 40,
+            headSha: head,
+            event: 'workflow_dispatch',
+            status: 'completed',
+            conclusion: 'cancelled',
+          },
+        ],
+      }),
+    );
+    assert.equal(execute().status, 0);
+    assert.equal(JSON.parse(readFileSync(env.FAKE_STATE, 'utf8')).runs.length, 2);
+    writeFileSync(
+      env.FAKE_STATE,
+      JSON.stringify({
+        pr: true,
+        runs: [
+          {
+            databaseId: 41,
+            headSha: head,
+            event: 'workflow_dispatch',
+            status: 'completed',
+            conclusion: 'failure',
+          },
+        ],
+      }),
+    );
+    assert.equal(execute().status, 0);
     assert.equal(JSON.parse(readFileSync(env.FAKE_STATE, 'utf8')).runs.length, 1);
     const existingState = JSON.parse(readFileSync(env.FAKE_STATE, 'utf8'));
     existingState.pr = false;
@@ -138,7 +234,7 @@ fs.writeFileSync(statePath, JSON.stringify(state));
     assert.notEqual(execute().status, 0);
     delete env.FAKE_WRONG_HEAD;
     assert.equal(execute().status, 0);
-    writeFileSync(join(work, 'file'), 'second version');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'second version');
     git(work, 'add', '.');
     const secondTree = git(work, 'write-tree');
     const priorState = readFileSync(env.FAKE_STATE, 'utf8');
@@ -163,7 +259,7 @@ fs.writeFileSync(statePath, JSON.stringify(state));
     ).split(/\s+/)[0];
     assert.notEqual(secondHead, head);
     git(work, 'reset', '--hard', base);
-    writeFileSync(join(work, 'file'), 'squashed version');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'squashed version');
     git(work, 'commit', '-am', 'squash');
     git(work, 'push', 'origin', 'main');
     const nextBase = git(work, 'rev-parse', 'HEAD');
@@ -172,7 +268,7 @@ fs.writeFileSync(statePath, JSON.stringify(state));
       git(work, 'ls-remote', 'origin', 'refs/heads/changeset-version-packages').split(/\s+/)[0],
       secondHead,
     );
-    writeFileSync(join(work, 'file'), 'next version');
+    writeFileSync(join(work, 'CHANGELOG.md'), 'next version');
     git(work, 'add', '.');
     const nextTree = git(work, 'write-tree');
     assert.equal(execute(nextBase, nextTree).status, 0);

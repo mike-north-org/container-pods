@@ -16,7 +16,7 @@ test('a published change fails until an empty changeset is added', () => {
     git('init', '-b', 'main');
     git('config', 'user.name', 'Test');
     git('config', 'user.email', 'test@example.com');
-    writeFileSync(join(root, 'package.json'), '{}');
+    writeFileSync(join(root, 'package.json'), '{"name":"container-pods","version":"0.0.0"}');
     mkdirSync(join(root, '.changeset'));
     writeFileSync(join(root, '.changeset/config.json'), '{}');
     writeFileSync(join(root, '.changeset/existing.md'), '---\n---\n');
@@ -27,9 +27,25 @@ test('a published change fails until an empty changeset is added', () => {
     git('add', '.');
     git('commit', '-m', 'lockfile');
     assert.equal(check().status, 0);
-    writeFileSync(join(root, 'package.json'), '{"files":["dist"]}');
+    writeFileSync(
+      join(root, 'package.json'),
+      '{"name":"container-pods","version":"0.0.0","os":["linux"]}',
+    );
     git('add', '.');
     git('commit', '-m', 'published files');
+    assert.equal(check().status, 1);
+    writeFileSync(join(root, '.changeset/typo.md'), "---\n'container-podss': patch\n---\n\nNote\n");
+    git('add', '.');
+    git('commit', '-m', 'unknown package');
+    assert.notEqual(check().status, 0);
+    git('rm', '.changeset/typo.md');
+    git('commit', '-m', 'remove unknown package');
+    writeFileSync(
+      join(root, 'package.json'),
+      '{"name":"container-pods","version":"0.0.0","type":"module"}',
+    );
+    git('add', '.');
+    git('commit', '-m', 'package type');
     assert.equal(check().status, 1);
     writeFileSync(join(root, '.changeset/existing.md'), '---\n---\n\nUpdated\n');
     git('add', '.');

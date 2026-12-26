@@ -2,26 +2,24 @@
 import { isDeepStrictEqual } from 'node:util';
 import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
-import { pathToFileURL } from 'node:url';
+import { pathToFileURL, fileURLToPath, URL } from 'node:url';
 import process from 'node:process';
 import console from 'node:console';
 import { readChangesets } from '@changesets/read';
 
 /** Compare the manifest fields that determine the installed runtime contract. */
 export function publishedManifestChanged(before, after) {
-  return [
-    'dependencies',
-    'optionalDependencies',
-    'peerDependencies',
-    'bundledDependencies',
-    'bundleDependencies',
-    'files',
-    'exports',
-    'types',
-    'engines',
-    'bin',
-    'sideEffects',
-  ].some((field) => !isDeepStrictEqual(before[field], after[field]));
+  const exempt = new Set(['devDependencies', 'scripts']);
+  const fields = new Set([...Object.keys(before), ...Object.keys(after)]);
+  if (
+    [...fields].some(
+      (field) => !exempt.has(field) && !isDeepStrictEqual(before[field], after[field]),
+    )
+  )
+    return true;
+  return ['preinstall', 'install', 'postinstall', 'prepare'].some(
+    (name) => !isDeepStrictEqual(before.scripts?.[name], after.scripts?.[name]),
+  );
 }
 
 /** Require a new changeset for published changes, except on the version pull request. */
@@ -52,6 +50,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
   const after = JSON.parse(readFileSync('package.json', 'utf8'));
   const added = names(true);
   const notes = await readChangesets(process.cwd());
+  execFileSync(
+    process.execPath,
+    [
+      fileURLToPath(new URL('../node_modules/@changesets/cli/bin.js', import.meta.url)),
+      'status',
+      '--allow-no-changes',
+    ],
+    { stdio: 'pipe' },
+  );
   const validAdded = added.filter((file) =>
     notes.some((note) => `.changeset/${note.id}.md` === file),
   );
