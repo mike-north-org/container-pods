@@ -107,6 +107,11 @@ it('bounds a dispatched HTTP write even when its executor ignores abort', async 
     expect(await Promise.race([result, Promise.resolve('pending')])).toMatchObject({
       outcome: 'indeterminate',
     });
+    const error = (await result) as { outcome: string };
+    expect(Reflect.set(error, 'outcome', 'not-applied')).toBe(false);
+    expect(error.outcome).toBe('indeterminate');
+    expect(Reflect.set(error, 'partial', {})).toBe(false);
+    expect(Object.getOwnPropertyDescriptor(error, 'partial')?.configurable).toBe(false);
     expect(signal?.aborted).toBe(true);
   } finally {
     vi.useRealTimers();

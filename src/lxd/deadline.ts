@@ -23,6 +23,10 @@ export class LxdOperationDeadlineError extends Error {
     readonly partial?: readonly PrepareOutcome[] | ApplyResult,
   ) {
     super(`LXD ${operation} observation timed out`);
+    Object.defineProperties(this, {
+      outcome: { value: outcome, enumerable: true, writable: false, configurable: false },
+      partial: { value: partial, enumerable: true, writable: false, configurable: false },
+    });
   }
 }
 

@@ -177,11 +177,8 @@ export async function classifyInvocation<T>(
   } catch (caught) {
     const finalized = boundary.finalize(caught);
     const cause = finalized.cause;
-    const outcome =
-      cause === ownDeadline && refusedDispatches.size === dispatched
-        ? 'not-applied'
-        : finalized.outcome;
     if (cause === ownDeadline && ownDeadline) {
+      const outcome = refusedDispatches.size === dispatched ? 'not-applied' : finalized.outcome;
       throw markLibraryError(
         new LxdOperationDeadlineError(
           name.replace(/^lxd\./, ''),
@@ -190,6 +187,7 @@ export async function classifyInvocation<T>(
         ),
       );
     }
+    const outcome = finalized.outcome;
     let annotated = false;
     try {
       if (
