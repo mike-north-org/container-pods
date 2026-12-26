@@ -25,6 +25,28 @@ function routedFixture(exec: Exec, project: string, remote: string, calls: ExecR
 }
 
 describe('LXD lifecycle boundaries', () => {
+  it('refuses mixed metadata keys before invoking LXD', async () => {
+    const calls: ExecRequest[] = [];
+    const driver = createLxdDriver({
+      project: 'chosen',
+      connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
+      canStart: () => true,
+      exec: (request) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      },
+    });
+    await expect(
+      driver.setMetadata('ctr-1', { 'user.label': 'value', 'limits.cpu': '2' } as Record<
+        string,
+        string
+      >),
+    ).rejects.toMatchObject({
+      outcome: 'not-applied',
+      cause: { message: 'Invalid LXD config' },
+    });
+    expect(calls).toEqual([]);
+  });
   it('treats a dash-prefixed explicit remote as an operand for operation listing', async () => {
     const calls: ExecRequest[] = [];
     const exec: Exec = (request) => {
@@ -137,7 +159,21 @@ describe('LXD lifecycle boundaries', () => {
     );
     const driver = createLxdDriver({
       project: 'chosen',
-      exec,
+      exec: (request) => {
+        if (
+          request.command !== 'curl' ||
+          request.args?.includes('--request') ||
+          request.args?.at(-1) !== 'http://lxd/1.0/instances/ctr-1?project=chosen'
+        )
+          return exec(request);
+        expect(request.args).toContain('/run/lxd/socket');
+        return Promise.resolve({
+          exitCode: 0,
+          signal: null,
+          stdout: 'HTTP/1.1 200 OK\r\nETag: "v1"\r\n\r\n{"metadata":{"description":"kept"}}',
+          stderr: '',
+        });
+      },
       canStart: () => true,
       connection: { remote: 'node', endpoint: { kind: 'unix', socketPath: '/run/lxd/socket' } },
     });
@@ -150,7 +186,10 @@ describe('LXD lifecycle boundaries', () => {
       (call) => call.command === 'curl' && call.args?.includes('--request'),
     );
     expect(writes.map((call) => [call.args?.at(-1), call.stdin])).toEqual([
-      ['http://lxd/1.0/instances/ctr-1?project=chosen', '{"config":{"environment.TEST":"value"}}'],
+      [
+        'http://lxd/1.0/instances/ctr-1?project=chosen',
+        '{"config":{"environment.TEST":"value"},"description":"kept"}',
+      ],
       ['http://lxd/1.0/instances/ctr-1/state?project=chosen', '{"action":"stop","force":true}'],
       [
         'http://lxd/1.0/instances/ctr-1/state?project=chosen',
@@ -1195,7 +1234,9 @@ describe('LXD lifecycle boundaries', () => {
       return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
     };
     const driver = createLxdDriver({ project: 'default', exec, canStart: () => true });
-    await expect(driver.setMetadata('ctr-1', { '--help': 'x' })).rejects.toThrow();
+    await expect(
+      driver.setMetadata('ctr-1', { '--help': 'x' } as Record<string, string>),
+    ).rejects.toThrow();
     expect(calls).toBe(0);
   });
 

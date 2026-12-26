@@ -379,8 +379,13 @@ def create_stage(kind, target=None):
         saved = os.lstat(payload)
         identity = [record['token'], saved.st_dev, saved.st_ino]
         write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))
-        # Recovery may observe a journal only after its ownership proof exists.
-        write_exclusive(journal, json.dumps(record).encode('ascii'))
+        # Recovery may observe a journal only after its ownership proof exists,
+        # and only whole: an interrupted write must not look like a foreign journal.
+        temporary = journal + '-tmp'
+        if entry(temporary) is not None:
+            os.unlink(temporary)
+        write_exclusive(temporary, json.dumps(record).encode('ascii'))
+        os.rename(temporary, journal)
     except BaseException:
         current = entry(stage)
         if current is not None and (current.st_dev, current.st_ino) == (stage_identity.st_dev, stage_identity.st_ino):
@@ -400,6 +405,9 @@ def owned_stage(expected=None):
         if current is None and expected is None:
             return stage, payload, kind, None
         directory(stage)
+        if expected is None and not os.listdir(stage):
+            # Cleanup removes the owner last, so only the empty directory remains.
+            return stage, payload, kind, ''
         proof = read_private(os.path.join(stage, 'owner'))
         identity = json.loads(proof)
         if (not isinstance(identity, list) or len(identity) != 3
@@ -427,7 +435,9 @@ def clean_stage(force=False, expected=None):
     if entry(journal) is None:
         return completed
     stage, payload, kind, proof = owned_stage()
-    if proof is not None:
+    if proof == '':
+        os.rmdir(stage)
+    elif proof is not None:
         if kind != 'export':
             erase(payload)
         elif entry(payload) is not None:
@@ -456,14 +466,24 @@ def recover_retired(force=False, expected=None):
             receipt = os.path.join(root, candidate)
             retired = os.path.join(root, reserved + token)
             identity = json.loads(read_private(receipt))
-            if (not isinstance(identity, list) or len(identity) != 2
-                or any(type(value) is not int for value in identity)):
+            if (not isinstance(identity, list) or len(identity) not in (2, 3)
+                or any(type(value) is not int for value in identity[:2])
+                or (len(identity) == 3 and identity[2] is not None and not isinstance(identity[2], str))):
                 raise ValueError('Invalid retired receipt')
+            incarnation = identity[2] if len(identity) == 3 else None
+            identity = identity[:2]
+            # Deletion may already have consumed the saved state, so prefer the recorded incarnation.
+            verified = force and expected is not None and incarnation is not None
+            if verified and incarnation != expected:
+                print('replaced:' + json.dumps([expected, incarnation]), flush=True)
+                sys.exit(2)
             saved = entry(retired)
             if saved is not None:
                 if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
                     raise ValueError('Invalid retired identity')
-                if force:
+                if verified:
+                    pass
+                elif force:
                     check_recovery_identity(retired, token, expected)
                 else:
                     recheck_retired(retired, token)
@@ -476,18 +496,20 @@ def recover_retired(force=False, expected=None):
                 current = os.lstat(pod)
                 if identity != [current.st_dev, current.st_ino]:
                     raise ValueError('Invalid pending retirement identity')
-                if force:
+                if verified:
+                    pass
+                elif force:
                     check_recovery_identity(pod, token, expected)
                 else:
                     recheck_retired(pod, token)
                 os.rename(pod, retired)
                 erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
-            elif force and expected is not None:
+            elif force and expected is not None and not verified:
                 raise ValueError('Cannot verify retired incarnation')
             os.unlink(receipt)
             completed = True
-        except (OSError, ValueError, TypeError) as error:
+        except (OSError, ValueError, TypeError, RecursionError) as error:
             raise JournalError() from error
     return completed
 
@@ -499,6 +521,9 @@ def check_recovery_identity(place, token, expected):
     if expected is None:
         return
     workspace = os.path.join(place, '.quarantine-' + token)
+    if entry(workspace) is None:
+        # Forced removal retires the slot without quarantining its workspace.
+        workspace = os.path.join(place, 'workspace')
     actual = read_state(place, workspace).get('instanceId')
     if actual != expected:
         print('replaced:' + json.dumps([expected, actual]), flush=True)
@@ -563,7 +588,14 @@ def retire_pod(token):
     if entry(temporary) is not None:
         os.unlink(temporary)
     current = os.lstat(pod)
-    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino]).encode('ascii'))
+    quarantine = os.path.join(pod, '.quarantine-' + token)
+    try:
+        state = read_state(pod, None if entry(quarantine) is None else quarantine)
+        incarnation = state.get('instanceId')
+    except (OSError, ValueError, TypeError, RecursionError):
+        # Damaged state must not block a removal that has already been authorized.
+        incarnation = None
+    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino, incarnation]).encode('ascii'))
     os.rename(temporary, receipt)
     os.rename(pod, retired)
     erase(os.path.join(retired, '.quarantine-' + token))
@@ -956,7 +988,8 @@ def manage():
     elif operation == 'remove' and operands == ['force']:
         # An expected identity was already verified. Without one, damaged state must not block removal.
         require_pod_slot()
-        erase(pod)
+        # Leave the pod's name before deleting, so no partial pod remains visible.
+        retire_pod(str(uuid4()))
     elif operation == 'remove':
         state = read_state(pod)
         if operands == ['ordinary'] and state['status'] == 'running':
@@ -1000,7 +1033,10 @@ def run_management():
         # uncertainty instead of converting a partial read into absence.
         before = entry(pod)
         if before is not None and name in os.listdir(root):
-            if entry(os.path.join(pod, '.remove-journal')) is not None:
+            # A published receipt commits removal even while the slot keeps its name.
+            retiring = any(item.startswith(prefix + 'retired-') and item.endswith('.receipt')
+                           for item in os.listdir(root))
+            if retiring or entry(os.path.join(pod, '.remove-journal')) is not None:
                 print('undecidable')
                 return
             pinned = None

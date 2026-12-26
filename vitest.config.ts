@@ -49,6 +49,7 @@ export default defineConfig({
             'test/bare/boot-id.test.ts',
             'test/bare/inspect.test.ts',
             'test/bare/example-bytes.test.ts',
+            'test/bare/faults.test.ts',
             ...(platform === 'macos' ? ['test/bare/macos-reader.test.ts'] : []),
           ],
           environment: 'node',

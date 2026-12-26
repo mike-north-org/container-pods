@@ -1,6 +1,6 @@
 /** LXD command execution and lifecycle safety boundaries. */
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
-import { captureCreationConfig, validateImage } from './lxd/creation-input.js';
+import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
 import { markLibraryError } from './error-ownership.js';
 import {
@@ -112,7 +112,11 @@ export class LxdForceRemovePartialError extends Error {
 
 /** Configuration and cancellation scoped to the initial instance creation. @public */
 export interface LxdCreateOptions {
-  /** Nonempty values in LXD's user. namespace, stored verbatim at creation; keys and values must not contain NUL. */
+  /**
+   * Nonempty values stored at creation. Keys start with `user.` followed by at
+   * least one character, without `=`, NUL or unpaired surrogates. Values must
+   * not contain NUL or unpaired surrogates.
+   */
   readonly config?: Readonly<Record<string, string>>;
   /** Cancels the client command; cancellation after dispatch leaves its outcome unknown. */
   readonly signal?: AbortSignal;
@@ -1326,7 +1330,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
      */
     async import(archive: string, name: string, storage: string): Promise<void> {
       validateInstanceName(name);
-      if (!archive || archive.startsWith('-') || !storage || storage.startsWith('-')) {
+      if (
+        !archive ||
+        archive.startsWith('-') ||
+        // Without an explicit remote operand, LXD reads a colon-terminated archive as one.
+        (!connection && archive.endsWith(':')) ||
+        !storage ||
+        storage.startsWith('-')
+      ) {
         throw new TypeError('Invalid archive path or storage pool');
       }
       await command(['import', '--storage', storage, '--', archive, name]);
@@ -1606,7 +1617,12 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         throw new Error('Invalid instance configuration');
       return configuredEnvironment(instance.expanded_config);
     },
-    /** Persist literal guest environment values through the project-scoped API. */
+    /**
+     * Persist literal guest environment values through the project-scoped API.
+     * On LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile change
+     * since the instance was read is refused with LxdConflictError and not retried; older
+     * servers can miss such a change. A concurrent description-only edit can be lost.
+     */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
       if (
@@ -1619,26 +1635,43 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         )
       )
         throw new TypeError('Invalid environment');
+      if (Object.keys(entries).length === 0) return;
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      await command([
-        'query',
-        instancePath(name),
-        '--request',
-        'PATCH',
-        '--data',
-        JSON.stringify({ config }),
-        '--wait',
-      ]);
+      // LXD's PATCH clears an omitted description, so send the one just read; the ETag excludes it.
+      // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
+      const remote = explicitRemote ?? (await resolveLxdRemote(transport));
+      await verifyLxdIdentity(transport, remote, project, connection?.remote);
+      const read = await requestLxd(transport, remote, instancePath(name));
+      if (read.status !== 200)
+        throw providerError('LXD read failed', { status: read.status, body: read.body });
+      if (!read.etag) throw new Error('Instance read lacks ETag');
+      const envelope = parseProviderJson(read.body);
+      const instance =
+        typeof envelope === 'object' && envelope !== null && 'metadata' in envelope
+          ? envelope.metadata
+          : undefined;
+      if (
+        typeof instance !== 'object' ||
+        instance === null ||
+        !('description' in instance) ||
+        typeof instance.description !== 'string'
+      )
+        throw new Error('Invalid instance description');
+      const outcome = await patchInstanceConfig(
+        remote,
+        name,
+        read.etag,
+        config,
+        instance.description,
+      );
+      if (outcome === 'conflict') throw structuredRefusal(markLibraryError(new LxdConflictError()));
     },
-    /** Set LXD configuration entries without interpreting their values. */
+    /** Set caller metadata in the `user.*` namespace. */
     async setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
-      const pairs = Object.entries(entries);
-      if (pairs.some(([key]) => key.length === 0 || key.startsWith('-') || key.includes('='))) {
-        throw new TypeError('Invalid metadata key');
-      }
+      const pairs = Object.entries(captureMetadata(entries));
       if (pairs.length === 0) return;
       await command([
         'config',
@@ -2067,6 +2100,7 @@ export interface LxdDriver {
    * Import a node-local archive into the caller-selected storage pool. LXD
    * archives carry config tokens, so a match after import does not prove the
    * original incarnation. A caller restoring an archive should stamp a fresh token.
+   * Without an explicit connection, an archive path cannot end in a colon.
    */
   import(archive: string, name: string, storage: string): Promise<void>;
   /** Observe the LXD inventory. */
@@ -2145,10 +2179,19 @@ export interface LxdDriver {
   listDevices(name: string): Promise<string[]>;
   /** Read effective instance and profile environment configuration. */
   getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
-  /** Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context. */
+  /**
+   * Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context.
+   * In scoped mode on LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile
+   * change since the instance was read is refused with LxdConflictError and not retried; older
+   * servers can miss such a change. A concurrent description-only edit can be lost.
+   */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
-  /** Set LXD configuration entries without interpreting their values. */
-  setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+  /**
+   * Set metadata whose keys start with `user.` followed by at least one character,
+   * without `=`, NUL or unpaired surrogates. Use `apply` for supported resource
+   * settings and `setEnvironment` for guest environment variables.
+   */
+  setMetadata(name: string, entries: Readonly<Record<`user.${string}`, string>>): Promise<void>;
   /** Run a guest command, preserving its exit status and output. Noninteractive mode defaults to true and can be disabled per call. */
   exec(
     name: string,

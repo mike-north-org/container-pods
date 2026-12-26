@@ -6,7 +6,15 @@ import { isPodName } from '../pod-name.js';
  * Existing names cannot select a remote, path, filter, or command-line option.
  */
 export function validateInstanceName(name: string): void {
-  if (typeof name !== 'string' || !name || name.startsWith('-') || /[/:=\s\p{Cc}]/u.test(name))
+  // HTTP clients resolve dot segments, so `.` and `..` would address another API resource.
+  if (
+    typeof name !== 'string' ||
+    !name ||
+    name === '.' ||
+    name === '..' ||
+    name.startsWith('-') ||
+    /[/:=\s\p{Cc}]/u.test(name)
+  )
     throw new TypeError('Invalid LXD instance name');
 }
 

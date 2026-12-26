@@ -200,7 +200,7 @@ it('preserves the LXD metadata executor error without rewriting it', async () =>
     exec: () => Promise.reject(original),
   });
   const error: unknown = await driver
-    .setMetadata('pod', { key: 'secret-value' })
+    .setMetadata('pod', { 'user.key': 'secret-value' })
     .catch((caught: unknown) => caught);
   expect(error).toMatchObject({ cause: original, message: 'Mutation failed' });
   expect(original.message).toContain('provider diagnostic');
@@ -507,7 +507,7 @@ it.each(['lxd', 'bare'] as const)(
         ? createLxdDriver({ project: 'default', canStart: () => true, exec })
         : createBareLinuxDriver({ python: '/python', root: '/pods', startFence: () => true, exec });
     const error: unknown = await driver
-      .setMetadata('pod', { key: 'secret-value' })
+      .setMetadata('pod', { 'user.key': 'secret-value' })
       .catch((caught: unknown) => caught);
     expect(error).toMatchObject({ outcome: 'indeterminate' });
     expect((error as Error).cause).toBe(cause);
@@ -535,7 +535,9 @@ it('classifies invalid LXD metadata before an executor call', async () => {
       return Promise.reject(new Error('unexpected'));
     },
   });
-  await expect(driver.setMetadata('pod', { '=invalid': 'value' })).rejects.toMatchObject({
+  await expect(
+    driver.setMetadata('pod', { '=invalid': 'value' } as Record<string, string>),
+  ).rejects.toMatchObject({
     outcome: 'not-applied',
   });
   expect(calls).toBe(0);

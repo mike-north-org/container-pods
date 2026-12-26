@@ -78,8 +78,14 @@ incomplete, and even a complete result is a point-in-time observation,
 not a fence against later operations. Capabilities describe controls
 the driver can configure, not whether a particular node can enforce them.
 Export writes an instance-only node-local archive through a staging directory;
-import takes a caller-selected storage pool. In ambient CLI mode, an import archive
-path cannot end in a colon; rename such an archive before importing it.
+import takes a caller-selected storage pool. Without an explicit `connection`
+or in ambient CLI mode, an import archive path cannot end in a colon; rename such
+an archive before importing it.
+Instance names `.` and `..` are refused because HTTP clients resolve them as
+path segments. In scoped mode `setEnvironment` reads the instance and sends its
+ETag, so another configuration, device or profile change in between raises
+`LxdConflictError`; read again before deciding to repeat it. Older servers without
+[conditional instance writes](settings.md) can miss such a change.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
@@ -384,3 +390,9 @@ They give up library ETag protection and read-back enforcement checks.
 # Mutation failures
 
 See [failure outcomes](failure-outcomes.md) for dispatch classifications and recovery observations.
+
+# Metadata
+
+Creation configuration and `setMetadata` accept keys starting with `user.` followed
+by at least one character, with no `=`, NUL or unpaired surrogates. Use `apply`
+for supported resource settings and `setEnvironment` for guest environment variables.

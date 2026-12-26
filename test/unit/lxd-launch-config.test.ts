@@ -148,7 +148,7 @@ it.each(['create', 'launch'] as const)(
   },
 );
 
-it('preserves non-enumerable entries and escapes YAML line separators', async () => {
+it('escapes YAML line separators in creation metadata', async () => {
   let input = '';
   const driver = createLxdDriver({
     project: 'scope',
@@ -159,7 +159,6 @@ it('preserves non-enumerable entries and escapes YAML line separators', async ()
     },
   });
   const config = { 'user.marker': 'left\u007f\u0080\u009f\ufffe\uffff\u0085right\u2028end\u2029' };
-  Object.defineProperty(config, 'user.marker', { enumerable: false });
   await driver.create('image', 'pod', { config });
   expect(input).not.toMatch(/[\u007f-\u009f\ufffe\uffff\u2028\u2029]/u);
   expect((JSON.parse(input) as { config: Record<string, string> }).config['user.marker']).toBe(

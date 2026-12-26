@@ -4,6 +4,8 @@
 
 ```ts
 
+// LXD metadata keys start with user. followed by at least one character, with no equals sign, NUL or unpaired surrogates. Use apply for resource settings and setEnvironment for guest environment variables.
+
 // @public
 export interface AmbientLxdConnection {
     readonly endpoint?: never;
@@ -917,7 +919,7 @@ export interface LxdDriver {
     resume(name: string, options?: PodIdentityOptions): Promise<void>;
     samples(name: string): Promise<PodSample>;
     setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
-    setMetadata(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
+    setMetadata(name: string, entries: Readonly<Record<`user.${string}`, string>>): Promise<void>;
     start(name: string, options?: PodIdentityOptions): Promise<void>;
     stop(name: string, settings: {
         timeoutSeconds: number;

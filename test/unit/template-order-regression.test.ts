@@ -6,7 +6,6 @@ import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { ExecRequest } from '../../src/exec.js';
 import { templateExec } from '../support/template-exec.js';
 import { FakeLxd } from '../support/fake-lxd.js';
-import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
 
 it('persists LXD CPU weight before starting when live enforcement is unavailable', async () => {
   const fake = new FakeLxd('scope');
@@ -38,27 +37,24 @@ it('persists LXD CPU weight before starting when live enforcement is unavailable
 
 it('writes a literal dash as structured project-scoped environment', async () => {
   const calls: ExecRequest[] = [];
+  const fake = new FakeLxd('scope');
   const driver = createLxdDriver({
     project: 'scope',
     canStart: () => true,
-    exec: lxdHttpFixture((request) => {
+    exec: (request) => {
       calls.push(request);
-      return Promise.resolve({ exitCode: 0, signal: null, stdout: '{"type":"sync"}', stderr: '' });
-    }, 'scope'),
+      return fake.exec(request);
+    },
   });
+  await driver.create('image', 'pod');
   await driver.setEnvironment('pod', { VALUE: '-' });
-  expect(calls[0]?.args).toEqual([
-    'LXC_ALIASES=1',
-    'lxc',
-    'query',
-    '--request',
-    'PATCH',
-    '--data',
-    '{"config":{"environment.VALUE":"-"}}',
-    '--raw',
-    '--',
-    '/1.0/instances/pod?project=scope',
-  ]);
+  const writes = calls.filter((call) => call.args?.includes('PATCH'));
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.args?.at(-1)).toBe('http://lxd/1.0/instances/pod?project=scope');
+  expect(JSON.parse(String(writes[0]?.stdin))).toEqual({
+    config: { 'environment.VALUE': '-' },
+    description: 'existing description',
+  });
 });
 
 it('passes through caller-owned errors from an environment write unchanged', async () => {

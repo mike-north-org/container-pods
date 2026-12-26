@@ -14,7 +14,7 @@ GNU `mv` installed as `gmv`.
 The API reports in `etc/` record the declarations exposed by each entry point.
 After an intentional API change, run `npm run build`, then run API Extractor
 with `--local` for each affected configuration, for example
-`npx api-extractor run --local --config api-extractor.index.json`. Review and
+`node scripts/lxd-api-report.mjs --update` for the index report. Review and
 commit the report changes. `npm run check:api` checks the reports without
 updating them; it builds the declarations first.
 When the package export map changes intentionally, review and update

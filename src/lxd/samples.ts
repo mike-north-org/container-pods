@@ -89,7 +89,7 @@ export function parseSample(output: string): PodSample {
   );
   const swapValue = counter(memory['swap_usage']);
   // LXD uses zero both for measurements and unavailable accounting.
-  const diskBytes: Record<string, number> = {};
+  const diskBytes: [string, number][] = [];
   for (const [name, data] of Object.entries(disk)) {
     const raw = object(data)['usage'];
     const usage = counter(
@@ -97,7 +97,7 @@ export function parseSample(output: string): PodSample {
         ? raw.value
         : raw,
     );
-    if (usage !== undefined && usage > 0) diskBytes[name] = usage;
+    if (usage !== undefined && usage > 0) diskBytes.push([name, usage]);
   }
   return {
     ...(!stopped && cpuValue !== undefined && cpuValue > 0 ? { cpuNanoseconds: cpuValue } : {}),
@@ -105,6 +105,7 @@ export function parseSample(output: string): PodSample {
       ? { memoryBytes: memoryValue }
       : {}),
     ...(!stopped && swapValue !== undefined && swapValue > 0 ? { swapBytes: swapValue } : {}),
-    ...(Object.keys(diskBytes).length ? { diskBytes } : {}),
+    // LXD device names include __proto__, which assignment to an object would drop.
+    ...(diskBytes.length ? { diskBytes: Object.fromEntries(diskBytes) } : {}),
   };
 }
