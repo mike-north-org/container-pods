@@ -11,6 +11,12 @@ Install dependencies with `npm ci`, then run `npm run check` for typechecking,
 lint, formatting and unit tests. On macOS the archive publisher unit test needs
 GNU `mv` installed as `gmv`.
 
+Include a changeset with each pull request that changes published behavior.
+Run `npx changeset` and describe the user-visible change; use `npx changeset
+--empty` when there is nothing to announce. During 0.x, select a minor bump
+for breaking changes and a patch bump for other changes. See the
+[release guide](docs/releasing.md) for versioning and publication.
+
 The API reports in `etc/` record the declarations exposed by each entry point.
 After an intentional API change, run `npm run build`, then run API Extractor
 with `--local` for each affected configuration, for example
