@@ -19,22 +19,6 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  observe-snap-channels:
-    name: Observe snap channels (temporary)
-    runs-on: ubuntu-24.04
-    timeout-minutes: 20
-    steps:
-      - run: |
-          if snap list lxd >/dev/null 2>&1; then
-            sudo snap remove --purge lxd
-          fi
-          for channel in stable 5.21 latest/stable; do
-            sudo snap install lxd --channel="$channel"
-            echo "Requested channel: $channel"
-            curl --unix-socket /run/snapd.socket -fsS http://localhost/v2/snaps/lxd | jq -r '.result["tracking-channel"]'
-            sudo snap remove --purge lxd
-          done
-
   changeset:
     name: Changeset
     if: github.event_name == 'pull_request' && !(github.head_ref == 'changeset-version-packages' && github.event.pull_request.head.repo.full_name == github.repository && github.event.pull_request.user.login == 'github-actions[bot]')
