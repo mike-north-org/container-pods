@@ -6,6 +6,7 @@ import {
   object,
   rejectSubstitutions,
   mountObject,
+  parseForwardPorts,
   parseHooks,
   templateSettings,
 } from './template-syntax.js';
@@ -154,31 +155,8 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
     )
       throw new TypeError('Invalid image: expected a nonempty image string');
     const output: Record<string, unknown> = { image: input.image, ...parseRemoteOptions(input) };
-    if (Object.hasOwn(input, 'forwardPorts')) {
-      if (!Array.isArray(input.forwardPorts))
-        throw new TypeError('Invalid forwardPorts: expected an array');
-      const ports = input.forwardPorts.map((entry: unknown) => {
-        const match =
-          typeof entry === 'string' ? /^(?:localhost|127\.0\.0\.1):([0-9]+)$/.exec(entry) : null;
-        if (
-          typeof entry === 'string' &&
-          entry.includes(':') &&
-          !/^(?:localhost|127\.0\.0\.1):/.test(entry)
-        )
-          throw new TypeError(
-            'Invalid forwardPorts: forwarding to another host cannot be reproduced',
-          );
-        const port = typeof entry === 'number' ? entry : match ? Number(match[1]) : NaN;
-        if (!Number.isInteger(port) || port < 1 || port > 65535)
-          throw new TypeError(
-            'Invalid forwardPorts: expected a localhost TCP port from 1 to 65535',
-          );
-        return port;
-      });
-      if (new Set(ports).size !== ports.length)
-        throw new TypeError('Invalid forwardPorts: duplicate port');
-      output.forwardPorts = Object.freeze(ports);
-    }
+    if (Object.hasOwn(input, 'forwardPorts'))
+      output.forwardPorts = parseForwardPorts(input.forwardPorts);
     if (Object.hasOwn(input, 'containerEnv')) {
       const env = object(input.containerEnv, 'containerEnv');
       for (const [key, value] of Object.entries(env)) {

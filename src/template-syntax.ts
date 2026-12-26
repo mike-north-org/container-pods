@@ -185,6 +185,28 @@ export function parseHooks(
   return Object.freeze(output);
 }
 
+/** Accept unique node loopback ports; another host cannot be reproduced. */
+export function parseForwardPorts(value: unknown): readonly number[] {
+  if (!Array.isArray(value)) throw new TypeError('Invalid forwardPorts: expected an array');
+  const ports = value.map((entry: unknown) => {
+    const match =
+      typeof entry === 'string' ? /^(?:localhost|127\.0\.0\.1):([0-9]+)$/.exec(entry) : null;
+    if (
+      typeof entry === 'string' &&
+      entry.includes(':') &&
+      !/^(?:localhost|127\.0\.0\.1):/.test(entry)
+    )
+      throw new TypeError('Invalid forwardPorts: forwarding to another host cannot be reproduced');
+    const port = typeof entry === 'number' ? entry : match ? Number(match[1]) : NaN;
+    if (!Number.isInteger(port) || port < 1 || port > 65535)
+      throw new TypeError('Invalid forwardPorts: expected a localhost TCP port from 1 to 65535');
+    return port;
+  });
+  if (new Set(ports).size !== ports.length)
+    throw new TypeError('Invalid forwardPorts: duplicate port');
+  return Object.freeze(ports);
+}
+
 /** Only the library's own customization can contribute settings. */
 export function templateSettings(
   customizations: Record<string, unknown>,

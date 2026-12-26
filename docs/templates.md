@@ -1,5 +1,8 @@
 ## Container templates
 
+This page covers LXD. Bare hosts use a separate parser and launcher, described in
+[bare-host templates](bare-templates.md).
+
 LXD `launch` and stopped `create` accept optional initial `config` and an
 AbortSignal. Configuration is sent with creation, so an instance created even
 when the reply is lost has those entries, subject to LXD accepting the request.
