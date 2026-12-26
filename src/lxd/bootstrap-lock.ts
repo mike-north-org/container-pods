@@ -18,12 +18,7 @@ export function lockedBootstrapRequest(
       '--close',
       ...(lockWaitSeconds === undefined
         ? []
-        : [
-            '--wait',
-            String(lockWaitSeconds),
-            '--conflict-exit-code',
-            String(bootstrapLockConflictExitCode),
-          ]),
+        : ['--nonblock', '--conflict-exit-code', String(bootstrapLockConflictExitCode)]),
       '/run/container-pods-lxd-bootstrap.lock',
       'node',
       ...helper,

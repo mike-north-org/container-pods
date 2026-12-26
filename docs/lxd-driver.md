@@ -269,8 +269,10 @@ does not offer an atomic empty-database condition.
 
 The lock is `/run/container-pods-lxd-bootstrap.lock`; root can hold it, as
 can any process that already has access to its file. `flock` must support
-`--wait`, `--close`, and `--conflict-exit-code`. The optional `lockWaitSeconds` bounds
-lock acquisition, with zero making one attempt. The optional positive
+`--nonblock`, `--close`, and `--conflict-exit-code`. The optional `lockWaitSeconds` bounds
+waiting for the lock, with zero making one attempt; a slow executor can add
+the duration of one attempt. The executor must report the command's own exit status.
+The optional positive
 `hostTimeoutSeconds` bounds worker commands after lock acquisition. Neither
 limit has a default. On expiry a command's process group receives SIGTERM,
 but the command may still run after the lock is free. Inspect its effects

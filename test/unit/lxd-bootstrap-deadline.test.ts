@@ -34,6 +34,23 @@ it('signals a stalled command and refuses subsequent commands', async () => {
   }
 });
 
+it('forwards worker termination to the active process group without a deadline', async () => {
+  const controller = new AbortController();
+  let request: ExecRequest | undefined;
+  const exec: Exec = (value) => {
+    request = value;
+    return new Promise(() => {});
+  };
+  const deadline = bootstrapDeadline(exec, undefined, controller.signal);
+  const pending = deadline.exec({ command: 'stalled' });
+  const rejected = expect(pending).rejects.toThrow('Worker terminated');
+  controller.abort();
+  await rejected;
+  expect(request?.signal?.aborted).toBe(true);
+  expect(request?.killProcessGroup).toBe(true);
+  deadline.close();
+});
+
 it('bounds a stalled membership write and preserves its uncertainty', async () => {
   vi.useFakeTimers();
   try {

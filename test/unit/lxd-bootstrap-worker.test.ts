@@ -35,6 +35,35 @@ it('reports a timed out read without claiming a change', async () => {
   }
 });
 
+it('exits without a report when terminated during a host command', async () => {
+  const controller = new AbortController();
+  let requestSignal: AbortSignal | undefined;
+  const exec: Exec = (request) => {
+    requestSignal = request.signal;
+    return new Promise(() => {});
+  };
+  const options = validateBootstrapOptions({
+    rootExec: exec,
+    snapd: { kind: 'require-present' },
+    channel: '5.21/stable',
+    preseed: 'storage_pools: [{name: pool, driver: dir}]',
+    exclusiveInitialization: true,
+    readyTimeoutSeconds: 60,
+  });
+  const pending = executeBootstrapWorker(
+    encodeBootstrapHostInput(options),
+    exec,
+    {},
+    () => {
+      throw new Error('unexpected');
+    },
+    controller.signal,
+  );
+  controller.abort();
+  await expect(pending).rejects.toThrow('Worker terminated');
+  expect(requestSignal?.aborted).toBe(true);
+});
+
 it('reports uncertain effects when apt installation exceeds the deadline', async () => {
   vi.useFakeTimers();
   try {

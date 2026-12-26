@@ -29,8 +29,7 @@ it('passes a zero lock wait and dedicated conflict status to flock', () => {
   expect(lockedBootstrapRequest(['-e', 'worker'], '', undefined, 0).args).toEqual([
     '--exclusive',
     '--close',
-    '--wait',
-    '0',
+    '--nonblock',
     '--conflict-exit-code',
     '75',
     '/run/container-pods-lxd-bootstrap.lock',

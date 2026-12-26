@@ -26,7 +26,7 @@ export interface LxdBootstrapOptions {
   readonly exclusiveInitialization: true;
   /** Bound passed to the daemon readiness command. */
   readonly readyTimeoutSeconds: number;
-  /** Maximum finite seconds to wait for the host lock; zero makes one attempt. Omit to wait indefinitely. */
+  /** Maximum finite seconds waiting for the host lock; zero makes one attempt. A slow executor can add one attempt's duration. Omit to wait indefinitely. */
   readonly lockWaitSeconds?: number;
   /** Positive finite seconds for host worker commands after acquiring the lock. Omit for no deadline. */
   readonly hostTimeoutSeconds?: number;

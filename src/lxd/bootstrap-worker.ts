@@ -11,15 +11,17 @@ export async function executeBootstrapWorker(
   exec: Exec,
   baseline: unknown,
   read: (exec: Exec) => Promise<InitializationObservation>,
+  termination?: AbortSignal,
 ): Promise<string> {
   const options = decodeBootstrapHostInput(input);
   const deadline =
-    options.hostTimeoutSeconds === undefined
+    options.hostTimeoutSeconds === undefined && termination === undefined
       ? undefined
-      : bootstrapDeadline(exec, options.hostTimeoutSeconds);
+      : bootstrapDeadline(exec, options.hostTimeoutSeconds, termination);
   const boundedExec = deadline?.exec ?? exec;
   try {
     const result = await runBootstrapHost(boundedExec, options, baseline, () => read(boundedExec));
+    if (termination?.aborted) throw new Error('Worker terminated');
     if (!deadline?.expired()) return JSON.stringify(result);
     return JSON.stringify({
       ...result,

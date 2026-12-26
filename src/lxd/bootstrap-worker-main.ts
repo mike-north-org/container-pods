@@ -6,9 +6,17 @@ import { readBootstrapState } from './bootstrap-state.js';
 import { executeBootstrapWorker } from './bootstrap-worker.js';
 
 const exec = createLocalExec();
+const termination = new AbortController();
+process.once('SIGTERM', () => {
+  termination.abort();
+});
 const input = readFileSync(0, 'utf8');
-void executeBootstrapWorker(input, exec, selectBootstrapBaseline, (boundedExec) =>
-  readBootstrapState(boundedExec),
+void executeBootstrapWorker(
+  input,
+  exec,
+  selectBootstrapBaseline,
+  (boundedExec) => readBootstrapState(boundedExec),
+  termination.signal,
 ).then(
   (output) => {
     // A signalled child can retain pipes indefinitely; the report must be flushed
