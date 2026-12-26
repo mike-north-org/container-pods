@@ -369,8 +369,13 @@ def create_stage(kind, target=None):
         saved = os.lstat(payload)
         identity = [record['token'], saved.st_dev, saved.st_ino]
         write_exclusive(os.path.join(stage, 'owner'), json.dumps(identity).encode('ascii'))
-        # Recovery may observe a journal only after its ownership proof exists.
-        write_exclusive(journal, json.dumps(record).encode('ascii'))
+        # Recovery may observe a journal only after its ownership proof exists,
+        # and only whole: an interrupted write must not look like a foreign journal.
+        temporary = journal + '-tmp'
+        if entry(temporary) is not None:
+            os.unlink(temporary)
+        write_exclusive(temporary, json.dumps(record).encode('ascii'))
+        os.rename(temporary, journal)
     except BaseException:
         current = entry(stage)
         if current is not None and (current.st_dev, current.st_ino) == (stage_identity.st_dev, stage_identity.st_ino):
@@ -390,6 +395,9 @@ def owned_stage(expected=None):
         if current is None and expected is None:
             return stage, payload, kind, None
         directory(stage)
+        if expected is None and not os.listdir(stage):
+            # Cleanup removes the owner last, so only the empty directory remains.
+            return stage, payload, kind, ''
         proof = read_private(os.path.join(stage, 'owner'))
         identity = json.loads(proof)
         if (not isinstance(identity, list) or len(identity) != 3
@@ -417,7 +425,9 @@ def clean_stage(force=False, expected=None):
     if entry(journal) is None:
         return completed
     stage, payload, kind, proof = owned_stage()
-    if proof is not None:
+    if proof == '':
+        os.rmdir(stage)
+    elif proof is not None:
         if kind != 'export':
             erase(payload)
         elif entry(payload) is not None:
@@ -489,6 +499,9 @@ def check_recovery_identity(place, token, expected):
     if expected is None:
         return
     workspace = os.path.join(place, '.quarantine-' + token)
+    if entry(workspace) is None:
+        # Forced removal retires the slot without quarantining its workspace.
+        workspace = os.path.join(place, 'workspace')
     actual = read_state(place, workspace).get('instanceId')
     if actual != expected:
         print('replaced:' + json.dumps([expected, actual]), flush=True)
@@ -958,7 +971,8 @@ def manage():
             os.replace(next_marker, marker)
             retire_pod(token)
         else:
-            erase(pod)
+            # Leave the pod's name before deleting, so no partial pod remains visible.
+            retire_pod(str(uuid4()))
     else:
         raise ValueError('Unknown bare filesystem operation')
     return False
