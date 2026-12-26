@@ -495,27 +495,50 @@ it('signals the leader before its group when expiry races with session creation'
     .replace("os.setgid(identity['gid'])", 'pass')
     .replace("os.setuid(identity['uid'])", 'pass')
     .replace(
+      'def spawn_step(step, env, input_file):',
+      `race_go_r, race_go_w = os.pipe()
+race_ready_r, race_ready_w = os.pipe()
+race_worker_r, race_worker_w = os.pipe()
+def spawn_step(step, env, input_file):`,
+    )
+    .replace(
       '            os.setsid()',
-      "            time.sleep(0.2); os.setsid(); os.write(2, b'session\\n')",
+      `            if not select.select([race_go_r], [], [], 3)[0]: os._exit(90)
+            os.read(race_go_r, 1)
+            os.setsid()
+            worker = os.fork()
+            if worker == 0:
+                os.close(race_worker_r)
+                os.write(race_ready_w, b'R')
+                signal.pause()
+                os._exit(91)
+            os.write(race_ready_w, b'S')
+            signal.pause()
+            os._exit(92)`,
     )
     .replace(
       'os.kill(active_pid, signal.SIGKILL)',
-      "os.write(2, b'leader\\n'); time.sleep(0.4); os.kill(active_pid, signal.SIGKILL)",
+      "os.write(2, b'leader\\n'); os.close(race_worker_w); os.write(race_go_w, b'G'); ready = b''\n                    while len(ready) < 2:\n                        if not select.select([race_ready_r], [], [], 3)[0]: raise RuntimeError('race readiness timeout')\n                        ready += os.read(race_ready_r, 2 - len(ready))\n                    assert sorted(ready) == sorted(b'RS'); os.kill(active_pid, signal.SIGKILL)",
     )
     .replace(
       'os.killpg(active_pid, signal.SIGKILL)',
-      "os.write(2, b'group\\n'); os.killpg(active_pid, signal.SIGKILL)",
+      "os.write(2, b'group\\n'); os.killpg(active_pid, signal.SIGKILL); assert select.select([race_worker_r], [], [], 3)[0] and os.read(race_worker_r, 1) == b''; os.write(2, b'killed\\n')",
     );
   const child = spawn('python3', ['-c', source], { stdio: ['pipe', 'pipe', 'pipe'] });
   return new Promise<void>((resolve, reject) => {
+    const deadline = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('launch race test timed out'));
+    }, 5000);
     let diagnostics = '';
     child.stderr.setEncoding('utf8');
     child.stderr.on('data', (chunk: string) => (diagnostics += chunk));
     child.on('error', reject);
     child.on('close', (code) => {
+      clearTimeout(deadline);
       try {
         expect(code).toBe(0);
-        expect(diagnostics).toBe('leader\nsession\ngroup\n');
+        expect(diagnostics).toBe('leader\ngroup\nkilled\n');
         resolve();
       } catch (error) {
         reject(error instanceof Error ? error : new Error(String(error)));
