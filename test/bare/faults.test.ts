@@ -498,6 +498,45 @@ describe.skipIf(!['darwin', 'linux'].includes(process.platform))('bare helper fa
   );
 
   it(
+    'finishes an interrupted fenced removal for its incarnation only',
+    { timeout: 240_000 },
+    async () => {
+      let retired = 0;
+      for (let step = 1; ; step++) {
+        const at = await place('running');
+        const instanceId = (await at.fresh.get('work'))?.instanceId;
+        if (!instanceId) throw new Error('Missing identity');
+        const fenced = { expectedInstanceId: instanceId };
+        const fired = join(at.directory, 'fired');
+        const driver = driverFor(at.root, (request) =>
+          local(request.args?.[5] === 'remove' ? disturb(request, 'kill', step, fired) : request),
+        );
+        await driver.forceRemove('work', fenced).catch(() => undefined);
+        if (!(await exists(fired))) break;
+        await rm(join(at.root, '.container-pods-work.lock'), { force: true });
+        const names = await readdir(at.root);
+        const committed = names.some((name) => name.endsWith('.receipt'));
+        if (committed) {
+          retired++;
+          // Removal is decided, so nothing may vouch for the pod while its slot remains.
+          expect(await at.fresh.observeCreation('work')).toBe(
+            names.includes('work') ? 'undecidable' : undefined,
+          );
+        }
+        if (committed || names.includes('work')) {
+          await expect(
+            at.fresh.forceRemove('work', { expectedInstanceId: 'different' }),
+          ).rejects.toMatchObject({ name: 'PodReplacedError', actualInstanceId: instanceId });
+          await at.fresh.forceRemove('work', fenced);
+        }
+        expect(await at.fresh.get('work')).toBeUndefined();
+        await rm(at.directory, { recursive: true, force: true });
+      }
+      expect(retired).toBeGreaterThan(4);
+    },
+  );
+
+  it(
     'neither reports nor changes a pod whose state record is torn',
     { timeout: 60_000 },
     async () => {

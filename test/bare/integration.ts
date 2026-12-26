@@ -392,6 +392,9 @@ export function runBareIntegration(
         (item) => item.startsWith('.container-pods-work.retired-') && item.endsWith('.receipt'),
       );
       if (!receipt) throw new Error('Missing retirement receipt');
+      // A receipt written without an incarnation cannot satisfy the caller's fence.
+      const saved = JSON.parse(await readFile(join(root, receipt), 'utf8')) as unknown[];
+      await writeFile(join(root, receipt), JSON.stringify(saved.slice(0, 2)));
       await expect(driver.forceRemove('work', { expectedInstanceId: id })).rejects.toBeDefined();
       await access(join(root, receipt));
     });

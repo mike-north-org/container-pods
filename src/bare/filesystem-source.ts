@@ -463,14 +463,24 @@ def recover_retired(force=False, expected=None):
             receipt = os.path.join(root, candidate)
             retired = os.path.join(root, reserved + token)
             identity = json.loads(read_private(receipt))
-            if (not isinstance(identity, list) or len(identity) != 2
-                or any(type(value) is not int for value in identity)):
+            if (not isinstance(identity, list) or len(identity) not in (2, 3)
+                or any(type(value) is not int for value in identity[:2])
+                or (len(identity) == 3 and identity[2] is not None and not isinstance(identity[2], str))):
                 raise ValueError('Invalid retired receipt')
+            incarnation = identity[2] if len(identity) == 3 else None
+            identity = identity[:2]
+            # Deletion may already have consumed the saved state, so prefer the recorded incarnation.
+            verified = force and expected is not None and incarnation is not None
+            if verified and incarnation != expected:
+                print('replaced:' + json.dumps([expected, incarnation]), flush=True)
+                sys.exit(2)
             saved = entry(retired)
             if saved is not None:
                 if identity != [saved.st_dev, saved.st_ino] or not stat.S_ISDIR(saved.st_mode):
                     raise ValueError('Invalid retired identity')
-                if force:
+                if verified:
+                    pass
+                elif force:
                     check_recovery_identity(retired, token, expected)
                 else:
                     recheck_retired(retired, token)
@@ -483,14 +493,16 @@ def recover_retired(force=False, expected=None):
                 current = os.lstat(pod)
                 if identity != [current.st_dev, current.st_ino]:
                     raise ValueError('Invalid pending retirement identity')
-                if force:
+                if verified:
+                    pass
+                elif force:
                     check_recovery_identity(pod, token, expected)
                 else:
                     recheck_retired(pod, token)
                 os.rename(pod, retired)
                 erase(os.path.join(retired, '.quarantine-' + token))
                 erase(retired)
-            elif force and expected is not None:
+            elif force and expected is not None and not verified:
                 raise ValueError('Cannot verify retired incarnation')
             os.unlink(receipt)
             completed = True
@@ -573,7 +585,14 @@ def retire_pod(token):
     if entry(temporary) is not None:
         os.unlink(temporary)
     current = os.lstat(pod)
-    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino]).encode('ascii'))
+    quarantine = os.path.join(pod, '.quarantine-' + token)
+    try:
+        state = read_state(pod, None if entry(quarantine) is None else quarantine)
+        incarnation = state.get('instanceId')
+    except (OSError, ValueError, TypeError, RecursionError):
+        # Damaged state must not block a removal that has already been authorized.
+        incarnation = None
+    write_exclusive(temporary, json.dumps([current.st_dev, current.st_ino, incarnation]).encode('ascii'))
     os.rename(temporary, receipt)
     os.rename(pod, retired)
     erase(os.path.join(retired, '.quarantine-' + token))
@@ -1011,7 +1030,10 @@ def run_management():
         # uncertainty instead of converting a partial read into absence.
         before = entry(pod)
         if before is not None and name in os.listdir(root):
-            if entry(os.path.join(pod, '.remove-journal')) is not None:
+            # A published receipt commits removal even while the slot keeps its name.
+            retiring = any(item.startswith(prefix + 'retired-') and item.endswith('.receipt')
+                           for item in os.listdir(root))
+            if retiring or entry(os.path.join(pod, '.remove-journal')) is not None:
                 print('undecidable')
                 return
             pinned = None

@@ -1615,7 +1615,9 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
     },
     /**
      * Persist literal guest environment values through the project-scoped API.
-     * A change since the instance was read is refused with LxdConflictError and not retried.
+     * On LXD 5.18 or the 5.0.3 backport, a configuration, device or profile change since the
+     * instance was read is refused with LxdConflictError and not retried. A concurrent
+     * description-only edit can be lost.
      */
     async setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void> {
       validateInstanceName(name);
@@ -1629,10 +1631,11 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
         )
       )
         throw new TypeError('Invalid environment');
+      if (Object.keys(entries).length === 0) return;
       const config = Object.fromEntries(
         Object.entries(entries).map(([key, value]) => [`environment.${key}`, value]),
       );
-      // LXD's PATCH clears an omitted description, so send the one belonging to this version.
+      // LXD's PATCH clears an omitted description, so send the one just read; the ETag excludes it.
       // https://github.com/canonical/lxd/blob/lxd-5.21.11/lxd/instance_patch.go
       const remote = explicitRemote ?? (await resolveLxdRemote(transport));
       await verifyLxdIdentity(transport, remote, project, connection?.remote);
@@ -2096,6 +2099,7 @@ export interface LxdDriver {
    * Import a node-local archive into the caller-selected storage pool. LXD
    * archives carry config tokens, so a match after import does not prove the
    * original incarnation. A caller restoring an archive should stamp a fresh token.
+   * Without an explicit connection, an archive path cannot end in a colon.
    */
   import(archive: string, name: string, storage: string): Promise<void>;
   /** Observe the LXD inventory. */
@@ -2176,7 +2180,9 @@ export interface LxdDriver {
   getConfiguredEnvironment(name: string): Promise<Readonly<Record<string, string>>>;
   /**
    * Persist literal guest environment values in the configured project; ambient mode uses the CLI's current project context.
-   * In scoped mode, a change since the instance was read is refused with LxdConflictError and not retried.
+   * In scoped mode on LXD 5.18 or later, or the 5.0.3 backport, a configuration, device or profile
+   * change since the instance was read is refused with LxdConflictError and not retried; older
+   * servers can miss such a change. A concurrent description-only edit can be lost.
    */
   setEnvironment(name: string, entries: Readonly<Record<string, string>>): Promise<void>;
   /** Set LXD configuration entries without interpreting their values. */

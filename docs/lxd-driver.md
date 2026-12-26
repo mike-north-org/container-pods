@@ -81,6 +81,11 @@ Export writes an instance-only node-local archive through a staging directory;
 import takes a caller-selected storage pool. Without an explicit `connection`
 or in ambient CLI mode, an import archive path cannot end in a colon; rename such
 an archive before importing it.
+Instance names `.` and `..` are refused because HTTP clients resolve them as
+path segments. In scoped mode `setEnvironment` reads the instance and sends its
+ETag, so another configuration, device or profile change in between raises
+`LxdConflictError`; read again before deciding to repeat it. Older servers without
+[conditional instance writes](settings.md) can miss such a change.
 Archive publication stages in the destination's own directory so replacement
 uses a same-filesystem rename. IPv4 pinning takes
 the NIC device name from the caller, and inventory reports IPv4 by device.
