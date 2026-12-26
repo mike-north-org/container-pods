@@ -1675,9 +1675,6 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       if (pairs.some(([key]) => !isMetadataKey(key))) {
         throw new TypeError('Invalid LXD metadata key');
       }
-      if (pairs.some(([key]) => key.length === 0 || key.startsWith('-') || key.includes('='))) {
-        throw new TypeError('Invalid metadata key');
-      }
       if (pairs.length === 0) return;
       await command([
         'config',

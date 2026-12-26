@@ -268,16 +268,7 @@ export function createAmbientLxdDriver(options: AmbientLxdDriverOptions): LxdDri
       const pairs = Object.entries(entries);
       if (pairs.some(([key]) => !isMetadataKey(key)))
         throw new TypeError('Invalid LXD metadata key');
-      if (
-        pairs.some(
-          ([key, value]) =>
-            !key ||
-            key.startsWith('-') ||
-            /[=\0]/.test(key) ||
-            typeof value !== 'string' ||
-            value.includes('\0'),
-        )
-      )
+      if (pairs.some(([, value]) => typeof value !== 'string' || value.includes('\0')))
         throw new TypeError('Invalid metadata');
       await set(name, Object.fromEntries(pairs));
     },
