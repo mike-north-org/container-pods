@@ -22,6 +22,77 @@ describe('LXD metadata key namespace', () => {
 });
 
 describe.each(['scoped', 'ambient'] as const)('%s metadata key contract', (mode) => {
+  it.each(['create', 'metadata'] as const)(
+    'refuses a missing descriptor for %s',
+    async (operation) => {
+      const calls: ExecRequest[] = [];
+      let enumerations = 0;
+      const entries = new Proxy(
+        { 'user.label': 'value' },
+        {
+          ownKeys() {
+            enumerations++;
+            return ['user.label'];
+          },
+          getOwnPropertyDescriptor() {
+            return undefined;
+          },
+        },
+      );
+      const exec = (request: ExecRequest) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver =
+        mode === 'ambient'
+          ? createLxdDriver({ connection: { kind: 'ambient-cli' }, canStart: () => true, exec })
+          : createLxdDriver({ project: 'default', canStart: () => true, exec });
+      const attempt =
+        operation === 'create'
+          ? driver.create('image', 'pod', { config: entries })
+          : driver.setMetadata('pod', entries);
+      await expect(attempt).rejects.toMatchObject({
+        outcome: 'not-applied',
+        cause: { message: 'Invalid LXD config' },
+      });
+      expect(enumerations).toBe(1);
+      expect(calls).toEqual([]);
+    },
+  );
+  it.each(['create', 'metadata'] as const)(
+    'refuses every key from the first enumeration for %s',
+    async (operation) => {
+      const calls: ExecRequest[] = [];
+      let enumerations = 0;
+      const entries = new Proxy(
+        { 'user.label': 'value', 'limits.cpu': '2' },
+        {
+          ownKeys() {
+            enumerations++;
+            return enumerations === 1 ? ['user.label', 'limits.cpu'] : ['user.label'];
+          },
+        },
+      );
+      const exec = (request: ExecRequest) => {
+        calls.push(request);
+        return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+      };
+      const driver =
+        mode === 'ambient'
+          ? createLxdDriver({ connection: { kind: 'ambient-cli' }, canStart: () => true, exec })
+          : createLxdDriver({ project: 'default', canStart: () => true, exec });
+      const attempt =
+        operation === 'create'
+          ? driver.create('image', 'pod', { config: entries })
+          : driver.setMetadata('pod', entries);
+      await expect(attempt).rejects.toMatchObject({
+        outcome: 'not-applied',
+        cause: { message: 'Invalid LXD config' },
+      });
+      expect(enumerations).toBe(1);
+      expect(calls).toEqual([]);
+    },
+  );
   it.each(['hidden', 'symbol'] as const)(
     'refuses %s properties in both operations',
     async (kind) => {

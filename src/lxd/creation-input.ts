@@ -26,15 +26,19 @@ export function captureMetadata(input: unknown): Record<string, string> {
     throw new TypeError('Invalid LXD config');
   const proto: unknown = Object.getPrototypeOf(input);
   if (proto !== null && proto !== Object.prototype) throw new TypeError('Invalid LXD config');
-  if (Object.getOwnPropertySymbols(input).length) throw new TypeError('Invalid LXD config');
-  for (const [key, descriptor] of Object.entries(Object.getOwnPropertyDescriptors(input))) {
+  const keys = Reflect.ownKeys(input);
+  if (keys.some((key) => typeof key !== 'string' || !isMetadataKey(key)))
+    throw new TypeError('Invalid LXD config');
+  for (const key of keys) {
+    if (typeof key !== 'string') throw new TypeError('Invalid LXD config');
+    const descriptor = Object.getOwnPropertyDescriptor(input, key);
     if (
+      descriptor === undefined ||
       !('value' in descriptor) ||
       !descriptor.enumerable ||
       typeof descriptor.value !== 'string' ||
       descriptor.value === '' ||
-      descriptor.value.includes('\0') ||
-      !isMetadataKey(key)
+      descriptor.value.includes('\0')
     )
       throw new TypeError('Invalid LXD config');
     // Unpaired surrogates cannot be represented as Unicode in YAML.
