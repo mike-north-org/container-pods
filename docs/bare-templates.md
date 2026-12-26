@@ -57,7 +57,7 @@ pod has started and before any template command or shell startup file runs.
    commands, probe its shell unless the mode is `none`.
 4. Run the lifecycle stages in order. Each command starts in the pod's workspace.
 
-A command string runs through `/bin/sh -c` and an array runs directly. Named
+A command string runs through `/bin/sh -c --` and an array runs directly. Named
 commands within a stage run in parallel. A failed command stops later stages.
 Exit status 130 or an observed `SIGINT` is recorded and later stages continue. A
 command killed by any signal before it writes output is recorded as failed,
@@ -65,7 +65,8 @@ because the driver cannot tell whether it started. All stages
 run once, during launch; ordinary starts do not repeat `postStartCommand`.
 
 The environment starts with `HOME`, `USER`, `LOGNAME`, `SHELL`, a system `PATH`
-and an empty `LC_ALL`, so the account's locale can apply. The shell probe is applied over it, then `remoteEnv`. These variables
+and an empty `LC_ALL`, so a locale exported by the account's startup files or `remoteEnv` can
+apply. The shell probe is applied over it, then `remoteEnv`. These variables
 are not stored: later `driver.exec` calls receive only the environment passed to
 them. The probe runs the account's real startup files. If the template omits
 `userEnvProbe`, the caller must supply `probeWhenOmitted`. Probes support `sh`,
