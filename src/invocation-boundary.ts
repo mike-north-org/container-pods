@@ -1,7 +1,7 @@
 /** Classify public mutation failures from evidence owned by one invocation. */
 import { MutationError, type MutationOutcome } from './mutation-error.js';
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { isLibraryError as isOwned } from './error-ownership.js';
+import { isLibraryError as isOwned, markLibraryError } from './error-ownership.js';
 import { lxdDeadlineContext, LxdOperationDeadlineError } from './lxd/deadline.js';
 export { markLibraryError } from './error-ownership.js';
 
@@ -23,6 +23,8 @@ export const mutationBoundaryRegistry = new Set<string>();
 
 /** Evidence available to a mutation while its public invocation is active. */
 export interface InvocationBoundary {
+  /** Associate an expiry with this invocation for final classification. */
+  deadline(error: LxdOperationDeadlineError): LxdOperationDeadlineError;
   /** Record a mutating dispatch immediately before invoking its executor. */
   dispatch<T>(execute: () => Promise<T>): Promise<T>;
   /** Record a structured pre-effect refusal of the most recent request. */
@@ -123,9 +125,11 @@ export async function classifyInvocation<T>(
   mutationBoundaryRegistry.add(name);
   let dispatched = 0;
   const refusedDispatches = new Set<number>();
+  let ownDeadline: LxdOperationDeadlineError | undefined;
   const executorRejections: unknown[] = [];
   const refusals = new WeakMap<object, { cause: unknown; dispatch: number; preEffect: boolean }>();
   const boundary: InvocationBoundary = {
+    deadline: (error) => (ownDeadline = error),
     dispatch: async (execute) => {
       dispatched++;
       try {
@@ -174,14 +178,17 @@ export async function classifyInvocation<T>(
     const finalized = boundary.finalize(caught);
     const cause = finalized.cause;
     const outcome =
-      isOwned(cause) &&
-      cause instanceof LxdOperationDeadlineError &&
-      refusedDispatches.size === dispatched
+      cause === ownDeadline && refusedDispatches.size === dispatched
         ? 'not-applied'
         : finalized.outcome;
-    if (isOwned(cause) && cause instanceof LxdOperationDeadlineError) {
-      Object.defineProperty(cause, 'outcome', { value: outcome, enumerable: true });
-      throw cause;
+    if (cause === ownDeadline && ownDeadline) {
+      throw markLibraryError(
+        new LxdOperationDeadlineError(
+          name.replace(/^lxd\./, ''),
+          outcome === 'not-applied' ? 'not-applied' : 'indeterminate',
+          ownDeadline.partial,
+        ),
+      );
     }
     let annotated = false;
     try {

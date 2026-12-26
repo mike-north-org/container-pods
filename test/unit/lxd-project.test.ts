@@ -2,6 +2,22 @@ import { expect, it, vi } from 'vitest';
 import { createLxdDriver } from '../../src/lxd-driver.js';
 import type { Exec, ExecRequest } from '../../src/exec.js';
 import { lxdHttpFixture } from '../support/lxd-http-fixture.js';
+import { LxdOperationDeadlineError } from '../../src/lxd/deadline.js';
+import { markLibraryError } from '../../src/error-ownership.js';
+
+it('preserves a frozen foreign deadline rejected by a mutation executor', async () => {
+  const foreign = Object.freeze(
+    markLibraryError(new LxdOperationDeadlineError('inner', 'not-applied')),
+  );
+  const driver = createLxdDriver({
+    project: 'p',
+    canStart: () => true,
+    exec: () => Promise.reject(foreign),
+  });
+  const error = await driver.import('/tmp/archive', 'pod', 'pool').catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate', cause: foreign });
+  expect(foreign.outcome).toBe('not-applied');
+});
 
 it('does not interrupt a guest command at the daemon deadline', async () => {
   vi.useFakeTimers();

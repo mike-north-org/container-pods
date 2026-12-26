@@ -9,6 +9,43 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+it('retains confirmed CPU when the concurrent memory observation expires', async () => {
+  const fake = new FakeLxd('p');
+  let patched = false;
+  let states = 0;
+  const exec: Exec = (request) => {
+    if (request.command === 'curl' && request.args?.includes('PATCH')) patched = true;
+    if (patched && request.args?.at(-1)?.includes('/instances/pod/state?') && ++states === 1)
+      return new Promise(() => {});
+    if (request.command === 'sh' && request.args?.includes('cpu-weight'))
+      return Promise.resolve({ exitCode: 0, signal: null, stdout: '', stderr: '' });
+    return fake.exec(request);
+  };
+  const driver = createLxdDriver({
+    exec,
+    project: 'p',
+    canStart: () => true,
+    operationTimeoutMs: 100,
+  });
+  await driver.launch('image', 'pod');
+  const parsed = parseApplyRequest({
+    memoryMax: { action: 'set', value: 268435456 },
+    cpuWeight: { action: 'set', value: 500 },
+  });
+  if (!parsed.ok) throw new Error(parsed.error);
+  vi.useFakeTimers();
+  try {
+    const result = driver.apply('pod', parsed.value).catch((error: unknown) => error);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(((await result) as { partial: unknown }).partial).toMatchObject({
+      memoryMax: { status: 'configured-only' },
+      cpuWeight: { status: 'enforced' },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('retains verified memory configuration when its live observation expires', async () => {
   const fake = new FakeLxd('p');
   let patched = false;

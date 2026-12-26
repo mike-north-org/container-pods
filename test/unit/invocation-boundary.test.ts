@@ -14,13 +14,26 @@ import { createDockerDriver } from '../../src/docker-driver.js';
 import '../../src/guest-update.js';
 import { LxdOperationDeadlineError } from '../../src/lxd/deadline.js';
 
+it('retains a frozen executor deadline from another call as its exact cause', async () => {
+  const foreign = Object.freeze(
+    markLibraryError(new LxdOperationDeadlineError('inner', 'not-applied')),
+  );
+  const error = await classifyInvocation('outer', () =>
+    dispatchMutation(() => Promise.reject(foreign)),
+  ).catch((value: unknown) => value);
+  expect(error).toMatchObject({ outcome: 'indeterminate', cause: foreign });
+  expect(foreign.outcome).toBe('not-applied');
+});
+
 it('treats an expired observation after a confirmed refusal as not applied', async () => {
   const error = await classifyInvocation(
     'fixture',
     async (boundary) => {
       await boundary.dispatch(() => Promise.resolve());
       boundary.refusal(new Error('refused'));
-      throw markLibraryError(new LxdOperationDeadlineError('fixture', 'not-applied'));
+      throw boundary.deadline(
+        markLibraryError(new LxdOperationDeadlineError('fixture', 'not-applied')),
+      );
     },
     (value): value is Error => value instanceof LxdOperationDeadlineError,
   ).catch((value: unknown) => value);

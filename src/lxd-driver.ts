@@ -2,7 +2,7 @@
 import { createAmbientLxdDriver } from './lxd/ambient-driver.js';
 import { captureCreationConfig, captureMetadata, validateImage } from './lxd/creation-input.js';
 import type { Exec, ExecResult, StreamingExec } from './exec.js';
-import { isLibraryError, markLibraryError } from './error-ownership.js';
+import { markLibraryError } from './error-ownership.js';
 import { lxdDeadlineContext, LxdOperationDeadlineError, withLxdDeadline } from './lxd/deadline.js';
 import {
   dispatchMutation,
@@ -864,6 +864,14 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
       } = {};
       const deadlineContext = lxdDeadlineContext.getStore();
       if (deadlineContext) deadlineContext.partial = result;
+      /** Publish confirmed settings independently of other pending observations. */
+      const recordSetting = (
+        key: 'memoryMax' | 'cpuWeight',
+        value: SettingResult,
+      ): SettingResult => {
+        result[key] = value;
+        return value;
+      };
       let remoteRead: Promise<LxdRemote> | undefined;
       const getRemote = (): Promise<LxdRemote> =>
         (remoteRead ??= (async () => {
@@ -973,6 +981,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           },
           queryPinned,
         )
+          .then((value) => recordSetting('cpuWeight', value))
           .catch((error: unknown): SettingResult => {
             // The version check precedes every write.
             if (error instanceof UnsupportedLxdVersionError)
@@ -1216,10 +1225,10 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
               )
                 throw providerError('Post-write memory configuration differs', effective);
               memoryWritten = true;
-              result.memoryMax = {
+              recordSetting('memoryMax', {
                 status: 'configured-only',
                 reason: 'Live memory enforcement has not been observed',
-              };
+              });
             }
           }
         } catch (error) {
@@ -1245,7 +1254,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
           }
         }
         if (memoryWritten && memory.action === 'clear')
-          result.memoryMax = memoryOutcome(undefined, undefined, undefined);
+          recordSetting('memoryMax', memoryOutcome(undefined, undefined, undefined));
         if (memoryWritten && memory.action !== 'clear') {
           try {
             if (!remote) throw new Error('Remote unavailable');
@@ -1280,7 +1289,7 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
                 typeof hostMemory === 'object' && hostMemory !== null && 'total' in hostMemory
                   ? hostMemory.total
                   : undefined;
-              result.memoryMax = memoryOutcome(value, hostTotal, memory.value, before);
+              recordSetting('memoryMax', memoryOutcome(value, hostTotal, memory.value, before));
             }
           } catch (error) {
             result.memoryMax = {
@@ -2060,20 +2069,16 @@ function createScopedLxdDriver(options: ScopedLxdDriverOptions) {
               return value;
             } catch (error) {
               if (context.expired)
-                throw markLibraryError(
-                  new LxdOperationDeadlineError(name, 'not-applied', context.expiredPartial),
+                throw _boundary.deadline(
+                  markLibraryError(
+                    new LxdOperationDeadlineError(name, 'not-applied', context.expiredPartial),
+                  ),
                 );
               throw error;
             }
           });
         }
-        try {
-          return await fn(...args);
-        } catch (error) {
-          if (isLibraryError(error) && error instanceof LxdOperationDeadlineError)
-            throw markLibraryError(new LxdOperationDeadlineError(name, 'not-applied'));
-          throw error;
-        }
+        return fn(...args);
       },
       (error): error is Error =>
         isProviderError(error) ||
