@@ -899,11 +899,12 @@ def require_pod_slot():
     directory(pod)
     try:
         read_state(pod)
-    except (OSError, ValueError) as error:
+    except (OSError, ValueError, RecursionError) as error:
+        import re
+        token = '[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}'
+        owned = re.compile('state[.]json|workspace|[.]remove-journal|[.](state|quarantine|remove-journal|remove-initial)-' + token)
         # An interrupted deletion can leave the directory empty.
-        if any(child not in ('state.json', 'workspace')
-               and not child.startswith(('.state-', '.quarantine-', '.remove-'))
-               for child in os.listdir(pod)):
+        if any(owned.fullmatch(child) is None for child in os.listdir(pod)):
             raise ValueError('Not a bare pod: ' + name) from error
 
 def manage():
