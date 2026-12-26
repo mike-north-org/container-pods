@@ -7,6 +7,58 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { createLocalExec } from '../../src/index.js';
 
 const exec = createLocalExec();
+
+it('rejects when captured stdout exceeds its requested bound', async () => {
+  await expect(
+    exec({
+      command: process.execPath,
+      args: ['-e', "process.stdout.write('abcdef')"],
+      maxCaptureBytes: 3,
+    }),
+  ).rejects.toThrow('output capture limit');
+});
+
+it('counts both captured channels and accepts the exact limit', async () => {
+  const request = {
+    command: process.execPath,
+    args: ['-e', "process.stdout.write('ab'); process.stderr.write('cd')"],
+  };
+  await expect(exec({ ...request, maxCaptureBytes: 4 })).resolves.toMatchObject({
+    stdout: 'ab',
+    stderr: 'cd',
+    exitCode: 0,
+  });
+  await expect(exec({ ...request, maxCaptureBytes: 3 })).rejects.toThrow('output capture limit');
+});
+
+it('caps captured stderr independently while preserving stdout and exit status', async () => {
+  const result = await exec({
+    command: process.execPath,
+    args: ['-e', "process.stdout.write('hello'); process.stderr.write('abcdef')"],
+    maxStderrBytes: 3,
+  });
+  expect(result).toMatchObject({ stdout: 'hello', stderr: 'abc', exitCode: 0 });
+});
+
+it('settles a capture-limit failure even when a descendant holds output open', async () => {
+  const request = exec({
+    command: '/bin/sh',
+    args: ['-c', 'sleep 3 & printf abcdef'],
+    maxCaptureBytes: 3,
+  });
+  const settled = await Promise.race([
+    request.then(
+      () => false,
+      () => true,
+    ),
+    new Promise<boolean>((resolve) =>
+      setTimeout(() => {
+        resolve(false);
+      }, 500),
+    ),
+  ]);
+  expect(settled).toBe(true);
+});
 const node = process.execPath;
 
 const dirs: string[] = [];

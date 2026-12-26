@@ -36,6 +36,13 @@ export interface ExecRequest {
   /** Request original output bytes alongside the UTF-8 strings from executors that support byte capture. */
   readonly captureOutputBytes?: boolean | undefined;
   /**
+   * Maximum combined captured output bytes. Executors must stop capture and
+   * reject when it is exceeded, without retaining further output.
+   */
+  readonly maxCaptureBytes?: number | undefined;
+  /** Maximum stderr bytes retained. Executors must drain and discard additional stderr. */
+  readonly maxStderrBytes?: number | undefined;
+  /**
    * Aborting sends `killSignal` to the child (or to its process group, see
    * `killProcessGroup`). The promise then rejects with the signal's reason
    * once it settles, even if the child had already exited on its own.
@@ -130,6 +137,20 @@ export function createLocalExec(): Exec {
   return (request) =>
     new Promise<ExecResult>((resolve, reject) => {
       const { captureOutputBytes, signal } = request;
+      if (
+        request.maxStderrBytes !== undefined &&
+        (!Number.isSafeInteger(request.maxStderrBytes) || request.maxStderrBytes < 0)
+      ) {
+        reject(new TypeError('Invalid stderr capture limit'));
+        return;
+      }
+      if (
+        request.maxCaptureBytes !== undefined &&
+        (!Number.isSafeInteger(request.maxCaptureBytes) || request.maxCaptureBytes < 0)
+      ) {
+        reject(new TypeError('Invalid output capture limit'));
+        return;
+      }
       const killSignal = request.killSignal ?? 'SIGTERM';
       if (!Object.hasOwn(constants.signals, killSignal)) {
         reject(new TypeError(`Unknown killSignal: ${killSignal}`));
@@ -161,6 +182,9 @@ export function createLocalExec(): Exec {
       const stderr: Buffer[] = [];
       let settled = false;
       let aborted = false;
+      let exceeded = false;
+      let captured = 0;
+      let retainedStderr = 0;
 
       const onAbort = (): void => {
         aborted = true;
@@ -186,8 +210,29 @@ export function createLocalExec(): Exec {
         finish();
       };
 
-      child.stdout.on('data', (chunk: Buffer) => stdout.push(chunk));
-      child.stderr.on('data', (chunk: Buffer) => stderr.push(chunk));
+      const collect = (chunks: Buffer[], chunk: Buffer): void => {
+        if (exceeded) return;
+        captured += chunk.length;
+        if (request.maxCaptureBytes !== undefined && captured > request.maxCaptureBytes) {
+          exceeded = true;
+          child.kill('SIGKILL');
+          child.stdout.destroy();
+          child.stderr.destroy();
+          return;
+        }
+        chunks.push(chunk);
+      };
+      child.stdout.on('data', (chunk: Buffer) => {
+        collect(stdout, chunk);
+      });
+      child.stderr.on('data', (chunk: Buffer) => {
+        const retained =
+          request.maxStderrBytes === undefined
+            ? chunk
+            : chunk.subarray(0, Math.max(0, request.maxStderrBytes - retainedStderr));
+        retainedStderr += retained.length;
+        collect(stderr, retained);
+      });
 
       // A child that exits without reading its input makes the write fail
       // with EPIPE. That is not an error of the command itself, and the
@@ -215,6 +260,10 @@ export function createLocalExec(): Exec {
           if (aborted && signal) {
             // eslint-disable-next-line @typescript-eslint/prefer-promise-reject-errors
             reject(signal.reason);
+            return;
+          }
+          if (exceeded) {
+            reject(new Error('Command output capture limit exceeded'));
             return;
           }
           const stdoutBytes = Buffer.concat(stdout);
