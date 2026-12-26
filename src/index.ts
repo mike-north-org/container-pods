@@ -123,6 +123,8 @@ export type {
 } from './node-profile.js';
 export type { PrepareKind, PrepareOutcome, ImplicitResource } from './lxd/prepare.js';
 export { parseTemplate, launchTemplate } from './template.js';
+export { parseBareTemplate, type BareTemplatePlan } from './bare/template.js';
+export { launchBareTemplate, type BareTemplateLaunchOptions } from './bare/template-launch.js';
 export { convergeTemplate } from './template-converge.js';
 export type {
   ConvergeBlocker,

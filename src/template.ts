@@ -6,6 +6,7 @@ import {
   object,
   rejectSubstitutions,
   mountObject,
+  parseForwardPorts,
   parseHooks,
   templateSettings,
 } from './template-syntax.js';
@@ -24,6 +25,7 @@ import {
   resolveGuestGroups,
 } from './template-probe.js';
 import type { RemoteOptions, PreparedGuest } from './template-probe.js';
+import { commandMayContinue, runTemplateStages } from './template-stages.js';
 import { mountDevice, portDevice } from './lxd/template-config.js';
 
 /** A bind mount from the node into the container. @public */
@@ -157,31 +159,8 @@ export function parseTemplate(json: string): ParseResult<ParsedTemplate> {
     )
       throw new TypeError('Invalid image: expected a nonempty image string');
     const output: Record<string, unknown> = { image: input.image, ...parseRemoteOptions(input) };
-    if (Object.hasOwn(input, 'forwardPorts')) {
-      if (!Array.isArray(input.forwardPorts))
-        throw new TypeError('Invalid forwardPorts: expected an array');
-      const ports = input.forwardPorts.map((entry: unknown) => {
-        const match =
-          typeof entry === 'string' ? /^(?:localhost|127\.0\.0\.1):([0-9]+)$/.exec(entry) : null;
-        if (
-          typeof entry === 'string' &&
-          entry.includes(':') &&
-          !/^(?:localhost|127\.0\.0\.1):/.test(entry)
-        )
-          throw new TypeError(
-            'Invalid forwardPorts: forwarding to another host cannot be reproduced',
-          );
-        const port = typeof entry === 'number' ? entry : match ? Number(match[1]) : NaN;
-        if (!Number.isInteger(port) || port < 1 || port > 65535)
-          throw new TypeError(
-            'Invalid forwardPorts: expected a localhost TCP port from 1 to 65535',
-          );
-        return port;
-      });
-      if (new Set(ports).size !== ports.length)
-        throw new TypeError('Invalid forwardPorts: duplicate port');
-      output.forwardPorts = Object.freeze(ports);
-    }
+    if (Object.hasOwn(input, 'forwardPorts'))
+      output.forwardPorts = parseForwardPorts(input.forwardPorts);
     if (Object.hasOwn(input, 'containerEnv')) {
       const env = object(input.containerEnv, 'containerEnv');
       for (const [key, value] of Object.entries(env)) {
@@ -549,15 +528,10 @@ export async function launchTemplate(
     )
       return result();
   }
-  for (const hook of templateHooks) {
-    const value = template[hook];
-    if (value === undefined) continue;
-    const commands: [string | undefined, string | readonly string[]][] =
-      typeof value === 'string' || Array.isArray(value)
-        ? [[undefined, value as string | readonly string[]]]
-        : Object.entries(value);
-    const outcomes = await Promise.all(
-      commands.map(async ([member, item]): Promise<TemplateStep> => {
+  steps.push(
+    ...(await runTemplateStages(
+      template,
+      async (position, item): Promise<TemplateStep> => {
         const argv = typeof item === 'string' ? ['/bin/sh', '-c', item] : item;
         try {
           if (!prepared) throw new Error('Guest environment is unavailable');
@@ -578,35 +552,18 @@ export async function launchTemplate(
                 : prepared.environment,
             ),
           );
-          return {
-            kind: 'hook',
-            hook,
-            ...(member === undefined ? {} : { member }),
-            command: argv,
-            ...execution,
-          };
+          return { kind: 'hook', ...position, command: argv, ...execution };
         } catch (error) {
           return {
             kind: 'hook',
-            hook,
-            ...(member === undefined ? {} : { member }),
+            ...position,
             error: 'Guest hook failed',
             providerDiagnostic: providerDiagnosticText(error),
           };
         }
-      }),
-    );
-    steps.push(...outcomes);
-    // Interruptions are recorded but do not prevent subsequent lifecycle stages.
-    // https://github.com/devcontainers/cli/blob/main/src/spec-common/injectHeadless.ts#L490-L505
-    if (
-      outcomes.some(
-        (outcome) =>
-          !('exitCode' in outcome) ||
-          (outcome.exitCode !== 0 && outcome.exitCode !== 130 && outcome.signal !== 'SIGINT'),
-      )
-    )
-      return result();
-  }
+      },
+      commandMayContinue,
+    )),
+  );
   return result();
 }

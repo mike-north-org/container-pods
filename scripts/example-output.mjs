@@ -33,7 +33,17 @@ export function validateExampleOutput(
     /^stopped$/,
     /^removed$/,
   ];
-  if (example !== 'lxd' && example !== 'bare') throw new Error('Unknown example');
+  const bareTemplate = [
+    /^create=ok$/,
+    /^apply=ok$/,
+    /^start=ok$/,
+    /^user=ok$/,
+    /^onCreateCommand=0 hello from the folder$/,
+    /^postCreateCommand=0 hello from a template$/,
+    /^removed$/,
+  ];
+  const expected = { lxd, bare, 'bare-template': bareTemplate }[example];
+  if (!expected) throw new Error('Unknown example');
   if (
     example === 'lxd' &&
     expectedFingerprint !== undefined &&
@@ -41,7 +51,6 @@ export function validateExampleOutput(
       lines[0] !== `base-image=${expectedFingerprint}`)
   )
     throw new Error('Unexpected base image');
-  const expected = example === 'lxd' ? lxd : bare;
   if (
     lines.length !== expected.length ||
     expected.some((pattern, index) => !pattern.test(lines[index] ?? ''))

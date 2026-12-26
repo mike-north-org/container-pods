@@ -46,6 +46,8 @@ accept `expectedInstanceId`; a missing or different identity raises
 `PodReplacedError`. Opt in to `startFenceIdentity` to receive the name and
 available identity. See [LXD identity and serialization](lxd-driver.md).
 
+To launch from a devcontainer template, see [bare-host templates](bare-templates.md).
+
 A bare pod provides **no isolation or resource limits**. Commands run with
 the host user's normal access and the workspace as their working directory.
 Start opens admission through the fence. Stop and force-stop close admission

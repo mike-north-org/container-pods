@@ -168,6 +168,25 @@ export class BareStorageError extends Error {
     constructor();
 }
 
+// @beta
+export interface BareTemplateLaunchOptions {
+    readonly allowHostCommands: boolean;
+    readonly create?: BareCreateOptions;
+    readonly folder: string;
+    readonly probeWhenOmitted?: UserEnvProbe;
+}
+
+// @beta
+export interface BareTemplatePlan {
+    readonly forwardPorts: readonly number[];
+    readonly hooks: Readonly<Partial<Record<'onCreateCommand' | 'updateContentCommand' | 'postCreateCommand' | 'postStartCommand' | 'postAttachCommand', TemplateCommand>>>;
+    readonly ignoredKeys: readonly string[];
+    readonly remoteEnv: Readonly<Record<string, string>>;
+    readonly remoteUser?: string;
+    readonly settings?: ParsedApplyRequest;
+    readonly userEnvProbe?: UserEnvProbe;
+}
+
 // @public
 export class BareUnsupportedError extends Error {
     constructor(operation: string);
@@ -780,6 +799,9 @@ export function isMutationError(error: unknown): error is MutationError;
 // @public
 export type JsonScalar = string | number | boolean | null;
 
+// @beta
+export function launchBareTemplate(driver: BareDriver, plan: BareTemplatePlan, name: string, options: BareTemplateLaunchOptions): Promise<TemplateLaunchResult>;
+
 // @public
 export function launchTemplate(driver: TemplateDriver, template: ParsedTemplate, name: string, options?: TemplateLaunchOptions): Promise<TemplateLaunchResult>;
 
@@ -1065,6 +1087,9 @@ export function parseApplyRequest(value: unknown): ParseResult<ParsedApplyReques
 
 // @public
 export function parseApplyResult(value: unknown): ParseResult<ParsedApplyResult>;
+
+// @beta
+export function parseBareTemplate(json: string): ParseResult<BareTemplatePlan>;
 
 // @public
 export function parseBootTime(text: string): bigint | undefined;

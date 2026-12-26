@@ -1,7 +1,7 @@
 /** A caller-selected hook sequence shares one run fence and guest context. */
 import { randomUUID } from 'node:crypto';
 import { parseGuestPasswd, parseProbeOutput } from '../template-probe.js';
-import { templateHooks } from '../template-syntax.js';
+import { runTemplateStages } from '../template-stages.js';
 import { dockerMutation } from './mutation.js';
 import { dockerAdmission, hookRun } from './admission.js';
 import { isDockerTemplate, type DockerTemplatePlan } from './template.js';
@@ -40,46 +40,35 @@ export async function stages(
   plan: DockerTemplatePlan,
   execute: (argv: readonly string[]) => Promise<number>,
 ) {
-  const steps: DockerHookStep[] = [];
-  for (const hook of templateHooks) {
-    // Optional properties on the prototype carry no execution authority.
-    if (!Object.hasOwn(plan.hooks, hook)) continue;
-    const command = plan.hooks[hook];
-    if (command === undefined) continue;
-    const entries: [string | undefined, string | readonly string[]][] =
-      typeof command === 'string' || Array.isArray(command)
-        ? [[undefined, command as string | readonly string[]]]
-        : Object.entries(command);
-    const group = await Promise.all(
-      entries.map(async ([member, value]) => {
-        const position = { hook, ...(member === undefined ? {} : { member }) };
-        try {
-          return {
-            ...position,
-            exitCode: await execute(typeof value === 'string' ? ['/bin/sh', '-c', value] : value),
-          };
-        } catch (error) {
-          const value = error instanceof Error && 'outcome' in error ? error.outcome : undefined;
-          const outcome: MutationOutcome =
-            value === 'not-applied' || value === 'failed' ? value : 'indeterminate';
-          const failure = { ...position, exitCode: null, outcome };
-          Object.defineProperty(failure, 'cause', {
-            // Unwrap callback failures only. Admission errors own their Engine evidence.
-            value:
-              error instanceof MutationError &&
-              outcome === 'not-applied' &&
-              !('providerDiagnostic' in error)
-                ? error.cause
-                : error,
-          });
-          return failure;
-        }
-      }),
-    );
-    steps.push(...group);
-    if (group.some((x) => x.exitCode !== 0 && x.exitCode !== 130)) break;
-  }
-  return steps;
+  return runTemplateStages<DockerHookStep>(
+    plan.hooks,
+    async (position, command) => {
+      try {
+        return {
+          ...position,
+          exitCode: await execute(
+            typeof command === 'string' ? ['/bin/sh', '-c', command] : command,
+          ),
+        };
+      } catch (error) {
+        const value = error instanceof Error && 'outcome' in error ? error.outcome : undefined;
+        const outcome: MutationOutcome =
+          value === 'not-applied' || value === 'failed' ? value : 'indeterminate';
+        const failure = { ...position, exitCode: null, outcome };
+        Object.defineProperty(failure, 'cause', {
+          // Unwrap callback failures only. Admission errors own their Engine evidence.
+          value:
+            error instanceof MutationError &&
+            outcome === 'not-applied' &&
+            !('providerDiagnostic' in error)
+              ? error.cause
+              : error,
+        });
+        return failure;
+      }
+    },
+    (step) => step.exitCode === 0 || step.exitCode === 130,
+  );
 }
 
 /** Native Engine user selection preserves supplementary groups. Never use probe
